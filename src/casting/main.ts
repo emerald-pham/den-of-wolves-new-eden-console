@@ -25,4 +25,5 @@ async function start(root:HTMLElement) {
  const heartbeat=window.setInterval(()=>{void adapter.heartbeat().catch(error=>{if(['permission-denied','unauthenticated'].includes(error?.code)){void adapter.resetAuthority();mounted?.invalidateSession();}});},15000);
  window.addEventListener('pagehide',()=>{window.clearInterval(heartbeat);stopAuth();mounted?.dispose();},{once:true});
 }
-void startCastingAfterSiteUnlock(root,start).catch(()=>{root.textContent='Casting could not connect. Check the approved local configuration.';});
+const showStartFailure=()=>{root.textContent='Casting could not connect. Check the approved local configuration.';};
+void startCastingAfterSiteUnlock(root,castingRoot=>start(castingRoot).catch(showStartFailure)).catch(showStartFailure);
