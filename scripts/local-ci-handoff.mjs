@@ -85,7 +85,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 });
 
 // Updated only alongside a reviewed workflow/scope/command contract change.
-const SUPPORTED_CI_FINGERPRINT = '1e37fe7a2385e82c5ae610ded1298c655f56c4c1c3ba780dcf89db8f2305c48a';
+const SUPPORTED_CI_FINGERPRINT = '58e136546a14c0acdef920166f223519b6a3fabe145c4afb238ed9acee0bec21';
 
 function fail(message) {
   throw new Error(message);
@@ -410,6 +410,7 @@ function buildCohort(profile, platform = process.platform) {
     steps.push(step('Production-built cycle briefing typography', 'npm', ['run', 'test:cycle-briefing:browser'], {
       CYCLE_RENDER_EVIDENCE: '/tmp/pc04-typography/cycle-briefing',
     }));
+    steps.push(step('Site access browser gate', 'npm', ['run', 'test:site-access:browser']));
   }
   if ((profile.ticker || profile.render) && !profile.typography) {
     steps.push(step('Install ticker smoke browser', 'npx', chromiumInstallArgs(platform)));
@@ -433,6 +434,7 @@ const TAP_NPM_SCRIPTS = new Set([
   'test:proof-redalert-browser',
   'test:pc10-base-proofs',
   'test:pc10-base-proofs:browser',
+  'test:site-access:browser',
 ]);
 const VITEST_NPM_SCRIPTS = new Set([
   'test:unit',
@@ -752,7 +754,11 @@ async function runLocalCiHandoff({
 
   const pushBeforeSha = refs.branchSha ?? ZERO_SHA;
   const changedPaths = parseChangedPaths(cwd, initial.headSha, pushBeforeSha);
-  if (!triggersWorkflow(changedFiles(cwd, baseSha, initial.headSha))) {
+  // The pull_request paths filter reads the whole pull request diff from its
+  // merge base with main, not only the commits since the last push.
+  const pullRequestBaseSha = gitText(cwd, ['merge-base', refs.mainSha, initial.headSha]);
+  if (!pullRequestBaseSha) fail('Could not determine the pull request base used by the CI trigger filter.');
+  if (!triggersWorkflow(changedFiles(cwd, pullRequestBaseSha, initial.headSha))) {
     fail('The candidate paths do not trigger the configured GitHub Actions workflow; no remote CI handoff is available.');
   }
   const profile = classifyRiskGates(changedPaths);

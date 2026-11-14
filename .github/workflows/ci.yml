@@ -267,14 +267,20 @@ jobs:
           CYCLE_RENDER_EVIDENCE: /tmp/pc04-typography/cycle-briefing
         run: npm run test:cycle-briefing:browser
 
+      - name: Site access browser gate
+        if: steps.change_scope.outputs.typography == 'true'
+        run: npm run test:site-access:browser
+
+      # A private repository on GitHub Free has 500 MB of artifact storage and
+      # this evidence is 29 to 59 MB a run, so keep it only to debug a failure.
       - name: Upload rendered typography evidence
-        if: always() && steps.change_scope.outputs.typography == 'true'
+        if: failure() && steps.change_scope.outputs.typography == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: computed-style-typography
           path: /tmp/pc04-typography
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 1
 
       - name: Install ticker smoke browser
         if: (steps.change_scope.outputs.ticker == 'true' || steps.change_scope.outputs.render == 'true') && steps.change_scope.outputs.typography != 'true' && steps.change_scope.outputs.exact_head_commit != 'true'
