@@ -1,0 +1,23 @@
+/* Site access entry screen: the landing title and panel, sized to its content.
+   Compound selectors outrank the later landing sheets that share these classes. */
+.landing.site-access { align-content: center; }
+.landing__actions.site-access__form {
+  display: grid;
+  grid-template-columns: minmax(0, 22rem) auto;
+  justify-content: start;
+  justify-items: start;
+  text-align: left;
+  align-items: center;
+  gap: 0.75rem 1rem;
+}
+.site-access__form .landing__label,
+.site-access__form .site-access__help { grid-column: 1 / -1; margin: 0; }
+.landing__code.site-access__field {
+  width: 100%;
+  padding-inline: 0.75rem;
+  letter-spacing: 0.15em;
+  text-align: left;
+}
+@media (max-width: 30rem) {
+  .landing__actions.site-access__form { grid-template-columns: minmax(0, 1fr); }
+}

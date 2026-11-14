@@ -4,6 +4,7 @@ import { auth, functions } from '../lib/firebase';
 import { firebaseConfig, useEmulators } from '../lib/firebaseConfig';
 import { createCastingFirebaseAdapter } from './adapter';
 import { mountCasting } from '../../companion/ui.mjs';
+import { startCastingAfterSiteUnlock } from './siteAccessEntry';
 import '../styles/cic.css';
 import '../../companion/casting.css';
 
@@ -24,4 +25,4 @@ async function start(root:HTMLElement) {
  const heartbeat=window.setInterval(()=>{void adapter.heartbeat().catch(error=>{if(['permission-denied','unauthenticated'].includes(error?.code)){void adapter.resetAuthority();mounted?.invalidateSession();}});},15000);
  window.addEventListener('pagehide',()=>{window.clearInterval(heartbeat);stopAuth();mounted?.dispose();},{once:true});
 }
-void start(root).catch(()=>{root.textContent='Casting could not connect. Check the approved local configuration.';});
+void startCastingAfterSiteUnlock(root,start).catch(()=>{root.textContent='Casting could not connect. Check the approved local configuration.';});

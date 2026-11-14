@@ -1,0 +1,158 @@
+/**
+ * Site access: the shared site password that keeps casual visitors out.
+ *
+ * This is deliberately superficial compliance, not a security boundary. The
+ * check runs in the browser, so anyone who reads the bundle or edits local
+ * storage can pass it. Firestore rules and authorized callables remain the
+ * only real authority over game data. Do not "harden" this into a server-side
+ * check or treat a site unlock as proof of anything; it only keeps honest
+ * visitors on the entry screen until the GM gives them the password.
+ *
+ * Source holds only the SHA-256 of the normalized site password. To change the
+ * password, replace SITE_PASSWORD_SHA256 and ship a normal release: every
+ * browser's site unlock is tied to the hash, so the change locks them again.
+ */
+
+/** SHA-256 of the trimmed, lowercased site password. */
+export const SITE_PASSWORD_SHA256 = 'b9718bc2f857531bd6c2484a7b64206118b2620b743af0857f6a45e4658d786e';
+
+export const SITE_UNLOCK_STORAGE_KEY = 'dow-site-unlock';
+/**
+ * Local force-on switch for the focused browser check. On a loopback host only,
+ * a 64-digit hex SHA-256 stored under this key turns the gate on and checks
+ * against that test hash. It is ignored everywhere else.
+ */
+export const SITE_ACCESS_FORCE_STORAGE_KEY = 'dow-site-access-force';
+
+export interface SiteAccess {
+  readonly active: boolean;
+  readonly passwordHash: string;
+}
+
+export interface SiteAccessEnvironment {
+  readonly hostname: string;
+  readonly dev: boolean;
+  readonly storage?: Storage | undefined;
+}
+
+const HASH_PATTERN = /^[0-9a-f]{64}$/;
+
+const K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/**
+ * Synchronous SHA-256. crypto.subtle is missing in insecure http contexts such
+ * as a LAN preview, so the gate cannot depend on it.
+ */
+function sha256Hex(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const bitLength = bytes.length * 8;
+  const blocks = Math.ceil((bytes.length + 9) / 64);
+  const padded = new Uint8Array(blocks * 64);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, Math.floor(bitLength / 0x1_0000_0000));
+  view.setUint32(padded.length - 4, bitLength >>> 0);
+
+  const h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const w = new Uint32Array(64);
+  const rotr = (value: number, shift: number) => (value >>> shift) | (value << (32 - shift));
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4);
+    for (let i = 16; i < 64; i += 1) {
+      const a = w[i - 15]!;
+      const b = w[i - 2]!;
+      const s0 = rotr(a, 7) ^ rotr(a, 18) ^ (a >>> 3);
+      const s1 = rotr(b, 17) ^ rotr(b, 19) ^ (b >>> 10);
+      w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h as [number, number, number, number, number, number, number, number];
+    for (let i = 0; i < 64; i += 1) {
+      const t1 = (hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i]! + w[i]!) >>> 0;
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    [a, b, c, d, e, f, g, hh].forEach((value, i) => { h[i] = (h[i]! + value) >>> 0; });
+  }
+  return h.map((value) => value.toString(16).padStart(8, '0')).join('');
+}
+
+/** Letter case and spaces before or after are ignored. */
+export function sitePasswordMatches(input: string, passwordHash: string = SITE_PASSWORD_SHA256): boolean {
+  const normalized = input.trim().toLowerCase();
+  return normalized.length > 0 && sha256Hex(normalized) === passwordHash;
+}
+
+export function hasSiteUnlock(storage: Storage | undefined, passwordHash: string): boolean {
+  try {
+    return storage?.getItem(SITE_UNLOCK_STORAGE_KEY) === passwordHash;
+  } catch {
+    return false;
+  }
+}
+
+export function recordSiteUnlock(storage: Storage | undefined, passwordHash: string): void {
+  try {
+    storage?.setItem(SITE_UNLOCK_STORAGE_KEY, passwordHash);
+  } catch {
+    // Blocked storage only means the unlock lasts for this page view.
+  }
+}
+
+function isLoopback(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || host === '::1' ||
+    /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+
+function forcedHash(storage: Storage | undefined): string | null {
+  try {
+    const value = storage?.getItem(SITE_ACCESS_FORCE_STORAGE_KEY) ?? null;
+    return value !== null && HASH_PATTERN.test(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Always on for the deployed site. Off on loopback hosts and in Vite dev mode
+ * so local development, emulator runs and the existing browser checks run
+ * ungated, unless the local force-on switch is set on a loopback host.
+ */
+export function resolveSiteAccess({ hostname, dev, storage }: SiteAccessEnvironment): SiteAccess {
+  const loopback = isLoopback(hostname);
+  const forced = loopback ? forcedHash(storage) : null;
+  if (forced) return { active: true, passwordHash: forced };
+  return { active: !loopback && !dev, passwordHash: SITE_PASSWORD_SHA256 };
+}
+
+function browserStorage(): Storage | undefined {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The current browser's site access, read once per page load. */
+export function currentSiteAccess(): SiteAccess & { readonly unlocked: boolean } {
+  const storage = browserStorage();
+  const access = resolveSiteAccess({ hostname: window.location.hostname, dev: import.meta.env.DEV, storage });
+  return { ...access, unlocked: !access.active || hasSiteUnlock(storage, access.passwordHash) };
+}
+
+/** Records a site unlock on this browser when the password matches. */
+export function unlockSite(input: string, access: SiteAccess): boolean {
+  if (!sitePasswordMatches(input, access.passwordHash)) return false;
+  recordSiteUnlock(browserStorage(), access.passwordHash);
+  return true;
+}

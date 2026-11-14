@@ -1,0 +1,57 @@
+import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { currentSiteAccess, recordSiteUnlock, SITE_ACCESS_FORCE_STORAGE_KEY } from '../lib/siteAccess';
+import { startCastingAfterSiteUnlock } from './siteAccessEntry';
+
+// "wolf pack 7", hashed independently with Node's crypto module. jsdom runs on
+// localhost, so the local force-on switch turns the gate on with this hash.
+const TEST_PASSWORD_HASH = '53fc70b1aa647f248b02f5abd2b5d2e0d547c3421570537e808812877cb331d5';
+
+function castingRoot(): HTMLElement {
+  document.body.innerHTML = '<main id="casting-app"></main>';
+  return document.getElementById('casting-app')!;
+}
+
+beforeEach(() => {
+  document.body.replaceChildren();
+  localStorage.clear();
+  localStorage.setItem(SITE_ACCESS_FORCE_STORAGE_KEY, TEST_PASSWORD_HASH);
+});
+
+describe('casting companion site access', () => {
+  it('shows only the site access gate and does not start casting while locked', async () => {
+    const start = vi.fn(async () => undefined);
+    const root = castingRoot();
+
+    await startCastingAfterSiteUnlock(root, start, { reload: vi.fn() });
+
+    expect(await screen.findByLabelText('Site password')).toBeInTheDocument();
+    expect(screen.getByText('Ask your GM for the site password.')).toBeInTheDocument();
+    expect(start).not.toHaveBeenCalled();
+    expect(root).toBeEmptyDOMElement();
+  });
+
+  it('reloads into casting after the site unlock, which also unlocks the console', async () => {
+    const user = userEvent.setup();
+    const start = vi.fn(async () => undefined);
+    const reload = vi.fn();
+    await startCastingAfterSiteUnlock(castingRoot(), start, { reload });
+
+    await user.type(await screen.findByLabelText('Site password'), 'WOLF PACK 7{Enter}');
+
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(currentSiteAccess().unlocked).toBe(true);
+  });
+
+  it('starts casting straight away for a browser the console already unlocked', async () => {
+    recordSiteUnlock(localStorage, TEST_PASSWORD_HASH);
+    const start = vi.fn(async () => undefined);
+    const root = castingRoot();
+
+    await startCastingAfterSiteUnlock(root, start, { reload: vi.fn() });
+
+    expect(start).toHaveBeenCalledWith(root);
+    expect(screen.queryByLabelText('Site password')).not.toBeInTheDocument();
+  });
+});

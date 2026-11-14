@@ -27,6 +27,19 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
+      'The console and the casting page now open on a site password screen. Ask your GM for the site password; once entered, this browser stays unlocked until the password changes, including after you disconnect. Shared links open after you unlock.',
+      'The GM access password does not unlock the site; enter the site password first.',
+      'Search engines are asked not to list the console.',
+      '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    ],
+  },
+  {
+    version: '0.5.78',
+    implementationProgress: {
+      completed: 703, total: 751, percentage: '93.61%',
+      done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
+    },
+    changes: [
       'The GM console has a private Automatic procedure receipts panel showing, for each automatic action, who made it, their choice and the committed result: fighter construction, shuttle cargo, recharge and repairs, Highwall mining and ship damage. Players and Press cannot see it.',
       'When two facilitators add ship damage to the same ship at the same moment, only one damage draw is applied.',
       'The fleet plot keeps its last contacts if refreshes are briefly limited, instead of going blank.',
