@@ -137,7 +137,7 @@ function nullSafe(expression) {
  * follow GitHub's array membership and two-space JSON output.
  */
 function jobRuns(condition, github, { needs = {}, steps = {}, neededJobsSucceeded = true } = {}) {
-  let expression = nullSafe(condition.replace(/\.\*\.(\w+)/g, '.map((item) => item.$1)'));
+  let expression = nullSafe(condition.replace(/\.\*\.([\w.]+)/g, '.map((item) => item.$1)'));
   // GitHub applies success() unless the condition calls a status function.
   if (!/\b(?:always|success|failure|cancelled)\(\)/.test(expression)) expression = `success() && (${expression})`;
   return Boolean(runInNewContext(expression, {
@@ -164,6 +164,8 @@ test('the merge job starts a runner only for events that can lead to a merge', a
     ['the label on a pull request into another branch', labelled(['automerge'], 'integration/site-access'), false],
     ['a successful run for a pull request into main', completed('success', [intoMain]), true],
     ['a successful run for a pull request into another branch', completed('success', [{ number: 43, base: { ref: 'integration/site-access' } }]), false],
+    ['a successful run whose commit is shared by a pull request into another branch and one into main',
+      completed('success', [{ number: 43, base: { ref: 'integration/site-access' } }, intoMain]), true],
     ['a failed run', completed('failure', [intoMain]), false],
     ['a successful run with no pull request', completed('success', []), false],
   ]) {
@@ -185,11 +187,15 @@ test('automerge holds only the permissions each job needs and never checks out p
   }
 });
 
-test('automerge runs one evaluation at a time for each pull request, whichever event started it', () => {
+test('automerge runs one evaluation at a time for each head branch, whichever event or shared pull request started it', () => {
   const { group } = automerge().concurrency;
   const evaluate = (github) => group.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expression) => String(runInNewContext(nullSafe(expression), { github }, { timeout: 1000 })));
-  assert.equal(evaluate({ event: { pull_request: { number: 42, head: { sha: HEAD } } } }), evaluate({ event: { workflow_run: { head_sha: HEAD, pull_requests: [{ number: 42 }] } } }));
-  assert.notEqual(evaluate({ event: { pull_request: { number: 42, head: { sha: HEAD } } } }), evaluate({ event: { pull_request: { number: 43, head: { sha: HEAD } } } }));
+  const labelled = (number, ref) => ({ run_id: 1, event: { pull_request: { number, head: { ref, sha: HEAD } } } });
+  // A workflow run lists every pull request whose head is its commit, in no
+  // promised order; here the integration pull request comes first.
+  const completed = (branch, numbers) => ({ run_id: 2, event: { workflow_run: { head_branch: branch, head_sha: HEAD, pull_requests: numbers.map((number) => ({ number })) } } });
+  assert.equal(evaluate(labelled(42, 'fix/topic')), evaluate(completed('fix/topic', [50, 42])));
+  assert.notEqual(evaluate(labelled(42, 'fix/topic')), evaluate(labelled(43, 'fix/other')));
 });
 
 test('automerge uses the runner\'s own Node and runs every piped step with pipefail', () => {
@@ -257,7 +263,7 @@ test('a merge is recorded as soon as it succeeds, so a later failure in the same
   assert.equal(jobRuns(condition, {}, { needs: { merge: { outputs: { merged: 'false' } } }, neededJobsSucceeded: false }), false);
 });
 
-test('a pull request another run already merged is skipped, not a failure', () => {
+test('a pull request another run already merged is skipped, not a failure, and still starts Deploy in case that merge response was lost', () => {
   const { status, output } = runStep(mergeStep(), {
     env: workflowRunEnv,
     responses: apiResponses(pullRequest()),
@@ -265,7 +271,7 @@ test('a pull request another run already merged is skipped, not a failure', () =
     allowFailure: true,
   });
   assert.equal(status, 0);
-  assert.match(output, /^merged=false$/m);
+  assert.match(output, /^merged=true$/m);
 });
 
 test('a merge starts Deploy on main, because merges by the workflow token fire no push workflows', () => {
@@ -327,6 +333,7 @@ test('Deploy decides once whether a run is a manual full deployment, reading the
     ['a push to main', { event_name: 'push' }, {}, false],
     ['an owner dispatch', { event_name: 'workflow_dispatch' }, { after_automerge: false }, true],
     ['an automerge dispatch', { event_name: 'workflow_dispatch' }, { after_automerge: true }, false],
+    ['an automerge dispatch whose input arrives as a string', { event_name: 'workflow_dispatch' }, { after_automerge: 'true' }, false],
   ]) {
     await t.test(label, () => assert.equal(Boolean(expressionValue(expression, { github, inputs })), expected));
   }
