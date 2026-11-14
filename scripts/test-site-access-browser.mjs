@@ -82,7 +82,7 @@ async function layout(page) {
 async function gateType(page) {
   return page.evaluate((selectors) => Object.fromEntries(selectors.map((selector) => {
     const style = getComputedStyle(document.querySelector(selector));
-    return [selector, `${style.fontFamily} ${style.fontSize} ${style.fontWeight}`];
+    return [selector, `${style.fontFamily} ${style.fontSize} ${style.fontWeight} / ${style.lineHeight}`];
   })), TYPE_SAMPLES);
 }
 
