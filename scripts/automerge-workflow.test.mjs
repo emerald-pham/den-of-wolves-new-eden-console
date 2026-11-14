@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -25,9 +25,10 @@ const HEAD = 'a'.repeat(40);
 /**
  * Run one workflow step's shell against a fake `gh` that answers from canned
  * GitHub API responses (piped through the real `jq` for `--jq`) and records
- * every call. Returns the recorded calls and the step's $GITHUB_OUTPUT.
+ * every call. `failures` maps "METHOD path" to an API error that exits 1.
+ * Returns the recorded calls, the step's $GITHUB_OUTPUT and its exit status.
  */
-function runStep(step, { env = {}, responses = {} } = {}) {
+function runStep(step, { env = {}, responses = {}, failures = {}, allowFailure = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'dow-automerge-step-'));
   try {
     const calls = join(directory, 'calls.jsonl');
@@ -35,7 +36,7 @@ function runStep(step, { env = {}, responses = {} } = {}) {
     const responsesFile = join(directory, 'responses.json');
     writeFileSync(calls, '');
     writeFileSync(output, '');
-    writeFileSync(responsesFile, JSON.stringify(responses));
+    writeFileSync(responsesFile, JSON.stringify({ responses, failures }));
     const gh = join(directory, 'gh');
     writeFileSync(gh, `#!${process.execPath}
 const { appendFileSync, readFileSync } = require('node:fs');
@@ -44,13 +45,16 @@ const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 if (args[0] !== 'api') process.exit(0);
 const valued = new Set(['--method', '-X', '--jq', '-q', '-f', '-F', '--field', '--raw-field', '--repo', '-R']);
-let path; let jq;
+let path; let jq; let method = 'GET';
 for (let index = 1; index < args.length; index += 1) {
   if (args[index] === '--jq' || args[index] === '-q') jq = args[index + 1];
+  if (args[index] === '--method' || args[index] === '-X') method = args[index + 1];
   if (valued.has(args[index])) { index += 1; continue; }
   if (!args[index].startsWith('-')) path = args[index];
 }
-const responses = JSON.parse(readFileSync(${JSON.stringify(responsesFile)}, 'utf8'));
+const { responses, failures } = JSON.parse(readFileSync(${JSON.stringify(responsesFile)}, 'utf8'));
+const failure = failures[method + ' ' + path.split('?')[0]];
+if (failure !== undefined) { process.stderr.write('gh: ' + failure + '\\n'); process.exit(1); }
 const key = Object.keys(responses).find((candidate) => path.split('?')[0] === candidate);
 const body = key === undefined ? {} : responses[key];
 if (jq === undefined) { process.stdout.write(JSON.stringify(body)); process.exit(0); }
@@ -59,7 +63,7 @@ process.stdout.write(filtered.stdout); process.stderr.write(filtered.stderr);
 process.exit(filtered.status ?? 1);
 `);
     chmodSync(gh, 0o755);
-    execFileSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
       cwd: root,
       env: {
         ...process.env,
@@ -68,9 +72,13 @@ process.exit(filtered.status ?? 1);
         RUNNER_TEMP: directory,
         ...env,
       },
+      encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    if (result.error) throw result.error;
+    if (result.status !== 0 && !allowFailure) throw new Error(`step exited ${result.status}: ${result.stderr}`);
     return {
+      status: result.status,
       calls: readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)),
       output: readFileSync(output, 'utf8'),
     };
@@ -99,7 +107,7 @@ function apiResponses(pull, files = [{ filename: 'src/App.tsx', status: 'modifie
 
 const workflowRunEnv = { REPOSITORY: 'owner/console', EVENT_NAME: 'workflow_run', PR_NUMBER: '', RUN_HEAD_SHA: HEAD };
 const mergeStep = () => automerge().jobs.merge.steps.find((step) => step.id === 'merge');
-const mergeCalls = (calls) => calls.filter((args) => args.some((arg) => /pulls\/\d+\/merge$/.test(arg)));
+const mergeCalls = (calls) => calls.filter((args) => args.includes('PUT') && args.some((arg) => /pulls\/\d+\/merge$/.test(arg)));
 
 test('automerge re-evaluates on the label and whenever a workflow reporting a required check completes', () => {
   const on = triggers(automerge());
@@ -118,15 +126,27 @@ test('automerge re-evaluates on the label and whenever a workflow reporting a re
   assert.deepEqual([...on.workflow_run.workflows].sort(), [...new Set(reporting.values())].sort());
 });
 
+/** GitHub reads a property of a missing object as null; so does `?.`. */
+function nullSafe(expression) {
+  return expression.replace(/\.(?=[A-Za-z_])/g, '?.').replace(/\[(\d+)\]/g, '?.[$1]');
+}
+
 /**
  * Evaluate a job `if:` for one event. The expressions used here are JavaScript
  * once GitHub's `.*.name` object filter becomes a map; `contains` and `toJSON`
  * follow GitHub's array membership and two-space JSON output.
  */
-function jobRuns(condition, github) {
-  const expression = condition.replace(/\.\*\.(\w+)/g, '.map((item) => item.$1)');
+function jobRuns(condition, github, { needs = {}, neededJobsSucceeded = true } = {}) {
+  let expression = nullSafe(condition.replace(/\.\*\.(\w+)/g, '.map((item) => item.$1)'));
+  // GitHub applies success() unless the condition calls a status function.
+  if (!/\b(?:always|success|failure|cancelled)\(\)/.test(expression)) expression = `success() && (${expression})`;
   return Boolean(runInNewContext(expression, {
     github,
+    needs,
+    always: () => true,
+    success: () => neededJobsSucceeded,
+    failure: () => !neededJobsSucceeded,
+    cancelled: () => false,
     contains: (haystack, needle) => haystack.includes(needle),
     toJSON: (value) => JSON.stringify(value, null, 2),
   }, { timeout: 1000 }));
@@ -136,12 +156,14 @@ test('the merge job starts a runner only for events that can lead to a merge', a
   const condition = automerge().jobs.merge.if;
   const labelled = (labels, ref = 'main') => ({ event_name: 'pull_request_target', event: { pull_request: { base: { ref }, labels: labels.map((name) => ({ name })) } } });
   const completed = (conclusion, pullRequests) => ({ event_name: 'workflow_run', event: { workflow_run: { conclusion, pull_requests: pullRequests } } });
+  const intoMain = { number: 42, base: { ref: 'main' } };
   for (const [label, github, expected] of [
     ['the automerge label on a pull request into main', labelled(['tooling', 'automerge']), true],
     ['another label', labelled(['tooling']), false],
     ['the label on a pull request into another branch', labelled(['automerge'], 'integration/site-access'), false],
-    ['a successful run for a pull request', completed('success', [{ number: 42 }]), true],
-    ['a failed run', completed('failure', [{ number: 42 }]), false],
+    ['a successful run for a pull request into main', completed('success', [intoMain]), true],
+    ['a successful run for a pull request into another branch', completed('success', [{ number: 43, base: { ref: 'integration/site-access' } }]), false],
+    ['a failed run', completed('failure', [intoMain]), false],
     ['a successful run with no pull request', completed('success', []), false],
   ]) {
     await t.test(label, () => assert.equal(jobRuns(condition, github), expected));
@@ -158,6 +180,25 @@ test('automerge holds only the permissions each job needs and never checks out p
       if (!String(step.uses ?? '').startsWith('actions/checkout@')) continue;
       assert.equal(step.with?.ref, 'main', 'only the trusted default branch is checked out');
       assert.equal(step.with?.['persist-credentials'], false);
+    }
+  }
+});
+
+test('automerge runs one evaluation at a time for each pull request, whichever event started it', () => {
+  const { group } = automerge().concurrency;
+  const evaluate = (github) => group.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expression) => String(runInNewContext(nullSafe(expression), { github }, { timeout: 1000 })));
+  assert.equal(evaluate({ event: { pull_request: { number: 42, head: { sha: HEAD } } } }), evaluate({ event: { workflow_run: { head_sha: HEAD, pull_requests: [{ number: 42 }] } } }));
+  assert.notEqual(evaluate({ event: { pull_request: { number: 42, head: { sha: HEAD } } } }), evaluate({ event: { pull_request: { number: 43, head: { sha: HEAD } } } }));
+});
+
+test('automerge uses the runner\'s own Node and runs every piped step with pipefail', () => {
+  const workflow = automerge();
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    for (const step of job.steps ?? []) {
+      assert.ok(!String(step.uses ?? '').startsWith('actions/setup-node@'), `${name} needs no Node setup; the decision uses only Node built-ins`);
+      if (!/\|/.test(step.run ?? '')) continue;
+      const shell = step.shell ?? job.defaults?.run?.shell ?? workflow.defaults?.run?.shell;
+      assert.equal(shell, 'bash', `${step.name ?? step.id} runs as bash with pipefail`);
     }
   }
 });
@@ -190,10 +231,47 @@ test('a labelled pull request that changes a workflow file is left for the owner
   assert.match(output, /^merged=false$/m);
 });
 
+function twoPullRequestResponses() {
+  const second = pullRequest({ number: 43 });
+  return {
+    ...apiResponses(pullRequest()),
+    [`repos/owner/console/commits/${HEAD}/pulls`]: [pullRequest(), second],
+    'repos/owner/console/pulls/43': second,
+    'repos/owner/console/pulls/43/files': [{ filename: 'src/App.tsx', status: 'modified' }],
+  };
+}
+
+test('a merge is recorded as soon as it succeeds, so a later failure in the same run still starts Deploy', () => {
+  const { status, output } = runStep(mergeStep(), {
+    env: workflowRunEnv,
+    responses: twoPullRequestResponses(),
+    failures: { 'PUT repos/owner/console/pulls/43/merge': 'Base branch was modified (HTTP 405)', 'GET repos/owner/console/pulls/43/merge': 'Not Found (HTTP 404)' },
+    allowFailure: true,
+  });
+  assert.notEqual(status, 0, 'a merge that failed and did not happen fails the run');
+  assert.match(output, /^merged=true$/m);
+  assert.doesNotMatch(output, /^merged=false$/m);
+  const condition = automerge().jobs.deploy.if;
+  assert.equal(jobRuns(condition, {}, { needs: { merge: { outputs: { merged: 'true' } } }, neededJobsSucceeded: false }), true);
+  assert.equal(jobRuns(condition, {}, { needs: { merge: { outputs: { merged: 'false' } } }, neededJobsSucceeded: false }), false);
+});
+
+test('a pull request another run already merged is skipped, not a failure', () => {
+  const { status, output } = runStep(mergeStep(), {
+    env: workflowRunEnv,
+    responses: apiResponses(pullRequest()),
+    failures: { 'PUT repos/owner/console/pulls/42/merge': 'Pull Request is not mergeable (HTTP 405)' },
+    allowFailure: true,
+  });
+  assert.equal(status, 0);
+  assert.match(output, /^merged=false$/m);
+});
+
 test('a merge starts Deploy on main, because merges by the workflow token fire no push workflows', () => {
   const job = automerge().jobs.deploy;
   assert.deepEqual([job.needs].flat(), ['merge']);
-  assert.equal(job.if, "needs.merge.outputs.merged == 'true'");
+  assert.equal(jobRuns(job.if, {}, { needs: { merge: { outputs: { merged: 'true' } } } }), true);
+  assert.equal(jobRuns(job.if, {}, { needs: { merge: { outputs: { merged: 'false' } } } }), false);
   const { calls } = runStep(job.steps.at(-1), { env: { REPOSITORY: 'owner/console' } });
   assert.deepEqual(calls, [['workflow', 'run', 'deploy.yml', '--repo', 'owner/console', '--ref', 'main', '-f', 'after_automerge=true']]);
 });
