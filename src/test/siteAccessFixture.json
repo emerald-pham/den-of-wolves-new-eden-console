@@ -1,0 +1,5 @@
+{
+  "about": "Test-only site password shared by the site access tests and the focused browser check. The hash is SHA-256 of the trimmed, lowercased password, computed independently with Node's crypto module, never with the module under test. It is not the configured site password.",
+  "password": "wolf pack 7",
+  "passwordHash": "53fc70b1aa647f248b02f5abd2b5d2e0d547c3421570537e808812877cb331d5"
+}

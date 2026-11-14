@@ -2,10 +2,10 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SiteAccessGate from './SiteAccessGate';
+import siteAccessFixture from '@/test/siteAccessFixture.json';
 
-// "wolf pack 7", hashed independently with Node's crypto module.
-const TEST_PASSWORD_HASH = '53fc70b1aa647f248b02f5abd2b5d2e0d547c3421570537e808812877cb331d5';
-const locked = { active: true, unlocked: false, passwordHash: TEST_PASSWORD_HASH } as const;
+// The shared test-only password is "wolf pack 7".
+const locked = { active: true, unlocked: false, passwordHash: siteAccessFixture.passwordHash } as const;
 
 beforeEach(() => {
   localStorage.clear();

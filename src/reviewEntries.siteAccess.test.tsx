@@ -2,10 +2,11 @@ import { render, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import SiteAccessGate from '@/components/SiteAccessGate';
 import { SITE_ACCESS_FORCE_STORAGE_KEY } from '@/lib/siteAccess';
+import siteAccessFixture from '@/test/siteAccessFixture.json';
 
-// "wolf pack 7", hashed independently with Node's crypto module. jsdom runs on
-// localhost, so the local force-on switch turns the gate on with this hash.
-const TEST_PASSWORD_HASH = '53fc70b1aa647f248b02f5abd2b5d2e0d547c3421570537e808812877cb331d5';
+// jsdom runs on localhost, so the local force-on switch turns the gate on with
+// the shared test-only password hash.
+const TEST_PASSWORD_HASH = siteAccessFixture.passwordHash;
 
 // Every published review page, read from the HTML the build bundles.
 const reviewPages = import.meta.glob<string>('/*-review.html', { query: '?raw', import: 'default', eager: true });

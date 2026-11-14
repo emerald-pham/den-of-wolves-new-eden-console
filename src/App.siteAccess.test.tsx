@@ -7,6 +7,7 @@ import type { GameSession, GmInstance, Player, WolfAttackMemberView } from '@/ty
 import { acknowledgeSessionWaiver } from '@/lib/sessionWaiver';
 import { MOTION_SAFETY_STORAGE_KEY } from '@/lib/motionSafety';
 import { recordSiteUnlock, SITE_ACCESS_FORCE_STORAGE_KEY } from '@/lib/siteAccess';
+import siteAccessFixture from '@/test/siteAccessFixture.json';
 
 vi.mock('@/lib/sessionService', () => ({
   getWolfAmnestyView: vi.fn(async () => ({ type: 'wolf-amnesty-view',
@@ -96,9 +97,9 @@ vi.mock('@/lib/versionUpgrade', () => ({
 
 const { connectAutomatically, disconnectFromSession, loginGmAccess } = await import('@/lib/sessionService');
 
-// "wolf pack 7", hashed independently with Node's crypto module. jsdom runs on
-// localhost, so the local force-on switch turns the gate on with this hash.
-const TEST_PASSWORD_HASH = '53fc70b1aa647f248b02f5abd2b5d2e0d547c3421570537e808812877cb331d5';
+// The shared test-only password is "wolf pack 7". jsdom runs on localhost, so
+// the local force-on switch turns the gate on with its hash.
+const TEST_PASSWORD_HASH = siteAccessFixture.passwordHash;
 const stamp = '2026-01-01T00:00:00.000Z';
 const session: GameSession = {
   id: 's1', name: 'Table one', joinCode: '482193', phase: 'lobby', ownerUid: 'u1',

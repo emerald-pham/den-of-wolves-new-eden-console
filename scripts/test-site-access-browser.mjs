@@ -5,7 +5,7 @@
 //   node --test scripts/test-site-access-browser.mjs
 // Screenshots go to SITE_ACCESS_SCREENSHOT_DIR when it is set.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
@@ -14,9 +14,10 @@ import { preview } from 'vite';
 const ROOT = process.cwd();
 const FORCE_KEY = 'dow-site-access-force';
 const UNLOCK_KEY = 'dow-site-unlock';
-// Test-only password "wolf pack 7"; the hash was computed with Node's crypto.
-const TEST_PASSWORD = 'Wolf Pack 7';
-const TEST_PASSWORD_HASH = '53fc70b1aa647f248b02f5abd2b5d2e0d547c3421570537e808812877cb331d5';
+// The shared test-only password and its independently computed hash.
+const FIXTURE = JSON.parse(readFileSync(resolve(ROOT, 'src/test/siteAccessFixture.json'), 'utf8'));
+const TEST_PASSWORD = FIXTURE.password;
+const TEST_PASSWORD_HASH = FIXTURE.passwordHash;
 const SHOTS = process.env.SITE_ACCESS_SCREENSHOT_DIR;
 const VIEWPORTS = [
   { name: 'phone', width: 390, height: 844, motion: 'reduce' },
@@ -195,7 +196,7 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
     assertReadableControl(entry.button, viewport, 'casting Unlock button');
     await shot(page, 'casting-entry');
 
-    await page.getByLabel('Site password').fill(TEST_PASSWORD);
+    await page.getByLabel('Site password').fill(TEST_PASSWORD.toUpperCase());
     await page.getByRole('button', { name: 'Unlock' }).click();
     await page.waitForLoadState('networkidle');
     await page.locator('#casting-app').waitFor({ state: 'visible' });

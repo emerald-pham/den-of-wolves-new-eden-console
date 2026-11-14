@@ -3,10 +3,11 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentSiteAccess, recordSiteUnlock, SITE_ACCESS_FORCE_STORAGE_KEY } from '../lib/siteAccess';
 import { startCastingAfterSiteUnlock } from './siteAccessEntry';
+import siteAccessFixture from '@/test/siteAccessFixture.json';
 
-// "wolf pack 7", hashed independently with Node's crypto module. jsdom runs on
-// localhost, so the local force-on switch turns the gate on with this hash.
-const TEST_PASSWORD_HASH = '53fc70b1aa647f248b02f5abd2b5d2e0d547c3421570537e808812877cb331d5';
+// The shared test-only password is "wolf pack 7". jsdom runs on localhost, so
+// the local force-on switch turns the gate on with its hash.
+const TEST_PASSWORD_HASH = siteAccessFixture.passwordHash;
 
 function castingRoot(): HTMLElement {
   document.body.innerHTML = '<main id="casting-app"></main>';
