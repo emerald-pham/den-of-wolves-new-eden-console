@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
@@ -26,100 +23,40 @@ function concurrencyFor(github) {
   };
 }
 
-function candidateEvent({ pullRequest = false, repository = 'owner/console', branch = 'tooling/cleanup', workflow = 'CI' } = {}) {
+function pullRequestEvent({ number = 24, workflow = 'CI' } = {}) {
   return {
     workflow,
     repository: 'owner/console',
-    event_name: pullRequest ? 'pull_request' : 'push',
-    event: { pull_request: { number: pullRequest ? 24 : undefined, head: { repo: { full_name: pullRequest ? repository : undefined } } } },
-    ref: pullRequest ? 'refs/pull/24/merge' : `refs/heads/${branch}`,
-    ref_name: pullRequest ? '24/merge' : branch,
-    head_ref: pullRequest ? branch : '',
+    event_name: 'pull_request',
+    event: { pull_request: { number } },
+    ref: `refs/pull/${number}/merge`,
   };
 }
 
-function verificationRequired(github, { pulls = [], lookupFails = false, exactHead = false } = {}) {
-  const selection = load(ci).jobs['select-candidate']?.steps.find((step) => step.id === 'candidate');
-  if (!selection) return true; // Existing CI verifies every event without a selector.
-  const directory = mkdtempSync(resolve(tmpdir(), 'dow-ci-selection-'));
-  try {
-    const gh = resolve(directory, 'gh');
-    const output = resolve(directory, 'output');
-    writeFileSync(gh, '#!/bin/sh\nif [ "$TEST_GH_FAIL" = "true" ]; then exit 1; fi\nprintf "%s" "$TEST_GH_PULLS"\n');
-    chmodSync(gh, 0o755);
-    execFileSync('bash', ['-e', '-o', 'pipefail', '-c', selection.run], {
-      env: {
-        ...process.env,
-        PATH: `${directory}:${process.env.PATH}`,
-        EVENT_NAME: github.event_name,
-        REPOSITORY: github.repository,
-        SOURCE_OWNER: github.repository.split('/')[0],
-        HEAD_BRANCH: github.head_ref || github.ref_name,
-        HEAD_SHA: 'a'.repeat(40),
-        EXACT_HEAD_COMMIT: String(exactHead),
-        GITHUB_OUTPUT: output,
-        TEST_GH_PULLS: JSON.stringify(pulls),
-        TEST_GH_FAIL: String(lookupFails),
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const selected = /^run_verification=(true|false)$/m.exec(readFileSync(output, 'utf8'));
-    assert.ok(selected, 'candidate selection must emit an explicit verification decision');
-    return selected[1] === 'true';
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+function exactMainCall() {
+  // GitHub reads a missing pull request number as null; the vm needs the empty object.
+  return { workflow: 'Deploy', repository: 'owner/console', event_name: 'push', event: { pull_request: {} }, ref: 'refs/heads/main' };
 }
 
-const coveringPr = {
-  state: 'open',
-  head: { repo: { full_name: 'owner/console' }, ref: 'tooling/cleanup', sha: 'a'.repeat(40) },
-};
-
-test('push arrival cannot cancel PR merge verification even when its incremental range is documentation-only', () => {
-  const push = concurrencyFor(candidateEvent());
-  const pr = concurrencyFor(candidateEvent({ pullRequest: true }));
-  assert.ok(push.group);
-  assert.notEqual(pr.group, push.group, 'branch and PR integration checks must not cancel one another');
-  assert.equal(push.cancel, true);
-  assert.equal(pr.cancel, true);
-  const pushRange = classifyRiskGates(['CLAUDE.md']);
-  const prRange = classifyRiskGates(['CLAUDE.md', 'src/styles/cic.css']);
-  assert.equal(pushRange.typography, false);
-  assert.equal(prRange.typography, true);
-  for (const arrivals of [[candidateEvent(), candidateEvent({ pullRequest: true })],
-    [candidateEvent({ pullRequest: true }), candidateEvent()]]) {
-    for (const event of arrivals) {
-      assert.equal(verificationRequired(event, { pulls: [coveringPr] }), event.event_name === 'pull_request');
-    }
-  }
-});
-
-test('candidate cancellation isolates forks and branches and preserves exact-main verification', () => {
-  const push = concurrencyFor(candidateEvent());
-  assert.notEqual(concurrencyFor(candidateEvent({ pullRequest: true, repository: 'contributor/console' })).group, push.group);
-  assert.notEqual(concurrencyFor(candidateEvent({ branch: 'tooling/other' })).group, push.group);
-  const main = concurrencyFor(candidateEvent({ workflow: 'Deploy', branch: 'main' }));
-  assert.notEqual(main.group, push.group);
-  assert.equal(main.cancel, false);
-});
-
-test('branch verification stays enabled without an exact covering PR, on lookup failure and for exact-main calls', () => {
-  const event = candidateEvent();
-  for (const pulls of [[], [{ ...coveringPr, state: 'closed' }],
-    [{ ...coveringPr, head: { ...coveringPr.head, sha: 'b'.repeat(40) } }],
-    [{ ...coveringPr, head: { ...coveringPr.head, ref: 'tooling/other' } }],
-    [{ ...coveringPr, head: { ...coveringPr.head, repo: { full_name: 'contributor/console' } } }]]) {
-    assert.equal(verificationRequired(event, { pulls }), true);
-  }
-  assert.equal(verificationRequired(event, { lookupFails: true }), true);
-  assert.equal(verificationRequired(event, { pulls: [coveringPr], exactHead: true }), true);
-
+test('CI runs once per pull request commit and for exact-SHA calls, never for branch pushes', () => {
   const workflow = load(ci);
-  assert.deepEqual(workflow.jobs.verify.needs, ['select-candidate']);
-  assert.equal(workflow.jobs.verify.if, "needs.select-candidate.outputs.run_verification == 'true'");
-  assert.equal(workflow.jobs['select-candidate'].permissions['pull-requests'], 'read');
-  assert.equal(load(deploy).permissions['pull-requests'], 'read');
+  // js-yaml reads the bare `on:` key as the boolean true.
+  assert.deepEqual(Object.keys(workflow.on ?? workflow[true]).sort(), ['pull_request', 'workflow_call']);
+  assert.equal(workflow.jobs['select-candidate'], undefined, 'no push run remains to deduplicate');
+  assert.equal(workflow.jobs.verify.needs, undefined);
+  assert.equal(workflow.jobs.verify.if, undefined);
+  // Deploy granted pull-request reads only for the removed selector's PR lookup.
+  assert.deepEqual(load(deploy).permissions, { actions: 'read', contents: 'read' });
+});
+
+test('a new pull request commit cancels only its own pull request run and never exact-main verification', () => {
+  const first = concurrencyFor(pullRequestEvent());
+  assert.equal(first.cancel, true);
+  assert.equal(concurrencyFor(pullRequestEvent()).group, first.group);
+  assert.notEqual(concurrencyFor(pullRequestEvent({ number: 25 })).group, first.group);
+  const main = concurrencyFor(exactMainCall());
+  assert.notEqual(main.group, first.group);
+  assert.equal(main.cancel, false);
 });
 
 test('the named proof preflight runs only its maintained source contracts', () => {

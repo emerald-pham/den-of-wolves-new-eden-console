@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
 import { REQUIRED_CHECKS } from './automerge-decision.mjs';
 
@@ -114,6 +115,36 @@ test('automerge re-evaluates on the label and whenever a workflow reporting a re
   }
   assert.deepEqual([...reporting.keys()].sort(), [...REQUIRED_CHECKS].sort(), 'every required check has a pull request workflow');
   assert.deepEqual([...on.workflow_run.workflows].sort(), [...new Set(reporting.values())].sort());
+});
+
+/**
+ * Evaluate a job `if:` for one event. The expressions used here are JavaScript
+ * once GitHub's `.*.name` object filter becomes a map; `contains` and `toJSON`
+ * follow GitHub's array membership and two-space JSON output.
+ */
+function jobRuns(condition, github) {
+  const expression = condition.replace(/\.\*\.(\w+)/g, '.map((item) => item.$1)');
+  return Boolean(runInNewContext(expression, {
+    github,
+    contains: (haystack, needle) => haystack.includes(needle),
+    toJSON: (value) => JSON.stringify(value, null, 2),
+  }, { timeout: 1000 }));
+}
+
+test('the merge job starts a runner only for events that can lead to a merge', async (t) => {
+  const condition = automerge().jobs.merge.if;
+  const labelled = (labels, ref = 'main') => ({ event_name: 'pull_request_target', event: { pull_request: { base: { ref }, labels: labels.map((name) => ({ name })) } } });
+  const completed = (conclusion, pullRequests) => ({ event_name: 'workflow_run', event: { workflow_run: { conclusion, pull_requests: pullRequests } } });
+  for (const [label, github, expected] of [
+    ['the automerge label on a pull request into main', labelled(['tooling', 'automerge']), true],
+    ['another label', labelled(['tooling']), false],
+    ['the label on a pull request into another branch', labelled(['automerge'], 'integration/site-access'), false],
+    ['a successful run for a pull request', completed('success', [{ number: 42 }]), true],
+    ['a failed run', completed('failure', [{ number: 42 }]), false],
+    ['a successful run with no pull request', completed('success', []), false],
+  ]) {
+    await t.test(label, () => assert.equal(jobRuns(condition, github), expected));
+  }
 });
 
 test('automerge holds only the permissions each job needs and never checks out pull request code', () => {

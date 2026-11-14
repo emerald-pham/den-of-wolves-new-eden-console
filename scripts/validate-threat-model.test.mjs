@@ -58,7 +58,7 @@ test('rejects unrelated source content replacing a reviewed anchor', async () =>
   );
 });
 
-test('requires governance Markdown to trigger the gate on pushes and pull requests', async () => {
+test('requires governance Markdown to trigger the gate on pull requests', async () => {
   const workflow = await readFile('.github/workflows/ci.yml', 'utf8');
   assert.match(
     (await validateThreatModel({
@@ -67,7 +67,7 @@ test('requires governance Markdown to trigger the gate on pushes and pull reques
         '.github/workflows/ci.yml': workflow.replaceAll("      - 'CLAUDE.md'\n", ''),
       },
     })).join('\n'),
-    /CLAUDE\.md must trigger both pull_request and push validation/,
+    /CLAUDE\.md must trigger pull_request validation\./,
   );
 });
 
