@@ -137,8 +137,10 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
 
 ## Deployment
 
-CI selects checks by changed paths; workflow guides and generated roadmap views
-can trigger documentation verification. The main Deploy workflow selects
+CI runs once for each pull request commit and never for a branch push, so a
+branch has no hosted checks until its pull request is open. It selects checks by
+changed paths; workflow guides and generated roadmap views can trigger
+documentation verification. The main Deploy workflow selects
 Firebase surfaces from the range since the last successful deployment and uses
 a separate successful-verification baseline for risk checks. Documentation
 alone does not require an application release; earlier undeployed changes can
