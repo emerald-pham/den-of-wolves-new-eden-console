@@ -22,9 +22,25 @@ export function decideAutomerge({ pullRequest, checkRuns }) {
   const labels = (pullRequest?.labels ?? []).map((label) => label?.name);
   if (!labels.includes(AUTOMERGE_LABEL)) return skip(`The pull request has no ${AUTOMERGE_LABEL} label.`);
 
+  const headSha = pullRequest.head?.sha;
   for (const name of REQUIRED_CHECKS) {
-    const passed = (checkRuns ?? []).some((run) => run?.name === name && run.conclusion === 'success');
-    if (!passed) return skip(`Required check ${name} has not passed.`);
+    const run = latestRun(checkRuns, name, headSha);
+    if (!run) return skip(`Required check ${name} has not run on ${headSha}.`);
+    if (run.status !== 'completed') return skip(`Required check ${name} is still ${run.status}.`);
+    if (run.conclusion !== 'success') return skip(`Required check ${name} concluded ${run.conclusion}.`);
   }
-  return { merge: true, reason: `All required checks passed on ${pullRequest.head.sha}.` };
+  return { merge: true, reason: `All required checks passed on ${headSha}.` };
+}
+
+// A check reruns as a new run with the same name, and a branch run can be
+// skipped beside the pull request run for the same commit. The newest run that
+// was not skipped is the one that counts; only GitHub Actions may report it.
+function latestRun(checkRuns, name, headSha) {
+  const runs = (checkRuns ?? []).filter((run) => run?.name === name &&
+    run.head_sha === headSha &&
+    run.app?.slug === 'github-actions' &&
+    run.conclusion !== 'skipped');
+  runs.sort((left, right) => String(left.started_at ?? '').localeCompare(String(right.started_at ?? '')) ||
+    Number(left.id ?? 0) - Number(right.id ?? 0));
+  return runs.at(-1);
 }
