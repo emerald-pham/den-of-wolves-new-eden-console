@@ -337,7 +337,8 @@ test('Deploy decides once whether a run is a manual full deployment, reading the
   ]) {
     await t.test(label, () => assert.equal(Boolean(expressionValue(expression, { github, inputs })), expected));
   }
-  assert.equal(source.match(/inputs\.after_automerge/g)?.length, 1, 'no step repeats the manual-deployment check');
+  assert.deepEqual(source.split('\n').filter((line) => line.includes('inputs.after_automerge')).map((line) => line.trim().split(':')[0]),
+    ['MANUAL_DEPLOY'], 'no step repeats the manual-deployment check');
   for (const job of Object.values(deploy.jobs)) {
     for (const step of job.steps ?? []) {
       assert.ok(!/workflow_dispatch/.test(step.run ?? ''), `${step.name ?? step.id} reads MANUAL_DEPLOY instead of the event name`);
