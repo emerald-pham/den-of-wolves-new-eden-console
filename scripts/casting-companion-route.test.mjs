@@ -9,6 +9,10 @@ test('casting clean URL and routed variants have their own unlisted entry and pr
  for(const [key,value] of [['X-Robots-Tag','noindex, nofollow, noarchive'],['Referrer-Policy','no-referrer'],['Cache-Control','no-store']])assert.ok(headers.some(header=>header.key===key&&header.value===value));
  await access(new URL('../casting/index.html',import.meta.url));
 });
+test('every Hosting path sends a site-wide noindex header',()=>{
+ const siteWide=config.hosting.headers.find(rule=>rule.source==='**')?.headers??[];
+ assert.ok(siteWide.some(header=>header.key==='X-Robots-Tag'&&/\bnoindex\b/.test(header.value)));
+});
 test('casting navigation bypasses service-worker caching and main-shell fallback',async()=>{
  const handlers={};const source=await readFile(new URL('../public/sw.js',import.meta.url),'utf8');const context={URL,self:{location:{origin:'https://synthetic.invalid'},addEventListener:(name,run)=>{handlers[name]=run;}},fetch:async()=>({ok:false}),caches:{open:async()=>({match:async()=>undefined}),keys:async()=>[]}};
  vm.runInNewContext(source,context);let intercepted=false;handlers.fetch({request:{method:'GET',url:'https://synthetic.invalid/casting/',mode:'navigate'},respondWith:()=>{intercepted=true;}});assert.equal(intercepted,false);
