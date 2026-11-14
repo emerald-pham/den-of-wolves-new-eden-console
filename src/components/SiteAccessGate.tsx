@@ -1,11 +1,11 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { currentSiteAccess, unlockSite, type SiteAccess } from '@/lib/siteAccess';
+import { currentSiteAccess, unlockSite, type SiteAccessState } from '@/lib/siteAccess';
 import './SiteAccessGate.css';
 
 export interface SiteAccessGateProps {
   readonly children?: ReactNode;
   /** The page's site access; read from this browser once when omitted. */
-  readonly access?: SiteAccess & { readonly unlocked: boolean };
+  readonly access?: SiteAccessState;
   readonly onUnlock?: () => void;
 }
 

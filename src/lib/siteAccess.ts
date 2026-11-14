@@ -9,11 +9,15 @@
  * visitors on the entry screen until the GM gives them the password.
  *
  * Source holds only the SHA-256 of the normalized site password. To change the
- * password, replace SITE_PASSWORD_SHA256 and ship a normal release: every
+ * password, replace SITE_PASSWORD_SHA256, update the pinned CONFIGURED_HASH in
+ * src/lib/siteAccess.test.ts to match, and ship a normal release: every
  * browser's site unlock is tied to the hash, so the change locks them again.
  */
 
-/** SHA-256 of the trimmed, lowercased site password. */
+/**
+ * SHA-256 of the trimmed, lowercased site password. Changing it also needs the
+ * pinned test hash in src/lib/siteAccess.test.ts updated.
+ */
 export const SITE_PASSWORD_SHA256 = 'b9718bc2f857531bd6c2484a7b64206118b2620b743af0857f6a45e4658d786e';
 
 export const SITE_UNLOCK_STORAGE_KEY = 'dow-site-unlock';
@@ -28,6 +32,9 @@ export interface SiteAccess {
   readonly active: boolean;
   readonly passwordHash: string;
 }
+
+/** A page's site access plus whether this browser already has a site unlock. */
+export type SiteAccessState = SiteAccess & { readonly unlocked: boolean };
 
 export interface SiteAccessEnvironment {
   readonly hostname: string;
@@ -92,20 +99,29 @@ export function sitePasswordMatches(input: string, passwordHash: string = SITE_P
   return normalized.length > 0 && sha256Hex(normalized) === passwordHash;
 }
 
-export function hasSiteUnlock(storage: Storage | undefined, passwordHash: string): boolean {
+/** Blocked or missing storage reads as empty and ignores writes. */
+function readStorage(storage: Storage | undefined, key: string): string | null {
   try {
-    return storage?.getItem(SITE_UNLOCK_STORAGE_KEY) === passwordHash;
+    return storage?.getItem(key) ?? null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-export function recordSiteUnlock(storage: Storage | undefined, passwordHash: string): void {
+function writeStorage(storage: Storage | undefined, key: string, value: string): void {
   try {
-    storage?.setItem(SITE_UNLOCK_STORAGE_KEY, passwordHash);
+    storage?.setItem(key, value);
   } catch {
     // Blocked storage only means the unlock lasts for this page view.
   }
+}
+
+export function hasSiteUnlock(storage: Storage | undefined, passwordHash: string): boolean {
+  return readStorage(storage, SITE_UNLOCK_STORAGE_KEY) === passwordHash;
+}
+
+export function recordSiteUnlock(storage: Storage | undefined, passwordHash: string): void {
+  writeStorage(storage, SITE_UNLOCK_STORAGE_KEY, passwordHash);
 }
 
 function isLoopback(hostname: string): boolean {
@@ -115,12 +131,8 @@ function isLoopback(hostname: string): boolean {
 }
 
 function forcedHash(storage: Storage | undefined): string | null {
-  try {
-    const value = storage?.getItem(SITE_ACCESS_FORCE_STORAGE_KEY) ?? null;
-    return value !== null && HASH_PATTERN.test(value) ? value : null;
-  } catch {
-    return null;
-  }
+  const value = readStorage(storage, SITE_ACCESS_FORCE_STORAGE_KEY);
+  return value !== null && HASH_PATTERN.test(value) ? value : null;
 }
 
 /**
@@ -144,7 +156,7 @@ function browserStorage(): Storage | undefined {
 }
 
 /** The current browser's site access, read once per page load. */
-export function currentSiteAccess(): SiteAccess & { readonly unlocked: boolean } {
+export function currentSiteAccess(): SiteAccessState {
   const storage = browserStorage();
   const access = resolveSiteAccess({ hostname: window.location.hostname, dev: import.meta.env.DEV, storage });
   return { ...access, unlocked: !access.active || hasSiteUnlock(storage, access.passwordHash) };

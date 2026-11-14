@@ -1,7 +1,7 @@
-import { currentSiteAccess, type SiteAccess } from '../lib/siteAccess';
+import { currentSiteAccess, type SiteAccessState } from '../lib/siteAccess';
 
 export interface CastingSiteAccessOptions {
-  readonly access?: SiteAccess & { readonly unlocked: boolean };
+  readonly access?: SiteAccessState;
   readonly reload?: () => void;
 }
 
