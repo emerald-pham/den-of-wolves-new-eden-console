@@ -23,14 +23,16 @@ concurrency:
 
 jobs:
   merge:
-    # Skip the runner for events that cannot lead to a merge. The decision
-    # script still re-reads the label and every check from the API.
+    # Skip the runner for events that cannot lead to a merge, including a
+    # workflow run that GitHub ties to no pull request. The decision script
+    # still re-reads the label and every check from the API.
     if: >-
       (github.event_name == 'pull_request_target' &&
         github.event.pull_request.base.ref == 'main' &&
         contains(github.event.pull_request.labels.*.name, 'automerge')) ||
       (github.event_name == 'workflow_run' &&
-        github.event.workflow_run.conclusion == 'success')
+        github.event.workflow_run.conclusion == 'success' &&
+        toJSON(github.event.workflow_run.pull_requests) != '[]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

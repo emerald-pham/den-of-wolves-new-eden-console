@@ -23,7 +23,6 @@ concurrency:
 permissions:
   actions: read
   contents: read
-  pull-requests: read
 
 jobs:
   determine-targets:
