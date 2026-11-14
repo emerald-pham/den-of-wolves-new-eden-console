@@ -136,13 +136,14 @@ function nullSafe(expression) {
  * once GitHub's `.*.name` object filter becomes a map; `contains` and `toJSON`
  * follow GitHub's array membership and two-space JSON output.
  */
-function jobRuns(condition, github, { needs = {}, neededJobsSucceeded = true } = {}) {
+function jobRuns(condition, github, { needs = {}, steps = {}, neededJobsSucceeded = true } = {}) {
   let expression = nullSafe(condition.replace(/\.\*\.(\w+)/g, '.map((item) => item.$1)'));
   // GitHub applies success() unless the condition calls a status function.
   if (!/\b(?:always|success|failure|cancelled)\(\)/.test(expression)) expression = `success() && (${expression})`;
   return Boolean(runInNewContext(expression, {
     github,
     needs,
+    steps,
     always: () => true,
     success: () => neededJobsSucceeded,
     failure: () => !neededJobsSucceeded,
@@ -389,4 +390,33 @@ test('CI runs the automerge contracts on every verification', () => {
   assert.equal(contracts.if, undefined, 'the contracts run whatever paths changed');
   const install = steps.findIndex((step) => step.name === 'Install locked root dependencies for release contracts');
   assert.ok(install >= 0 && steps.indexOf(contracts) > install, 'js-yaml is installed before the contracts run');
+});
+
+const verifySteps = () => readWorkflow('ci.yml').jobs.verify.steps;
+const typographyScope = (typography) => ({ change_scope: { outputs: { typography: String(typography) } } });
+
+test('CI keeps rendered typography evidence only from failed runs, within private-repository artifact storage', async (t) => {
+  // GitHub Free gives a private repository 500 MB of artifact storage, and one
+  // run's typography evidence is 29 to 59 MB; once storage is full every upload
+  // fails, including the web-dist and functions-lib artifacts Deploy needs.
+  const upload = verifySteps().find((step) => step.name === 'Upload rendered typography evidence');
+  assert.ok(upload, 'the verify job still uploads typography evidence when it is needed');
+  for (const [label, typography, succeeded, expected] of [
+    ['a passing typography run', true, true, false],
+    ['a failing typography run', true, false, true],
+    ['a run without typography', false, false, false],
+  ]) {
+    await t.test(label, () => assert.equal(jobRuns(upload.if, {}, { steps: typographyScope(typography), neededJobsSucceeded: succeeded }), expected));
+  }
+  assert.equal(upload.with['retention-days'], 1, 'failure evidence is kept for one day');
+});
+
+test('CI checks the site access gate on the same built web candidate as the typography gate', () => {
+  const steps = verifySteps();
+  const index = (name) => steps.findIndex((step) => step.name === name);
+  const gate = steps.find((step) => step.run === 'npm run test:site-access:browser');
+  assert.ok(gate, 'the verify job runs the site access browser check');
+  assert.equal(gate.if, steps[index('Computed-style typography gate')].if, 'it runs whenever the typography gate runs');
+  assert.ok(steps.indexOf(gate) > index('Build web'), 'it runs against the dist this job built');
+  assert.ok(steps.indexOf(gate) > index('Install rendered typography browser'), 'Chromium is installed first');
 });
