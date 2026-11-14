@@ -149,13 +149,11 @@ behavior before reporting production success.
 
 The [deployment setup handoff](docs/ci-deploy-setup.md) owns Workload Identity
 Federation and repository variables. GitHub Actions uses short-lived
-credentials. Manual deployment requires the Firebase CLI and an authenticated
-session for the project in `.firebaserc`:
-
-```bash
-npm run deploy
-npm run deploy:hosting
-```
+credentials. A manual deployment requires the Firebase CLI, an authenticated
+session for the project in `.firebaserc`, and the clean-checkout procedure
+under [When Actions minutes run out](#when-actions-minutes-run-out); never run
+`npm run deploy` from a working checkout, whose `.env.local` may point the build
+at the emulators.
 
 ### Merging a pull request
 
@@ -168,10 +166,22 @@ label and never turn on native auto-merge. The Automerge workflow merges the
 pull request with a merge commit once `verify`, `closing-keywords` and
 `deploy-targets` have all passed on its head commit. It checks again when the
 label is added, when a draft is marked ready, and whenever CI or PR body
-finishes, so the label can go on before or after the checks. It skips drafts,
-pull requests into other branches, and any pull request with a failed, pending
-or missing required check. A pull request whose paths do not trigger CI has no
-`verify` check, so the owner merges it by hand.
+finishes, so the label can go on before or after the checks. It skips drafts
+and any pull request with a failed, pending or missing required check.
+
+The label is only for pull requests into `main`. The owner merges these by hand
+in the GitHub web UI, because the label never merges them:
+
+- a pull request into any other branch. Retargeting one to `main` keeps the
+  `verify` it ran against the old base, so remove the label before retargeting;
+- a pull request whose paths do not trigger CI, such as a documentation-only
+  change, because it has no `verify` check;
+- a pull request that adds, changes or removes a file under `.github/workflows/`,
+  because the workflow token cannot be given the Workflows permission.
+
+Never land a change by pushing to `main` directly. On a private Free repository
+nothing enforces the required checks, so the label and the owner's web merge are
+the only landing paths.
 
 A merge made by the workflow's token starts no push workflows, so Automerge then
 dispatches Deploy with `after_automerge`. That run deploys like a push to `main`,
@@ -179,11 +189,38 @@ from the last deployment baseline. An ordinary dispatch from the Actions page is
 still a manual full deployment, and an owner's own push to `main` still starts
 Deploy directly.
 
+The plan also gives a private repository 500 MB of Actions artifact storage.
+Once it is full every upload fails, which breaks both pull request `verify` and
+Deploy, so CI keeps the large rendered typography evidence only from failed
+runs, for one day.
+
+### When Actions minutes run out
+
 The plan includes 2,000 Actions minutes a month for a private repository. The
 Actions spending limit stays at the default $0, so Actions pauses instead of
-billing when the minutes run out. Until they reset, the owner deploys from their
-own machine: run the focused checks, plus `npm run test:font-consistency` and
-`npm run test:typography:browser` for player-facing work, then `npm run deploy`.
+billing when the minutes run out. The typography gate is mandatory for every
+player-facing deployment and a local run cannot replace it, so player-facing
+releases wait for the monthly reset.
+
+Only an urgent repair that changes nothing players see may be deployed by hand
+in the meantime. The owner deploys the exact `origin/main` commit from a clean
+checkout, never from a working checkout, whose `.env.local` may set
+`VITE_USE_EMULATORS=1` and point every player at `127.0.0.1` without App Check.
+Exported variables take precedence over `.env` files, and CI builds with
+`VITE_CASTING_ENABLED=1`:
+
+```bash
+git fetch origin main
+git worktree add --detach ../dow-manual-deploy "$(git rev-parse origin/main)"
+cd ../dow-manual-deploy
+npm ci && npm ci --prefix functions
+export VITE_USE_EMULATORS=0 VITE_CASTING_ENABLED=1
+npm run deploy
+node scripts/verify-deployment.mjs --targets hosting,firestore,functions \
+  --project dow-new-eden-console --version "$(node -p "require('./package.json').version")"
+```
+
+Run the focused checks for the change first, and remove the worktree afterwards.
 
 ## License
 
