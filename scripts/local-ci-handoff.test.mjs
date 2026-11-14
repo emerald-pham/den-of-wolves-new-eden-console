@@ -222,6 +222,7 @@ test('a complete local cohort hands off the exact tested SHA through the ordinar
     { label: 'Branch cleanup safeguards', program: 'npm', args: ['run', 'test:branch-cleanup'], env: {} },
     { label: 'Firebase deployment batching contract', program: process.execPath, args: ['--test', 'scripts/deploy-firebase-surfaces.test.mjs'], env: {} },
     { label: 'Local CI handoff contract', program: process.execPath, args: ['--test', 'scripts/local-ci-handoff.test.mjs'], env: {} },
+    { label: 'Automerge contracts', program: process.execPath, args: ['--test', 'scripts/automerge-decision.test.mjs', 'scripts/automerge-workflow.test.mjs'], env: {} },
     { label: 'Validate runtime threat model', program: 'npm', args: ['run', 'security:threat-model'], env: {} },
     { label: 'Lint', program: 'npm', args: ['run', 'lint'], env: {} },
     { label: 'Unit tests', program: 'npm', args: ['run', 'test:unit'], env: {} },
@@ -241,6 +242,7 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
     'Branch cleanup safeguards',
     'Firebase deployment batching contract',
     'Local CI handoff contract',
+    'Automerge contracts',
   ];
 
   await t.test('documentation scope', () => {

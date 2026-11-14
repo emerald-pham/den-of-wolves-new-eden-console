@@ -202,3 +202,13 @@ test('Deploy treats an automerge dispatch like a push to main, not a manual full
   await t.test('an automerge dispatch selects targets incrementally', () => assert.equal(manualFlag(true), 'false'));
   await t.test('an owner dispatch still deploys every surface', () => assert.equal(manualFlag(false), 'true'));
 });
+
+test('CI runs the automerge contracts on every verification', () => {
+  const steps = readWorkflow('ci.yml').jobs.verify.steps;
+  const contracts = steps.find((step) => step.name === 'Automerge contracts');
+  assert.ok(contracts, 'the verify job has an Automerge contracts step');
+  assert.equal(contracts.run, 'node --test scripts/automerge-decision.test.mjs scripts/automerge-workflow.test.mjs');
+  assert.equal(contracts.if, undefined, 'the contracts run whatever paths changed');
+  const install = steps.findIndex((step) => step.name === 'Install locked root dependencies for release contracts');
+  assert.ok(install >= 0 && steps.indexOf(contracts) > install, 'js-yaml is installed before the contracts run');
+});
