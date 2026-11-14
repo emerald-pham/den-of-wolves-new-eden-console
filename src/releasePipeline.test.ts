@@ -1025,7 +1025,8 @@ it('does not repeat unit tests during deployment after CI artifact verification'
 
 it('verifies one exact SHA and reuses its build artifacts for deployment', () => {
   expect(ci).toContain('workflow_call:');
-  expect(ci).toContain('branches-ignore: [main]');
+  // CI runs once per pull request commit; branch pushes, including main, start none.
+  expect(ci).not.toMatch(/^ {2}push:/m);
   expect(ci).not.toContain('branches: [main]');
   expect(ci).toContain('fetch-depth: 0');
   expect(ci).toContain('git switch --create "ci-verify-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"');
@@ -1116,7 +1117,7 @@ it('deploys only the Firebase surfaces affected by a push', () => {
 });
 
 it('deploys every Firebase surface when manually dispatched', () => {
-  expect(deploy).toContain('EVENT_NAME: ${{ github.event_name }}');
+  expect(deploy).toContain("MANUAL_DEPLOY: ${{ github.event_name == 'workflow_dispatch'");
   expect(deploy).toContain('--manual');
   expect(deploy).toContain('workflow_dispatch');
 });

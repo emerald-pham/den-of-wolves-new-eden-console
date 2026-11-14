@@ -137,8 +137,10 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
 
 ## Deployment
 
-CI selects checks by changed paths; workflow guides and generated roadmap views
-can trigger documentation verification. The main Deploy workflow selects
+CI runs once for each pull request commit and never for a branch push, so a
+branch has no hosted checks until its pull request is open. It selects checks by
+changed paths; workflow guides and generated roadmap views can trigger
+documentation verification. The main Deploy workflow selects
 Firebase surfaces from the range since the last successful deployment and uses
 a separate successful-verification baseline for risk checks. Documentation
 alone does not require an application release; earlier undeployed changes can
@@ -147,13 +149,111 @@ behavior before reporting production success.
 
 The [deployment setup handoff](docs/ci-deploy-setup.md) owns Workload Identity
 Federation and repository variables. GitHub Actions uses short-lived
-credentials. Manual deployment requires the Firebase CLI and an authenticated
-session for the project in `.firebaserc`:
+credentials. A manual deployment requires the Firebase CLI, an authenticated
+session for the project in `.firebaserc`, and the clean-checkout procedure
+under [When Actions minutes run out](#when-actions-minutes-run-out); never run
+`npm run deploy` from a working checkout, whose `.env.local` may point the build
+at the emulators.
+
+### Merging a pull request
+
+The repository runs on the GitHub Free plan. On a private repository that plan
+offers no native auto-merge and does not enforce the `main` ruleset. The ruleset
+stays in place and is enforced again automatically if the plan is upgraded.
+
+To land a pull request into `main`, add its `automerge` label. Agents use the
+label and never turn on native auto-merge. The Automerge workflow merges the
+pull request with a merge commit once `verify`, `closing-keywords` and
+`deploy-targets` have all passed on its head commit. It checks again when the
+label is added, when a draft is marked ready, and whenever CI or PR body
+finishes, so the label can go on before or after the checks. It skips drafts
+and any pull request with a failed, pending or missing required check.
+
+The label is only for pull requests into `main`. The owner merges these by hand
+in the GitHub web UI, because the label never merges them:
+
+- a pull request into any other branch. Retargeting one to `main` keeps the
+  `verify` it ran against the old base, so remove the label before retargeting;
+- a pull request whose paths do not trigger CI, such as a documentation-only
+  change, because it has no `verify` check;
+- a pull request that adds, changes or removes a file under `.github/workflows/`,
+  because the workflow token cannot be given the Workflows permission.
+
+Never land a change by pushing to `main` directly. On GitHub Free a private
+repository, as this one is or is about to be, enforces no required checks, so
+the label and the owner's web merge are the only landing paths.
+
+A merge made by the workflow's token starts no push workflows, so Automerge then
+dispatches Deploy with `after_automerge`. That run deploys like a push to `main`,
+from the last deployment baseline. An ordinary dispatch from the Actions page is
+still a manual full deployment, and an owner's own push to `main` still starts
+Deploy directly.
+
+The plan also gives 500 MB of Actions artifact storage per account, shared by
+all of the owner's private repositories. Once it is full every upload fails, which breaks both pull request `verify` and
+Deploy, so CI keeps the large rendered typography evidence only from failed
+runs, for one day.
+
+### When Actions minutes run out
+
+The plan includes 2,000 Actions minutes a month for a private repository. The
+Actions spending limit stays at the default $0, so Actions pauses instead of
+billing when the minutes run out. The typography gate is mandatory for every
+player-facing deployment and a local run cannot replace it, so player-facing
+releases wait for the monthly reset.
+
+Only an urgent repair that changes nothing players see may be deployed by hand
+in the meantime, and only the surfaces it touches. The owner works from a clean
+checkout of the exact `origin/main` commit, never from a working checkout, whose
+`.env.local` may set `VITE_USE_EMULATORS=1` and point every player at
+`127.0.0.1` without App Check. Exported variables take precedence over `.env`
+files, and CI builds with `VITE_CASTING_ENABLED=1`. The Firebase CLI must be
+signed in to the project, and `gcloud` must be authenticated for it, because the
+Functions capture and the deployment check call `gcloud`.
+
+First select the targets, from the commit of the last Deploy run whose `deploy`
+job succeeded to `origin/main`:
 
 ```bash
-npm run deploy
-npm run deploy:hosting
+git fetch origin main
+after=$(git rev-parse origin/main)
+before=$(gh run list --workflow deploy.yml --branch main --status success --limit 50 \
+    --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"' |
+  while read -r id sha; do
+    job=$(gh run view "$id" --json jobs --jq '[.jobs[] | select(.name == "deploy") | .conclusion][0] // ""')
+    if [ "$job" = success ]; then echo "$sha"; break; fi
+  done)
+git worktree add --detach ../dow-manual-deploy "$after"
+cd ../dow-manual-deploy
+git diff --stat "$before" "$after"
+node scripts/deployment-targets.mjs --before "$before" --verification-before "$before" \
+  --after "$after" | tee ../dow-manual-targets.txt
 ```
+
+Stop there unless the range holds only the urgent non-player-facing repair, the
+output says `has_targets=true` and `unknown_files=[]`, and you have run the
+repair's focused checks. Then deploy and verify exactly the printed selection.
+`deploy-firebase-surfaces.mjs` uses the pinned Firebase CLI, named Functions and
+at most ten Functions per batch:
+
+```bash
+value() { sed -n "s/^$1=//p" ../dow-manual-targets.txt; }
+targets=$(value targets); deploy_only=$(value deploy_only); function_names=$(value function_names)
+npm ci && npm ci --prefix functions
+export VITE_USE_EMULATORS=0 VITE_CASTING_ENABLED=1
+if [[ ",$targets," == *,hosting,* ]]; then npm run build; fi
+verify_args=(--targets "$targets" --project dow-new-eden-console \
+  --version "$(node -p "require('./package.json').version")")
+if [[ -n "$function_names" ]]; then
+  node scripts/verify-deployment.mjs --capture-functions "$function_names" \
+    --project dow-new-eden-console --output ../dow-manual-functions.json
+  verify_args+=(--function-names "$function_names" --function-revisions-file ../dow-manual-functions.json)
+fi
+node scripts/deploy-firebase-surfaces.mjs dow-new-eden-console "$deploy_only"
+node scripts/verify-deployment.mjs "${verify_args[@]}"
+```
+
+Remove the worktree and the two `../dow-manual-*` files afterwards.
 
 ## License
 

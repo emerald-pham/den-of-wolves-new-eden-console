@@ -9,6 +9,19 @@ test('casting clean URL and routed variants have their own unlisted entry and pr
  for(const [key,value] of [['X-Robots-Tag','noindex, nofollow, noarchive'],['Referrer-Policy','no-referrer'],['Cache-Control','no-store']])assert.ok(headers.some(header=>header.key===key&&header.value===value));
  await access(new URL('../casting/index.html',import.meta.url));
 });
+test('every Hosting path sends a site-wide noindex header',()=>{
+ const siteWide=config.hosting.headers.find(rule=>rule.source==='**')?.headers??[];
+ assert.ok(siteWide.some(header=>header.key==='X-Robots-Tag'&&/\bnoindex\b/.test(header.value)));
+});
+// cleanUrls redirects /index.html to /, so players load the shell at /. A
+// cached shell keeps an old site gate (and an old site password) alive.
+test('the app shell is revalidated on every load at / as well as /index.html',()=>{
+ const literalPaths=source=>{const group=source.match(/^(.*)\{([^{}]*)\}(.*)$/);return group?group[2].split(',').map(part=>group[1]+part+group[3]):[source];};
+ for(const path of ['/','/index.html']){
+  const cache=config.hosting.headers.filter(rule=>literalPaths(rule.source).includes(path)).flatMap(rule=>rule.headers).filter(header=>header.key==='Cache-Control');
+  assert.deepEqual(cache.map(header=>header.value),['no-cache'],`${path} is not served with Cache-Control: no-cache`);
+ }
+});
 test('casting navigation bypasses service-worker caching and main-shell fallback',async()=>{
  const handlers={};const source=await readFile(new URL('../public/sw.js',import.meta.url),'utf8');const context={URL,self:{location:{origin:'https://synthetic.invalid'},addEventListener:(name,run)=>{handlers[name]=run;}},fetch:async()=>({ok:false}),caches:{open:async()=>({match:async()=>undefined}),keys:async()=>[]}};
  vm.runInNewContext(source,context);let intercepted=false;handlers.fetch({request:{method:'GET',url:'https://synthetic.invalid/casting/',mode:'navigate'},respondWith:()=>{intercepted=true;}});assert.equal(intercepted,false);

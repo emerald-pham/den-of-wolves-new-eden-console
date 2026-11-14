@@ -81,7 +81,7 @@ test('main uses batching and retains verified artifacts, WIF, and strict revisio
 
 test('the existing explicit manual full-deployment path remains available without an automatic broad fallback', () => {
   const workflow = readFileSync('.github/workflows/deploy.yml', 'utf8');
-  assert.match(workflow, /DEPLOY_EVENT: \$\{\{ github\.event_name \}\}/);
-  assert.ok(workflow.includes('if [[ "$DEPLOY_EVENT" == "workflow_dispatch" && ",$DEPLOY_ONLY," == *,functions,* ]]; then'));
+  assert.match(workflow, /^ {2}MANUAL_DEPLOY: \$\{\{ github\.event_name == 'workflow_dispatch' /m);
+  assert.ok(workflow.includes('if [[ "$MANUAL_DEPLOY" == "true" && ",$DEPLOY_ONLY," == *,functions,* ]]; then'));
   assert.match(workflow, /npx --yes firebase-tools@15\.29\.0 deploy/);
 });

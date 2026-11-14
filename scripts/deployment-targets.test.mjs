@@ -2157,3 +2157,68 @@ test('casting core-only changes select the exported companion callable and fail 
  assert.equal(deploymentSelector(options),'hosting,functions:castingCompanionCommand');assert.throws(()=>deploymentSelector({...options,sourceAtRevision:()=>''}),/casting.*export/i);
  }
 });
+
+const FIREBASE_HEADER_BASELINE = '56bc3d0fbac935ceb7a11e05fa44675f9b69ea3f';
+const FIREBASE_HEADER_CANDIDATE = 'e0a6eed9085b0d597e9fbdae23ee81568c8145fc';
+
+function firebaseAt(revision) {
+  return JSON.parse(execFileSync('git', ['show', `${revision}:firebase.json`], { encoding: 'utf8' }));
+}
+
+test('a firebase.json change confined to hosting selects Hosting only', () => {
+  const result = classifyChangedFiles(['firebase.json'], {
+    firebaseJsonChange: {
+      beforeFirebase: firebaseAt(FIREBASE_HEADER_BASELINE),
+      afterFirebase: firebaseAt(FIREBASE_HEADER_CANDIDATE),
+    },
+  });
+  assert.deepEqual(result.targets, ['hosting']);
+  assert.deepEqual(result.unknownFiles, []);
+});
+
+test('the site-wide robots header range deploys Hosting without demanding a callable proof', () => {
+  const result = classifyDeploymentRange({
+    before: FIREBASE_HEADER_BASELINE,
+    after: FIREBASE_HEADER_CANDIDATE,
+    currentMainTip: FIREBASE_HEADER_CANDIDATE,
+    changedFiles: ['firebase.json'],
+    verificationChangedFiles: ['firebase.json'],
+  });
+  assert.deepEqual(result.targets, ['hosting']);
+  assert.equal(result.deployOnly, 'hosting');
+});
+
+test('firebase.json sections map to their own targets and emulators deploy nothing', () => {
+  const beforeFirebase = firebaseAt(FIREBASE_HEADER_BASELINE);
+  const classify = (mutate) => {
+    const afterFirebase = structuredClone(beforeFirebase);
+    mutate(afterFirebase);
+    return classifyChangedFiles(['firebase.json'], { firebaseJsonChange: { beforeFirebase, afterFirebase } }).targets;
+  };
+  assert.deepEqual(classify((config) => { config.firestore = { ...config.firestore, rules: 'other.rules' }; }), ['firestore']);
+  assert.deepEqual(classify((config) => { config.functions = { source: 'other-functions' }; }), ['functions']);
+  assert.deepEqual(classify((config) => { config.emulators = { ui: { enabled: false } }; }), []);
+});
+
+test('a functions section change in firebase.json still requires a named callable proof', () => {
+  const beforeFirebase = firebaseAt(FIREBASE_HEADER_BASELINE);
+  const afterFirebase = structuredClone(beforeFirebase);
+  afterFirebase.functions = { source: 'other-functions' };
+  const { targets } = classifyChangedFiles(['firebase.json'], { firebaseJsonChange: { beforeFirebase, afterFirebase } });
+  assert.ok(targets.includes('functions'));
+  assert.throws(() => deploymentSelector({
+    before: 'base', after: 'candidate', files: ['firebase.json'], targets,
+    sourceAtRevision: () => '', isAncestor: () => false,
+  }), /no named callable deployment could be proven/);
+});
+
+test('firebase.json falls back to every target when unreadable, added, removed, or another key changes', () => {
+  const config = firebaseAt(FIREBASE_HEADER_BASELINE);
+  const all = ['hosting', 'firestore', 'functions'];
+  const classify = (firebaseJsonChange) => classifyChangedFiles(['firebase.json'], { firebaseJsonChange }).targets;
+  assert.deepEqual(classify(undefined), all);
+  assert.deepEqual(classify({ beforeFirebase: undefined, afterFirebase: config }), all);
+  assert.deepEqual(classify({ beforeFirebase: config, afterFirebase: undefined }), all);
+  assert.deepEqual(classify({ beforeFirebase: config, afterFirebase: { ...config, storage: { rules: 'storage.rules' } } }), all);
+  assert.deepEqual(classify({ beforeFirebase: config, afterFirebase: ['not', 'an', 'object'] }), all);
+});

@@ -109,6 +109,7 @@ function successfulCommand(command) {
     'test:proof-redalert-browser',
     'test:pc10-base-proofs',
     'test:pc10-base-proofs:browser',
+    'test:site-access:browser',
   ]);
   if ((command.program === process.execPath && command.args[0] === '--test') || nodeTestScripts.has(npmScript)) {
     return {
@@ -222,6 +223,7 @@ test('a complete local cohort hands off the exact tested SHA through the ordinar
     { label: 'Branch cleanup safeguards', program: 'npm', args: ['run', 'test:branch-cleanup'], env: {} },
     { label: 'Firebase deployment batching contract', program: process.execPath, args: ['--test', 'scripts/deploy-firebase-surfaces.test.mjs'], env: {} },
     { label: 'Local CI handoff contract', program: process.execPath, args: ['--test', 'scripts/local-ci-handoff.test.mjs'], env: {} },
+    { label: 'Automerge contracts', program: process.execPath, args: ['--test', 'scripts/automerge-decision.test.mjs', 'scripts/automerge-workflow.test.mjs'], env: {} },
     { label: 'Validate runtime threat model', program: 'npm', args: ['run', 'security:threat-model'], env: {} },
     { label: 'Lint', program: 'npm', args: ['run', 'lint'], env: {} },
     { label: 'Unit tests', program: 'npm', args: ['run', 'test:unit'], env: {} },
@@ -229,6 +231,14 @@ test('a complete local cohort hands off the exact tested SHA through the ordinar
     { label: 'Fleetwide Red Alert selector browser smoke', program: 'npm', args: ['run', 'test:proof-redalert-browser'], env: {} },
     { label: 'PT2A Base consumer browser checks', program: 'npm', args: ['run', 'test:pc10-base-proofs:browser'], env: {} },
   ]);
+});
+
+test('a handoff says plainly that hosted checks start only once a pull request exists', async () => {
+  const fixture = createFixture();
+  const result = await runFixtureHandoff(fixture, { runCommand: successfulAdapter([]) });
+  assert.match(result.summary, new RegExp(`^Local CI passed for ${fixture.headSha}; pushed that exact SHA to origin/topic/ci-handoff\\.`));
+  assert.match(result.summary, /Hosted CI runs only for pull requests: it starts when a pull request for topic\/ci-handoff is open, and no hosted check has run for this push otherwise\./);
+  assert.doesNotMatch(result.summary, /Remote CI is now responsible/);
 });
 
 test('the local plan keeps DoW path-scope selection aligned with the workflow', async (t) => {
@@ -241,6 +251,7 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
     'Branch cleanup safeguards',
     'Firebase deployment batching contract',
     'Local CI handoff contract',
+    'Automerge contracts',
   ];
 
   await t.test('documentation scope', () => {
@@ -284,6 +295,7 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
       'PT2A Base consumer browser checks',
       'Computed-style typography gate',
       'Production-built cycle briefing typography',
+      'Site access browser gate',
       'Browser ticker smoke',
       'Render-performance baselines',
       'Check web bundle size',
@@ -786,14 +798,25 @@ test('paths excluded by the GitHub Actions trigger are rejected before local wor
   assert.equal(git(fixture.repo, 'ls-remote', 'origin', 'refs/heads/topic/ci-handoff'), '');
 });
 
+test('a documentation-only follow-up to a published branch hands off, because pull request CI filters the whole pull request', async () => {
+  const fixture = createFixture();
+  git(fixture.repo, 'push', 'origin', 'HEAD:refs/heads/topic/ci-handoff');
+  mkdirSync(join(fixture.repo, 'docs'), { recursive: true });
+  writeFileSync(join(fixture.repo, 'docs/notes.md'), 'follow-up notes\n');
+  git(fixture.repo, 'add', 'docs/notes.md');
+  git(fixture.repo, 'commit', '-m', 'docs: follow-up notes');
+  const headSha = git(fixture.repo, 'rev-parse', 'HEAD');
+  const result = await runFixtureHandoff(fixture, { runCommand: successfulAdapter([]) });
+  assert.equal(result.remoteSha, headSha);
+});
+
 const RULE_DOCUMENTS = ['docs/AGENT_EXECUTION_POLICY.md', 'docs/TICKER_BEHAVIOR.md', 'docs/LOCAL_STORAGE.md'];
 
-test('both CI trigger filters list the rule documents that CLAUDE.md points to', () => {
+test('the pull request CI trigger filter lists the rule documents that CLAUDE.md points to', () => {
   const workflow = readFileSync(join(sourceRoot, '.github/workflows/ci.yml'), 'utf8');
   const filters = [...workflow.matchAll(/^ {4}paths:\n((?: {6}- .*\n)+)/gm)].map(([, block]) =>
     block.trim().split('\n').map((line) => line.trim().replace(/^- '|'$/g, '')));
-  assert.equal(filters.length, 2, 'pull_request and push each have one paths filter');
-  assert.deepEqual(filters[0], filters[1], 'pull_request and push filters match');
+  assert.equal(filters.length, 1, 'only the pull_request trigger has a paths filter; branch pushes start no CI');
   for (const document of RULE_DOCUMENTS) assert.ok(filters[0].includes(document), `${document} triggers CI`);
 });
 

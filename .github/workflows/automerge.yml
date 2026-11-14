@@ -1,0 +1,128 @@
+name: Automerge
+
+# GitHub Free offers no native auto-merge on a private repository and does not
+# enforce its `main` ruleset. This workflow merges a pull request into main once
+# it carries the `automerge` label and the checks the ruleset requires (verify,
+# closing-keywords, deploy-targets) have passed on its head commit. The decision
+# lives in scripts/automerge-decision.mjs; this file only gathers its inputs
+# from the GitHub API and acts on it. It never checks out pull request code.
+on:
+  pull_request_target:
+    types: [labeled, ready_for_review]
+  workflow_run:
+    # CI reports `verify`; PR body reports `closing-keywords` and
+    # `deploy-targets`. Whichever finishes last triggers the merge.
+    workflows: [CI, PR body]
+    types: [completed]
+
+permissions: {}
+
+# One evaluation at a time per head branch, so two completing workflows cannot
+# both try to merge the same pull request. A workflow run lists every pull
+# request whose head is its commit, in no promised order, so the head branch
+# keys a label event and a workflow run for that pull request alike. A
+# workflow run tied to no pull request is skipped below.
+concurrency:
+  group: automerge-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    # Skip the runner for events that cannot lead to a merge, including a
+    # workflow run that GitHub ties to no pull request. The decision script
+    # still re-reads the label and every check from the API.
+    if: >-
+      (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.base.ref == 'main' &&
+        contains(github.event.pull_request.labels.*.name, 'automerge')) ||
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        contains(github.event.workflow_run.pull_requests.*.base.ref, 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: write
+      pull-requests: write
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: scripts
+          sparse-checkout-cone-mode: false
+
+      # The decision uses only Node built-ins, so the runner's own Node serves.
+      - name: Merge the labelled pull request once its required checks pass
+        id: merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request_target" ]]; then
+            numbers="$PR_NUMBER"
+          else
+            numbers=$(gh api "repos/$REPOSITORY/commits/$RUN_HEAD_SHA/pulls" \
+              --jq '.[] | select(.state == "open" and .head.sha == env.RUN_HEAD_SHA) | .number')
+          fi
+          merged=false
+          failed=false
+          for number in $numbers; do
+            pull_file="$RUNNER_TEMP/pull-request-$number.json"
+            checks_file="$RUNNER_TEMP/check-runs-$number.json"
+            files_file="$RUNNER_TEMP/files-$number.json"
+            gh api "repos/$REPOSITORY/pulls/$number" > "$pull_file"
+            head_sha=$(jq -r '.head.sha' "$pull_file")
+            gh api --paginate "repos/$REPOSITORY/commits/$head_sha/check-runs?filter=all&per_page=100" \
+              --jq '.check_runs[]' | jq -s '.' > "$checks_file"
+            gh api --paginate "repos/$REPOSITORY/pulls/$number/files?per_page=100" \
+              --jq '.[]' | jq -s '.' > "$files_file"
+            decision=$(node scripts/automerge-decision.mjs --pull-request "$pull_file" --check-runs "$checks_file" --files "$files_file")
+            echo "Pull request #$number: $decision"
+            if grep -qx 'merge=true' <<< "$decision"; then
+              # `sha` refuses the merge if the head moved after the checks were read.
+              if gh api --method PUT "repos/$REPOSITORY/pulls/$number/merge" \
+                -f merge_method=merge -f "sha=$head_sha"; then
+                # Record the merge at once, so Deploy starts even if a later
+                # pull request in this run fails.
+                merged=true
+                echo "merged=true" >> "$GITHUB_OUTPUT"
+              elif gh api "repos/$REPOSITORY/pulls/$number/merge" > /dev/null; then
+                # The merge may be this run's own, with its response lost, so
+                # still start Deploy; an extra dispatch deploys nothing new.
+                echo "Pull request #$number is already merged; skipping it."
+                merged=true
+                echo "merged=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "::error::Pull request #$number could not be merged."
+                failed=true
+              fi
+            fi
+          done
+          if [[ "$merged" != "true" ]]; then
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+          fi
+          [[ "$failed" != "true" ]]
+
+  deploy:
+    needs: merge
+    # always(): a merge recorded before a later failure in the run still deploys.
+    if: always() && needs.merge.outputs.merged == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # A merge made with the workflow token fires no push workflows, so Deploy
+      # would not run on its own. A dispatch is the exception GitHub allows.
+      - name: Start Deploy for the merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: gh workflow run deploy.yml --repo "$REPOSITORY" --ref main -f after_automerge=true

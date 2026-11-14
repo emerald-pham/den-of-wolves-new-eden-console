@@ -512,6 +512,7 @@ export function classifyChangedFiles(files, {
   manual = false,
   versionMetadataOnly = false,
   packageJsonChange,
+  firebaseJsonChange,
 } = {}) {
   if (manual) {
     return {
@@ -537,7 +538,11 @@ export function classifyChangedFiles(files, {
       ignoredFiles.push(file);
       continue;
     }
-    if (file === 'firebase.json' || file === '.firebaserc') {
+    if (file === 'firebase.json') {
+      const sectionTargets = firebaseJsonSectionTargets(firebaseJsonChange);
+      if (sectionTargets) for (const target of sectionTargets) targets.add(target);
+      else addAllTargets(targets);
+    } else if (file === '.firebaserc') {
       addAllTargets(targets);
     } else if (FIRESTORE_FILES.has(file)) {
       targets.add('firestore');
@@ -568,6 +573,34 @@ export function classifyChangedFiles(files, {
     ignoredFiles,
     riskGates: classifyRiskGates(normalizedFiles, { manual, versionMetadataOnly }),
   };
+}
+
+const FIREBASE_JSON_SECTION_TARGETS = Object.freeze({
+  hosting: Object.freeze(['hosting']),
+  firestore: Object.freeze(['firestore']),
+  functions: Object.freeze(['functions']),
+  emulators: Object.freeze([]),
+});
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Returns the targets owned by the changed top-level firebase.json sections, or
+// null when the change cannot be attributed (added, deleted, unparseable, or an
+// unmapped key changed) so the caller fails closed to every target.
+function firebaseJsonSectionTargets(change) {
+  const beforeFirebase = change?.beforeFirebase;
+  const afterFirebase = change?.afterFirebase;
+  if (!isPlainObject(beforeFirebase) || !isPlainObject(afterFirebase)) return null;
+  const selected = new Set();
+  for (const key of new Set([...Object.keys(beforeFirebase), ...Object.keys(afterFirebase)])) {
+    if (Object.hasOwn(beforeFirebase, key) === Object.hasOwn(afterFirebase, key) &&
+        isDeepStrictEqual(beforeFirebase[key], afterFirebase[key])) continue;
+    if (!Object.hasOwn(FIREBASE_JSON_SECTION_TARGETS, key)) return null;
+    for (const target of FIREBASE_JSON_SECTION_TARGETS[key]) selected.add(target);
+  }
+  return selected;
 }
 
 function isTrackerPackageScriptAddition(change) {
@@ -690,6 +723,10 @@ export function classifyDeploymentRange({
     packageJsonChange: files.includes('package.json') ? {
       beforePackage: jsonAtRevision(before, 'package.json', cwd),
       afterPackage: jsonAtRevision(after, 'package.json', cwd),
+    } : undefined,
+    firebaseJsonChange: files.includes('firebase.json') ? {
+      beforeFirebase: jsonAtRevision(before, 'firebase.json', cwd),
+      afterFirebase: jsonAtRevision(after, 'firebase.json', cwd),
     } : undefined,
   });
   const verificationBaselineAncestry = Boolean(

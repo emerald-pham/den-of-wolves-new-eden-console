@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      after_automerge:
+        # The automerge workflow sets this after it merges a pull request: its
+        # token's merge fires no push, so it dispatches the push deployment.
+        description: Deploy the main tip like a push to main, from the last deployment baseline, not as a full manual deployment.
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-${{ github.ref }}
@@ -15,7 +23,13 @@ concurrency:
 permissions:
   actions: read
   contents: read
-  pull-requests: read
+
+env:
+  # The one manual-deployment decision: an owner's dispatch deploys every
+  # surface from an empty baseline, while an automerge dispatch deploys like a
+  # push to main. The dispatch input is a boolean in the `inputs` context; a
+  # string 'true' also takes the push-like path.
+  MANUAL_DEPLOY: ${{ github.event_name == 'workflow_dispatch' && inputs.after_automerge != true && inputs.after_automerge != 'true' }}
 
 jobs:
   determine-targets:
@@ -52,11 +66,10 @@ jobs:
       - name: Find last successful deployment baseline
         id: baseline
         env:
-          EVENT_NAME: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$MANUAL_DEPLOY" == "true" ]]; then
             echo "base_sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -88,11 +101,10 @@ jobs:
       - name: Find last successful verification baseline
         id: verification-baseline
         env:
-          EVENT_NAME: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$MANUAL_DEPLOY" == "true" ]]; then
             echo "base_sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -132,7 +144,6 @@ jobs:
       - name: Determine deployment targets
         id: targets
         env:
-          EVENT_NAME: ${{ github.event_name }}
           BASELINE_SHA: ${{ steps.baseline.outputs.base_sha }}
           VERIFICATION_BASELINE_SHA: ${{ steps.verification-baseline.outputs.base_sha }}
           COMMIT_SHA: ${{ github.sha }}
@@ -143,7 +154,7 @@ jobs:
             --verification-before "$VERIFICATION_BASELINE_SHA" \
             --after "$COMMIT_SHA" \
             --current-main-tip "$CURRENT_MAIN_TIP" \
-            --manual "$([[ "$EVENT_NAME" == "workflow_dispatch" ]] && echo true || echo false)" \
+            --manual "$([[ "$MANUAL_DEPLOY" == "true" ]] && echo true || echo false)" \
             >> "$GITHUB_OUTPUT"
 
   verify:
@@ -246,9 +257,8 @@ jobs:
           CI_VERIFIED_ARTIFACTS: '1'
           DEPLOY_ONLY: ${{ needs.determine-targets.outputs.deploy_only }}
           FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
-          DEPLOY_EVENT: ${{ github.event_name }}
         run: |
-          if [[ "$DEPLOY_EVENT" == "workflow_dispatch" && ",$DEPLOY_ONLY," == *,functions,* ]]; then
+          if [[ "$MANUAL_DEPLOY" == "true" && ",$DEPLOY_ONLY," == *,functions,* ]]; then
             # Preserve the owner's explicit full-deployment dispatch path.
             npx --yes firebase-tools@15.29.0 deploy \
               --project "$FIREBASE_PROJECT_ID" --only "$DEPLOY_ONLY" \

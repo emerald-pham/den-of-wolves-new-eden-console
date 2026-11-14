@@ -463,6 +463,20 @@ and punctuation in visible, tested, and screen-reader text. Its existing title
 and eyebrow retain their established CIC casing. Debrief and release history
 may explain the contract but must not host a second live copy of the sentence.
 
+### Site access entry screen
+
+Until a browser has a site unlock, every page shows only the entry screen: the
+landing title in the landing typography and one ruled `cic-frame` panel with
+the password field, **Unlock** and the line asking the GM for the site
+password. It offers no navigation (#492): nothing is behind it to return to.
+A miss shows "Incorrect site password" in the danger rule directly under the
+field, linked from the field's description and remounted on every miss so
+each one is announced. Short landscape screens drop the landing's top
+clearance so the miss stays in view; enlarged text on a narrow screen caps
+the title and panel spacing by viewport width without changing ordinary
+sizes. The console, casting companion and review pages render the same type.
+`scripts/test-site-access-browser.mjs` checks this on the built candidate.
+
 ## Contact plot / threat board
 
 `<ContactPlot hostile={boolean} placement="field | inset | widget" size="<css length>" />`
