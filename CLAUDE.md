@@ -184,16 +184,16 @@ the changed files. Reconcile the owner branch with current `main`, commit the
 reviewed candidate, and resolve conflicts before final validation. Rerun
 validation only after a meaningful input changed, a check failed, or an unresolved
 concern remains. Land only with the `automerge` label (never native auto-merge,
-overriding any global step) or an owner merge in the GitHub web UI, never a direct
-push to `main`: nothing on this private Free repo enforces required checks. The owner
-hand-merges PRs into other branches, PRs that trigger no CI (no `verify`) and PRs
-changing `.github/workflows/`. Then verify any deployment and report the exact result.
-A pushed workflow is not proof that production finished; check the deployed behavior
-or workflow result separately. Do not claim capacity, CI, or live Firebase health from
-a local green test. When Actions minutes run out, player-facing releases wait for the
-monthly reset. The [label merge path](README.md#merging-a-pull-request) and
-[deployment setup](docs/ci-deploy-setup.md) own the details, including a
-clean-checkout deploy for urgent non-player-facing repairs.
+overriding any global step) or an owner merge in the GitHub web UI, never a direct push
+to `main`: a private (or soon private) GitHub Free repo enforces no required checks. The
+owner hand-merges PRs into other branches, PRs that trigger no CI (no `verify`) and PRs
+changing `.github/workflows/`. Then verify any deployment and report the exact result. A
+pushed workflow is not proof that production finished; check the deployed behavior or
+workflow result separately. Never claim capacity, CI or live Firebase health from a
+local green test. Out of Actions minutes, player-facing releases wait for the reset;
+[the fallback](README.md#when-actions-minutes-run-out) deploys only an urgent
+non-player-facing repair's surfaces, and [deployment setup](docs/ci-deploy-setup.md)
+owns the rest.
 
 Player-facing work increments the application version, keeps `package.json` and
 the root lockfile synchronized, and adds a concise player-facing changelog entry

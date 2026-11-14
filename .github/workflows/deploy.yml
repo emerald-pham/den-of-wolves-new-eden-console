@@ -27,8 +27,9 @@ permissions:
 env:
   # The one manual-deployment decision: an owner's dispatch deploys every
   # surface from an empty baseline, while an automerge dispatch deploys like a
-  # push to main. The dispatch input is a boolean in the `inputs` context.
-  MANUAL_DEPLOY: ${{ github.event_name == 'workflow_dispatch' && inputs.after_automerge != true }}
+  # push to main. The dispatch input is a boolean in the `inputs` context; a
+  # string 'true' also takes the push-like path.
+  MANUAL_DEPLOY: ${{ github.event_name == 'workflow_dispatch' && inputs.after_automerge != true && inputs.after_automerge != 'true' }}
 
 jobs:
   determine-targets:

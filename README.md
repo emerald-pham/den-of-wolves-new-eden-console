@@ -179,9 +179,9 @@ in the GitHub web UI, because the label never merges them:
 - a pull request that adds, changes or removes a file under `.github/workflows/`,
   because the workflow token cannot be given the Workflows permission.
 
-Never land a change by pushing to `main` directly. On a private Free repository
-nothing enforces the required checks, so the label and the owner's web merge are
-the only landing paths.
+Never land a change by pushing to `main` directly. On GitHub Free a private
+repository, as this one is or is about to be, enforces no required checks, so
+the label and the owner's web merge are the only landing paths.
 
 A merge made by the workflow's token starts no push workflows, so Automerge then
 dispatches Deploy with `after_automerge`. That run deploys like a push to `main`,
@@ -189,8 +189,8 @@ from the last deployment baseline. An ordinary dispatch from the Actions page is
 still a manual full deployment, and an owner's own push to `main` still starts
 Deploy directly.
 
-The plan also gives a private repository 500 MB of Actions artifact storage.
-Once it is full every upload fails, which breaks both pull request `verify` and
+The plan also gives 500 MB of Actions artifact storage per account, shared by
+all of the owner's private repositories. Once it is full every upload fails, which breaks both pull request `verify` and
 Deploy, so CI keeps the large rendered typography evidence only from failed
 runs, for one day.
 
@@ -203,24 +203,57 @@ player-facing deployment and a local run cannot replace it, so player-facing
 releases wait for the monthly reset.
 
 Only an urgent repair that changes nothing players see may be deployed by hand
-in the meantime. The owner deploys the exact `origin/main` commit from a clean
-checkout, never from a working checkout, whose `.env.local` may set
-`VITE_USE_EMULATORS=1` and point every player at `127.0.0.1` without App Check.
-Exported variables take precedence over `.env` files, and CI builds with
-`VITE_CASTING_ENABLED=1`:
+in the meantime, and only the surfaces it touches. The owner works from a clean
+checkout of the exact `origin/main` commit, never from a working checkout, whose
+`.env.local` may set `VITE_USE_EMULATORS=1` and point every player at
+`127.0.0.1` without App Check. Exported variables take precedence over `.env`
+files, and CI builds with `VITE_CASTING_ENABLED=1`. The Firebase CLI must be
+signed in to the project, and `gcloud` must be authenticated for it, because the
+Functions capture and the deployment check call `gcloud`.
+
+First select the targets, from the commit of the last Deploy run whose `deploy`
+job succeeded to `origin/main`:
 
 ```bash
 git fetch origin main
-git worktree add --detach ../dow-manual-deploy "$(git rev-parse origin/main)"
+after=$(git rev-parse origin/main)
+before=$(gh run list --workflow deploy.yml --branch main --status success --limit 50 \
+    --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"' |
+  while read -r id sha; do
+    job=$(gh run view "$id" --json jobs --jq '[.jobs[] | select(.name == "deploy") | .conclusion][0] // ""')
+    if [ "$job" = success ]; then echo "$sha"; break; fi
+  done)
+git worktree add --detach ../dow-manual-deploy "$after"
 cd ../dow-manual-deploy
-npm ci && npm ci --prefix functions
-export VITE_USE_EMULATORS=0 VITE_CASTING_ENABLED=1
-npm run deploy
-node scripts/verify-deployment.mjs --targets hosting,firestore,functions \
-  --project dow-new-eden-console --version "$(node -p "require('./package.json').version")"
+git diff --stat "$before" "$after"
+node scripts/deployment-targets.mjs --before "$before" --verification-before "$before" \
+  --after "$after" | tee ../dow-manual-targets.txt
 ```
 
-Run the focused checks for the change first, and remove the worktree afterwards.
+Stop there unless the range holds only the urgent non-player-facing repair, the
+output says `has_targets=true` and `unknown_files=[]`, and you have run the
+repair's focused checks. Then deploy and verify exactly the printed selection.
+`deploy-firebase-surfaces.mjs` uses the pinned Firebase CLI, named Functions and
+at most ten Functions per batch:
+
+```bash
+value() { sed -n "s/^$1=//p" ../dow-manual-targets.txt; }
+targets=$(value targets); deploy_only=$(value deploy_only); function_names=$(value function_names)
+npm ci && npm ci --prefix functions
+export VITE_USE_EMULATORS=0 VITE_CASTING_ENABLED=1
+if [[ ",$targets," == *,hosting,* ]]; then npm run build; fi
+verify_args=(--targets "$targets" --project dow-new-eden-console \
+  --version "$(node -p "require('./package.json').version")")
+if [[ -n "$function_names" ]]; then
+  node scripts/verify-deployment.mjs --capture-functions "$function_names" \
+    --project dow-new-eden-console --output ../dow-manual-functions.json
+  verify_args+=(--function-names "$function_names" --function-revisions-file ../dow-manual-functions.json)
+fi
+node scripts/deploy-firebase-surfaces.mjs dow-new-eden-console "$deploy_only"
+node scripts/verify-deployment.mjs "${verify_args[@]}"
+```
+
+Remove the worktree and the two `../dow-manual-*` files afterwards.
 
 ## License
 
