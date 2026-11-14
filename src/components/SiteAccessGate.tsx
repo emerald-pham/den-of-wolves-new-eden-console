@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { currentSiteAccess, unlockSite, type SiteAccess } from '@/lib/siteAccess';
+import './SiteAccessGate.css';
 
 export interface SiteAccessGateProps {
   readonly children?: ReactNode;
