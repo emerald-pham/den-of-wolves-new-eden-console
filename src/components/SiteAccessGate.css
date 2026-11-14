@@ -30,7 +30,10 @@
   text-align: left;
 }
 @media (max-width: 30rem) {
-  .landing__actions.site-access__form { grid-template-columns: minmax(0, 1fr); }
+  /* The vw caps only bite with enlarged text on a narrow screen, where they
+     keep the Unlock button inside the panel. */
+  .landing__actions.site-access__form { grid-template-columns: minmax(0, 1fr); padding: min(1.5rem, 7.5vw); }
+  .site-access__form .landing__button { padding-inline: min(1.4rem, 7vw); }
   .site-access__form .landing__button,
   .site-access__form .site-access__error { grid-column: auto; grid-row: auto; }
 }
