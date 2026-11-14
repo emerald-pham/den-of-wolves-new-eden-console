@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      after_automerge:
+        # The automerge workflow sets this after it merges a pull request: its
+        # token's merge fires no push, so it dispatches the push deployment.
+        description: Deploy the main tip like a push to main, from the last deployment baseline, not as a full manual deployment.
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-${{ github.ref }}
@@ -53,10 +61,11 @@ jobs:
         id: baseline
         env:
           EVENT_NAME: ${{ github.event_name }}
+          AFTER_AUTOMERGE: ${{ inputs.after_automerge == true }}
           REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$AFTER_AUTOMERGE" != "true" ]]; then
             echo "base_sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -89,10 +98,11 @@ jobs:
         id: verification-baseline
         env:
           EVENT_NAME: ${{ github.event_name }}
+          AFTER_AUTOMERGE: ${{ inputs.after_automerge == true }}
           REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$AFTER_AUTOMERGE" != "true" ]]; then
             echo "base_sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -133,6 +143,7 @@ jobs:
         id: targets
         env:
           EVENT_NAME: ${{ github.event_name }}
+          AFTER_AUTOMERGE: ${{ inputs.after_automerge == true }}
           BASELINE_SHA: ${{ steps.baseline.outputs.base_sha }}
           VERIFICATION_BASELINE_SHA: ${{ steps.verification-baseline.outputs.base_sha }}
           COMMIT_SHA: ${{ github.sha }}
@@ -143,7 +154,7 @@ jobs:
             --verification-before "$VERIFICATION_BASELINE_SHA" \
             --after "$COMMIT_SHA" \
             --current-main-tip "$CURRENT_MAIN_TIP" \
-            --manual "$([[ "$EVENT_NAME" == "workflow_dispatch" ]] && echo true || echo false)" \
+            --manual "$([[ "$EVENT_NAME" == "workflow_dispatch" && "$AFTER_AUTOMERGE" != "true" ]] && echo true || echo false)" \
             >> "$GITHUB_OUTPUT"
 
   verify:
