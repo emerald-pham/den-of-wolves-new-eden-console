@@ -85,7 +85,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 });
 
 // Updated only alongside a reviewed workflow/scope/command contract change.
-const SUPPORTED_CI_FINGERPRINT = '958d1821035481dbf6a0701764036b5d75dfa1349db75205bfb1be9daa10149e';
+const SUPPORTED_CI_FINGERPRINT = 'a16581e649105f31f52e4a964d7c697a814160c00f7de93b42ac41cbf50ad741';
 
 function fail(message) {
   throw new Error(message);
@@ -379,6 +379,7 @@ function buildCohort(profile, platform = process.platform) {
     step('Branch cleanup safeguards', 'npm', ['run', 'test:branch-cleanup']),
     step('Firebase deployment batching contract', process.execPath, ['--test', 'scripts/deploy-firebase-surfaces.test.mjs']),
     step('Local CI handoff contract', process.execPath, ['--test', 'scripts/local-ci-handoff.test.mjs']),
+    step('Automerge contracts', process.execPath, ['--test', 'scripts/automerge-decision.test.mjs', 'scripts/automerge-workflow.test.mjs']),
   ];
 
   if (profile.roadmapChanged) steps.push(step('Check prompt catalog and generated views', 'npm', ['run', 'roadmap:check']));
