@@ -1,6 +1,13 @@
 /* Site access entry screen: the landing title and panel, sized to its content.
    Compound selectors outrank the later landing sheets that share these classes. */
 .landing.site-access { align-content: center; }
+/* With enlarged text the landing title's longest word outgrows a 320px screen.
+   Cap it here by width (unchanged at ordinary text sizes) and let any word
+   that still cannot fit wrap; the shared landing title is left alone. */
+.site-access .landing__title-line {
+  font-size: min(clamp(2.5rem, 6vw, 5.5rem), 16vw);
+  overflow-wrap: anywhere;
+}
 .landing__actions.site-access__form {
   display: grid;
   grid-template-columns: minmax(0, 22rem) auto;
@@ -12,6 +19,10 @@
 }
 .site-access__form .landing__label,
 .site-access__form .site-access__help { grid-column: 1 / -1; margin: 0; }
+/* The miss sits directly under the field, beside nothing, so it is read with it
+   and stays on screen when the viewport is short. */
+.site-access__form .landing__button { grid-column: 2; grid-row: 2; }
+.site-access__form .site-access__error { grid-column: 1; padding: 0.5rem 0.75rem; }
 .landing__code.site-access__field {
   width: 100%;
   padding-inline: 0.75rem;
@@ -19,5 +30,19 @@
   text-align: left;
 }
 @media (max-width: 30rem) {
-  .landing__actions.site-access__form { grid-template-columns: minmax(0, 1fr); }
+  /* The vw caps only bite with enlarged text on a narrow screen, where they
+     keep the Unlock button inside the panel. */
+  .landing__actions.site-access__form { grid-template-columns: minmax(0, 1fr); padding: min(1.5rem, 7.5vw); }
+  .site-access__form .landing__button { padding-inline: min(1.4rem, 7vw); }
+  .site-access__form .landing__button,
+  .site-access__form .site-access__error { grid-column: auto; grid-row: auto; }
+}
+/* No ticker or topline sits above the gate, so a short landscape screen spends
+   its height on the form and keeps a miss in view. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .landing.site-access {
+    gap: 0.75rem;
+    padding-top: max(1rem, env(safe-area-inset-top));
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
 }

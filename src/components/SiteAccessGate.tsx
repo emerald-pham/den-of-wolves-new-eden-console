@@ -1,11 +1,11 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { currentSiteAccess, unlockSite, type SiteAccess } from '@/lib/siteAccess';
+import { currentSiteAccess, unlockSite, type SiteAccessState } from '@/lib/siteAccess';
 import './SiteAccessGate.css';
 
 export interface SiteAccessGateProps {
   readonly children?: ReactNode;
   /** The page's site access; read from this browser once when omitted. */
-  readonly access?: SiteAccess & { readonly unlocked: boolean };
+  readonly access?: SiteAccessState;
   readonly onUnlock?: () => void;
 }
 
@@ -19,14 +19,16 @@ export default function SiteAccessGate({ children, access: providedAccess, onUnl
   const [access] = useState(() => providedAccess ?? currentSiteAccess());
   const [unlocked, setUnlocked] = useState(access.unlocked);
   const [password, setPassword] = useState('');
-  const [incorrect, setIncorrect] = useState(false);
+  // Counts misses; each one remounts the message so every miss is announced.
+  const [misses, setMisses] = useState(0);
+  const incorrect = misses > 0;
 
   if (unlocked) return <>{children}</>;
 
   function onSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (!unlockSite(password, access)) {
-      setIncorrect(true);
+      setMisses((count) => count + 1);
       return;
     }
     setUnlocked(true);
@@ -48,15 +50,19 @@ export default function SiteAccessGate({ children, access: providedAccess, onUnl
           autoComplete="current-password"
           autoCapitalize="none"
           spellCheck={false}
-          aria-describedby="site-access-help"
+          aria-describedby={incorrect ? 'site-access-error site-access-help' : 'site-access-help'}
           aria-invalid={incorrect}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
         />
+        {incorrect && (
+          <p key={misses} id="site-access-error" className="landing__error site-access__error" role="alert">
+            Incorrect site password
+          </p>
+        )}
         <button type="submit" className="landing__button">Unlock</button>
         <p id="site-access-help" className="site-access__help">Ask your GM for the site password.</p>
       </form>
-      {incorrect && <p className="landing__error" role="alert">Incorrect site password</p>}
     </main>
   );
 }

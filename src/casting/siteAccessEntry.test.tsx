@@ -1,12 +1,13 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentSiteAccess, recordSiteUnlock, SITE_ACCESS_FORCE_STORAGE_KEY } from '../lib/siteAccess';
 import { startCastingAfterSiteUnlock } from './siteAccessEntry';
+import siteAccessFixture from '@/test/siteAccessFixture.json';
 
-// "wolf pack 7", hashed independently with Node's crypto module. jsdom runs on
-// localhost, so the local force-on switch turns the gate on with this hash.
-const TEST_PASSWORD_HASH = '53fc70b1aa647f248b02f5abd2b5d2e0d547c3421570537e808812877cb331d5';
+// The shared test-only password is "wolf pack 7". jsdom runs on localhost, so
+// the local force-on switch turns the gate on with its hash.
+const TEST_PASSWORD_HASH = siteAccessFixture.passwordHash;
 
 function castingRoot(): HTMLElement {
   document.body.innerHTML = '<main id="casting-app"></main>';
@@ -42,6 +43,29 @@ describe('casting companion site access', () => {
 
     expect(reload).toHaveBeenCalledTimes(1);
     expect(currentSiteAccess().unlocked).toBe(true);
+  });
+
+  it('starts casting in place when this browser cannot store the site unlock', async () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+    const user = userEvent.setup();
+    const start = vi.fn(async () => undefined);
+    const reload = vi.fn();
+    const root = castingRoot();
+    await startCastingAfterSiteUnlock(root, start, { reload });
+
+    try {
+      await user.type(await screen.findByLabelText('Site password'), 'wolf pack 7{Enter}');
+    } finally {
+      setItem.mockRestore();
+    }
+
+    // A reload would read no stored unlock and show the gate again.
+    expect(reload).not.toHaveBeenCalled();
+    await waitFor(() => expect(start).toHaveBeenCalledWith(root));
+    expect(root).toBeVisible();
+    expect(screen.queryByLabelText('Site password')).not.toBeInTheDocument();
   });
 
   it('starts casting straight away for a browser the console already unlocked', async () => {

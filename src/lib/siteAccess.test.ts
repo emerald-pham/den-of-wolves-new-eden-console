@@ -6,13 +6,15 @@ import {
   SITE_ACCESS_FORCE_STORAGE_KEY,
   sitePasswordMatches,
 } from './siteAccess';
+import siteAccessFixture from '@/test/siteAccessFixture.json';
 
 // Test-only passwords. Each hash was computed independently with Node's
 // crypto module, never with the module under test.
-const TEST_PASSWORD_HASH = '53fc70b1aa647f248b02f5abd2b5d2e0d547c3421570537e808812877cb331d5'; // "wolf pack 7"
+const TEST_PASSWORD_HASH = siteAccessFixture.passwordHash; // "wolf pack 7"
 const LONG_PASSWORD_HASH = '485760915a80a8e7569917892908328e931e7fa5c2d34129f9496eb3acd21a6d';
 const ACCENTED_PASSWORD_HASH = 'eaeeb2a47798b31b95d81616c325d229f2af59341da5808c798e3b2b33d368ed'; // "rûche des loups"
-// The configured site password hash from the approved issue.
+// The configured site password hash, pinned here so that changing the site
+// password is a deliberate edit to both the source and this test.
 const CONFIGURED_HASH = 'b9718bc2f857531bd6c2484a7b64206118b2620b743af0857f6a45e4658d786e';
 
 function memoryStorage(): Storage {
