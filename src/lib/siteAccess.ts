@@ -32,7 +32,7 @@ export interface SiteAccess {
 export interface SiteAccessEnvironment {
   readonly hostname: string;
   readonly dev: boolean;
-  readonly storage?: Storage;
+  readonly storage?: Storage | undefined;
 }
 
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
