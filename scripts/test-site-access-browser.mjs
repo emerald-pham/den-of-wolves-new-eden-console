@@ -71,6 +71,7 @@ async function layout(page) {
       field: box('#site-password'),
       button: box('button[type="submit"]'),
       help: box('.site-access__help'),
+      panel: box('.site-access__form'),
       alert: box('[role="alert"]'),
       links: document.querySelectorAll('a[href]').length,
       runningAnimations: document.getAnimations().filter((animation) => animation.playState === 'running').length,
@@ -228,6 +229,10 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
     assertReadableControl(entry.button, viewport, 'Unlock button');
     assertReadableControl(entry.help, viewport, 'GM help line');
     assertReadableControl(entry.alert, viewport, 'incorrect password message');
+    for (const [label, control] of [['password field', entry.field], ['Unlock button', entry.button],
+      ['GM help line', entry.help], ['incorrect password message', entry.alert]]) {
+      assert.ok(control.right <= entry.panel.right, `enlarged text: the ${label} spills out of the entry panel`);
+    }
     await context.close();
   });
 
