@@ -36,6 +36,26 @@ describe('SiteAccessGate', () => {
     expect(screen.queryByText('Console content')).not.toBeInTheDocument();
   });
 
+  it('describes the field with the miss and announces every later miss again', async () => {
+    const user = userEvent.setup();
+    render(<SiteAccessGate access={locked}><p>Console content</p></SiteAccessGate>);
+    const field = screen.getByLabelText('Site password');
+
+    await user.type(field, 'wolf pack 8{Enter}');
+    expect(field).toHaveAccessibleDescription(/Incorrect site password/);
+    expect(field).toHaveAccessibleDescription(/Ask your GM for the site password\./);
+    const firstAlert = screen.getByRole('alert');
+    expect(firstAlert.closest('form')).toBe(field.closest('form'));
+
+    await user.clear(field);
+    await user.type(field, 'wolf pack 9{Enter}');
+    // A fresh live region is what makes a screen reader speak the repeat.
+    const secondAlert = screen.getByRole('alert');
+    expect(secondAlert).toHaveTextContent('Incorrect site password');
+    expect(secondAlert).not.toBe(firstAlert);
+    expect(firstAlert).not.toBeInTheDocument();
+  });
+
   it('unlocks from the keyboard with the password in any case and continues to the content', async () => {
     const user = userEvent.setup();
     const onUnlock = vi.fn();
