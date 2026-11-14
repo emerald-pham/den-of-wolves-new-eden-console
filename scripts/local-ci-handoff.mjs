@@ -754,7 +754,11 @@ async function runLocalCiHandoff({
 
   const pushBeforeSha = refs.branchSha ?? ZERO_SHA;
   const changedPaths = parseChangedPaths(cwd, initial.headSha, pushBeforeSha);
-  if (!triggersWorkflow(changedFiles(cwd, baseSha, initial.headSha))) {
+  // The pull_request paths filter reads the whole pull request diff from its
+  // merge base with main, not only the commits since the last push.
+  const pullRequestBaseSha = gitText(cwd, ['merge-base', refs.mainSha, initial.headSha]);
+  if (!pullRequestBaseSha) fail('Could not determine the pull request base used by the CI trigger filter.');
+  if (!triggersWorkflow(changedFiles(cwd, pullRequestBaseSha, initial.headSha))) {
     fail('The candidate paths do not trigger the configured GitHub Actions workflow; no remote CI handoff is available.');
   }
   const profile = classifyRiskGates(changedPaths);
