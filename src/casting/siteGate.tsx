@@ -4,6 +4,7 @@ import SiteAccessGate from '../components/SiteAccessGate';
 import type { SiteAccess } from '../lib/siteAccess';
 import '../index.css';
 import '../routes/arrival.css';
+import './siteGate.css';
 
 /**
  * Loaded only while locked; the reload after the unlock drops these styles.
@@ -11,6 +12,7 @@ import '../routes/arrival.css';
  */
 export function mountCastingSiteGate(root: HTMLElement, access: SiteAccess, onUnlock: () => void): () => void {
   const container = document.createElement('div');
+  container.className = 'casting-site-gate';
   root.hidden = true;
   root.before(container);
   const gate = createRoot(container);

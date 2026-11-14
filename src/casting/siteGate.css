@@ -1,0 +1,8 @@
+/* The casting companion puts Menlo first in its own --cic-mono. The site gate
+   must look the same on both pages, so its container restores the console
+   stack from src/styles/cic.css; the focused browser check compares the two. */
+.casting-site-gate {
+  --cic-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --cic-display: var(--cic-mono);
+  font-family: var(--cic-mono);
+}
