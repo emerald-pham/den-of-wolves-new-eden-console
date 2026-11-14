@@ -186,8 +186,8 @@ export async function validateThreatModel({ root = process.cwd(), manifest, sour
   const workflow = await source('.github/workflows/ci.yml');
   for (const trigger of GOVERNANCE_WORKFLOW_TRIGGERS) {
     const occurrences = workflow.split(`- '${trigger}'`).length - 1;
-    if (occurrences !== 2) {
-      errors.push(`.github/workflows/ci.yml: ${trigger} must trigger both pull_request and push validation.`);
+    if (occurrences !== 1) {
+      errors.push(`.github/workflows/ci.yml: ${trigger} must trigger pull_request validation.`);
     }
   }
 

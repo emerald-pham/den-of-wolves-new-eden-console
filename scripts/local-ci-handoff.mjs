@@ -85,7 +85,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 });
 
 // Updated only alongside a reviewed workflow/scope/command contract change.
-const SUPPORTED_CI_FINGERPRINT = '958d1821035481dbf6a0701764036b5d75dfa1349db75205bfb1be9daa10149e';
+const SUPPORTED_CI_FINGERPRINT = '8d09b38c60cf8a503aaf2063e947017eae0986eca4845fea91ef6828b24bc5a5';
 
 function fail(message) {
   throw new Error(message);
@@ -379,6 +379,7 @@ function buildCohort(profile, platform = process.platform) {
     step('Branch cleanup safeguards', 'npm', ['run', 'test:branch-cleanup']),
     step('Firebase deployment batching contract', process.execPath, ['--test', 'scripts/deploy-firebase-surfaces.test.mjs']),
     step('Local CI handoff contract', process.execPath, ['--test', 'scripts/local-ci-handoff.test.mjs']),
+    step('Automerge contracts', process.execPath, ['--test', 'scripts/automerge-decision.test.mjs', 'scripts/automerge-workflow.test.mjs']),
   ];
 
   if (profile.roadmapChanged) steps.push(step('Check prompt catalog and generated views', 'npm', ['run', 'roadmap:check']));
@@ -925,6 +926,10 @@ async function runLocalCiHandoff({
       policyFingerprint: actualFingerprint,
       attemptDir: attempt.directory,
       handoffInitiated: true,
+      // CI has no push trigger, so a push alone never proves a hosted run.
+      summary: `Local CI passed for ${initial.headSha}; pushed that exact SHA to ${remote}/${initial.branch}. ` +
+        `Hosted CI runs only for pull requests: it starts when a pull request for ${initial.branch} is open, ` +
+        'and no hosted check has run for this push otherwise.',
     };
   } catch (error) {
     throw markAttemptFailed(attempt, error);
@@ -937,7 +942,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   runLocalCiHandoff({
     onStage: (label) => process.stdout.write(`\n==> ${label}\n`),
   }).then((result) => {
-    process.stdout.write(`Local CI passed for ${result.headSha}; pushed that exact SHA to ${result.remote}/${result.remoteBranch}. Remote CI is now responsible for its own checks. Private attempt evidence: ${result.attemptDir}\n`);
+    process.stdout.write(`${result.summary} Private attempt evidence: ${result.attemptDir}\n`);
   }).catch((error) => {
     const evidence = error.attemptDir ? ` Private attempt evidence: ${error.attemptDir}` : '';
     process.stderr.write(`Local CI handoff stopped: ${error.message}${evidence}\n`);
