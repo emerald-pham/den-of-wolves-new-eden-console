@@ -88,10 +88,11 @@ const passingCheckRuns = REQUIRED_CHECKS.map((name, index) => ({
   started_at: '2026-11-14T12:00:00Z', app: { slug: 'github-actions' },
 }));
 
-function apiResponses(pull) {
+function apiResponses(pull, files = [{ filename: 'src/App.tsx', status: 'modified' }]) {
   return {
     [`repos/owner/console/commits/${HEAD}/pulls`]: [pull],
     'repos/owner/console/pulls/42': pull,
+    'repos/owner/console/pulls/42/files': files,
     [`repos/owner/console/commits/${HEAD}/check-runs`]: { total_count: passingCheckRuns.length, check_runs: passingCheckRuns },
   };
 }
@@ -175,6 +176,15 @@ test('an unlabelled pull request is left unmerged', () => {
   const { calls, output } = runStep(mergeStep(), {
     env: workflowRunEnv,
     responses: apiResponses(pullRequest({ labels: [{ name: 'tooling' }] })),
+  });
+  assert.deepEqual(mergeCalls(calls), []);
+  assert.match(output, /^merged=false$/m);
+});
+
+test('a labelled pull request that changes a workflow file is left for the owner to merge', () => {
+  const { calls, output } = runStep(mergeStep(), {
+    env: workflowRunEnv,
+    responses: apiResponses(pullRequest(), [{ filename: '.github/workflows/ci.yml', status: 'modified' }]),
   });
   assert.deepEqual(mergeCalls(calls), []);
   assert.match(output, /^merged=false$/m);
