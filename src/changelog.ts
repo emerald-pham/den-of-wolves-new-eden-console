@@ -27,7 +27,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
-      'The console and the casting page now open on a site password screen. Ask your GM for the site password; once entered, this browser stays unlocked until the password changes, including after you disconnect. Shared links open after you unlock.',
+      'The console and the casting companion now open on a site password screen. Ask your GM for the site password; once entered, this browser stays unlocked until the password changes, including after you disconnect. Shared links open after you unlock.',
       'The GM access password does not unlock the site; enter the site password first.',
       'Search engines are asked not to list the console.',
       '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
