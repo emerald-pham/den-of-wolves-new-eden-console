@@ -28,6 +28,7 @@ import DebriefMode from '@/components/DebriefMode';
 import TurnPhaseCoordinator from '@/components/TurnPhaseCoordinator';
 import SessionWaiverGate from '@/components/SessionWaiverGate';
 import MotionSafetyGate from '@/components/MotionSafetyGate';
+import SiteAccessGate from '@/components/SiteAccessGate';
 import { GM_ACCESS_TIMEOUT_MS, selectHasLiveServerSnapshot, useSessionStore } from '@/store/useSessionStore';
 import { useMotionPreference, useMotionSafetyGatePending } from '@/lib/motionPreference';
 import { startVersionUpgradeMonitor } from '@/lib/versionUpgrade';
@@ -1256,10 +1257,14 @@ function AppRoutes() {
  * config and GitHub Pages give you.
  */
 export default function App() {
+  // The site gate is outermost: while locked nothing else mounts, so no route,
+  // connection or prompt runs, and the hash is kept for the deep link.
   return (
-    <MotionSafetyGate>
-      <AppRuntime />
-    </MotionSafetyGate>
+    <SiteAccessGate>
+      <MotionSafetyGate>
+        <AppRuntime />
+      </MotionSafetyGate>
+    </SiteAccessGate>
   );
 }
 
