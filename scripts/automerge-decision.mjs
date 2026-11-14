@@ -6,7 +6,12 @@
 // a pull request that carries the `automerge` label once every check the
 // ruleset requires has passed on its exact head commit.
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 export const AUTOMERGE_LABEL = 'automerge';
+export const MERGE_BASE = 'main';
 export const REQUIRED_CHECKS = Object.freeze(['verify', 'closing-keywords', 'deploy-targets']);
 
 function skip(reason) {
@@ -19,6 +24,11 @@ function skip(reason) {
  * @returns {{ merge: boolean, reason: string }}
  */
 export function decideAutomerge({ pullRequest, checkRuns }) {
+  if (pullRequest?.state !== 'open') return skip(`The pull request is ${pullRequest?.state ?? 'unknown'}, not open.`);
+  if (pullRequest.draft) return skip('The pull request is a draft.');
+  if (pullRequest.base?.ref !== MERGE_BASE) {
+    return skip(`The pull request targets ${pullRequest.base?.ref ?? 'an unknown branch'}, not ${MERGE_BASE}.`);
+  }
   const labels = (pullRequest?.labels ?? []).map((label) => label?.name);
   if (!labels.includes(AUTOMERGE_LABEL)) return skip(`The pull request has no ${AUTOMERGE_LABEL} label.`);
 
@@ -43,4 +53,21 @@ function latestRun(checkRuns, name, headSha) {
   runs.sort((left, right) => String(left.started_at ?? '').localeCompare(String(right.started_at ?? '')) ||
     Number(left.id ?? 0) - Number(right.id ?? 0));
   return runs.at(-1);
+}
+
+function option(argv, name) {
+  const index = argv.indexOf(name);
+  const value = index === -1 ? undefined : argv[index + 1];
+  if (!value) throw new Error('Usage: automerge-decision.mjs --pull-request <file> --check-runs <file>');
+  return value;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const argv = process.argv.slice(2);
+  const decision = decideAutomerge({
+    pullRequest: JSON.parse(readFileSync(option(argv, '--pull-request'), 'utf8')),
+    checkRuns: JSON.parse(readFileSync(option(argv, '--check-runs'), 'utf8')),
+  });
+  // One line each, so the output can be appended to $GITHUB_OUTPUT as is.
+  process.stdout.write(`merge=${decision.merge}\nreason=${decision.reason.replace(/[\r\n]+/g, ' ')}\n`);
 }
