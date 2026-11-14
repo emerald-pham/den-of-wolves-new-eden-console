@@ -198,50 +198,109 @@ test('a merge starts Deploy on main, because merges by the workflow token fire n
   assert.deepEqual(calls, [['workflow', 'run', 'deploy.yml', '--repo', 'owner/console', '--ref', 'main', '-f', 'after_automerge=true']]);
 });
 
-test('Deploy treats an automerge dispatch like a push to main, not a manual full deployment', async (t) => {
-  const deploy = readWorkflow('deploy.yml');
+/**
+ * Run a step's shell with stub commands that record their arguments instead of
+ * running. Returns each recorded call as [command, ...args] and $GITHUB_OUTPUT.
+ */
+function runWithStubs(run, { env = {}, stubs = [] } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'dow-deploy-step-'));
+  try {
+    const calls = join(directory, 'calls.jsonl');
+    const output = join(directory, 'output');
+    writeFileSync(calls, '');
+    writeFileSync(output, '');
+    for (const name of stubs) {
+      const stub = join(directory, name);
+      writeFileSync(stub, `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify([${JSON.stringify(name)}, ...process.argv.slice(2)]) + '\\n');\n`);
+      chmodSync(stub, 0o755);
+    }
+    execFileSync('bash', ['-e', '-o', 'pipefail', '-c', run], {
+      cwd: root,
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, GITHUB_OUTPUT: output, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return {
+      calls: readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)),
+      output: readFileSync(output, 'utf8'),
+    };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** Evaluate a `${{ }}` expression whose operators read the same in JavaScript. */
+function expressionValue(expression, contexts) {
+  const body = String(expression).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  return runInNewContext(body, contexts, { timeout: 1000 });
+}
+
+test('Deploy decides once whether a run is a manual full deployment, reading the dispatch input as a boolean', async (t) => {
+  const source = readFileSync(resolve(workflowsDirectory, 'deploy.yml'), 'utf8');
+  const deploy = load(source);
   const input = triggers(deploy).workflow_dispatch?.inputs?.after_automerge;
   assert.equal(input?.type, 'boolean', 'Deploy declares an after_automerge dispatch input');
   assert.equal(input.default, false, 'an owner dispatch stays a manual full deployment by default');
+
+  const expression = deploy.env?.MANUAL_DEPLOY;
+  assert.ok(expression, 'Deploy computes MANUAL_DEPLOY once, at workflow level');
+  // The workflow_dispatch `inputs` context holds a boolean input as a boolean.
+  for (const [label, github, inputs, expected] of [
+    ['a push to main', { event_name: 'push' }, {}, false],
+    ['an owner dispatch', { event_name: 'workflow_dispatch' }, { after_automerge: false }, true],
+    ['an automerge dispatch', { event_name: 'workflow_dispatch' }, { after_automerge: true }, false],
+  ]) {
+    await t.test(label, () => assert.equal(Boolean(expressionValue(expression, { github, inputs })), expected));
+  }
+  assert.equal(source.match(/inputs\.after_automerge/g)?.length, 1, 'no step repeats the manual-deployment check');
+  for (const job of Object.values(deploy.jobs)) {
+    for (const step of job.steps ?? []) {
+      assert.ok(!/workflow_dispatch/.test(step.run ?? ''), `${step.name ?? step.id} reads MANUAL_DEPLOY instead of the event name`);
+    }
+  }
+});
+
+test('Deploy treats an automerge dispatch like a push to main, not a manual full deployment', async (t) => {
+  const deploy = readWorkflow('deploy.yml');
   const steps = deploy.jobs['determine-targets'].steps;
   const step = (id) => steps.find((candidate) => candidate.id === id);
-  for (const id of ['baseline', 'verification-baseline', 'targets']) {
-    assert.equal(step(id).env.AFTER_AUTOMERGE, '${{ inputs.after_automerge == true }}', `${id} reads the dispatch input`);
-  }
 
   const baselineGh = { 'repos/owner/console/actions/workflows/deploy.yml/runs': { workflow_runs: [{ id: 7, head_sha: 'b'.repeat(40), status: 'completed', conclusion: 'success' }] },
     'repos/owner/console/actions/runs/7/jobs': { jobs: [{ name: 'deploy', conclusion: 'success' }] } };
-  const baselineFor = (afterAutomerge) => runStep(step('baseline'), {
-    env: { EVENT_NAME: 'workflow_dispatch', AFTER_AUTOMERGE: String(afterAutomerge), REPOSITORY: 'owner/console' },
+  const baselineFor = (manual) => runStep(step('baseline'), {
+    env: { MANUAL_DEPLOY: String(manual), REPOSITORY: 'owner/console' },
     responses: baselineGh,
   }).output;
   await t.test('the deployment baseline is searched for an automerge dispatch', () => {
-    assert.match(baselineFor(true), new RegExp(`^base_sha=${'b'.repeat(40)}$`, 'm'));
+    assert.match(baselineFor(false), new RegExp(`^base_sha=${'b'.repeat(40)}$`, 'm'));
   });
   await t.test('an owner dispatch keeps the manual empty baseline', () => {
-    assert.match(baselineFor(false), /^base_sha=$/m);
+    assert.match(baselineFor(true), /^base_sha=$/m);
   });
 
-  const manualFlag = (afterAutomerge) => {
-    const directory = mkdtempSync(join(tmpdir(), 'dow-deploy-targets-'));
-    try {
-      const node = join(directory, 'node');
-      writeFileSync(node, '#!/bin/sh\nprintf "%s\\n" "$@"\n');
-      chmodSync(node, 0o755);
-      const output = join(directory, 'output');
-      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', step('targets').run], {
-        cwd: root,
-        env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, GITHUB_OUTPUT: output,
-          EVENT_NAME: 'workflow_dispatch', AFTER_AUTOMERGE: String(afterAutomerge) },
-      });
-      const printed = readFileSync(output, 'utf8').split('\n');
-      return printed[printed.indexOf('--manual') + 1];
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
+  const manualFlag = (manual) => {
+    const [call] = runWithStubs(step('targets').run, { env: { MANUAL_DEPLOY: String(manual) }, stubs: ['node'] }).calls;
+    return call[call.indexOf('--manual') + 1];
   };
-  await t.test('an automerge dispatch selects targets incrementally', () => assert.equal(manualFlag(true), 'false'));
-  await t.test('an owner dispatch still deploys every surface', () => assert.equal(manualFlag(false), 'true'));
+  await t.test('an automerge dispatch selects targets incrementally', () => assert.equal(manualFlag(false), 'false'));
+  await t.test('an owner dispatch still deploys every surface', () => assert.equal(manualFlag(true), 'true'));
+
+  const deployStep = deploy.jobs.deploy.steps.find((candidate) => candidate.name === 'Deploy affected Firebase surfaces');
+  // A baseline that is not an ancestor of main makes the selector emit every
+  // surface; only an owner dispatch may then take the forced full deployment.
+  const deployCommands = (manual) => runWithStubs(deployStep.run, {
+    env: { MANUAL_DEPLOY: String(manual), DEPLOY_ONLY: 'hosting,firestore,functions', FIREBASE_PROJECT_ID: 'project' },
+    stubs: ['npx', 'node'],
+  }).calls;
+  await t.test('an automerge dispatch never reaches the forced full deployment', () => {
+    const calls = deployCommands(false);
+    assert.ok(calls.every((call) => !call.includes('--force')));
+    assert.deepEqual(calls.map((call) => call.slice(0, 2)), [['node', 'scripts/deploy-firebase-surfaces.mjs']]);
+  });
+  await t.test('an owner dispatch keeps the forced full deployment', () => {
+    const calls = deployCommands(true);
+    assert.deepEqual(calls.map((call) => call[0]), ['npx']);
+    assert.ok(calls[0].includes('--force'));
+  });
 });
 
 test('CI runs the automerge contracts on every verification', () => {
