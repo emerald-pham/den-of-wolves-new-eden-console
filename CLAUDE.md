@@ -191,6 +191,10 @@ claim capacity, CI, or live Firebase health from a local green test. The
 [README deployment section](README.md#deployment) and
 [deployment setup](docs/ci-deploy-setup.md) own the deploy procedure.
 
+To land a pull request, add its `automerge` label; never turn on native auto-merge
+here, overriding any global auto-merge step. The [label merge path](README.md#merging-a-pull-request)
+owns the details and the manual `npm run deploy` fallback when minutes run out.
+
 Player-facing work increments the application version, keeps `package.json` and
 the root lockfile synchronized, and adds a concise player-facing changelog entry
 to `src/changelog.ts`. Tooling, tests, and documentation-only changes do not bump

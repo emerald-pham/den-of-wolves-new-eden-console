@@ -155,6 +155,34 @@ npm run deploy
 npm run deploy:hosting
 ```
 
+### Merging a pull request
+
+The repository runs on the GitHub Free plan. On a private repository that plan
+offers no native auto-merge and does not enforce the `main` ruleset. The ruleset
+stays in place and is enforced again automatically if the plan is upgraded.
+
+To land a pull request into `main`, add its `automerge` label. Agents use the
+label and never turn on native auto-merge. The Automerge workflow merges the
+pull request with a merge commit once `verify`, `closing-keywords` and
+`deploy-targets` have all passed on its head commit. It checks again when the
+label is added, when a draft is marked ready, and whenever CI or PR body
+finishes, so the label can go on before or after the checks. It skips drafts,
+pull requests into other branches, and any pull request with a failed, pending
+or missing required check. A pull request whose paths do not trigger CI has no
+`verify` check, so the owner merges it by hand.
+
+A merge made by the workflow's token starts no push workflows, so Automerge then
+dispatches Deploy with `after_automerge`. That run deploys like a push to `main`,
+from the last deployment baseline. An ordinary dispatch from the Actions page is
+still a manual full deployment, and an owner's own push to `main` still starts
+Deploy directly.
+
+The plan includes 2,000 Actions minutes a month for a private repository. The
+Actions spending limit stays at the default $0, so Actions pauses instead of
+billing when the minutes run out. Until they reset, the owner deploys from their
+own machine: run the focused checks, plus `npm run test:font-consistency` and
+`npm run test:typography:browser` for player-facing work, then `npm run deploy`.
+
 ## License
 
 This unofficial fan project is not currently offered under an open-source
