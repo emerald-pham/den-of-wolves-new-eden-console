@@ -17,10 +17,13 @@ on:
 
 permissions: {}
 
-# One evaluation at a time per pull request, so two completing workflows cannot
-# both try to merge it. A workflow run tied to no pull request is skipped below.
+# One evaluation at a time per head branch, so two completing workflows cannot
+# both try to merge the same pull request. A workflow run lists every pull
+# request whose head is its commit, in no promised order, so the head branch
+# keys a label event and a workflow run for that pull request alike. A
+# workflow run tied to no pull request is skipped below.
 concurrency:
-  group: automerge-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.run_id }}
+  group: automerge-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -34,8 +37,7 @@ jobs:
         contains(github.event.pull_request.labels.*.name, 'automerge')) ||
       (github.event_name == 'workflow_run' &&
         github.event.workflow_run.conclusion == 'success' &&
-        toJSON(github.event.workflow_run.pull_requests) != '[]' &&
-        github.event.workflow_run.pull_requests[0].base.ref == 'main')
+        contains(github.event.workflow_run.pull_requests.*.base.ref, 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -92,7 +94,11 @@ jobs:
                 merged=true
                 echo "merged=true" >> "$GITHUB_OUTPUT"
               elif gh api "repos/$REPOSITORY/pulls/$number/merge" > /dev/null; then
-                echo "Pull request #$number was already merged by another run; skipping it."
+                # The merge may be this run's own, with its response lost, so
+                # still start Deploy; an extra dispatch deploys nothing new.
+                echo "Pull request #$number is already merged; skipping it."
+                merged=true
+                echo "merged=true" >> "$GITHUB_OUTPUT"
               else
                 echo "::error::Pull request #$number could not be merged."
                 failed=true
