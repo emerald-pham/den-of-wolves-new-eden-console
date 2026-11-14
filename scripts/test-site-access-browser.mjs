@@ -1,7 +1,9 @@
 // Focused rendered check for the site access gate on the built candidate.
 // Loopback hosts are ungated, so each page sets the local force-on switch with
-// a test password hash. Run `npm run build` first; screenshots go to
-// SITE_ACCESS_SCREENSHOT_DIR when it is set.
+// a test password hash. It serves the existing dist/ and never builds, so run
+// `npm run build` first (CI reuses its built artifact):
+//   node --test scripts/test-site-access-browser.mjs
+// Screenshots go to SITE_ACCESS_SCREENSHOT_DIR when it is set.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -20,7 +22,12 @@ const VIEWPORTS = [
   { name: 'phone', width: 390, height: 844, motion: 'reduce' },
   { name: 'desktop', width: 1440, height: 900, motion: 'no-preference' },
   { name: 'short-landscape', width: 844, height: 390, motion: 'reduce' },
+  { name: 'landscape-667x320', width: 667, height: 320, motion: 'reduce' },
+  { name: 'landscape-568x320', width: 568, height: 320, motion: 'no-preference' },
 ];
+// Elements whose rendered type must match wherever the gate appears.
+const TYPE_SAMPLES = ['.landing__title-line', '.landing__title-sub', '.landing__label', '#site-password',
+  'button[type="submit"]', '.site-access__help'];
 
 async function openContext(browser, viewport) {
   const context = await browser.newContext({
@@ -53,7 +60,7 @@ async function layout(page) {
       const rect = element.getBoundingClientRect();
       const style = getComputedStyle(element);
       return {
-        left: rect.left, right: rect.right, width: rect.width, height: rect.height,
+        left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height,
         fontFamily: style.fontFamily, fontSize: Number.parseFloat(style.fontSize),
         color: style.color, visibility: style.visibility, opacity: style.opacity,
       };
@@ -71,6 +78,29 @@ async function layout(page) {
   });
 }
 
+async function gateType(page) {
+  return page.evaluate((selectors) => Object.fromEntries(selectors.map((selector) => {
+    const style = getComputedStyle(document.querySelector(selector));
+    return [selector, `${style.fontFamily} ${style.fontSize} ${style.fontWeight}`];
+  })), TYPE_SAMPLES);
+}
+
+async function startServer(t) {
+  assert.ok(existsSync(resolve(ROOT, 'dist/index.html')), 'Run npm run build before this check.');
+  const server = await preview({
+    configFile: resolve(ROOT, 'vite.config.ts'),
+    preview: { host: '127.0.0.1', port: 0, strictPort: false },
+    logLevel: 'silent',
+  });
+  const address = server.httpServer.address();
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.httpServer.close(done));
+  });
+  return { origin: `http://127.0.0.1:${address.port}`, browser };
+}
+
 function assertReadableControl(control, viewport, label) {
   assert.ok(control, `${viewport.name}: ${label} is missing`);
   assert.ok(control.left >= 0 && control.right <= viewport.width, `${viewport.name}: ${label} is clipped horizontally`);
@@ -79,19 +109,7 @@ function assertReadableControl(control, viewport, label) {
 }
 
 test('site access gate renders, rejects, unlocks and continues on the built candidate', async (t) => {
-  assert.ok(existsSync(resolve(ROOT, 'dist/index.html')), 'Run npm run build before this check.');
-  const server = await preview({
-    configFile: resolve(ROOT, 'vite.config.ts'),
-    preview: { host: '127.0.0.1', port: 0, strictPort: false },
-    logLevel: 'silent',
-  });
-  const address = server.httpServer.address();
-  const origin = `http://127.0.0.1:${address.port}`;
-  const browser = await chromium.launch();
-  t.after(async () => {
-    await browser.close();
-    await new Promise((done) => server.httpServer.close(done));
-  });
+  const { origin, browser } = await startServer(t);
 
   for (const viewport of VIEWPORTS) {
     await t.test(viewport.name, async () => {
@@ -126,6 +144,10 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
       const wrong = await layout(page);
       assertReadableControl(wrong.alert, viewport, 'incorrect password message');
       assert.ok(wrong.overflowX <= 0, `${viewport.name}: horizontal overflow after a miss`);
+      assert.ok(wrong.alert.top >= 0 && wrong.alert.bottom <= viewport.height,
+        `${viewport.name}: the incorrect password message is outside the ${viewport.height}px viewport`);
+      assert.ok(wrong.alert.top >= wrong.field.bottom - 1 && wrong.alert.top - wrong.field.bottom <= 32,
+        `${viewport.name}: the incorrect password message is not directly under the field`);
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'site-password',
         `${viewport.name}: focus left the password field after a miss`);
       await shot(page, `${viewport.name}-incorrect`);
@@ -160,8 +182,12 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
     const viewport = VIEWPORTS[0];
     const context = await openContext(browser, viewport);
     const page = await context.newPage();
+    await page.goto(`${origin}/#/`, { waitUntil: 'networkidle' });
+    await page.getByLabel('Site password').waitFor();
+    const consoleType = await gateType(page);
     await page.goto(`${origin}/casting`, { waitUntil: 'networkidle' });
     await page.getByLabel('Site password').waitFor();
+    assert.deepEqual(await gateType(page), consoleType, 'the casting gate type differs from the console gate');
     assert.equal(await page.locator('#casting-app').isVisible(), false, 'casting content is visible while locked');
     const entry = await layout(page);
     assert.ok(entry.overflowX <= 0, 'casting gate overflows horizontally');
@@ -178,6 +204,48 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
     await page.goto(`${origin}/#/`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /create a session/i }).waitFor();
     assert.equal(await page.getByLabel('Site password').count(), 0, 'the console stayed locked after the casting unlock');
+    await context.close();
+  });
+
+  await t.test('enlarged text at 320px stays inside the screen', async () => {
+    const viewport = { name: 'enlarged-320', width: 320, height: 640, motion: 'reduce' };
+    const context = await openContext(browser, viewport);
+    const page = await context.newPage();
+    await page.goto(`${origin}/#/`, { waitUntil: 'networkidle' });
+    await page.getByLabel('Site password').waitFor();
+    await page.evaluate(() => { document.documentElement.style.fontSize = '32px'; });
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize), '32px',
+      'the enlarged case must use a 200% root font size');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('wolf pack 8');
+    await page.keyboard.press('Enter');
+    await page.getByRole('alert').filter({ hasText: 'Incorrect site password' }).waitFor();
+    const entry = await layout(page);
+    await shot(page, 'enlarged-320-incorrect');
+    assert.ok(entry.overflowX <= 0, `enlarged text: horizontal overflow ${entry.overflowX}px`);
+    assert.ok(entry.title.left >= 0 && entry.title.right <= viewport.width, 'enlarged text: the title is clipped');
+    assertReadableControl(entry.field, viewport, 'password field');
+    assertReadableControl(entry.button, viewport, 'Unlock button');
+    assertReadableControl(entry.help, viewport, 'GM help line');
+    assertReadableControl(entry.alert, viewport, 'incorrect password message');
+    await context.close();
+  });
+
+  await t.test('a published review page shows only the gate in the console typography', async () => {
+    const viewport = VIEWPORTS[0];
+    const context = await openContext(browser, viewport);
+    const page = await context.newPage();
+    await page.goto(`${origin}/#/`, { waitUntil: 'networkidle' });
+    await page.getByLabel('Site password').waitFor();
+    const consoleType = await gateType(page);
+    await page.goto(`${origin}/pc01-review.html`, { waitUntil: 'networkidle' });
+    await page.getByLabel('Site password').waitFor({ timeout: 5_000 });
+    assert.equal(await page.evaluate(() => document.querySelectorAll('#root > :not(.site-access)').length), 0,
+      'review content renders beside the gate');
+    assert.deepEqual(await gateType(page), consoleType, 'the review page gate type differs from the console gate');
+    const entry = await layout(page);
+    assert.ok(entry.overflowX <= 0, 'the review page gate overflows horizontally');
+    await shot(page, 'review-entry');
     await context.close();
   });
 });
