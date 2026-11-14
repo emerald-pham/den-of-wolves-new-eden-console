@@ -798,6 +798,18 @@ test('paths excluded by the GitHub Actions trigger are rejected before local wor
   assert.equal(git(fixture.repo, 'ls-remote', 'origin', 'refs/heads/topic/ci-handoff'), '');
 });
 
+test('a documentation-only follow-up to a published branch hands off, because pull request CI filters the whole pull request', async () => {
+  const fixture = createFixture();
+  git(fixture.repo, 'push', 'origin', 'HEAD:refs/heads/topic/ci-handoff');
+  mkdirSync(join(fixture.repo, 'docs'), { recursive: true });
+  writeFileSync(join(fixture.repo, 'docs/notes.md'), 'follow-up notes\n');
+  git(fixture.repo, 'add', 'docs/notes.md');
+  git(fixture.repo, 'commit', '-m', 'docs: follow-up notes');
+  const headSha = git(fixture.repo, 'rev-parse', 'HEAD');
+  const result = await runFixtureHandoff(fixture, { runCommand: successfulAdapter([]) });
+  assert.equal(result.remoteSha, headSha);
+});
+
 const RULE_DOCUMENTS = ['docs/AGENT_EXECUTION_POLICY.md', 'docs/TICKER_BEHAVIOR.md', 'docs/LOCAL_STORAGE.md'];
 
 test('the pull request CI trigger filter lists the rule documents that CLAUDE.md points to', () => {
