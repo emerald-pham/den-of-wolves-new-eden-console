@@ -263,6 +263,7 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
     const cases = [
       { width: 1440, height: 900, rootFont: '16px' },
       { width: 1440, height: 900, rootFont: '32px' },
+      { width: 1920, height: 1080, rootFont: '32px' },
       { width: 320, height: 640, rootFont: '32px' },
       { width: 390, height: 844, rootFont: '32px' },
       { width: 568, height: 320, rootFont: '16px' },
