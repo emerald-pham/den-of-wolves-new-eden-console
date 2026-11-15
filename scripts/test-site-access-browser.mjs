@@ -234,6 +234,28 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
       ['GM help line', entry.help], ['incorrect password message', entry.alert]]) {
       assert.ok(control.right <= entry.panel.right, `enlarged text: the ${label} spills out of the entry panel`);
     }
+
+    // Unlocked, the landing behind the gate shares its title and must fit too.
+    await page.getByLabel('Site password').fill(TEST_PASSWORD);
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: /create a session/i }).waitFor();
+    const landing = await page.evaluate(() => ({
+      fontSize: getComputedStyle(document.documentElement).fontSize,
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      controls: [...document.querySelectorAll('.landing__title-line, .landing button, .landing input, .landing a[href]')]
+        .map((element) => {
+          const rect = element.getBoundingClientRect();
+          return { label: element.textContent?.trim() || element.id, left: rect.left, right: rect.right };
+        }),
+    }));
+    await shot(page, 'enlarged-320-landing');
+    assert.equal(landing.fontSize, '32px', 'the enlarged landing must keep the 200% root font size');
+    assert.ok(landing.overflowX <= 0, `enlarged landing: horizontal overflow ${landing.overflowX}px`);
+    assert.ok(landing.controls.length >= 4, 'enlarged landing: the title and controls were not found');
+    for (const control of landing.controls) {
+      assert.ok(control.left >= 0 && control.right <= viewport.width,
+        `enlarged landing: "${control.label}" spans ${control.left}-${control.right}px of ${viewport.width}px`);
+    }
     await context.close();
   });
 
