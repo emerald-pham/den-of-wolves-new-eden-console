@@ -268,6 +268,8 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
       { width: 568, height: 320, rootFont: '16px' },
       { width: 568, height: 320, rootFont: '32px' },
       { width: 667, height: 320, rootFont: '16px' },
+      { width: 667, height: 320, rootFont: '32px' },
+      { width: 768, height: 1024, rootFont: '32px' },
     ];
     const context = await openContext(browser, { ...cases[0], motion: 'reduce' });
     const page = await context.newPage();
@@ -289,13 +291,20 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
         };
         return {
           overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          readouts: [...document.querySelectorAll('.arrival-readout')].map((panel) => ({
-            label: panel.querySelector('.arrival-readout__label')?.textContent?.trim(),
-            panel: box(panel),
-            value: box(panel.querySelector('.arrival-readout__value > span')),
-          })),
+          readouts: [...document.querySelectorAll('.arrival-readout')].map((panel) => {
+            // The label's rendered text, not its box: an unbreakable word can overflow the box.
+            const text = document.createRange();
+            text.selectNodeContents(panel.querySelector('.arrival-readout__label'));
+            return {
+              label: panel.querySelector('.arrival-readout__label')?.textContent?.trim(),
+              panel: box(panel),
+              value: box(panel.querySelector('.arrival-readout__value > span')),
+              labelText: box(text),
+            };
+          }),
           topline: [...document.querySelectorAll('.arrival-topline > span')]
             .filter((span) => getComputedStyle(span).display !== 'none').map(box),
+          toplineFont: Number.parseFloat(getComputedStyle(document.querySelector('.arrival-topline')).fontSize),
           chrome: [...document.querySelectorAll('.app-header .indicator, .app-header .settings-button')]
             .map((element) => ({ label: element.getAttribute('aria-label') || element.textContent?.trim(), ...box(element) })),
         };
@@ -304,11 +313,20 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
       assert.equal(landing.readouts.length, 4, `${name}: the arrival readouts were not found`);
       assert.ok(landing.topline.length >= 1 && landing.chrome.length === 2, `${name}: the top line or chrome is missing`);
       if (landing.overflowX > 0) failures.push(`${name}: the landing scrolls sideways by ${landing.overflowX}px`);
-      for (const { label, panel, value } of landing.readouts) {
-        if (value.left < panel.left - 0.5 || value.right > panel.right + 0.5) {
-          failures.push(`${name}: the "${label}" value spans ${Math.round(value.left)}-${Math.round(value.right)}px, `
-            + `outside its panel at ${Math.round(panel.left)}-${Math.round(panel.right)}px`);
+      for (const { label, panel, value, labelText } of landing.readouts) {
+        for (const [part, extent] of [['value', value], ['label', labelText]]) {
+          if (extent.left < panel.left - 0.5 || extent.right > panel.right + 0.5) {
+            failures.push(`${name}: the "${label}" ${part} spans ${Math.round(extent.left)}-${Math.round(extent.right)}px, `
+              + `outside its panel at ${Math.round(panel.left)}-${Math.round(panel.right)}px`);
+          }
         }
+      }
+      // Side by side, the two top-line labels need a gap clearly wider than a word space
+      // (two character cells), or they read as one run of text.
+      const [lead, status] = landing.topline;
+      if (status && lead.top < status.bottom && status.top < lead.bottom
+        && status.left - lead.right < 2 * landing.toplineFont) {
+        failures.push(`${name}: the top-line labels run together, ${Math.round(status.left - lead.right)}px apart`);
       }
       for (const line of landing.topline) {
         for (const control of landing.chrome) {
