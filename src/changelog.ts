@@ -27,6 +27,17 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
+      'With text enlarged on a narrow phone, the opening screen now fits the screen: the title wraps and the session controls stay in view instead of scrolling sideways.',
+      '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    ],
+  },
+  {
+    version: '0.5.79',
+    implementationProgress: {
+      completed: 703, total: 751, percentage: '93.61%',
+      done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
+    },
+    changes: [
       'The console and the casting companion now open on a site password screen. Ask your GM for the site password; once entered, this browser stays unlocked until the password changes, including after you disconnect. Shared links open after you unlock.',
       'The GM access password does not unlock the site; enter the site password first.',
       'Search engines are asked not to list the console.',
