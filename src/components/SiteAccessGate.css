@@ -1,13 +1,6 @@
 /* Site access entry screen: the landing title and panel, sized to its content.
    Compound selectors outrank the later landing sheets that share these classes. */
 .landing.site-access { align-content: center; }
-/* With enlarged text the landing title's longest word outgrows a 320px screen.
-   Cap it here by width (unchanged at ordinary text sizes) and let any word
-   that still cannot fit wrap; the shared landing title is left alone. */
-.site-access .landing__title-line {
-  font-size: min(clamp(2.5rem, 6vw, 5.5rem), 16vw);
-  overflow-wrap: anywhere;
-}
 .landing__actions.site-access__form {
   display: grid;
   grid-template-columns: minmax(0, 22rem) auto;
