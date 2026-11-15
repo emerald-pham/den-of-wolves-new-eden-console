@@ -4,7 +4,8 @@
   align-content: center;
   place-content: initial;
   gap: clamp(1.5rem, 4vh, 3rem);
-  padding: max(5rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right)) max(2rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  /* Clear the shared header; this only exceeds 5rem when enlarged text wraps it onto a second row. */
+  padding: max(5rem, calc(max(0.75rem, env(safe-area-inset-top)) + var(--app-header-height, 0px) + 0.75rem)) max(1.25rem, env(safe-area-inset-right)) max(2rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
   z-index: 1;
   text-align: left;
 }
@@ -25,6 +26,12 @@
 .arrival-readout__value { grid-row: 1; align-self: center; justify-self: center; padding: clamp(1rem, 3vw, 2rem) 0.5rem 0.75rem; font: clamp(5rem, 12vw, 10rem)/1.2 var(--cic-display); font-variant-numeric: tabular-nums; color: var(--cic-cyan); text-shadow: 0 0 32px #46c8de40; }
 .arrival-readout:nth-child(3) .arrival-readout__value { color: var(--cic-amber); text-shadow: 0 0 32px #e8892b40; }
 .arrival-readout--population .arrival-readout__value { font-size: clamp(3.5rem, 7vw, 5rem); }
+/* The estimate's seven monospace characters must fit its column. The value spans the column
+   (a container here, not on the subgridded readout, so the shared rows still align) and the
+   cap only bites where the estimate would otherwise cross the panel's edge: wide desktop
+   columns and enlarged text. Elsewhere the estimate keeps its size. */
+.arrival-readout--population > .arrival-readout__value { justify-self: stretch; text-align: center; container-type: inline-size; }
+.arrival-readout--population .arrival-readout__value > span { font-size: min(1em, 100cqi / 4.4); }
 .arrival-digit { display: inline-block; animation: cic-resolve 1100ms ease-out both; }
 .landing__actions { position: relative; z-index: 6; display: flex; flex-wrap: wrap; align-items: end; gap: 1.25rem; padding: 1.5rem; background: var(--cic-void); }
 .landing__join { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
