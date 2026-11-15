@@ -27,7 +27,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
-      'On the opening screen, the population estimate now stays inside its panel on wide screens, the page no longer scrolls sideways on a wide screen with enlarged text, and the Settings button no longer covers the top line on a narrow phone with enlarged text.',
+      'On the opening screen, every readout now stays inside its panel on wide screens, and with enlarged text the page no longer scrolls sideways: on tablets and landscape phones the readouts move to two columns, and the Settings button no longer covers the top line on a narrow phone.',
       '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
     ],
   },
