@@ -27,11 +27,12 @@
 .arrival-readout__value { grid-row: 1; align-self: center; justify-self: center; padding: clamp(1rem, 3vw, 2rem) 0.5rem 0.75rem; font: clamp(5rem, 12vw, 10rem)/1.2 var(--cic-display); font-variant-numeric: tabular-nums; color: var(--cic-cyan); text-shadow: 0 0 32px #46c8de40; }
 .arrival-readout:nth-child(3) .arrival-readout__value { color: var(--cic-amber); text-shadow: 0 0 32px #e8892b40; }
 .arrival-readout--population .arrival-readout__value { font-size: clamp(3.5rem, 7vw, 5rem); }
-/* The estimate's seven monospace characters must fit its column. The value spans the column
-   (a container here, not on the subgridded readout, so the shared rows still align) and the
-   cap only bites where the estimate would otherwise cross the panel's edge: wide desktop
-   columns and enlarged text. Elsewhere the estimate keeps its size. */
-.arrival-readout--population > .arrival-readout__value { justify-self: stretch; text-align: center; container-type: inline-size; }
+/* Each value must fit its column: two monospace digits, or the estimate's seven characters.
+   The value spans the column (a container here, not on the subgridded readout, so the shared
+   rows still align) and the caps only bite where a value would otherwise cross its panel's
+   edge: wide desktop columns and enlarged text. Elsewhere every value keeps its size. */
+.arrival-readout > .arrival-readout__value { justify-self: stretch; text-align: center; container-type: inline-size; }
+.arrival-readout__value > span { font-size: min(1em, 100cqi / 1.2); }
 .arrival-readout--population .arrival-readout__value > span { font-size: min(1em, 100cqi / 4.4); }
 .arrival-digit { display: inline-block; animation: cic-resolve 1100ms ease-out both; }
 .landing__actions { position: relative; z-index: 6; display: flex; flex-wrap: wrap; align-items: end; gap: 1.25rem; padding: 1.5rem; background: var(--cic-void); }
