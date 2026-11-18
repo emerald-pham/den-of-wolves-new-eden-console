@@ -18,6 +18,7 @@
 import {
   initialClientSessionState,
   reconcileSession,
+  type SessionReconciliationContext,
   type SessionReconciliationEvent,
 } from '@/lib/sessionReconciliation';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -27,6 +28,25 @@ import type { GameSession, Player } from '@/types/game';
 export type SessionReplyEvent = Extract<SessionReconciliationEvent, {
   readonly type: 'command-result' | 'feature-reply' | 'resume-result' | 'station-authority-lost';
 }>;
+
+type StoreState = ReturnType<typeof useSessionStore.getState>;
+
+/**
+ * The store facts an event is reconciled against, for the session, player and
+ * GM claim it is judged for: the listener's own, or the shown ones for a reply.
+ */
+export function reconciliationContext(
+  state: StoreState,
+  identity: Pick<SessionReconciliationContext, 'sessionId' | 'playerUid' | 'gmInstanceId'>,
+): SessionReconciliationContext {
+  return {
+    ...identity,
+    me: state.me,
+    gmInstance: state.gmInstance,
+    connection: state.connection,
+    sessionSnapshotFreshness: state.sessionSnapshotFreshness,
+  };
+}
 
 /**
  * Write a reconciled session. With `identity`, the store re-hydrates that
@@ -57,15 +77,11 @@ export function writeReconciledSession(
 export function dispatchSessionEvent(event: SessionReplyEvent): void {
   const state = useSessionStore.getState();
   const from = state.session;
-  const { next, signals } = reconcileSession(initialClientSessionState(from), event, {
+  const { next, signals } = reconcileSession(initialClientSessionState(from), event, reconciliationContext(state, {
     sessionId: from?.id ?? '',
     playerUid: state.me?.uid ?? '',
     gmInstanceId: state.gmInstance?.id,
-    me: state.me,
-    gmInstance: state.gmInstance,
-    connection: state.connection,
-    sessionSnapshotFreshness: state.sessionSnapshotFreshness,
-  });
+  }));
   writeReconciledSession(from, next.session, signals.identity);
 }
 

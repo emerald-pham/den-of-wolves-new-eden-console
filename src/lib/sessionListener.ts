@@ -18,10 +18,9 @@ import {
   type AuthorityFacts,
   type ClientSessionState,
   type SessionReconciliation,
-  type SessionReconciliationContext,
   type SessionReconciliationEvent,
 } from '@/lib/sessionReconciliation';
-import { writeReconciledSession } from '@/lib/sessionDispatch';
+import { reconciliationContext, writeReconciledSession } from '@/lib/sessionDispatch';
 import { selectHasLiveServerSnapshot, useSessionStore } from '@/store/useSessionStore';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import { findConsoleRole } from '@/data/roles';
@@ -172,21 +171,16 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
       pendingStationRelease.current = { ...pending, playerProjectionFresh: false };
     }
   };
-  const contextFrom = (state: StoreState): SessionReconciliationContext => ({
-    sessionId,
-    playerUid,
-    gmInstanceId,
-    me: state.me,
-    gmInstance: state.gmInstance,
-    connection: state.connection,
-    sessionSnapshotFreshness: state.sessionSnapshotFreshness,
-  });
   const reconcile = (
     event: SessionReconciliationEvent,
     state: StoreState = useSessionStore.getState(),
   ): SessionReconciliation & { readonly from: ClientSessionState['session'] } => {
     const from = useSessionStore.getState().session;
-    return { ...reconcileSession({ ...reconciled, session: from }, event, contextFrom(state)), from };
+    return {
+      ...reconcileSession({ ...reconciled, session: from }, event,
+        reconciliationContext(state, { sessionId, playerUid, gmInstanceId })),
+      from,
+    };
   };
   let subscribeLoyaltyCensusFn: (
     sessionId: string,
