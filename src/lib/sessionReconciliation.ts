@@ -439,6 +439,11 @@ function setStoreFreshness(draft: Draft, fresh: boolean): void {
   if (wasFresh && !fresh) loseFreshness(draft);
 }
 
+/**
+ * Not `loseFreshness` alone: before the session was ever live, a cache
+ * snapshot leaves an accepted player projection fresh, so candidate names can
+ * still follow the first server snapshot.
+ */
 function receiveSessionFreshness(draft: Draft, fresh: boolean): void {
   setStoreFreshness(draft, fresh);
   if (!fresh) {
@@ -502,6 +507,11 @@ function receivePlayer(draft: Draft, next: Player): void {
   }
 }
 
+/**
+ * Not `loseFreshness` alone: the player projection is never fresh after an
+ * error, but before the session was ever live a buffered facilitator
+ * projection (and its Voyage 33 position) waits for the first server snapshot.
+ */
 function receiveListenerError(draft: Draft): void {
   draft.playerProjectionFresh = false;
   draft.signals.freshnessLost = true;
