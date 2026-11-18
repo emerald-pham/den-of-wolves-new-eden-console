@@ -24,7 +24,16 @@ _Avoid_: Admin password, site password
 ### Facilitator
 
 **Facilitator feed**:
-The one source of a GM console's facilitator-only live data. It opens those
-private listeners only while this device's GM instance is verified, and when GM
-authority is lost it stops every one of them and clears the private data.
+The one source of a GM console's facilitator-only live data. Its crisis
+listeners wait until the live GM instance manifest lists this device's GM
+instance; its other private listeners open while that check is still running,
+on the device's own record of its GM authority. When the manifest drops this
+instance or a manifest or crisis link fails, the feed revokes authority: it
+stops the manifest and crisis listeners, clears the instance list, rosters and
+crisis data, and takes the device offline for GM recovery. The console must
+then disconnect the feed, as it does whenever the authority facts change.
+Disconnecting stops every remaining listener and clears the remaining private
+data, but leaves the event log, damage draws, Wolf attack window, GM instance
+list, connected roster and approaching-vessel response as they were. A feed
+supports one connection at a time.
 _Avoid_: GM listeners, GM subscriptions, private feeds

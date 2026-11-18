@@ -70,8 +70,16 @@ export interface FacilitatorAuthority {
 }
 
 /**
- * idle: not connected. verifying: listeners open while the live manifest proves this instance.
- * live: verified. revoked: authority was lost and private data was cleared.
+ * idle: not connected.
+ * verifying: the manifest listener is open, and so are the listeners that need only this device's local
+ *   authority facts. The crisis listeners (crisis state, approaching-vessel response, zealotry response,
+ *   civil-unrest resolution and arrest posse calculation) wait until the live manifest lists this instance.
+ * live: the manifest verified this instance and the crisis listeners are open.
+ * revoked: the manifest dropped this instance, or the manifest or crisis link failed. The manifest and crisis
+ *   listeners stopped; the instances, both rosters, replacement eligibility, approaching-vessel response,
+ *   crisis, zealotry response, civil-unrest resolution and arrest calculation were cleared; and the store went
+ *   offline for GM recovery. The other listeners stay open until the caller disconnects, which it must do
+ *   when the authority facts change.
  */
 export type FacilitatorFeedStatus = 'idle' | 'verifying' | 'live' | 'revoked';
 
@@ -123,7 +131,11 @@ export interface FacilitatorFeed {
   getState(): FacilitatorFeedState;
   /** Notifies on every feed state change. */
   observe(listener: () => void): () => void;
-  /** Opens the facilitator listeners for these authority facts; the returned function closes them. */
+  /**
+   * Opens the facilitator listeners for these authority facts; the returned function closes them and clears
+   * every private slice except events, damageDraws, wolfAttackWindow, instances, connectedPlayers and
+   * approachingVesselResponse. A feed supports one connection at a time: disconnect before connecting again.
+   */
   connect(authority: FacilitatorAuthority, reactions?: FacilitatorFeedReactions): () => void;
   /** Follows one arrest case; the returned function stops and clears it. */
   watchArrestCase(sessionId: string, targetUid: string): () => void;
@@ -133,8 +145,11 @@ export interface FacilitatorFeed {
   ): void;
   /** The authority key a facilitator command must hold now. */
   mutationAuthorityKey(): string | null;
-  /** The authority key the live manifest last verified, or null. */
-  verifiedAuthorityKey(): string | null;
+  /**
+   * The authority key the live manifest last verified, or null after revoke or disconnect. It does not recheck
+   * the current authority facts, so compare it with mutationAuthorityKey().
+   */
+  lastVerifiedAuthorityKey(): string | null;
 }
 
 const INITIAL_STATE: FacilitatorFeedState = {
@@ -626,7 +641,7 @@ export function createFacilitatorFeed(
       ) return null;
       return `${current.session.id}:${current.me.uid}:${current.gmInstance.id}:${authorityGeneration}`;
     },
-    verifiedAuthorityKey: () => verifiedKey,
+    lastVerifiedAuthorityKey: () => verifiedKey,
   };
 }
 

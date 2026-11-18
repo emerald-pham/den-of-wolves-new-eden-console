@@ -1769,7 +1769,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   async function advanceCrisis(state: CrisisStateName): Promise<void> {
     if (crisisMutationState || !nextCrisisStates(gmCrisisState).includes(state)) return;
     const authorityKey = currentCrisisAuthorityKey();
-    if (!authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) {
+    if (!authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       setCrisisMessage('Live GM authority is still being verified; retry when the manifest is current.');
       return;
     }
@@ -1810,7 +1810,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       });
       if (
         currentCrisisAuthorityKey() !== authorityKey ||
-        facilitatorFeed.verifiedAuthorityKey() !== authorityKey
+        facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey
       ) return;
       setCrisisMessage(
         disposition === 'queued'
@@ -1820,7 +1820,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     } catch (cause) {
       if (
         currentCrisisAuthorityKey() !== authorityKey ||
-        facilitatorFeed.verifiedAuthorityKey() !== authorityKey
+        facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey
       ) return;
       const error = normalizeCommandError(cause);
       setCrisisMessage(
@@ -1831,7 +1831,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     } finally {
       if (
         currentCrisisAuthorityKey() === authorityKey &&
-        facilitatorFeed.verifiedAuthorityKey() === authorityKey
+        facilitatorFeed.lastVerifiedAuthorityKey() === authorityKey
       ) setCrisisMutationState(null);
     }
   }
@@ -1839,7 +1839,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   async function changeDiseaseQuarantine(action: 'activate' | 'release'): Promise<void> {
     if (quarantineMutation) return;
     const authorityKey = currentCrisisAuthorityKey();
-    if (!authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) {
+    if (!authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       setCrisisMessage('Live GM authority is still being verified; retry when the manifest is current.');
       return;
     }
@@ -1848,20 +1848,20 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     try {
       const disposition = await setDiseaseQuarantine(action);
       if (currentCrisisAuthorityKey() !== authorityKey ||
-          facilitatorFeed.verifiedAuthorityKey() !== authorityKey) return;
+          facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       setCrisisMessage(disposition === 'queued'
         ? 'Quarantine policy queued // waiting for the live facilitator connection.'
         : `Quarantine ${action === 'activate' ? 'activated' : 'released'} // communications remain available.`);
     } catch (cause) {
       if (currentCrisisAuthorityKey() !== authorityKey ||
-          facilitatorFeed.verifiedAuthorityKey() !== authorityKey) return;
+          facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       const error = normalizeCommandError(cause);
       setCrisisMessage(error.kind === 'stale-revision'
         ? 'Quarantine changed // review the live state and retry.'
         : 'Quarantine change rejected // the server did not commit this change.');
     } finally {
       if (currentCrisisAuthorityKey() === authorityKey &&
-          facilitatorFeed.verifiedAuthorityKey() === authorityKey) setQuarantineMutation(false);
+          facilitatorFeed.lastVerifiedAuthorityKey() === authorityKey) setQuarantineMutation(false);
     }
   }
 
@@ -1872,7 +1872,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     const crisis = useSessionStore.getState().gmCrisisState;
     const authorityKey = currentCrisisAuthorityKey();
     if (!crisis || crisis.crisisKind !== 'approaching-vessel' || crisis.state !== 'debated' ||
-        !authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) {
+        !authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       throw new Error('Record the response only for the current debated Approaching Vessel crisis with live GM authority.');
     }
     await recordApproachingVesselResponse(response, expectedResponseRevision);
@@ -1895,7 +1895,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       return;
     }
     const authorityKey = currentCrisisAuthorityKey();
-    if (!authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) {
+    if (!authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       setCrisisMessage('Live GM authority is still being verified; retry when the manifest is current.');
       return;
     }
@@ -1903,14 +1903,14 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     setCrisisMessage(null);
     try {
       const disposition = await admitVoyage33(crisis.crisisId);
-      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       setCrisisMessage(
         disposition === 'queued'
           ? 'Voyage 33-0 admission queued // waiting for the live facilitator connection.'
           : 'Voyage 33-0 admitted // host docking and maintenance remain pending.',
       );
     } catch (cause) {
-      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       const error = normalizeCommandError(cause);
       setCrisisMessage(
         error.kind === 'stale-revision'
@@ -1918,7 +1918,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
           : 'Voyage 33-0 admission rejected // the server did not commit this change.',
       );
     } finally {
-      if (currentCrisisAuthorityKey() === authorityKey && facilitatorFeed.verifiedAuthorityKey() === authorityKey) {
+      if (currentCrisisAuthorityKey() === authorityKey && facilitatorFeed.lastVerifiedAuthorityKey() === authorityKey) {
         setVoyageAdmissionMutation(false);
       }
     }
@@ -1942,7 +1942,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       return;
     }
     const authorityKey = currentCrisisAuthorityKey();
-    if (!authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) {
+    if (!authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       setZealotryMessage('Live GM authority is still being verified; retry when the manifest is current.');
       return;
     }
@@ -1954,14 +1954,14 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         customResponse,
         zealotryRationaleDraft,
       );
-      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       setZealotryMessage(
         disposition === 'queued'
           ? 'Zealotry response queued // waiting for the live facilitator connection.'
           : 'Zealotry response recorded privately // publication and law handling remain separate.',
       );
     } catch (cause) {
-      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       const error = normalizeCommandError(cause);
       setZealotryMessage(
         error.kind === 'stale-revision'
@@ -1969,7 +1969,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
           : 'Zealotry response rejected // the server did not commit this record.',
       );
     } finally {
-      if (currentCrisisAuthorityKey() === authorityKey && facilitatorFeed.verifiedAuthorityKey() === authorityKey) {
+      if (currentCrisisAuthorityKey() === authorityKey && facilitatorFeed.lastVerifiedAuthorityKey() === authorityKey) {
         setZealotryMutation(false);
       }
     }
@@ -1988,7 +1988,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
       return;
     }
     const authorityKey = currentCrisisAuthorityKey();
-    if (!authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) {
+    if (!authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       setCivilUnrestMessage('Live GM authority is still being verified; retry when the manifest is current.');
       return;
     }
@@ -2000,14 +2000,14 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
         consequence,
         civilUnrestRationaleDraft,
       );
-      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       setCivilUnrestMessage(
         disposition === 'queued'
           ? 'Civil Unrest resolution queued // waiting for the live facilitator connection.'
           : 'Civil Unrest resolution recorded privately // no fleet change or public publication.',
       );
     } catch (cause) {
-      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.verifiedAuthorityKey() !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       const error = normalizeCommandError(cause);
       setCivilUnrestMessage(
         error.kind === 'stale-revision'
@@ -2015,7 +2015,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
           : 'Civil Unrest resolution rejected // the server did not commit this record.',
       );
     } finally {
-      if (currentCrisisAuthorityKey() === authorityKey && facilitatorFeed.verifiedAuthorityKey() === authorityKey) {
+      if (currentCrisisAuthorityKey() === authorityKey && facilitatorFeed.lastVerifiedAuthorityKey() === authorityKey) {
         setCivilUnrestMutation(false);
       }
     }
