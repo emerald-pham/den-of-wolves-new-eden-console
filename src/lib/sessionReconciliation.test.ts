@@ -111,7 +111,7 @@ describe('session reconciliation', () => {
   });
 
   it('a public header update keeps the facilitator organiser chart and candidate checkpoint', () => {
-    const checkpoint = { cycle: 3, planExists: true, checkedAt: '2026-11-18T00:01:00.000Z' };
+    const checkpoint = { cycle: 6 as const, planExists: true, checkedAt: '2026-11-18T00:01:00.000Z' };
     const { state } = replay([
       { type: 'header-snapshot', session: header },
       { type: 'session-freshness', fresh: true },
