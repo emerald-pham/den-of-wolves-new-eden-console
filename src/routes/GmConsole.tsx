@@ -97,7 +97,7 @@ import {
   resolvePresidentialElection,
 } from '@/lib/presidentialElectionService';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
-import { useFacilitatorFeed } from '@/lib/facilitatorFeed';
+import { useFacilitatorFeed, type LoadFacilitatorFeedListeners } from '@/lib/facilitatorFeed';
 import { useMotionPreference } from '@/lib/motionPreference';
 import { hasActiveTurnTimer, phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
 import { facilitatorQueueFor } from '@/lib/facilitatorQueue';
@@ -443,7 +443,12 @@ function sameRoleConfiguration(left: readonly string[], right: readonly string[]
   return counts.size === 0;
 }
 
-export default function GmConsole() {
+export interface GmConsoleProps {
+  /** The facilitator feed's listeners. Production omits it and loads Firestore lazily. */
+  readonly loadFacilitatorFeedListeners?: LoadFacilitatorFeedListeners;
+}
+
+export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsoleProps = {}) {
   const { reducedMotion } = useMotionPreference();
   const session = useSessionStore((state) => state.session);
   const sessionId = session?.id;
@@ -472,7 +477,7 @@ export default function GmConsole() {
     pendingCommands.flatMap((command) =>
       command.kind === 'kickPlayer' ? [command.payload.targetUid] : []),
   );
-  const [facilitatorFeedState, facilitatorFeed] = useFacilitatorFeed();
+  const [facilitatorFeedState, facilitatorFeed] = useFacilitatorFeed(loadFacilitatorFeedListeners);
   const {
     instances, connectedPlayers, allPlayers, replacementEligibility, events, damageDraws, loading,
     wolfAttackWindow, wolfAttackPreparation, wolfAttackState, wolfAssignment, wolfActionReceipt,
