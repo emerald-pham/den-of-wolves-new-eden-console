@@ -131,6 +131,19 @@ describe.each(['command-result', 'feature-reply'] as const)('session reconciliat
 
     expect(state.session).toMatchObject({ id: 's2', setupRevision: 1 });
   });
+
+  it('a reply that names no session while none is shown writes nothing', () => {
+    // A caller that read the session after disconnect passes a null basis
+    // behind a non-null assertion.
+    const basis = null as unknown as GameSession;
+    const result = { ...header, setupRevision: 2 } as GameSession;
+
+    const { state } = replay([{ type, basis, session: result }], {
+      state: initialClientSessionState(null), context: playerContext(),
+    });
+
+    expect(state.session).toBeNull();
+  });
 });
 
 describe('session reconciliation: resume', () => {
