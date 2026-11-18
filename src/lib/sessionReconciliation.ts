@@ -522,7 +522,8 @@ function receiveListenerError(draft: Draft): void {
  * Capturing `basis` before the callable is tracked on #461.
  */
 function receiveReply(draft: Draft, basis: GameSession, result: GameSession): void {
-  if (draft.session !== basis || result.id !== basis.id) return;
+  // A caller that read the session after disconnect may pass a null basis.
+  if (!basis || draft.session !== basis || result.id !== basis.id) return;
   draft.session = result;
 }
 
