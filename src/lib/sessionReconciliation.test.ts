@@ -145,4 +145,57 @@ describe('session reconciliation', () => {
     expect(state.session?.playerDiscovery).toEqual(discovery);
     expect(state.session?.currentGroupCandidateReveals?.groupId).toBe('fleet-1');
   });
+  it('transient error: keeps the last snapshot offline and withdraws candidate names until the server re-sends them', () => {
+    const offline = replay([{ type: 'listener-error' }], replay(connectedPlayer));
+
+    expect(offline.context).toMatchObject({ connection: 'offline', sessionSnapshotFreshness: 'cache' });
+    expect(offline.state.session).toMatchObject({ id: 's1', currentTurn: 3, shipGalacticCoordinates: { shepherd: '0000' } });
+    expect(offline.state.session?.currentGroupCandidateReveals).toBeUndefined();
+    expect(offline.state.session?.playerDiscovery?.candidateReveals).toEqual([]);
+
+    const reconnected = replay([
+      { type: 'session-freshness', fresh: true },
+      { type: 'player-freshness', fresh: true },
+    ], offline);
+    expect(reconnected.state.session?.currentGroupCandidateReveals).toBeUndefined();
+
+    const { state } = replay([{ type: 'player-discovery', projection: discovery }], reconnected);
+    expect(state.session?.currentGroupCandidateReveals?.candidateReveals)
+      .toEqual([{ code: 'N', title: 'Ancient Jump Ring' }]);
+  });
+
+  // The listener reports a permission-denied or not-found member read by
+  // withdrawing the actor, dropping both freshness signals and then raising
+  // the error. Clearing the snapshot is the resume's decision, not the listener's.
+  it('permission-denied or not-found: keeps the snapshot offline for resume to decide, without private candidate names', () => {
+    const revoked = replay([
+      { type: 'player', player: { ...scientist, connected: false } },
+      { type: 'player-freshness', fresh: false },
+      { type: 'session-freshness', fresh: false },
+      { type: 'listener-error' },
+    ], replay(connectedPlayer));
+
+    expect(revoked.context).toMatchObject({ connection: 'offline', sessionSnapshotFreshness: 'cache' });
+    expect(revoked.state.session).toMatchObject({ id: 's1', currentTurn: 3 });
+    expect(revoked.state.session?.currentGroupCandidateReveals).toBeUndefined();
+
+    // Read access returning later does not bring back names accepted before it was lost.
+    const { state } = replay([
+      { type: 'player', player: scientist },
+      { type: 'session-freshness', fresh: true },
+      { type: 'player-freshness', fresh: true },
+    ], revoked);
+    expect(state.session?.currentGroupCandidateReveals).toBeUndefined();
+  });
+
+  it('a connection drop recorded outside the listener withdraws candidate names', () => {
+    const connected = replay(connectedPlayer);
+    const { state } = replay([{ type: 'authority-changed', previous: {
+      connection: 'live', sessionSnapshotFreshness: 'server', gmInstanceId: undefined,
+      sessionId: 's1', uid: 'u1', role: 'player',
+    } }], { state: connected.state, context: { ...connected.context, connection: 'offline' } });
+
+    expect(state.session?.currentGroupCandidateReveals).toBeUndefined();
+    expect(state.playerProjectionFresh).toBe(false);
+  });
 });
