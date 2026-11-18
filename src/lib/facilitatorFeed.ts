@@ -292,9 +292,6 @@ export function createFacilitatorFeed(
       subscribeSessionEvents,
     }) => {
       if (!currentAuthorityKey()) return;
-      // The `typeof ... === 'function'` guards below tolerate test mocks that
-      // omit a listener. They move here unchanged from the GM console and are
-      // retired by the follow-up ticket (#491).
       stopInstances = subscribeGmInstances(
         sessionId,
         (next) => {
@@ -320,117 +317,108 @@ export function createFacilitatorFeed(
           crisisSubscribed = true;
           verifiedKey = authorityKey;
           set({ status: 'live' });
-          stopArrestPosseCalculation = typeof subscribeGmArrestPosseCalculation === 'function'
-            ? subscribeGmArrestPosseCalculation(sessionId, (next) => {
-              if (!verifiedAuthorityKey()) return;
-              const current = state.arrestPosseCalculation;
-              set({
-                arrestPosseCalculationGeneration: state.arrestPosseCalculationGeneration + 1,
-                arrestPosseCalculation: current && next && next.revision < current.revision ? current : next,
-              });
-            }, () => {
-              if (!verifiedAuthorityKey()) return;
-              clearArrestPosseCalculation();
-              useSessionStore.getState().setCommunicationError({
-                code: 'gm-arrest-posse-link',
-                message: 'The facilitator arrest calculation could not be refreshed.',
-              });
-            })
-            : () => undefined;
-          stopCrisisState = typeof subscribeGmCrisisState === 'function'
-            ? subscribeGmCrisisState(sessionId, (crisis) => {
-              if (!verifiedAuthorityKey()) return;
-              const store = useSessionStore.getState();
-              store.setGmCrisisState(crisis);
-              if (crisis) reactions.crisisDraft?.(crisis);
-              const response = store.gmZealotryResponse;
-              const matchesDebatedCrisis = Boolean(
-                crisis && response &&
-                crisis.crisisKind === 'religious-zealotry' && crisis.state === 'debated' &&
-                response.crisisId === crisis.crisisId && response.crisisRevision === crisis.revision,
-              );
-              if (matchesDebatedCrisis && response) {
-                reactions.zealotryDraft?.(response);
-              } else {
-                store.setGmZealotryResponse(null);
-                reactions.zealotryDraft?.(null);
-              }
-              reactions.crisisSettled?.();
-              const civilResolution = store.gmCivilUnrestResolution;
-              const matchesCivilCrisis = Boolean(
-                crisis && civilResolution && crisis.crisisKind === 'civil-unrest' && crisis.state === 'debated' &&
-                civilResolution.crisisId === crisis.crisisId && civilResolution.crisisRevision === crisis.revision,
-              );
-              if (matchesCivilCrisis && civilResolution) {
-                reactions.civilUnrestDraft?.(civilResolution);
-              } else if (!crisis && civilResolution) {
-                // The private resolution listener may win the race with the
-                // crisis listener. Hold the parsed record until the exact
-                // crisis identity and revision arrive, then validate there.
-                // A later mismatched crisis clears it below.
-                store.setGmCivilUnrestResolution(civilResolution);
-              } else {
-                store.setGmCivilUnrestResolution(null);
-                reactions.civilUnrestDraft?.(null);
-              }
-            }, () => {
-              if (!verifiedAuthorityKey()) return;
-              useSessionStore.getState().setCommunicationError({
-                code: 'gm-crisis-link',
-                message: 'The facilitator crisis projection could not be refreshed.',
-              });
-              revokeAuthority();
-            })
-            : () => undefined;
-          stopApproachingVesselResponse = typeof subscribeGmApproachingVesselResponse === 'function'
-            ? subscribeGmApproachingVesselResponse(sessionId, (response) => {
-              if (!verifiedAuthorityKey()) return;
-              set({ approachingVesselResponse: response });
-            }) : () => undefined;
-          stopCivilUnrestResolution = typeof subscribeGmCivilUnrestResolution === 'function'
-            ? subscribeGmCivilUnrestResolution(sessionId, (resolution) => {
-              if (!verifiedAuthorityKey()) return;
-              const store = useSessionStore.getState();
-              const crisis = store.gmCrisisState;
-              const matchesCivilCrisis = Boolean(
-                crisis && resolution && crisis.crisisKind === 'civil-unrest' && crisis.state === 'debated' &&
-                resolution.crisisId === crisis.crisisId && resolution.crisisRevision === crisis.revision,
-              );
-              if (matchesCivilCrisis && resolution) {
-                store.setGmCivilUnrestResolution(resolution);
-                reactions.civilUnrestDraft?.(resolution);
-              } else if (!resolution) {
-                store.setGmCivilUnrestResolution(null);
-                reactions.civilUnrestDraft?.(null);
-              } else if (!crisis) {
-                store.setGmCivilUnrestResolution(resolution);
-              } else {
-                store.setGmCivilUnrestResolution(null);
-                reactions.civilUnrestDraft?.(null);
-              }
-              reactions.civilUnrestDelivered?.();
-            })
-            : () => undefined;
-          stopZealotryResponse = typeof subscribeGmZealotryResponse === 'function'
-            ? subscribeGmZealotryResponse(sessionId, (response) => {
-              if (!verifiedAuthorityKey()) return;
-              const store = useSessionStore.getState();
-              store.setGmZealotryResponse(response);
-              const crisis = store.gmCrisisState;
-              const matchesDebatedCrisis = Boolean(
-                crisis && response &&
-                crisis.crisisKind === 'religious-zealotry' && crisis.state === 'debated' &&
-                response.crisisId === crisis.crisisId && response.crisisRevision === crisis.revision,
-              );
-              if (matchesDebatedCrisis && response) {
-                reactions.zealotryDraft?.(response);
-              } else {
-                store.setGmZealotryResponse(null);
-                reactions.zealotryDraft?.(null);
-              }
-              reactions.zealotryDelivered?.();
-            })
-            : () => undefined;
+          stopArrestPosseCalculation = subscribeGmArrestPosseCalculation(sessionId, (next) => {
+            if (!verifiedAuthorityKey()) return;
+            const current = state.arrestPosseCalculation;
+            set({
+              arrestPosseCalculationGeneration: state.arrestPosseCalculationGeneration + 1,
+              arrestPosseCalculation: current && next && next.revision < current.revision ? current : next,
+            });
+          }, () => {
+            if (!verifiedAuthorityKey()) return;
+            clearArrestPosseCalculation();
+            useSessionStore.getState().setCommunicationError({
+              code: 'gm-arrest-posse-link',
+              message: 'The facilitator arrest calculation could not be refreshed.',
+            });
+          });
+          stopCrisisState = subscribeGmCrisisState(sessionId, (crisis) => {
+            if (!verifiedAuthorityKey()) return;
+            const store = useSessionStore.getState();
+            store.setGmCrisisState(crisis);
+            if (crisis) reactions.crisisDraft?.(crisis);
+            const response = store.gmZealotryResponse;
+            const matchesDebatedCrisis = Boolean(
+              crisis && response &&
+              crisis.crisisKind === 'religious-zealotry' && crisis.state === 'debated' &&
+              response.crisisId === crisis.crisisId && response.crisisRevision === crisis.revision,
+            );
+            if (matchesDebatedCrisis && response) {
+              reactions.zealotryDraft?.(response);
+            } else {
+              store.setGmZealotryResponse(null);
+              reactions.zealotryDraft?.(null);
+            }
+            reactions.crisisSettled?.();
+            const civilResolution = store.gmCivilUnrestResolution;
+            const matchesCivilCrisis = Boolean(
+              crisis && civilResolution && crisis.crisisKind === 'civil-unrest' && crisis.state === 'debated' &&
+              civilResolution.crisisId === crisis.crisisId && civilResolution.crisisRevision === crisis.revision,
+            );
+            if (matchesCivilCrisis && civilResolution) {
+              reactions.civilUnrestDraft?.(civilResolution);
+            } else if (!crisis && civilResolution) {
+              // The private resolution listener may win the race with the
+              // crisis listener. Hold the parsed record until the exact
+              // crisis identity and revision arrive, then validate there.
+              // A later mismatched crisis clears it below.
+              store.setGmCivilUnrestResolution(civilResolution);
+            } else {
+              store.setGmCivilUnrestResolution(null);
+              reactions.civilUnrestDraft?.(null);
+            }
+          }, () => {
+            if (!verifiedAuthorityKey()) return;
+            useSessionStore.getState().setCommunicationError({
+              code: 'gm-crisis-link',
+              message: 'The facilitator crisis projection could not be refreshed.',
+            });
+            revokeAuthority();
+          });
+          stopApproachingVesselResponse = subscribeGmApproachingVesselResponse(sessionId, (response) => {
+            if (!verifiedAuthorityKey()) return;
+            set({ approachingVesselResponse: response });
+          });
+          stopCivilUnrestResolution = subscribeGmCivilUnrestResolution(sessionId, (resolution) => {
+            if (!verifiedAuthorityKey()) return;
+            const store = useSessionStore.getState();
+            const crisis = store.gmCrisisState;
+            const matchesCivilCrisis = Boolean(
+              crisis && resolution && crisis.crisisKind === 'civil-unrest' && crisis.state === 'debated' &&
+              resolution.crisisId === crisis.crisisId && resolution.crisisRevision === crisis.revision,
+            );
+            if (matchesCivilCrisis && resolution) {
+              store.setGmCivilUnrestResolution(resolution);
+              reactions.civilUnrestDraft?.(resolution);
+            } else if (!resolution) {
+              store.setGmCivilUnrestResolution(null);
+              reactions.civilUnrestDraft?.(null);
+            } else if (!crisis) {
+              store.setGmCivilUnrestResolution(resolution);
+            } else {
+              store.setGmCivilUnrestResolution(null);
+              reactions.civilUnrestDraft?.(null);
+            }
+            reactions.civilUnrestDelivered?.();
+          });
+          stopZealotryResponse = subscribeGmZealotryResponse(sessionId, (response) => {
+            if (!verifiedAuthorityKey()) return;
+            const store = useSessionStore.getState();
+            store.setGmZealotryResponse(response);
+            const crisis = store.gmCrisisState;
+            const matchesDebatedCrisis = Boolean(
+              crisis && response &&
+              crisis.crisisKind === 'religious-zealotry' && crisis.state === 'debated' &&
+              response.crisisId === crisis.crisisId && response.crisisRevision === crisis.revision,
+            );
+            if (matchesDebatedCrisis && response) {
+              reactions.zealotryDraft?.(response);
+            } else {
+              store.setGmZealotryResponse(null);
+              reactions.zealotryDraft?.(null);
+            }
+            reactions.zealotryDelivered?.();
+          });
         },
         () => {
           if (!currentAuthorityKey()) return;
@@ -493,18 +481,14 @@ export function createFacilitatorFeed(
           useSessionStore.getState().setGmWolfCultIntelligence(next);
         },
       );
-      const stopArbourVision = typeof subscribeGmArbourVision === 'function'
-        ? subscribeGmArbourVision(sessionId, (next) => {
-          reactions.arbourVisionDelivered?.();
-          useSessionStore.getState().setGmArbourVision(next);
-        })
-        : () => undefined;
-      const stopFacilitatorRuleCall = typeof subscribeGmFacilitatorRuleCall === 'function'
-        ? subscribeGmFacilitatorRuleCall(sessionId, (next) => {
-          reactions.ruleCallDelivered?.();
-          useSessionStore.getState().setGmFacilitatorRuleCall(next);
-        })
-        : () => undefined;
+      const stopArbourVision = subscribeGmArbourVision(sessionId, (next) => {
+        reactions.arbourVisionDelivered?.();
+        useSessionStore.getState().setGmArbourVision(next);
+      });
+      const stopFacilitatorRuleCall = subscribeGmFacilitatorRuleCall(sessionId, (next) => {
+        reactions.ruleCallDelivered?.();
+        useSessionStore.getState().setGmFacilitatorRuleCall(next);
+      });
       const stopEvents = subscribeSessionEvents(
         sessionId,
         (events) => set({ events }),
@@ -529,26 +513,22 @@ export function createFacilitatorFeed(
           message: 'The connected player roster could not be refreshed.',
         }),
       );
-      const stopAllPlayers = typeof subscribeSessionPlayers === 'function'
-        ? subscribeSessionPlayers(
-          sessionId,
-          (allPlayers) => set({ allPlayers }),
-          () => useSessionStore.getState().setCommunicationError({
-            code: 'gm-replacement-roster-link',
-            message: 'The replacement roster could not be refreshed.',
-          }),
-        )
-        : () => undefined;
-      const stopReplacementEligibility = typeof subscribeReplacementEligibility === 'function'
-        ? subscribeReplacementEligibility(
-          sessionId,
-          (replacementEligibility) => set({ replacementEligibility }),
-          () => useSessionStore.getState().setCommunicationError({
-            code: 'gm-replacement-eligibility-link',
-            message: 'Current replacement eligibility could not be refreshed.',
-          }),
-        )
-        : () => undefined;
+      const stopAllPlayers = subscribeSessionPlayers(
+        sessionId,
+        (allPlayers) => set({ allPlayers }),
+        () => useSessionStore.getState().setCommunicationError({
+          code: 'gm-replacement-roster-link',
+          message: 'The replacement roster could not be refreshed.',
+        }),
+      );
+      const stopReplacementEligibility = subscribeReplacementEligibility(
+        sessionId,
+        (replacementEligibility) => set({ replacementEligibility }),
+        () => useSessionStore.getState().setCommunicationError({
+          code: 'gm-replacement-eligibility-link',
+          message: 'Current replacement eligibility could not be refreshed.',
+        }),
+      );
       unsubscribe = () => {
         stopInstances();
         stopWolfAttackWindow();
