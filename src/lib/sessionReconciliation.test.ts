@@ -228,3 +228,114 @@ describe('session reconciliation', () => {
     expect(state.session?.organiserSystems).toBeUndefined();
   });
 });
+
+describe('session reconciliation: freshness and identity rules', () => {
+  const connectedFacilitator = () => replay([
+    { type: 'header-snapshot', session: header },
+    { type: 'session-freshness', fresh: true },
+    { type: 'player', player: facilitator },
+  ], { state: initialClientSessionState(header), context: facilitatorContext() });
+
+  const voyagePosition = (revision: number) => ({
+    voyage33MovementAuthority: 'current' as const,
+    voyage33Movement: { id: 'voyage-33-0' as const, coordinate: '1413', revision, jumpState: {} },
+  });
+
+  it('after a player snapshot, a header update keeps candidate names hidden until the player projection is fresh again', () => {
+    const waiting = replay([
+      { type: 'player', player: scientist },
+      { type: 'header-snapshot', session: { ...header, currentTurn: 4, updatedAt: '2026-11-18T00:05:00.000Z' } },
+    ], replay(connectedPlayer));
+    expect(waiting.state.session?.currentTurn).toBe(4);
+    expect(waiting.state.session?.currentGroupCandidateReveals).toBeUndefined();
+
+    const { state } = replay([{ type: 'player-freshness', fresh: true }], waiting);
+    expect(state.session?.currentGroupCandidateReveals?.groupId).toBe('fleet-1');
+  });
+
+  it('a listener error before the session was ever fresh drops candidate names buffered for it and reports lost freshness', () => {
+    const buffered = replay([
+      { type: 'header-snapshot', session: header },
+      { type: 'player', player: scientist },
+      { type: 'player-freshness', fresh: true },
+      { type: 'player-discovery', projection: discovery },
+    ]);
+    expect(buffered.state.session?.currentGroupCandidateReveals).toBeUndefined();
+
+    const failed = reconcileSession(buffered.state, { type: 'listener-error' }, buffered.context);
+    expect(failed.signals.freshnessLost).toBe(true);
+
+    const { state } = replay([
+      { type: 'session-freshness', fresh: true },
+      { type: 'player-freshness', fresh: true },
+    ], { state: failed.next, context: { ...buffered.context, connection: 'offline', sessionSnapshotFreshness: 'cache' } });
+    expect(state.session?.currentGroupCandidateReveals).toBeUndefined();
+    expect(state.session?.playerDiscovery).toBeUndefined();
+  });
+
+  it('after a listener error before the session was ever fresh, candidate names wait for a fresh player projection', () => {
+    const reconnected = replay([
+      { type: 'header-snapshot', session: header },
+      { type: 'player', player: scientist },
+      { type: 'player-freshness', fresh: true },
+      { type: 'listener-error' },
+      { type: 'session-freshness', fresh: true },
+      { type: 'player-discovery', projection: discovery },
+    ]);
+    expect(reconnected.state.session?.currentGroupCandidateReveals).toBeUndefined();
+
+    const { state } = replay([{ type: 'player-freshness', fresh: true }], reconnected);
+    expect(state.session?.currentGroupCandidateReveals?.groupId).toBe('fleet-1');
+  });
+
+  it('a player header update never carries the fleet-wide chart, even when the header holds it', () => {
+    const { state } = replay([
+      { type: 'header-snapshot', session: {
+        ...header,
+        organiserSystems: { 'system-17': '8378' },
+        pursuitDistances: { 'fleet-1': 2 },
+        shipGalacticCoordinates: { shepherd: '0000', aegis: '5143' },
+      } as GameSession },
+    ], replay(connectedPlayer));
+
+    expect(state.session?.organiserSystems).toBeUndefined();
+    expect(state.session?.pursuitDistances).toBeUndefined();
+    expect(state.session?.shipGalacticCoordinates).toEqual({ shepherd: '0000' });
+  });
+
+  it('a facilitator projection that arrived before this player became GM is not shown on promotion', () => {
+    const member: Player = { ...facilitator, role: 'player' };
+    const promoted = replay([
+      { type: 'header-snapshot', session: header },
+      { type: 'session-freshness', fresh: true },
+      { type: 'player', player: member },
+      { type: 'gm-discovery', projection: { organiserSystems: { 'system-17': '8378' } } },
+      { type: 'player', player: facilitator },
+    ], { state: initialClientSessionState(header), context: { ...facilitatorContext(), me: member } });
+
+    expect(promoted.state.session?.organiserSystems).toBeUndefined();
+  });
+
+  it('a facilitator who loses and regains GM authority accepts the server Voyage 33 position whatever its revision', () => {
+    const regained = replay([
+      { type: 'gm-discovery', projection: voyagePosition(5) },
+      { type: 'player', player: { ...facilitator, role: 'player' } },
+      { type: 'player', player: facilitator },
+    ], connectedFacilitator());
+
+    const { signals } = reconcileSession(
+      regained.state, { type: 'gm-discovery', projection: voyagePosition(3) }, regained.context,
+    );
+    expect(signals.voyage33Movement).toEqual({ movement: voyagePosition(3).voyage33Movement, fresh: true });
+  });
+
+  it('within one GM authority, an older Voyage 33 position withdraws the shown one and a newer one replaces it', () => {
+    const shown = replay([{ type: 'gm-discovery', projection: voyagePosition(5) }], connectedFacilitator());
+
+    const older = reconcileSession(shown.state, { type: 'gm-discovery', projection: voyagePosition(4) }, shown.context);
+    expect(older.signals.voyage33Movement).toEqual({ movement: undefined, fresh: false });
+
+    const newer = reconcileSession(older.next, { type: 'gm-discovery', projection: voyagePosition(6) }, shown.context);
+    expect(newer.signals.voyage33Movement).toEqual({ movement: voyagePosition(6).voyage33Movement, fresh: true });
+  });
+});
