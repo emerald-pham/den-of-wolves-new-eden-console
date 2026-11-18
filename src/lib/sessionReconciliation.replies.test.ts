@@ -149,3 +149,64 @@ describe.each(['command-result', 'feature-reply'] as const)('session reconciliat
     expect(state.session).toMatchObject({ id: 's2', setupRevision: 1 });
   });
 });
+
+describe('session reconciliation: resume', () => {
+  const candidates: PlayerDiscoveryProjection = {
+    ...discovery, candidateReveals: [{ code: 'N', title: 'Ancient Jump Ring' }],
+  };
+  const serverSession = { ...nextCycle, setupRevision: 5 } as GameSession;
+
+  it('a persisted snapshot is replaced by the accepted resume reply, which re-hydrates this player', () => {
+    const cached = { ...header, currentTurn: 2, shipUnrest: { shepherd: 4 } } as GameSession;
+    const restored = { state: initialClientSessionState(cached), context: playerContext() };
+
+    const { next, signals } = reconcileSession(
+      restored.state,
+      { type: 'resume-result', session: serverSession, player: scientist },
+      { ...restored.context, sessionSnapshotFreshness: 'cache' },
+    );
+
+    expect(next.session).toBe(serverSession);
+    expect(signals.identity).toBe(scientist);
+  });
+
+  it('after resume, the listener starts again: names accepted before it wait for the server to send them again', () => {
+    const shown = replay([
+      { type: 'player-discovery', projection: candidates },
+    ], connected());
+    expect(shown.state.session?.currentGroupCandidateReveals?.groupId).toBe('fleet-1');
+
+    const resumed = replay([
+      { type: 'resume-result', session: serverSession, player: scientist },
+      { type: 'header-snapshot', session: serverSession },
+    ], shown);
+    expect(resumed.state.session).toMatchObject({ currentTurn: 4, setupRevision: 5 });
+    expect(resumed.state.session?.currentGroupCandidateReveals).toBeUndefined();
+    expect(resumed.state.session?.playerDiscovery).toBeUndefined();
+
+    const { state } = replay([
+      { type: 'player-freshness', fresh: true },
+      { type: 'player-discovery', projection: candidates },
+    ], resumed);
+    expect(state.session?.playerDiscovery).toEqual(candidates);
+    expect(state.session?.currentGroupCandidateReveals?.groupId).toBe('fleet-1');
+  });
+
+  it('lost station authority keeps the shown session and re-hydrates this player', () => {
+    const before = connected();
+
+    const { next, signals } = reconcileSession(before.state, { type: 'station-authority-lost' }, before.context);
+
+    expect(next.session).toBe(before.state.session);
+    expect(signals.identity).toBe(scientist);
+  });
+
+  it('lost station authority with no session shown changes nothing', () => {
+    const { next, signals } = reconcileSession(
+      initialClientSessionState(null), { type: 'station-authority-lost' }, playerContext(),
+    );
+
+    expect(next.session).toBeNull();
+    expect(signals.identity).toBeUndefined();
+  });
+});
