@@ -150,7 +150,7 @@ describe('session reconciliation: resume', () => {
     expect(signals.identity).toBe(scientist);
   });
 
-  it('after resume, the listener starts again: names accepted before it wait for the server to send them again', () => {
+  it('a resume reply starts the reconciliation buffers again: names accepted before it wait for the server to send them again', () => {
     const shown = replay([
       { type: 'player-discovery', projection: candidates },
     ], connected());
