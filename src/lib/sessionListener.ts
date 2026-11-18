@@ -267,24 +267,27 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
 
   /**
    * Apply one reconciliation. The store writes land in this order: the
-   * connection and freshness signals, then `beforeSession` (a player
-   * snapshot's `setMe`), then the reconciled session. So after a player
-   * snapshot or a listener error, the store already holds the new `me` or
-   * connection when the reconciled session hides candidate names. Each earlier
-   * write may re-enter through the store's authority subscription with the
-   * older buffers; this result is committed after them and wins.
+   * connection and freshness signals, then the reconciled session, then
+   * `afterSession` (a player snapshot's `setMe`). So after a listener error
+   * the store already holds the new connection when the reconciled session
+   * hides candidate names, and a player snapshot hides the previous group's
+   * names before the store holds the new `me`: no store update shows the new
+   * `me` with them. The connection and freshness writes may re-enter through
+   * the store's authority subscription with the older buffers; this result is
+   * committed after them and wins. `setMe` may re-enter with this result's
+   * buffers and session, which it then builds on.
    */
   const commit = (
     result: SessionReconciliation & { readonly from: ClientSessionState['session'] },
-    beforeSession?: () => void,
+    afterSession?: () => void,
   ) => {
     const { next, signals } = result;
     const store = useSessionStore.getState();
     if (signals.connection) store.setConnection(signals.connection);
     if (signals.sessionSnapshotFreshness) store.setSessionSnapshotFreshness(signals.sessionSnapshotFreshness);
-    beforeSession?.();
     reconciled = next;
     writeReconciledSession(result.from, next.session);
+    afterSession?.();
     if (signals.voyage33Movement) {
       useSessionStore.getState().setVoyage33MovementProjection(
         signals.voyage33Movement.movement,
