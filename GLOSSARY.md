@@ -37,3 +37,12 @@ data, but leaves the event log, damage draws, Wolf attack window, GM instance
 list, connected roster and approaching-vessel response as they were. A feed
 supports one connection at a time.
 _Avoid_: GM listeners, GM subscriptions, private feeds
+
+### Session state
+
+**Session reconciliation**:
+The one client rule set that decides what a browser's session holds after an
+event, such as a live listener snapshot or a listener error. It keeps the
+projections a player has already accepted across a public header update and
+withdraws freshness-gated ones when server freshness is lost.
+_Avoid_: Session merge, snapshot sync, store update
