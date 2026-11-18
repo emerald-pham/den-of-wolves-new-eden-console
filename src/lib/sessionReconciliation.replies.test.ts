@@ -9,10 +9,11 @@ import {
 import type { GameSession, Player, PlayerDiscoveryProjection } from '@/types/game';
 
 // Command results, outbox replays and feature replies reach the session as
-// events too. Each reply names the session it was computed against, so a
-// reply that lands after a newer snapshot is merged into it instead of
-// replacing it. Every test feeds the ordered events one browser receives and
-// asserts on the session the player would be shown.
+// events too. Each reply names the session it was computed against. A reply
+// that lands after a newer snapshot is dropped: the newer snapshot already
+// carries the server's answer, so the reply never patches over it. Every test
+// feeds the ordered events one browser receives and asserts on the session
+// the player would be shown.
 
 const header = {
   id: 's1', name: 'Table one', joinCode: '4821', phase: 'active', ownerUid: 'gm1', currentTurn: 3,
@@ -83,56 +84,35 @@ describe.each(['command-result', 'feature-reply'] as const)('session reconciliat
     expect(state.session).toBe(result);
   });
 
-  it('a commit racing a newer snapshot keeps the newer cycle and the accepted chart, and adds what the command changed', () => {
+  it('a reply that lands after a newer snapshot is dropped: the newer session stays exactly as shown', () => {
     const before = connected();
     const basis = before.state.session!;
     // The reply was computed before the cycle 4 header arrived.
     const result = { ...basis, setupRevision: 2, shipUnrest: { shepherd: 2, dione: 0 } } as GameSession;
-
-    const { state } = replay([
-      { type: 'header-snapshot', session: nextCycle },
-      { type, basis, session: result },
-    ], before);
-
-    expect(state.session).toMatchObject({
-      currentTurn: 4,
-      updatedAt: '2026-11-18T00:05:00.000Z',
-      setupRevision: 2,
-      shipUnrest: { shepherd: 2, dione: 0 },
-      playerDiscovery: discovery,
-      shipGalacticCoordinates: { shepherd: '0000' },
-    });
-  });
-
-  it('a commit racing a newer snapshot never overwrites a field the newer snapshot changed', () => {
-    const before = connected();
-    const basis = before.state.session!;
-    const result = { ...basis, shipUnrest: { shepherd: 2, dione: 0 } } as GameSession;
-
-    const { state } = replay([
+    const newer = replay([
       { type: 'header-snapshot', session: { ...nextCycle, shipUnrest: { shepherd: 3, dione: 0 } } as GameSession },
-      { type, basis, session: result },
     ], before);
 
-    expect(state.session?.shipUnrest).toEqual({ shepherd: 3, dione: 0 });
-    expect(state.session?.currentTurn).toBe(4);
+    const { state } = replay([{ type, basis, session: result }], newer);
+
+    expect(state.session).toBe(newer.state.session);
+    expect(state.session).toMatchObject({ currentTurn: 4, setupRevision: 1, shipUnrest: { shepherd: 3, dione: 0 } });
   });
 
-  it('a commit racing a newer snapshot removes only the fields the command removed', () => {
+  it('a reply that lands after a newer snapshot never removes a field from it', () => {
     const withPhase = { ...header, turnPhase: { turn: 3 } } as unknown as GameSession;
     const before = replay([{ type: 'header-snapshot', session: withPhase }], connected());
     const basis = before.state.session!;
     const terminal = { ...basis, phase: 'failure' } as GameSession;
     delete (terminal as { turnPhase?: unknown }).turnPhase;
-
-    const { state } = replay([
+    const newer = replay([
       { type: 'header-snapshot', session: { ...withPhase, updatedAt: '2026-11-18T00:05:00.000Z' } as GameSession },
-      { type, basis, session: terminal },
     ], before);
 
-    expect(state.session?.phase).toBe('failure');
-    expect(state.session).not.toHaveProperty('turnPhase');
-    expect(state.session?.updatedAt).toBe('2026-11-18T00:05:00.000Z');
+    const { state } = replay([{ type, basis, session: terminal }], newer);
+
+    expect(state.session).toBe(newer.state.session);
+    expect(state.session).toMatchObject({ phase: 'active', turnPhase: { turn: 3 } });
   });
 
   it('a reply for a session this browser no longer shows is ignored', () => {
