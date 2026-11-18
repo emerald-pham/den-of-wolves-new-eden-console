@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
-import type { GmInstance } from '@/types/game';
-import type { CrisisStateProjection } from '@/types/crisis';
+import type { GmInstance, Player } from '@/types/game';
+import type { CivilUnrestResolution, CrisisKind, CrisisStateProjection, ZealotryResponse } from '@/types/crisis';
 import {
   createFacilitatorFeed,
   type FacilitatorAuthority,
@@ -23,6 +23,7 @@ function channel<T>() {
       return () => { subscribers.delete(subscriber); };
     },
     emit(value: T) { for (const subscriber of [...subscribers]) subscriber.next(value); },
+    fail() { for (const subscriber of [...subscribers]) subscriber.fail(); },
     get active() { return subscribers.size; },
     get opened() { return opened; },
   };
@@ -87,6 +88,10 @@ function fakeListeners() {
   };
 }
 
+// Only the default-loader test reaches the Firestore module; every other test injects its own fakes.
+const firestoreModule = vi.hoisted(() => fakeListeners());
+vi.mock('@/lib/firestore', () => firestoreModule.listeners);
+
 const local: GmInstance = {
   id: 'local-1', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
   deviceLabel: 'macOS / Chrome', claimedAt: '2026-01-01T00:00:00.000Z', responsibilities: [],
@@ -95,6 +100,104 @@ const crisis: CrisisStateProjection = {
   sessionId: 's1', crisisId: 'crisis-1', state: 'draft', revision: 1,
   title: 'Relay pressure', details: 'Facilitator-only deliberation.',
 };
+
+const pilot: Player = {
+  uid: 'p1', sessionId: 's1', displayName: 'Pilot', role: 'player', seatId: null,
+  joinedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const debatedCrisisKinds = [
+  { kind: 'religious-zealotry', response: 'gmZealotryResponse' },
+  { kind: 'civil-unrest', response: 'gmCivilUnrestResolution' },
+] as const satisfies readonly { kind: CrisisKind; response: string }[];
+
+/** Fills every facilitator slice, with a debated crisis of this kind and its matching private response. */
+function fillEverySlice(fake: ReturnType<typeof fakeListeners>, kind: CrisisKind): void {
+  const debated: CrisisStateProjection = { ...crisis, crisisId: 'crisis-2', state: 'debated', revision: 2, crisisKind: kind };
+  const zealotry: ZealotryResponse = {
+    sessionId: 's1', crisisId: 'crisis-2', crisisRevision: 2, state: 'debated', revision: 1,
+    actions: ['investigate'], rationale: 'Quiet questions first.', loyaltyCensusRevision: null,
+  };
+  const civilUnrest: CivilUnrestResolution = {
+    sessionId: 's1', crisisId: 'crisis-2', crisisRevision: 2, state: 'debated', revision: 1,
+    presidentResponse: 'Extra rations.', consequence: 'Unrest eases.', rationale: 'The President answered.',
+    grievanceRevisions: [{ shipId: 'dione', revision: 1 }], recordedBy: 'facilitator',
+  };
+  const { channels } = fake;
+  channels.instances.emit([local]);
+  channels.crisis.emit(debated);
+  channels.zealotryResponse.emit(zealotry);
+  channels.civilUnrestResolution.emit(civilUnrest);
+  channels.approachingVesselResponse.emit({
+    sessionId: 's1', crisisId: 'crisis-2', crisisRevision: 2, state: 'debated', revision: 1,
+    vesselReality: 'trap', responseChoices: ['jump-away-soon'], coordinationActions: ['security'],
+    responseInstructions: 'Prepare to jump.', rationale: 'The signal repeats.',
+  });
+  channels.arrestPosseCalculation.emit({
+    type: 'arrest-posse-calculation', sessionId: 's1', revision: 1, requestId: 'posse-1',
+    targetUid: 'p1', defenders: 2, requiredPlayers: 3, censusRevision: 1,
+  });
+  channels.connectedPlayers.emit([pilot]);
+  channels.sessionPlayers.emit([pilot]);
+  channels.replacementEligibility.emit([{ sessionId: 's1', targetUid: 'p1', eligible: true, reason: 'dead', revision: 1 }]);
+  channels.wolfAssignment.emit({ roleIds: ['dione-engineer'] });
+  channels.wolfAttackPreparation.emit({
+    turn: 3, revision: 1, shipIds: ['aegis'], targetMode: 'manual', targetAssignments: [], modifiers: [], notes: '',
+  });
+  channels.wolfAttackState.emit({
+    status: 'declared', turn: 3, revision: 1, preparationRevision: 1, currentStep: 'targeting',
+    deadlineAt: '2026-01-01T01:00:00.000Z', airspaceLocked: true, parkedCraftIds: [], launchedCraftIds: [],
+  });
+  channels.wolfActionReceipt.emit({
+    type: 'wolf-action-receipt', status: 'committed', action: 'provide-intel', projectionRevision: 6,
+    sessionId: 's1', requestId: 'wolf-intel-1', cycle: 3, actorUid: 'p1', actorRoleId: 'dione-engineer',
+    phase: 'active', revision: 1, idempotencyKey: 'wolf-intel-1', auditId: 'wolf-intelligence-wolf-intel-1',
+    oldSuspicion: 8, suspicionIncrement: 3, newSuspicion: 11, roll: 1, total: 12, clueTier: 'wolf-activity',
+    facilitatorInstruction: 'Point out the wolf activity to someone.',
+  });
+  channels.wolfSuspicionHistory.emit([{
+    type: 'wolf-suspicion-history', status: 'committed', action: 'provide-intel', source: 'wolf-intelligence',
+    sessionId: 's1', requestId: 'wolf-intel-1', cycle: 3, actorUid: 'p1', actorRoleId: 'dione-engineer',
+    oldSuspicion: 8, increment: 3, newSuspicion: 11, roll: 1, total: 12, clueTier: 'wolf-activity',
+    disclosure: 'Wolf activity.', auditId: 'wolf-intelligence-wolf-intel-1', createdAt: '2026-01-01T00:30:00.000Z',
+  }]);
+  channels.wolfClueDisclosure.emit({
+    revision: 1, actorUid: 'p1', action: 'provide-intel', cycle: 3, requestId: 'wolf-intel-1',
+    oldSuspicion: 8, increment: 3, newSuspicion: 11, roll: 1, total: 12, clueTier: 'wolf-activity',
+    facilitatorInstruction: 'Point out the wolf activity to someone.',
+  });
+  channels.wolfCultIntelligence.emit({
+    sessionId: 's1', recipientUid: 'p1', revision: 1, fortressCoordinate: '5143', suppliesCoordinate: '5144',
+    agentUid: 'p1', codeWord: 'Lantern', label: 'WOLF INTEL',
+  });
+  channels.arbourVision.emit({
+    sessionId: 's1', recipientUid: 'p1', revision: 1, kind: 'danger', text: 'Storm ahead.', label: 'FACILITATOR CALL',
+  });
+  channels.facilitatorRuleCall.emit({
+    sessionId: 's1', callId: 'call-1', revision: 1, ambiguity: 'Timing.', source: 'Rulebook.',
+    decision: 'Allowed.', audience: 'gm-only', label: 'FACILITATOR RULE CALL',
+  });
+}
+
+/** Guards the clearing tests against passing vacuously on slices that were never filled. */
+function expectEverySliceFilled(
+  feed: ReturnType<typeof createFacilitatorFeed>,
+  response: (typeof debatedCrisisKinds)[number]['response'],
+): void {
+  const state = feed.getState();
+  expect(state.status).toBe('live');
+  for (const slice of [
+    'instances', 'connectedPlayers', 'allPlayers', 'replacementEligibility', 'wolfSuspicionHistory',
+  ] as const) expect(state[slice], slice).not.toHaveLength(0);
+  for (const slice of [
+    'approachingVesselResponse', 'arrestPosseCalculation', 'wolfAssignment', 'wolfAttackPreparation',
+    'wolfAttackState', 'wolfActionReceipt', 'wolfClueDisclosure',
+  ] as const) expect(state[slice], slice).not.toBeNull();
+  const store = useSessionStore.getState();
+  for (const slice of [
+    'gmCrisisState', response, 'gmWolfCultIntelligence', 'gmArbourVision', 'gmFacilitatorRuleCall',
+  ] as const) expect(store[slice], slice).not.toBeNull();
+}
 
 function authorityNow(): FacilitatorAuthority {
   const state = useSessionStore.getState();
@@ -147,43 +250,79 @@ describe('facilitator feed', () => {
     expect(useSessionStore.getState().gmCrisisState).toEqual(crisis);
   });
 
-  it('stops every listener and clears every facilitator slice when authority is lost', async () => {
+  it('stops the private listeners and goes offline when the live manifest drops this instance', async () => {
     const fake = fakeListeners();
     const feed = createFacilitatorFeed(async () => fake.listeners);
     const disconnect = feed.connect(authorityNow());
     await listenersLoaded();
     fake.channels.instances.emit([local]);
     fake.channels.crisis.emit(crisis);
-    fake.channels.connectedPlayers.emit([{
-      uid: 'p1', sessionId: 's1', displayName: 'Pilot', role: 'player', seatId: null,
-      joinedAt: '2026-01-01T00:00:00.000Z',
-    }]);
 
     // Another device took over: the live manifest no longer lists this instance.
     fake.channels.instances.emit([]);
 
     expect(feed.getState().status).toBe('revoked');
-    expect(fake.channels.instances.active).toBe(0);
-    expect(fake.channels.crisis.active).toBe(0);
-    expect(feed.getState().instances).toEqual([]);
-    expect(feed.getState().connectedPlayers).toEqual([]);
+    for (const name of [
+      'instances', 'crisis', 'approachingVesselResponse', 'zealotryResponse',
+      'civilUnrestResolution', 'arrestPosseCalculation',
+    ] as const) expect(fake.channels[name].active, name).toBe(0);
     expect(useSessionStore.getState()).toMatchObject({
-      gmCrisisState: null, gmZealotryResponse: null, gmCivilUnrestResolution: null,
-      gmRecoveryPending: true, connection: 'offline', sessionSnapshotFreshness: 'cache',
+      gmCrisisState: null, gmRecoveryPending: true, connection: 'offline', sessionSnapshotFreshness: 'cache',
     });
 
     // The offline transition changes the authority facts, which disconnects the feed.
     disconnect();
 
     expect(fake.activeCount()).toBe(0);
-    expect(feed.getState()).toMatchObject({
-      status: 'idle', allPlayers: [], replacementEligibility: [], wolfAssignment: null,
-      wolfAttackState: null, wolfAttackPreparation: null, arrestPosseCalculation: null,
-    });
-    expect(useSessionStore.getState()).toMatchObject({
-      gmWolfCultIntelligence: null, gmArbourVision: null, gmFacilitatorRuleCall: null,
-    });
+    expect(feed.getState().status).toBe('idle');
   });
+
+  it.each(debatedCrisisKinds)(
+    'clears every slice revoke owns when the manifest link fails during a debated $kind crisis',
+    async ({ kind, response }) => {
+      const fake = fakeListeners();
+      const feed = createFacilitatorFeed(async () => fake.listeners);
+      feed.connect(authorityNow());
+      await listenersLoaded();
+      fillEverySlice(fake, kind);
+      expectEverySliceFilled(feed, response);
+
+      fake.channels.instances.fail();
+
+      expect(feed.getState()).toMatchObject({
+        status: 'revoked', instances: [], connectedPlayers: [], allPlayers: [], replacementEligibility: [],
+        approachingVesselResponse: null, arrestPosseCalculation: null,
+      });
+      expect(useSessionStore.getState()).toMatchObject({
+        gmCrisisState: null, gmZealotryResponse: null, gmCivilUnrestResolution: null,
+      });
+    },
+  );
+
+  it.each(debatedCrisisKinds)(
+    'stops every listener and clears every slice disconnect owns while live during a debated $kind crisis',
+    async ({ kind, response }) => {
+      const fake = fakeListeners();
+      const feed = createFacilitatorFeed(async () => fake.listeners);
+      const disconnect = feed.connect(authorityNow());
+      await listenersLoaded();
+      fillEverySlice(fake, kind);
+      expectEverySliceFilled(feed, response);
+
+      disconnect();
+
+      expect(fake.activeCount()).toBe(0);
+      expect(feed.getState()).toMatchObject({
+        status: 'idle', allPlayers: [], replacementEligibility: [], wolfAssignment: null,
+        wolfActionReceipt: null, wolfSuspicionHistory: [], wolfClueDisclosure: null,
+        wolfAttackPreparation: null, wolfAttackState: null, arrestPosseCalculation: null,
+      });
+      expect(useSessionStore.getState()).toMatchObject({
+        gmWolfCultIntelligence: null, gmArbourVision: null, gmFacilitatorRuleCall: null,
+        gmCrisisState: null, gmZealotryResponse: null, gmCivilUnrestResolution: null,
+      });
+    },
+  );
 
   it('resubscribes when authority is verified again', async () => {
     const fake = fakeListeners();
@@ -218,5 +357,16 @@ describe('facilitator feed', () => {
 
     expect(fake.openedCount()).toBe(0);
     expect(feed.getState().status).not.toBe('live');
+  });
+
+  it('loads the Firestore listeners itself when no loader is given', async () => {
+    const feed = createFacilitatorFeed();
+    const disconnect = feed.connect(authorityNow());
+    await vi.waitFor(() => { expect(firestoreModule.channels.instances.active).toBe(1); });
+
+    firestoreModule.channels.instances.emit([local]);
+
+    expect(feed.getState().status).toBe('live');
+    disconnect();
   });
 });
