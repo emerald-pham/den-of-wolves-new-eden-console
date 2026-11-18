@@ -77,6 +77,28 @@ describe('session listener wiring', () => {
     expect(useSessionStore.getState().session?.currentGroupCandidateReveals?.revision).toBe(2);
   });
 
+  it('a player who moves group is never shown with the previous group\'s candidate names, even for one store update', () => {
+    useSessionStore.setState({ session: header, me: scientist, connection: 'connecting', sessionSnapshotFreshness: 'cache' });
+    const handlers = listen(scientist, undefined);
+    handlers.onSessionFreshness?.(true);
+    handlers.onPlayer(scientist);
+    handlers.onPlayerFreshness?.(true);
+    handlers.onPlayerDiscovery?.(candidates(1));
+    expect(useSessionStore.getState().session?.currentGroupCandidateReveals?.groupId).toBe('fleet-1');
+
+    const seen: string[] = [];
+    const unsubscribe = useSessionStore.subscribe((state) => {
+      if (state.me?.fleetGroupId !== 'fleet-2') return;
+      if (state.session?.currentGroupCandidateReveals?.groupId === 'fleet-1') seen.push('group candidate reveals');
+      if (state.session?.playerDiscovery?.candidateReveals?.length) seen.push('discovery candidate reveals');
+    });
+    handlers.onPlayer({ ...scientist, fleetGroupId: 'fleet-2' });
+    unsubscribe();
+
+    expect(useSessionStore.getState().me?.fleetGroupId).toBe('fleet-2');
+    expect(seen).toEqual([]);
+  });
+
   it('a facilitator projection that arrived before this player became GM is not shown on promotion', () => {
     const member: Player = { ...facilitator, role: 'player' };
     useSessionStore.setState({ session: header, me: member, connection: 'connecting', sessionSnapshotFreshness: 'cache' });
