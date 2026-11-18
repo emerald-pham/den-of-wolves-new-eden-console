@@ -509,42 +509,15 @@ function receiveListenerError(draft: Draft): void {
   setStoreFreshness(draft, false);
 }
 
-/** Structural equality for the plain data a session holds. */
-function sameValue(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) return true;
-  if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return false;
-  if (Array.isArray(left) !== Array.isArray(right)) return false;
-  const leftRecord = left as Record<string, unknown>;
-  const rightRecord = right as Record<string, unknown>;
-  const leftKeys = Object.keys(leftRecord).filter((key) => leftRecord[key] !== undefined);
-  const rightKeys = Object.keys(rightRecord).filter((key) => rightRecord[key] !== undefined);
-  return leftKeys.length === rightKeys.length &&
-    leftKeys.every((key) => sameValue(leftRecord[key], rightRecord[key]));
-}
-
 /**
  * A reply was computed against `basis`. While `basis` is still shown, the
- * reply becomes the session. If a newer session arrived first, the reply only
- * adds or removes the top-level fields it changed and the newer session did
- * not, so a commit never erases newer state.
+ * reply becomes the session. Otherwise a newer session arrived first and the
+ * reply is dropped: the newer snapshot already carries the server's answer,
+ * and a partial reply must not patch over it (see `isCurrentSessionAuthority`).
  */
 function receiveReply(draft: Draft, basis: GameSession, result: GameSession): void {
-  const current = draft.session;
-  if (!current || current.id !== basis.id || result.id !== basis.id) return;
-  if (current === basis) {
-    draft.session = result;
-    return;
-  }
-  const before = basis as unknown as Record<string, unknown>;
-  const after = result as unknown as Record<string, unknown>;
-  const now = current as unknown as Record<string, unknown>;
-  const next: Record<string, unknown> = { ...now };
-  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
-    if (sameValue(before[key], after[key]) || !sameValue(now[key], before[key])) continue;
-    if (Object.hasOwn(after, key)) next[key] = after[key];
-    else delete next[key];
-  }
-  draft.session = next as unknown as GameSession;
+  if (draft.session !== basis || result.id !== basis.id) return;
+  draft.session = result;
 }
 
 function receiveAuthorityChange(draft: Draft, previous: AuthorityFacts): void {
