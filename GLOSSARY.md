@@ -20,3 +20,11 @@ _Avoid_: Login, sign-in, authentication
 The separate password that grants GM mode to a browser that already has a site
 unlock. It never grants a site unlock by itself.
 _Avoid_: Admin password, site password
+
+### Facilitator
+
+**Facilitator feed**:
+The one source of a GM console's facilitator-only live data. It opens those
+private listeners only while this device's GM instance is verified, and when GM
+authority is lost it stops every one of them and clears the private data.
+_Avoid_: GM listeners, GM subscriptions, private feeds
