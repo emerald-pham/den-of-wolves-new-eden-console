@@ -183,6 +183,21 @@ function hideCurrentGroupCandidateReveals(draft: Draft): void {
   draft.session = next;
 }
 
+function clearCurrentGroupCandidateReveals(draft: Draft): void {
+  draft.retainedGroupCandidates = undefined;
+  draft.pendingPlayerDiscovery = undefined;
+  hideCurrentGroupCandidateReveals(draft);
+}
+
+/** Server freshness went away: nothing freshness-gated stays on screen. */
+function loseFreshness(draft: Draft): void {
+  draft.pendingGmDiscovery = undefined;
+  withdrawVoyageMovement(draft);
+  draft.playerProjectionFresh = false;
+  draft.signals.freshnessLost = true;
+  clearCurrentGroupCandidateReveals(draft);
+}
+
 function applyPendingGmDiscovery(draft: Draft): void {
   const pending = draft.pendingGmDiscovery;
   if (pending === undefined) return;
@@ -392,6 +407,7 @@ function receiveGmDiscovery(draft: Draft, projection: GmDiscoveryProjection | nu
 }
 
 function setStoreFreshness(draft: Draft, fresh: boolean): void {
+  const wasFresh = liveServer(draft.context);
   draft.signals.connection = fresh ? 'live' : 'offline';
   draft.signals.sessionSnapshotFreshness = fresh ? 'server' : 'cache';
   draft.context = {
@@ -399,11 +415,18 @@ function setStoreFreshness(draft: Draft, fresh: boolean): void {
     connection: fresh ? 'live' : 'offline',
     sessionSnapshotFreshness: fresh ? 'server' : 'cache',
   };
+  if (wasFresh && !fresh) loseFreshness(draft);
 }
 
 function receiveSessionFreshness(draft: Draft, fresh: boolean): void {
   setStoreFreshness(draft, fresh);
-  if (!fresh) return;
+  if (!fresh) {
+    draft.pendingGmDiscovery = undefined;
+    withdrawVoyageMovement(draft);
+    draft.signals.freshnessLost = true;
+    clearCurrentGroupCandidateReveals(draft);
+    return;
+  }
   applyPendingGmDiscovery(draft);
   applyPendingPlayerDiscovery(draft);
   restoreRetainedGroupCandidates(draft);
@@ -411,7 +434,10 @@ function receiveSessionFreshness(draft: Draft, fresh: boolean): void {
 
 function receivePlayerFreshness(draft: Draft, fresh: boolean): void {
   draft.playerProjectionFresh = fresh;
-  if (!fresh) return;
+  if (!fresh) {
+    clearCurrentGroupCandidateReveals(draft);
+    return;
+  }
   applyPendingPlayerDiscovery(draft);
   restoreRetainedGroupCandidates(draft);
 }
@@ -447,6 +473,18 @@ function receivePlayer(draft: Draft, next: Player): void {
   if (next.role === 'gm' && draft.pendingGmDiscovery) applyPendingGmDiscovery(draft);
 }
 
+function receiveListenerError(draft: Draft): void {
+  draft.playerProjectionFresh = false;
+  draft.signals.freshnessLost = true;
+  clearCurrentGroupCandidateReveals(draft);
+  setStoreFreshness(draft, false);
+}
+
+function receiveAuthorityChange(draft: Draft, previous: AuthorityFacts): void {
+  const { context } = draft;
+  if (liveServer(previous) && !liveServer(context)) loseFreshness(draft);
+}
+
 /** Decide the next client session for one listener event. */
 export function reconcileSession(
   current: ClientSessionState,
@@ -461,8 +499,8 @@ export function reconcileSession(
     case 'session-freshness': receiveSessionFreshness(draft, event.fresh); break;
     case 'player-freshness': receivePlayerFreshness(draft, event.fresh); break;
     case 'player': receivePlayer(draft, event.player); break;
-    case 'listener-error': break;
-    case 'authority-changed': break;
+    case 'listener-error': receiveListenerError(draft); break;
+    case 'authority-changed': receiveAuthorityChange(draft, event.previous); break;
   }
   return {
     next: {
