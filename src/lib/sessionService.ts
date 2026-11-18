@@ -7,7 +7,7 @@ import {
   isCleanupCommand, selectGmAccessAuthenticated, selectHasLiveServerSnapshot, useSessionStore,
 } from '@/store/useSessionStore';
 import type { PendingCommand } from '@/store/useSessionStore';
-import { dispatchSessionEvent } from '@/lib/sessionDispatch';
+import { dispatchSessionEvent, dispatchSessionPatch } from '@/lib/sessionDispatch';
 import type {
   FacilitatorRuleCall,
   GameSession,
@@ -810,7 +810,7 @@ function applyCommandResult(
     const reply = result as Record<string, unknown>;
     const nextRevision = reply.setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: { ...store.session, setupRevision: nextRevision } });
+      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
     }
     const escapeState = reply.escapeState;
     if (
@@ -843,7 +843,7 @@ function applyCommandResult(
     const reply = result as Record<string, unknown>;
     const nextRevision = reply.setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: { ...store.session, setupRevision: nextRevision } });
+      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
     }
     if (reply.seatId === command.payload.seatId) {
       const me = store.me;
@@ -871,7 +871,7 @@ function applyCommandResult(
   ) {
     const nextRevision = (result as Record<string, unknown>).setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: { ...store.session, setupRevision: nextRevision } });
+      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
     }
   }
   if (
@@ -882,7 +882,7 @@ function applyCommandResult(
     const reply = result as Record<string, unknown>;
     const nextRevision = reply.setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: { ...store.session, setupRevision: nextRevision } });
+      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
     }
     if (Array.isArray(reply.responsibilities) && store.gmInstance?.id === command.payload.instanceId) {
       const responsibilities = reply.responsibilities.filter(
@@ -955,7 +955,7 @@ function applyCommandResult(
         ? result.capybaraEnabled
         : undefined;
     if (enabled !== undefined) {
-      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: { ...store.session, capybaraEnabled: enabled } });
+      dispatchSessionPatch(store.session, { capybaraEnabled: enabled });
     }
   }
   if (command.kind === 'setDioneEnabled' && store.session?.id === command.payload.sessionId) {
@@ -965,7 +965,7 @@ function applyCommandResult(
         ? result.dioneEnabled
         : undefined;
     if (enabled !== undefined) {
-      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: { ...store.session, dioneEnabled: enabled } });
+      dispatchSessionPatch(store.session, { dioneEnabled: enabled });
     }
   }
   if (command.kind === 'setPressEnabled' && store.session?.id === command.payload.sessionId) {
@@ -980,11 +980,10 @@ function applyCommandResult(
         ? result.revision
         : undefined;
     if (enabled !== undefined && revision !== undefined) {
-      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: {
-        ...store.session,
+      dispatchSessionPatch(store.session, {
         pressEnabled: enabled,
         pressAvailabilityRevision: revision,
-      } });
+      });
       if (!enabled && store.me?.activeConsoleRoleId === 'press-officer') {
         store.setMe({ ...store.me, activeConsoleRoleId: null });
       }
@@ -997,7 +996,7 @@ function applyCommandResult(
         ? result.gmControlsLocked
         : undefined;
     if (locked !== undefined) {
-      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: { ...store.session, gmControlsLocked: locked } });
+      dispatchSessionPatch(store.session, { gmControlsLocked: locked });
     }
   }
   if (command.kind === 'setDebriefMode' && store.session?.id === command.payload.sessionId) {
@@ -1010,7 +1009,7 @@ function applyCommandResult(
       Number.isSafeInteger(result.debriefMode.revision) && result.debriefMode.revision >= 0
         ? { active: result.debriefMode.active, revision: result.debriefMode.revision }
         : undefined;
-    if (mode) dispatchSessionEvent({ type: 'command-result', basis: store.session, session: { ...store.session, debriefMode: mode } });
+    if (mode) dispatchSessionPatch(store.session, { debriefMode: mode });
   }
   if (
     (
@@ -1025,7 +1024,7 @@ function applyCommandResult(
       Array.isArray(result.activeRoleIds)
         ? result.activeRoleIds.filter((roleId): roleId is string => typeof roleId === 'string')
         : undefined;
-    if (roleIds) dispatchSessionEvent({ type: 'command-result', basis: store.session, session: { ...store.session, activeRoleIds: roleIds } });
+    if (roleIds) dispatchSessionPatch(store.session, { activeRoleIds: roleIds });
   }
   if (command.kind === 'popShipConfetti' && store.session?.id === command.payload.sessionId) {
     if (
@@ -1035,10 +1034,9 @@ function applyCommandResult(
     if (command.payload.shipId === 'snn-press-shuttle') return;
     const used = store.session.confettiUsedShipIds ?? [];
     if (!used.includes(command.payload.shipId)) {
-      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: {
-        ...store.session,
+      dispatchSessionPatch(store.session, {
         confettiUsedShipIds: [...used, command.payload.shipId],
-      } });
+      });
     }
   }
   if (
@@ -1089,14 +1087,13 @@ function applyCommandResult(
       new Date(reply.checkedAt).toISOString() === reply.checkedAt &&
       Number.isSafeInteger(reply.revision) && (reply.revision as number) >= 1
     ) {
-      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: {
-        ...store.session,
+      dispatchSessionPatch(store.session, {
         candidatePlanCheckpoint: {
           cycle: 6,
           planExists: command.payload.planExists,
           checkedAt: reply.checkedAt,
         },
-      } });
+      });
     }
   }
   if (
@@ -1713,8 +1710,7 @@ export async function applyShipCounterSteps(
     if (target.counter === 'resource') {
       const inventory = current.shipResources?.[shipId];
       if (!inventory) return reply;
-      dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-        ...current,
+      dispatchSessionPatch(current, {
         shipResources: {
           ...current.shipResources,
           [shipId]: { ...inventory, [target.resourceId]: reply.amount },
@@ -1723,28 +1719,26 @@ export async function applyShipCounterSteps(
           ...(current.vesselActionRevisions ?? {}),
           ...(reply.revision === undefined ? {} : { [shipId]: reply.revision }),
         },
-      } });
+      });
       return reply;
     }
     if (target.counter === 'unrest') {
-      dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-        ...current,
+      dispatchSessionPatch(current, {
         shipUnrest: { ...current.shipUnrest, [shipId]: reply.amount },
         vesselActionRevisions: {
           ...(current.vesselActionRevisions ?? {}),
           ...(reply.revision === undefined ? {} : { [shipId]: reply.revision }),
         },
-      } });
+      });
       return reply;
     }
-    dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-      ...current,
+    dispatchSessionPatch(current, {
       shipSurvivors: { ...current.shipSurvivors, [shipId]: reply.amount },
       vesselActionRevisions: {
         ...(current.vesselActionRevisions ?? {}),
         ...(reply.revision === undefined ? {} : { [shipId]: reply.revision }),
       },
-    } });
+    });
     return reply;
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -1886,8 +1880,7 @@ export async function setFighterWingCount(
         : reply.capacity === AEGIS_FIGHTER_WING_CAPACITY.upgraded
           ? [...aegisUpgrades, 'construction-bay']
           : aegisUpgrades.filter((upgrade) => upgrade !== 'construction-bay');
-      dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-        ...current,
+      dispatchSessionPatch(current, {
         fighterWingCounts: {
           ...current.fighterWingCounts,
           [wingId]: { count: reply.count, revision: reply.currentRevision },
@@ -1895,19 +1888,18 @@ export async function setFighterWingCount(
         ...(reply.capacity === currentCapacity ? {} : {
           shipUpgrades: { ...current.shipUpgrades, aegis: nextAegisUpgrades },
         }),
-      } });
+      });
       return reply;
     }
     if (!current || current.id !== sessionId || !authorityCheckpointIsCurrent(checkpoint) ||
       !stillSameGm || reply.count === undefined || reply.revision === undefined ||
       currentWingRevision >= reply.revision) return reply;
-    dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-      ...current,
+    dispatchSessionPatch(current, {
       fighterWingCounts: {
         ...current.fighterWingCounts,
         [wingId]: { count: reply.count, revision: reply.revision },
       },
-    } });
+    });
     return reply;
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -2005,8 +1997,7 @@ export async function buildFighter(wingId: string): Promise<FighterBuildResult |
     const aegisRevision = reply.revision;
     const aegisIsNewer = aegisRevision === undefined || (current.vesselActionRevisions?.aegis ?? -1) >= aegisRevision;
     if (wingIsNewer && aegisIsNewer) return reply;
-    dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-      ...current,
+    dispatchSessionPatch(current, {
       ...(wingIsNewer ? {} : {
         fighterWingCounts: {
           ...current.fighterWingCounts,
@@ -2022,7 +2013,7 @@ export async function buildFighter(wingId: string): Promise<FighterBuildResult |
         } : {}),
         vesselActionRevisions: { ...(current.vesselActionRevisions ?? {}), aegis: aegisRevision },
       }),
-    } });
+    });
     return reply;
   } catch (cause) {
     fighterBuildAttempts.settle(key, payload, cause);
@@ -2135,10 +2126,9 @@ export async function exchangeFighterWings(
     const newer = (['fighter-wing-alpha', 'fighter-wing-bravo'] as const).some((wingId) =>
       (current.fighterWingCounts?.[wingId]?.revision ?? -1) >= reply.counts[wingId].revision);
     if (!newer) {
-      dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-        ...current,
+      dispatchSessionPatch(current, {
         fighterWingCounts: { ...current.fighterWingCounts, ...reply.counts },
-      } });
+      });
     }
     return reply;
   } catch (cause) {
@@ -2332,15 +2322,14 @@ async function sendCommissarPurgeCommand(
         reply.status === 'stale') return reply;
     if (name === 'applyCommissarPurge' && reply.population !== undefined &&
       reply.unrest !== undefined && reply.revision !== undefined) {
-      dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-        ...current,
+      dispatchSessionPatch(current, {
         shipSurvivors: { ...(current.shipSurvivors ?? {}), [shipId]: reply.population },
         shipUnrest: { ...(current.shipUnrest ?? {}), [shipId]: reply.unrest },
         vesselActionRevisions: {
           ...(current.vesselActionRevisions ?? {}),
           [shipId]: reply.revision,
         },
-      } });
+      });
     }
     await refreshCommissarPurgeAuthority().catch(() => undefined);
     return reply;
@@ -3640,22 +3629,20 @@ export async function scavengeDestroyedShipStores(
     if (reply.status === 'stale') {
       const localRevision = current.vesselActionRevisions?.[sourceShipId] ?? 0;
       if (reply.currentRevision >= localRevision) {
-        dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-          ...current,
+        dispatchSessionPatch(current, {
           vesselActionRevisions: {
             ...(current.vesselActionRevisions ?? {}),
             [sourceShipId]: reply.currentRevision,
           },
-        } });
+        });
       }
       recordStaleAuthorityReply();
       return reply;
     }
-    dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-      ...current,
+    dispatchSessionPatch(current, {
       shipResources: { ...(current.shipResources ?? {}), ...reply.inventories },
       vesselActionRevisions: { ...(current.vesselActionRevisions ?? {}), ...reply.revisions },
-    } });
+    });
     return reply;
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -3712,13 +3699,12 @@ export async function moveShipToLocation(
       if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
         const localRevision = current.vesselActionRevisions?.[shipId] ?? 0;
         if (reply.currentRevision >= localRevision) {
-          dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-            ...current,
+          dispatchSessionPatch(current, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [shipId]: reply.currentRevision,
             },
-          } });
+          });
         }
         recordStaleAuthorityReply();
       }
@@ -3726,8 +3712,7 @@ export async function moveShipToLocation(
     }
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
-      dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-        ...current,
+      dispatchSessionPatch(current, {
         shipGalacticCoordinates: {
           ...current.shipGalacticCoordinates,
           [shipId]: reply.destination,
@@ -3736,7 +3721,7 @@ export async function moveShipToLocation(
           ...(current.vesselActionRevisions ?? {}),
           ...(reply.revision === undefined ? {} : { [shipId]: reply.revision }),
         },
-      } });
+      });
     }
     return reply;
   } catch (cause) {
@@ -3776,13 +3761,12 @@ export async function setShipConsoleLock(
       if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
         const localRevision = current.vesselActionRevisions?.[shipId] ?? 0;
         if (reply.currentRevision >= localRevision) {
-          dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-            ...current,
+          dispatchSessionPatch(current, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [shipId]: reply.currentRevision,
             },
-          } });
+          });
         }
         recordStaleAuthorityReply();
       }
@@ -3793,8 +3777,7 @@ export async function setShipConsoleLock(
     }
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
-      dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-        ...current,
+      dispatchSessionPatch(current, {
         shipConsoleLocks: {
           ...current.shipConsoleLocks,
           [reply.shipId]: reply.locked,
@@ -3803,7 +3786,7 @@ export async function setShipConsoleLock(
           ...(current.vesselActionRevisions ?? {}),
           ...(reply.revision === undefined ? {} : { [shipId]: reply.revision }),
         },
-      } });
+      });
     }
     return 'applied';
   } catch (cause) {
@@ -4058,13 +4041,12 @@ export async function adjudicateFailedJump(
         const localRevision = current.vesselActionRevisions?.[attempt.shipId] ?? 0;
         const currentRevision = reply.currentRevision ?? reply.revision;
         if (currentRevision !== undefined && currentRevision >= localRevision) {
-          dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-            ...current,
+          dispatchSessionPatch(current, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [attempt.shipId]: currentRevision,
             },
-          } });
+          });
         }
         recordStaleAuthorityReply();
         return reply;
@@ -4150,13 +4132,12 @@ export async function jumpShip(attempt: JumpShipAttempt): Promise<JumpShipReply>
         const localRevision = current.vesselActionRevisions?.[attempt.shipId] ?? 0;
         const currentRevision = reply.currentRevision ?? reply.revision;
         if (currentRevision !== undefined && currentRevision >= localRevision) {
-          dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-            ...current,
+          dispatchSessionPatch(current, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [attempt.shipId]: currentRevision,
             },
-          } });
+          });
         }
         recordStaleAuthorityReply();
         return reply;
@@ -4589,8 +4570,7 @@ export async function startGame(options: StartGameOptions = {}): Promise<StartGa
     applyTurnAdvanceReply(store.session.id, reply, false, checkpoint);
     const current = useSessionStore.getState().session;
     if (current?.id === store.session.id && authorityCheckpointIsCurrent(checkpoint)) {
-      dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-        ...current,
+      dispatchSessionPatch(current, {
         phase: 'active',
         configurationLocked: true,
         currentTurn: reply.currentTurn,
@@ -4600,7 +4580,7 @@ export async function startGame(options: StartGameOptions = {}): Promise<StartGa
         ...(current.playerDiscovery
           ? { playerDiscovery: { ...current.playerDiscovery, pursuitValue: 2 } }
           : {}),
-      } });
+      });
     }
     useSessionStore.getState().setGmSetupReceipt(reply.setupReceipt);
     return reply;
@@ -4645,10 +4625,9 @@ function applyTurnAdvanceReply(
       reply.singlePlayerDemo?.status === 'complete' && reply.singlePlayerDemo.finalCycle === 1 &&
       activeSession.currentTurn === reply.currentTurn
     ) {
-      dispatchSessionEvent({ type: 'command-result', basis: activeSession, session: {
-        ...activeSession,
+      dispatchSessionPatch(activeSession, {
         singlePlayerDemo: reply.singlePlayerDemo,
-      } });
+      });
     }
     return;
   }
@@ -4832,10 +4811,9 @@ export async function replayTurnStartAnnouncement(audience: TurnStartReplayAudie
       isTurnStartAnnouncement(announcement) &&
       authorityCheckpointIsCurrent(checkpoint)
     ) {
-      dispatchSessionEvent({ type: 'command-result', basis: activeSession, session: {
-        ...activeSession,
+      dispatchSessionPatch(activeSession, {
         turnStartAnnouncement: announcement,
-      } });
+      });
     }
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -8121,10 +8099,9 @@ export async function triggerDradisContact(): Promise<void> {
     });
     if (authorityCheckpointIsCurrent(checkpoint)) {
       const current = useSessionStore.getState().session!;
-      dispatchSessionEvent({ type: 'command-result', basis: current, session: {
-        ...current,
+      dispatchSessionPatch(current, {
         dradisContactTriggeredAt: reply.data.triggeredAt,
-      } });
+      });
     }
   } catch (cause) {
     store.setCommunicationError(interception(cause));

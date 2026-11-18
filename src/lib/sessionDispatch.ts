@@ -68,3 +68,12 @@ export function dispatchSessionEvent(event: SessionReplyEvent): void {
   });
   writeReconciledSession(from, next.session, signals.identity);
 }
+
+/**
+ * Dispatch a command result that patches `basis`. The reply is `basis` with
+ * `patch` spread over it, so the session the reply names and the session it
+ * was built from are always the same one.
+ */
+export function dispatchSessionPatch(basis: GameSession, patch: Partial<GameSession>): void {
+  dispatchSessionEvent({ type: 'command-result', basis, session: { ...basis, ...patch } });
+}
