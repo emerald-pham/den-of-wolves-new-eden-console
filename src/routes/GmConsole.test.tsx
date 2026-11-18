@@ -16,6 +16,7 @@ import {
   SESSION_WAIVER_STORAGE_KEY,
 } from '@/lib/sessionWaiver';
 import { getBoardingSecurityTeamLocations } from '@/lib/boardingSecurityTeamService';
+import type { FacilitatorFeedListeners } from '@/lib/facilitatorFeed';
 import GmConsole from './GmConsole';
 
 const ORGANISER_SYSTEMS = Object.fromEntries(LEGACY_SYSTEMS.map((system, index) => [
@@ -74,34 +75,13 @@ vi.mock('@/lib/sessionService', () => ({
   triggerDradisContact: vi.fn(),
 }));
 
+// Child panels that own their transport outside the facilitator feed.
 vi.mock('@/lib/firestore', () => ({
-  subscribeConnectedPlayers: vi.fn(),
   subscribeGmActionAuditDetails: vi.fn(() => vi.fn()),
-  subscribeSessionPlayers: vi.fn(),
-  subscribeReplacementEligibility: vi.fn(),
-  subscribeGmInstances: vi.fn(),
-  subscribeGmWolfAttackWindow: vi.fn(),
-  subscribeGmWolfAttackPreparation: vi.fn(),
-  subscribeGmWolfAttackState: vi.fn(),
   subscribeWolfAttackMemberView: vi.fn(),
-  subscribeGmWolfAssignment: vi.fn(),
-  subscribeGmWolfActionReceipt: vi.fn(),
-  subscribeGmWolfSuspicionHistory: vi.fn(),
-  subscribeGmWolfClueDisclosure: vi.fn(),
-  subscribeGmWolfCultIntelligence: vi.fn(),
-  subscribeGmArbourVision: vi.fn(),
-  subscribeGmFacilitatorRuleCall: vi.fn(),
-  subscribeGmCrisisState: vi.fn(),
-  subscribeGmApproachingVesselResponse: vi.fn(() => vi.fn()),
   subscribeGmMissionOpportunities: vi.fn(() => vi.fn()),
   subscribeGmPdfNewsRelayAudits: vi.fn(() => vi.fn()),
   subscribeGmMissionStartSnapshots: vi.fn(() => vi.fn()),
-  subscribeGmZealotryResponse: vi.fn(),
-  subscribeGmCivilUnrestResolution: vi.fn(),
-  subscribeGmArrestPosseCalculation: vi.fn(),
-  subscribeGmArrestCase: vi.fn(() => vi.fn()),
-  subscribeSessionEvents: vi.fn(),
-  subscribeDamageDraws: vi.fn(),
 }));
 
 vi.mock('@/lib/vipHostService', () => ({
@@ -129,8 +109,42 @@ const { kickGmInstance, kickPlayer, assignRole, releaseRole, setReplacementEligi
   confirmSetup, setFacilitatorResponsibility, setFacilitatorCensusNote, deliverWolfCultIntelligence, authorUniversalArbourVision, authorFacilitatorRuleCall, setCandidatePlanCheckpoint, transitionCrisis, setDiseaseQuarantine, admitVoyage33, recordZealotryResponse, recordCivilUnrestResolution, applyShipCounterSteps, scavengeDestroyedShipStores, triggerDradisContact,
   setFighterWingCount } =
   await import('@/lib/sessionService');
-const { subscribeConnectedPlayers, subscribeSessionPlayers, subscribeReplacementEligibility, subscribeGmInstances, subscribeGmWolfAttackWindow, subscribeGmWolfAttackPreparation, subscribeGmWolfAttackState, subscribeWolfAttackMemberView, subscribeGmWolfAssignment, subscribeGmWolfActionReceipt, subscribeGmWolfSuspicionHistory, subscribeGmWolfClueDisclosure, subscribeGmWolfCultIntelligence, subscribeGmArbourVision, subscribeGmFacilitatorRuleCall, subscribeGmCrisisState, subscribeGmApproachingVesselResponse, subscribeGmZealotryResponse, subscribeGmCivilUnrestResolution, subscribeGmArrestPosseCalculation, subscribeSessionEvents, subscribeDamageDraws } =
-  await import('@/lib/firestore');
+const { subscribeWolfAttackMemberView } = await import('@/lib/firestore');
+
+// The console renders with a real facilitator feed whose listeners are these fakes.
+type Listeners = FacilitatorFeedListeners;
+const subscribeConnectedPlayers = vi.fn<Listeners['subscribeConnectedPlayers']>();
+const subscribeSessionPlayers = vi.fn<Listeners['subscribeSessionPlayers']>();
+const subscribeReplacementEligibility = vi.fn<Listeners['subscribeReplacementEligibility']>();
+const subscribeGmInstances = vi.fn<Listeners['subscribeGmInstances']>();
+const subscribeGmWolfAttackWindow = vi.fn<Listeners['subscribeGmWolfAttackWindow']>();
+const subscribeGmWolfAttackPreparation = vi.fn<Listeners['subscribeGmWolfAttackPreparation']>();
+const subscribeGmWolfAttackState = vi.fn<Listeners['subscribeGmWolfAttackState']>();
+const subscribeGmWolfAssignment = vi.fn<Listeners['subscribeGmWolfAssignment']>();
+const subscribeGmWolfActionReceipt = vi.fn<Listeners['subscribeGmWolfActionReceipt']>();
+const subscribeGmWolfSuspicionHistory = vi.fn<Listeners['subscribeGmWolfSuspicionHistory']>();
+const subscribeGmWolfClueDisclosure = vi.fn<Listeners['subscribeGmWolfClueDisclosure']>();
+const subscribeGmWolfCultIntelligence = vi.fn<Listeners['subscribeGmWolfCultIntelligence']>();
+const subscribeGmArbourVision = vi.fn<Listeners['subscribeGmArbourVision']>();
+const subscribeGmFacilitatorRuleCall = vi.fn<Listeners['subscribeGmFacilitatorRuleCall']>();
+const subscribeGmCrisisState = vi.fn<Listeners['subscribeGmCrisisState']>();
+const subscribeGmApproachingVesselResponse = vi.fn<Listeners['subscribeGmApproachingVesselResponse']>(() => vi.fn());
+const subscribeGmZealotryResponse = vi.fn<Listeners['subscribeGmZealotryResponse']>();
+const subscribeGmCivilUnrestResolution = vi.fn<Listeners['subscribeGmCivilUnrestResolution']>();
+const subscribeGmArrestPosseCalculation = vi.fn<Listeners['subscribeGmArrestPosseCalculation']>();
+const subscribeGmArrestCase = vi.fn<Listeners['subscribeGmArrestCase']>(() => vi.fn());
+const subscribeSessionEvents = vi.fn<Listeners['subscribeSessionEvents']>();
+const subscribeDamageDraws = vi.fn<Listeners['subscribeDamageDraws']>();
+const fakeFacilitatorFeedListeners: Listeners = {
+  subscribeConnectedPlayers, subscribeSessionPlayers, subscribeReplacementEligibility, subscribeGmInstances,
+  subscribeGmWolfAttackWindow, subscribeGmWolfAttackPreparation, subscribeGmWolfAttackState,
+  subscribeGmWolfAssignment, subscribeGmWolfActionReceipt, subscribeGmWolfSuspicionHistory,
+  subscribeGmWolfClueDisclosure, subscribeGmWolfCultIntelligence, subscribeGmArbourVision,
+  subscribeGmFacilitatorRuleCall, subscribeGmCrisisState, subscribeGmApproachingVesselResponse,
+  subscribeGmZealotryResponse, subscribeGmCivilUnrestResolution, subscribeGmArrestPosseCalculation,
+  subscribeGmArrestCase, subscribeSessionEvents, subscribeDamageDraws,
+};
+const loadFakeFacilitatorFeedListeners = async () => fakeFacilitatorFeedListeners;
 const { runSmallShipMaintenance } = await import('@/lib/smallShipService');
 
 const local = {
@@ -202,7 +216,7 @@ function renderConsole() {
           path="/console"
           element={<><p>Role selection route</p><Link to="/gm">Return to GM console</Link></>}
         />
-        <Route path="/gm" element={<GmConsole />} />
+        <Route path="/gm" element={<GmConsole loadFacilitatorFeedListeners={loadFakeFacilitatorFeedListeners} />} />
       </Routes>
     </MemoryRouter>,
   );
