@@ -198,6 +198,13 @@ function loseFreshness(draft: Draft): void {
   clearCurrentGroupCandidateReveals(draft);
 }
 
+/** The GM claim, session or actor changed: facilitator buffers start again. */
+function changeIdentity(draft: Draft): void {
+  draft.pendingGmDiscovery = undefined;
+  draft.highestVoyageMovementRevision = -1;
+  if (!gmProjectionAuthority(draft)) withdrawVoyageMovement(draft);
+}
+
 function applyPendingGmDiscovery(draft: Draft): void {
   const pending = draft.pendingGmDiscovery;
   if (pending === undefined) return;
@@ -337,6 +344,7 @@ function receiveHeader(draft: Draft, next: GameSession): void {
   if (!current || current.id !== next.id) {
     draft.retainedGroupCandidates = undefined;
     draft.session = next;
+    changeIdentity(draft);
     return;
   }
   const { me, playerUid } = draft.context;
@@ -457,6 +465,7 @@ function receivePlayer(draft: Draft, next: Player): void {
 
   // The store now holds `next` as this browser's player.
   draft.context = { ...draft.context, me: next };
+  if (previous?.uid !== next.uid || previous?.role !== next.role) changeIdentity(draft);
 
   if (previous?.fleetGroupId !== next.fleetGroupId && draft.session?.id === sessionId) {
     // The old group was entitled when painted. Its operations are no longer
@@ -470,7 +479,14 @@ function receivePlayer(draft: Draft, next: Player): void {
       draft.session?.id === sessionId) {
     draft.session = stripNavigationProjection(draft.session);
   }
-  if (next.role === 'gm' && draft.pendingGmDiscovery) applyPendingGmDiscovery(draft);
+  if (next.role !== 'gm') {
+    draft.pendingGmDiscovery = null;
+    withdrawVoyageMovement(draft);
+    draft.signals.gmAuthorityLost = true;
+    if (draft.session?.id === sessionId) draft.session = stripGmNavigationProjection(draft.session);
+  } else if (draft.pendingGmDiscovery) {
+    applyPendingGmDiscovery(draft);
+  }
 }
 
 function receiveListenerError(draft: Draft): void {
@@ -483,6 +499,10 @@ function receiveListenerError(draft: Draft): void {
 function receiveAuthorityChange(draft: Draft, previous: AuthorityFacts): void {
   const { context } = draft;
   if (liveServer(previous) && !liveServer(context)) loseFreshness(draft);
+  if (previous.gmInstanceId !== context.gmInstance?.id || previous.sessionId !== draft.session?.id ||
+      previous.uid !== context.me?.uid || previous.role !== context.me?.role) {
+    changeIdentity(draft);
+  }
 }
 
 /** Decide the next client session for one listener event. */
