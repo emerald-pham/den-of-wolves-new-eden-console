@@ -83,7 +83,11 @@ export type SessionReconciliationEvent =
   /** A command's reply, direct or replayed from the outbox, applied to `basis`. */
   | { readonly type: 'command-result'; readonly basis: GameSession; readonly session: GameSession }
   /** A feature module's reply, applied to `basis`. */
-  | { readonly type: 'feature-reply'; readonly basis: GameSession; readonly session: GameSession };
+  | { readonly type: 'feature-reply'; readonly basis: GameSession; readonly session: GameSession }
+  /** A join or resume reply the server authority cursor accepted for `player`. */
+  | { readonly type: 'resume-result'; readonly session: GameSession; readonly player: Player }
+  /** The server rejected this browser's station authority. */
+  | { readonly type: 'station-authority-lost' };
 
 export interface SessionReconciliationSignals {
   readonly connection?: 'live' | 'offline';
@@ -94,6 +98,11 @@ export interface SessionReconciliationSignals {
   readonly freshnessLost?: true;
   /** This browser's player projection is no longer a GM. */
   readonly gmAuthorityLost?: true;
+  /**
+   * The store re-hydrates this player's identity with the next session: its
+   * identity-scoped private projections start again, as does the listener.
+   */
+  readonly identity?: Player;
 }
 
 export interface SessionReconciliation {
@@ -547,6 +556,21 @@ function receiveAuthorityChange(draft: Draft, previous: AuthorityFacts): void {
   }
 }
 
+/** The server's join or resume reply replaces the session; every buffer starts again. */
+function receiveResume(draft: Draft, session: GameSession, player: Player): void {
+  Object.assign(draft, initialClientSessionState(session));
+  draft.signals.identity = player;
+}
+
+/** The session stays; identity-scoped projections and buffers start again. */
+function receiveStationAuthorityLoss(draft: Draft): void {
+  const { session } = draft;
+  const { me } = draft.context;
+  if (!session || !me) return;
+  Object.assign(draft, initialClientSessionState(session));
+  draft.signals.identity = me;
+}
+
 /** Decide the next client session for one event. */
 export function reconcileSession(
   current: ClientSessionState,
@@ -565,6 +589,8 @@ export function reconcileSession(
     case 'authority-changed': receiveAuthorityChange(draft, event.previous); break;
     case 'command-result':
     case 'feature-reply': receiveReply(draft, event.basis, event.session); break;
+    case 'resume-result': receiveResume(draft, event.session, event.player); break;
+    case 'station-authority-lost': receiveStationAuthorityLoss(draft); break;
   }
   return {
     next: {
