@@ -7,7 +7,13 @@
  * replays, feature replies and join or resume results reach the session
  * through `dispatchSessionEvent`. Those events never read the listener's
  * buffers: the listener reconciles its next event against the session
- * written here, and a resume restarts the listener with fresh buffers.
+ * written here, and a resume restarts the listener with fresh buffers
+ * (`setIdentity` advances the identity hydration revision the app shell
+ * keys its listener on).
+ *
+ * Of the reconciliation's signals, `dispatchSessionEvent` forwards only
+ * `identity`. The listener-only signals (connection, freshness, Voyage 33
+ * movement, lost freshness or GM authority) never arise from these events.
  */
 import {
   initialClientSessionState,
@@ -36,7 +42,11 @@ export function writeReconciledSession(
   else if (session !== from) store.setSession(session);
 }
 
-/** Reconcile one reply event against the store's current session and write the result. */
+/**
+ * Reconcile one reply event against the store's current session and write the
+ * result. A `resume-result` replaces the session outright, so its caller must
+ * first have passed the reply through `acceptCallableSessionAuthority`.
+ */
 export function dispatchSessionEvent(event: SessionReplyEvent): void {
   const state = useSessionStore.getState();
   const from = state.session;

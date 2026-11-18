@@ -266,10 +266,13 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
   };
 
   /**
-   * Apply one reconciliation. Connection, freshness and `beforeSession` writes
-   * land first, as they did inline; the store's own authority subscription
-   * may re-enter with the older buffers, so this result is committed after
-   * them and wins.
+   * Apply one reconciliation. The store writes land in this order: the
+   * connection and freshness signals, then `beforeSession` (a player
+   * snapshot's `setMe`), then the reconciled session. So after a player
+   * snapshot or a listener error, the store already holds the new `me` or
+   * connection when the reconciled session hides candidate names. Each earlier
+   * write may re-enter through the store's authority subscription with the
+   * older buffers; this result is committed after them and wins.
    */
   const commit = (
     result: SessionReconciliation & { readonly from: ClientSessionState['session'] },

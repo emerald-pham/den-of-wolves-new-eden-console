@@ -1,6 +1,6 @@
 /**
  * Session reconciliation: the one pure rule set that decides what the client
- * session holds after a live listener event.
+ * session holds after an event, whether from the live listener or a reply.
  *
  * Input is the current client session (the shown snapshot plus the buffers it
  * carries between events), one event and the store facts it is judged
