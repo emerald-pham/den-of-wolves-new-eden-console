@@ -21,6 +21,7 @@ import {
   type SessionReconciliationContext,
   type SessionReconciliationEvent,
 } from '@/lib/sessionReconciliation';
+import { writeReconciledSession } from '@/lib/sessionDispatch';
 import { selectHasLiveServerSnapshot, useSessionStore } from '@/store/useSessionStore';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import { findConsoleRole } from '@/data/roles';
@@ -280,7 +281,7 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
     if (signals.sessionSnapshotFreshness) store.setSessionSnapshotFreshness(signals.sessionSnapshotFreshness);
     beforeSession?.();
     reconciled = next;
-    if (next.session !== result.from) useSessionStore.getState().setSession(next.session);
+    writeReconciledSession(result.from, next.session);
     if (signals.voyage33Movement) {
       useSessionStore.getState().setVoyage33MovementProjection(
         signals.voyage33Movement.movement,

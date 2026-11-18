@@ -1,0 +1,53 @@
+/**
+ * Store wiring for session reconciliation: the one place the client session
+ * is written.
+ *
+ * The live listener reconciles its events in `sessionListener.ts` with the
+ * buffers it carries, then writes the result here. Command results, outbox
+ * replays, feature replies and join or resume results reach the session
+ * through `dispatchSessionEvent`. Those events never read the listener's
+ * buffers: the listener reconciles its next event against the session
+ * written here, and a resume restarts the listener with fresh buffers.
+ */
+import {
+  initialClientSessionState,
+  reconcileSession,
+  type SessionReconciliationEvent,
+} from '@/lib/sessionReconciliation';
+import { useSessionStore } from '@/store/useSessionStore';
+import type { GameSession, Player } from '@/types/game';
+
+/** Events that reach the session from outside the live listener. */
+export type SessionReplyEvent = Extract<SessionReconciliationEvent, {
+  readonly type: 'command-result' | 'feature-reply' | 'resume-result' | 'station-authority-lost';
+}>;
+
+/**
+ * Write a reconciled session. With `identity`, the store re-hydrates that
+ * player's identity-scoped projections in the same update.
+ */
+export function writeReconciledSession(
+  from: GameSession | null,
+  session: GameSession | null,
+  identity?: Player,
+): void {
+  const store = useSessionStore.getState();
+  if (identity && session) store.setIdentity(session, identity);
+  else if (session !== from) store.setSession(session);
+}
+
+/** Reconcile one reply event against the store's current session and write the result. */
+export function dispatchSessionEvent(event: SessionReplyEvent): void {
+  const state = useSessionStore.getState();
+  const from = state.session;
+  const { next, signals } = reconcileSession(initialClientSessionState(from), event, {
+    sessionId: from?.id ?? '',
+    playerUid: state.me?.uid ?? '',
+    gmInstanceId: state.gmInstance?.id,
+    me: state.me,
+    gmInstance: state.gmInstance,
+    connection: state.connection,
+    sessionSnapshotFreshness: state.sessionSnapshotFreshness,
+  });
+  writeReconciledSession(from, next.session, signals.identity);
+}
