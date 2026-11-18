@@ -198,4 +198,33 @@ describe('session reconciliation', () => {
     expect(state.session?.currentGroupCandidateReveals).toBeUndefined();
     expect(state.playerProjectionFresh).toBe(false);
   });
+  it('loss of GM authority clears the organiser chart and says so', () => {
+    const facilitating = replay([
+      { type: 'header-snapshot', session: header },
+      { type: 'session-freshness', fresh: true },
+      { type: 'gm-discovery', projection: {
+        organiserSystems: { 'system-01': '0000', 'system-17': '8378' },
+        pursuitDistances: { 'fleet-1': 2 },
+        candidatePlanCheckpoint: { cycle: 6, planExists: true, checkedAt: '2026-11-18T00:01:00.000Z' },
+      } },
+    ], { state: initialClientSessionState(header), context: facilitatorContext() });
+
+    const demoted = reconcileSession(
+      facilitating.state,
+      { type: 'player', player: { ...facilitator, role: 'player' } },
+      facilitating.context,
+    );
+    expect(demoted.signals.gmAuthorityLost).toBe(true);
+    expect(demoted.next.session).toMatchObject({ id: 's1', currentTurn: 3 });
+    expect(demoted.next.session?.organiserSystems).toBeUndefined();
+    expect(demoted.next.session?.pursuitDistances).toBeUndefined();
+    expect(demoted.next.session?.candidatePlanCheckpoint).toBeUndefined();
+
+    // A later reconnect does not replay the facilitator projection received before the loss.
+    const { state } = replay([
+      { type: 'session-freshness', fresh: false },
+      { type: 'session-freshness', fresh: true },
+    ], { state: demoted.next, context: { ...facilitating.context, me: { ...facilitator, role: 'player' } } });
+    expect(state.session?.organiserSystems).toBeUndefined();
+  });
 });
