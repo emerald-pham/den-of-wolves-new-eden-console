@@ -42,7 +42,10 @@ _Avoid_: GM listeners, GM subscriptions, private feeds
 
 **Session reconciliation**:
 The one client rule set that decides what a browser's session holds after an
-event, such as a live listener snapshot or a listener error. It keeps the
-projections a player has already accepted across a public header update and
-withdraws freshness-gated ones when server freshness is lost.
+event: a live listener snapshot, a listener error, a command result, an outbox
+replay, a feature reply or a join or resume result. It keeps the projections a
+player has already accepted across a public header update, merges a command
+result into any newer snapshot instead of replacing it, and withdraws
+freshness-gated projections when server freshness is lost. Only its store
+wiring writes the client session.
 _Avoid_: Session merge, snapshot sync, store update
