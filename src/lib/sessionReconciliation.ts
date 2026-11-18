@@ -8,8 +8,8 @@
  * wiring applies to the rest of the store. Nothing here reads or writes the
  * store, so a reconnect sequence can be proved as an ordered event list.
  *
- * Command results, resume results and feature replies still write the session
- * directly (#489); this module covers the live listener (#488).
+ * Live listener events (#488), command results, outbox replays, feature
+ * replies and join or resume results (#489) all arrive here as events.
  */
 import { memberSessionProjection } from '../../functions/src/memberSession';
 import { parseVoyage33MovementState } from '../../functions/src/voyage33Movement';
@@ -79,7 +79,11 @@ export type SessionReconciliationEvent =
   /** Any listener failure; the listener reports permission-denied and not-found the same way. */
   | { readonly type: 'listener-error' }
   /** Freshness or identity changed in the store outside this listener. */
-  | { readonly type: 'authority-changed'; readonly previous: AuthorityFacts };
+  | { readonly type: 'authority-changed'; readonly previous: AuthorityFacts }
+  /** A command's reply, direct or replayed from the outbox, applied to `basis`. */
+  | { readonly type: 'command-result'; readonly basis: GameSession; readonly session: GameSession }
+  /** A feature module's reply, applied to `basis`. */
+  | { readonly type: 'feature-reply'; readonly basis: GameSession; readonly session: GameSession };
 
 export interface SessionReconciliationSignals {
   readonly connection?: 'live' | 'offline';
@@ -496,6 +500,44 @@ function receiveListenerError(draft: Draft): void {
   setStoreFreshness(draft, false);
 }
 
+/** Structural equality for the plain data a session holds. */
+function sameValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftRecord).filter((key) => leftRecord[key] !== undefined);
+  const rightKeys = Object.keys(rightRecord).filter((key) => rightRecord[key] !== undefined);
+  return leftKeys.length === rightKeys.length &&
+    leftKeys.every((key) => sameValue(leftRecord[key], rightRecord[key]));
+}
+
+/**
+ * A reply was computed against `basis`. While `basis` is still shown, the
+ * reply becomes the session. If a newer session arrived first, the reply only
+ * adds or removes the top-level fields it changed and the newer session did
+ * not, so a commit never erases newer state.
+ */
+function receiveReply(draft: Draft, basis: GameSession, result: GameSession): void {
+  const current = draft.session;
+  if (!current || current.id !== basis.id || result.id !== basis.id) return;
+  if (current === basis) {
+    draft.session = result;
+    return;
+  }
+  const before = basis as unknown as Record<string, unknown>;
+  const after = result as unknown as Record<string, unknown>;
+  const now = current as unknown as Record<string, unknown>;
+  const next: Record<string, unknown> = { ...now };
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (sameValue(before[key], after[key]) || !sameValue(now[key], before[key])) continue;
+    if (Object.hasOwn(after, key)) next[key] = after[key];
+    else delete next[key];
+  }
+  draft.session = next as unknown as GameSession;
+}
+
 function receiveAuthorityChange(draft: Draft, previous: AuthorityFacts): void {
   const { context } = draft;
   if (liveServer(previous) && !liveServer(context)) loseFreshness(draft);
@@ -505,7 +547,7 @@ function receiveAuthorityChange(draft: Draft, previous: AuthorityFacts): void {
   }
 }
 
-/** Decide the next client session for one listener event. */
+/** Decide the next client session for one event. */
 export function reconcileSession(
   current: ClientSessionState,
   event: SessionReconciliationEvent,
@@ -521,6 +563,8 @@ export function reconcileSession(
     case 'player': receivePlayer(draft, event.player); break;
     case 'listener-error': receiveListenerError(draft); break;
     case 'authority-changed': receiveAuthorityChange(draft, event.previous); break;
+    case 'command-result':
+    case 'feature-reply': receiveReply(draft, event.basis, event.session); break;
   }
   return {
     next: {
