@@ -510,10 +510,16 @@ function receiveListenerError(draft: Draft): void {
 }
 
 /**
- * A reply was computed against `basis`. While `basis` is still shown, the
- * reply becomes the session. Otherwise a newer session arrived first and the
- * reply is dropped: the newer snapshot already carries the server's answer,
- * and a partial reply must not patch over it (see `isCurrentSessionAuthority`).
+ * A reply was built from `basis`. While `basis` is still shown, the reply
+ * becomes the session; otherwise it is dropped.
+ *
+ * This drop is a backstop for a basis that changed between being read and
+ * being dispatched. Callers read `basis` from the store after the callable
+ * returns, right before dispatch, so it does not catch a newer snapshot that
+ * landed while the callable was in flight. Each writer's authority checkpoint
+ * (`isCurrentSessionAuthority`, which compares the snapshot authority version
+ * captured before the call) is what keeps a stale reply off the session.
+ * Capturing `basis` before the callable is tracked on #461.
  */
 function receiveReply(draft: Draft, basis: GameSession, result: GameSession): void {
   if (draft.session !== basis || result.id !== basis.id) return;

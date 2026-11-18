@@ -46,6 +46,13 @@ export function writeReconciledSession(
  * Reconcile one reply event against the store's current session and write the
  * result. A `resume-result` replaces the session outright, so its caller must
  * first have passed the reply through `acceptCallableSessionAuthority`.
+ *
+ * A `command-result` or `feature-reply` is dropped when its `basis` is no
+ * longer the shown session. Callers read `basis` after the callable returns,
+ * so that drop is only a backstop: a snapshot that landed during the call is
+ * kept off the session by the caller's authority checkpoint
+ * (`isCurrentSessionAuthority`), checked before dispatching. Capturing
+ * `basis` before the call is tracked on #461.
  */
 export function dispatchSessionEvent(event: SessionReplyEvent): void {
   const state = useSessionStore.getState();

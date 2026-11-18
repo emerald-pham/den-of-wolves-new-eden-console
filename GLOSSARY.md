@@ -44,9 +44,14 @@ _Avoid_: GM listeners, GM subscriptions, private feeds
 The one client rule set that decides what a browser's session holds after an
 event: a live listener snapshot, a listener error, a command result, an outbox
 replay, a feature reply or a join or resume result. It keeps the projections a
-player has already accepted across a public header update, drops a command or
-feature reply that lands after a newer snapshot instead of patching over it,
-and withdraws freshness-gated projections when server freshness is lost. Only
+player has already accepted across a public header update and withdraws
+freshness-gated projections when server freshness is lost. A command or
+feature reply names the session it was built from; it is dropped only when that
+session changed before the reply was dispatched. That drop is a backstop:
+callers read the session after the callable returns, so keeping a reply off a
+newer snapshot that lands during the call is the job of each writer's authority
+checkpoint (`isCurrentSessionAuthority` and the snapshot authority version),
+not of the reconciliation. Capturing the session before the call is tracked on #461. Only
 its store wiring writes the client session, with these store-internal
 exceptions: `setMe`, `setGmInstance`, `setConnection` and the freshness setters
 strip the Voyage 33 movement when they withdraw its authority;

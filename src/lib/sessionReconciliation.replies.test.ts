@@ -9,11 +9,14 @@ import {
 import type { GameSession, Player, PlayerDiscoveryProjection } from '@/types/game';
 
 // Command results, outbox replays and feature replies reach the session as
-// events too. Each reply names the session it was computed against. A reply
-// that lands after a newer snapshot is dropped: the newer snapshot already
-// carries the server's answer, so the reply never patches over it. Every test
-// feeds the ordered events one browser receives and asserts on the session
-// the player would be shown.
+// events too. Each reply names the session it was built from, and the
+// reconciliation drops a reply whose basis is no longer shown. In the app that
+// drop is a backstop: callers read the basis right before dispatch, after the
+// callable returns, so a snapshot that lands during the call is kept off the
+// session by each writer's authority checkpoint (`isCurrentSessionAuthority`).
+// Capturing the basis before the call is tracked on #461. Every test feeds the
+// ordered events one browser receives and asserts on the session the player
+// would be shown.
 
 const header = {
   id: 's1', name: 'Table one', joinCode: '4821', phase: 'active', ownerUid: 'gm1', currentTurn: 3,
