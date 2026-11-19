@@ -269,7 +269,7 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
    * `me` with them. The connection and freshness writes may re-enter through
    * the store's authority subscription with the older buffers; this result is
    * committed after them and wins. `setMe` may re-enter with this result's
-   * buffers and session, which it then builds on.
+   * session; this result's buffers are committed again afterwards and win.
    */
   const commit = (
     result: SessionReconciliation & { readonly from: ClientSessionState['session'] },
@@ -282,6 +282,10 @@ export function createSessionListener(options: SessionListenerOptions): SessionL
     reconciled = next;
     writeReconciledSession(result.from, next.session);
     afterSession?.();
+    // `setMe` may re-enter with an identity change that resets buffers this
+    // result already decided (a demoted player's `pendingGmDiscovery: null`
+    // must survive, as it did before the refactor), so this result wins again.
+    reconciled = next;
     if (signals.voyage33Movement) {
       useSessionStore.getState().setVoyage33MovementProjection(
         signals.voyage33Movement.movement,
