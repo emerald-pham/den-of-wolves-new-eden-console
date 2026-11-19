@@ -5,6 +5,7 @@ vi.mock('@/lib/sessionService', () => ({
 }));
 
 import { createSessionListener, playerAuthorityKey, type SessionListener } from '@/lib/sessionListener';
+import { dispatchSessionEvent } from '@/lib/sessionDispatch';
 import type { GmDiscoveryProjection } from '@/lib/firestore';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, GmInstance, Player, PlayerDiscoveryProjection } from '@/types/game';
@@ -133,5 +134,25 @@ describe('session listener wiring', () => {
     handlers.onGmDiscovery?.(voyagePosition(3));
 
     expect(useSessionStore.getState().session?.voyage33Movement?.revision).toBe(3);
+  });
+
+  it('a facilitator demoted to player loses a late facilitator-only reply on the next fresh session signal', () => {
+    const gmInstance = { id: 'gm-instance-1', sessionId: 's1', uid: 'gm1' } as GmInstance;
+    useSessionStore.setState({
+      session: header, me: facilitator, gmInstance, connection: 'live', sessionSnapshotFreshness: 'server',
+    });
+    const handlers = listen(facilitator, gmInstance.id);
+    handlers.onPlayer({ ...facilitator, role: 'player' });
+    expect(useSessionStore.getState().me?.role).toBe('player');
+
+    const shown = useSessionStore.getState().session!;
+    dispatchSessionEvent({
+      type: 'command-result',
+      basis: shown,
+      session: { ...shown, candidatePlanCheckpoint: { cycle: 6, planExists: true, checkedAt: T0 } } as GameSession,
+    });
+    handlers.onSessionFreshness?.(true);
+
+    expect(useSessionStore.getState().session?.candidatePlanCheckpoint).toBeUndefined();
   });
 });
