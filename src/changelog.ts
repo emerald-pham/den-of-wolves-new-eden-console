@@ -27,6 +27,17 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
+      'The news ticker no longer flashes its messages stacked at the left edge as it starts; each message waits at its starting place until it begins to move.',
+      '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    ],
+  },
+  {
+    version: '0.5.80',
+    implementationProgress: {
+      completed: 703, total: 751, percentage: '93.61%',
+      done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
+    },
+    changes: [
       'With text enlarged on a narrow phone, the opening screen now fits the screen: the title wraps and the session controls stay in view instead of scrolling sideways.',
       '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
     ],
