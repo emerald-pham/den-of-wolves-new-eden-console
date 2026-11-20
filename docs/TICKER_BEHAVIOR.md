@@ -187,10 +187,15 @@ projection fixture isolated to the smoke and save a viewport screenshot when a
 case fails; do not replace the real ticker with a mock or an offscreen DOM
 assertion.
 
-The rAF geometry check waits out only two start-up states seen on slow CI
-runners. First, up to three leading frames sampled before the CSS clock
-reaches 0, while every group still sits at the track origin. Second, one
-interval in which the clock leaves exactly 0 by at most 1 ms while the track is
-idle at the offscreen edge. A clock that jumps or resets, any other negative
-clock, groups that overlap once the clock runs, and a track that teleports
-still fail the gate.
+Until its CSS clock reaches 0, every physical group holds its configured
+start; it never stacks at the track origin. The smoke holds each group just
+before its clock starts and requires it to paint at that start.
+
+The rAF geometry check also accepts start-up clocks seen on slow CI runners,
+within the first three intervals while the track is idle at the offscreen edge.
+A clock may read from -1 ms up to 0 while the group sits at its configured
+start, and may step from 0, or from that negative value, to at most 1 ms. A
+clock below -1 ms, a negative clock with the groups stacked at the track origin
+or away from their configured starts, a clock still waiting after the third
+interval, a clock that jumps or resets, groups that overlap once the clock
+runs, and a track that teleports still fail the gate.
