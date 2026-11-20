@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { assessTickerGeometry } from './ticker-browser-geometry.mjs';
+import { assessTickerGeometry, findTickerGroupOverlaps } from './ticker-browser-geometry.mjs';
 import { resolveTickerSmokePlan } from './ticker-smoke-shards.mjs';
 import { createTickerSmokeRuntime } from './ticker-smoke-runtime.mjs';
 
@@ -370,27 +370,13 @@ async function assertTickerGeometry(page, label, reducedMotion) {
     const samples = Array.isArray(window.__tickerSmokeGeometrySamples)
       ? window.__tickerSmokeGeometrySamples
       : [];
-    const overlap = [];
     const stablePhysicalInstances = samples.every((sample) => sample.groups.every((group) => (
       group.id.length > 0 && group.copyIds.every((copyId) => typeof copyId === 'string' && copyId.length > 0)
     )));
-    for (const sample of samples) {
-      const ordered = sample.groups.filter((group) => (
-        group.left < sample.frame.right && group.right > sample.frame.left
-      )).sort((left, right) => left.left - right.left);
-      for (let index = 1; index < ordered.length; index += 1) {
-        const previous = ordered[index - 1];
-        const current = ordered[index];
-        if (current.left < previous.right - 1) {
-          overlap.push({ previous, current });
-        }
-      }
-    }
 
     return {
       reduced,
       sampleCount: samples.length,
-      overlap,
       stablePhysicalInstances,
       initialPositions,
       samples,
@@ -398,6 +384,7 @@ async function assertTickerGeometry(page, label, reducedMotion) {
   }, { reduced: reducedMotion });
 
   if (!reducedMotion) {
+    snapshot.overlap = findTickerGroupOverlaps(snapshot.samples);
     const initialPosition = [...snapshot.initialPositions]
       .sort((left, right) => left.startX - right.startX)[0] ?? null;
     snapshot.motionAssessment = assessTickerGeometry({

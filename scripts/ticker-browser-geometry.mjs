@@ -7,6 +7,10 @@ const INITIAL_EDGE_STEP_TOLERANCE_PX = 1.5;
 const MAX_OFFSCREEN_MOUNT_DELAY_INTERVALS = 3;
 const MAX_OFFSCREEN_STARTUP_CATCHUP_INTERVALS = 3;
 const INITIAL_FRAME_CORRECTION_TOLERANCE_PX = 1.5;
+const MAX_UNSTARTED_LEADING_SAMPLES = 3;
+const TRACK_ORIGIN_TOLERANCE_PX = 0.5;
+const IDLE_CLOCK_START_MAX_MS = 1;
+const IDLE_CLOCK_START_EDGE_TOLERANCE_PX = 0.25;
 
 function finite(value) {
   return typeof value === 'number' && Number.isFinite(value);
@@ -31,6 +35,42 @@ function overlapsFrame(position) {
   return finite(position.left) && finite(position.right) &&
     finite(position.frameLeft) && finite(position.frameRight) &&
     position.left < position.frameRight && position.right > position.frameLeft;
+}
+
+// A rAF can land after the CSS animation has a start time but before its
+// clock reaches 0. With fill-mode forwards, every group then reports its
+// untransformed layout box at the track origin. Wait out at most three such
+// leading frames; any other negative clock or unpositioned frame still fails.
+function isUnstartedUnpositionedSample(sample) {
+  const frameLeft = sample?.frame?.left;
+  return finite(frameLeft) && Array.isArray(sample.groups) && sample.groups.length > 0 &&
+    sample.groups.every((group) => (
+      finite(group?.animationTimeMs) && group.animationTimeMs < 0 &&
+      finite(group.left) && Math.abs(group.left - frameLeft) <= TRACK_ORIGIN_TOLERANCE_PX
+    ));
+}
+
+function withoutUnstartedLeadingSamples(samples) {
+  const list = Array.isArray(samples) ? samples : [];
+  let unstarted = 0;
+  while (unstarted < list.length && isUnstartedUnpositionedSample(list[unstarted])) unstarted += 1;
+  return unstarted <= MAX_UNSTARTED_LEADING_SAMPLES ? list.slice(unstarted) : list;
+}
+
+export function findTickerGroupOverlaps(samples) {
+  const overlap = [];
+  for (const sample of withoutUnstartedLeadingSamples(samples)) {
+    if (!sample?.frame || !Array.isArray(sample.groups)) continue;
+    const ordered = sample.groups.filter((group) => (
+      group.left < sample.frame.right && group.right > sample.frame.left
+    )).sort((left, right) => left.left - right.left);
+    for (let index = 1; index < ordered.length; index += 1) {
+      const previous = ordered[index - 1];
+      const current = ordered[index];
+      if (current.left < previous.right - 1) overlap.push({ previous, current });
+    }
+  }
+  return overlap;
 }
 
 export function assessTickerGeometry({
@@ -59,7 +99,7 @@ export function assessTickerGeometry({
 
   if (!initialEdgeValid) failures.push('initial group did not start at the expected offscreen edge');
 
-  const normalizedSamples = Array.isArray(samples) ? samples : [];
+  const normalizedSamples = withoutUnstartedLeadingSamples(samples);
   const starts = Array.isArray(initialPositions) && initialPositions.length > 0
     ? initialPositions
     : (initialPosition ? [initialPosition] : []);
@@ -128,6 +168,8 @@ export function assessTickerGeometry({
   })();
   const isFullyOffscreen = (position) => finite(position.left) &&
     finite(position.frameRight) && position.left >= position.frameRight;
+  const isAtOffscreenEdge = (position) => finite(position.left) && finite(position.frameRight) &&
+    position.left >= position.frameRight - IDLE_CLOCK_START_EDGE_TOLERANCE_PX;
 
   const velocitiesByTrack = new Map();
   const ignoredMountDelayTracks = [];
@@ -195,6 +237,15 @@ export function assessTickerGeometry({
         failures.push(`track ${id} has missing, negative, or reset animation currentTime`);
         continue;
       }
+      // The CSS clock may leave its 0 hold time between two rAF samples while
+      // the track is still idle at the offscreen edge. Accept only a start
+      // from exactly 0 to at most 1 ms; that interval measures no motion.
+      const idleClockStart = requireAnimationClock && validAnimationTimes &&
+        index <= MAX_OFFSCREEN_STARTUP_CATCHUP_INTERVALS && noEarlierMotion && noObservedClockStart &&
+        previous.animationTimeMs === 0 && animationElapsed > 0 &&
+        current.animationTimeMs <= IDLE_CLOCK_START_MAX_MS &&
+        Math.abs(displacement) <= 0.25 && isAtOffscreenEdge(previous) && isAtOffscreenEdge(current);
+      if (idleClockStart) continue;
       const startupClockCatchup = !acceptedStartupClockCatchup &&
         index <= MAX_OFFSCREEN_STARTUP_CATCHUP_INTERVALS &&
         noEarlierMotion && isFullyOffscreen(previous) && displacement < -0.25 &&
