@@ -341,6 +341,61 @@ async function assertTicker(page, label, fontMode, reducedMotion, expectedText) 
   }
 }
 
+// A slow runner can paint a frame whose CSS clock is still just below 0
+// (refs #507). Hold every physical group in that before-phase, then require each
+// to paint at its configured start rather than stacked at the track origin.
+async function assertNegativeClockPaint(page, label) {
+  const held = await page.evaluate(async () => {
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const frame = document.querySelector('.fleet-ticker__window');
+    const groups = [...(frame?.querySelectorAll('.fleet-ticker__group') ?? [])];
+    // Seeking from the active to the before phase dispatches animationend.
+    // Keep that synthetic end away from the ticker so it does not retire the
+    // held group; the original start time is restored below.
+    window.__tickerSmokeSwallowAnimationEnd = (event) => event.stopImmediatePropagation();
+    window.addEventListener('animationend', window.__tickerSmokeSwallowAnimationEnd, true);
+    window.__tickerSmokeHeldClocks = groups.flatMap((group) => {
+      const animation = group.getAnimations()[0];
+      return animation ? [{ group, animation, startTime: animation.startTime }] : [];
+    });
+    for (const { animation } of window.__tickerSmokeHeldClocks) {
+      animation.startTime = document.timeline.currentTime + 60_000;
+    }
+    await nextFrame();
+    await nextFrame();
+    const frameLeft = frame?.getBoundingClientRect().left ?? 0;
+    return {
+      groupCount: groups.length,
+      positions: window.__tickerSmokeHeldClocks.map(({ group, animation }) => ({
+        id: group.getAttribute('data-instance-id') ?? '',
+        currentTime: animation.currentTime,
+        left: group.getBoundingClientRect().left - frameLeft,
+        startX: Number.parseFloat(group.style.getPropertyValue('--fleet-ticker-start-x')),
+      })),
+    };
+  });
+  await mkdir(artifactDirectory, { recursive: true });
+  const artifactName = label.replaceAll('/', '-');
+  await page.screenshot({ path: path.join(artifactDirectory, `${artifactName}.png`), fullPage: false });
+  await page.evaluate(async () => {
+    for (const { animation, startTime } of window.__tickerSmokeHeldClocks ?? []) animation.startTime = startTime;
+    window.__tickerSmokeHeldClocks = undefined;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    window.removeEventListener('animationend', window.__tickerSmokeSwallowAnimationEnd, true);
+    window.__tickerSmokeSwallowAnimationEnd = undefined;
+  });
+  await writeFile(path.join(artifactDirectory, `${artifactName}.json`), `${JSON.stringify(held, null, 2)}\n`);
+
+  const misplaced = held.positions.filter((position) => (
+    typeof position.currentTime !== 'number' || position.currentTime >= 0 ||
+    !Number.isFinite(position.startX) || Math.abs(position.left - position.startX) > 1
+  ));
+  if (held.groupCount === 0 || misplaced.length > 0) {
+    throw new Error(`${label}: ticker groups did not paint at their configured start before the CSS clock started: ${JSON.stringify(held)}`);
+  }
+}
+
 async function assertTickerGeometry(page, label, reducedMotion) {
   if (reducedMotion) {
     await page.waitForFunction(() => Boolean(
@@ -1148,6 +1203,7 @@ async function runCase(fontMode, reducedMotion, viewport, scenario = 'press') {
   try {
     await page.goto(`${appUrl}${scenario === 'turn-zero' ? '#/roles' : '#/ships/aegis'}`, { waitUntil: 'domcontentloaded' });
     await assertTickerGeometry(page, `${label}/initial-geometry`, reducedMotion);
+    if (!reducedMotion) await assertNegativeClockPaint(page, `${label}/negative-clock-paint`);
     await assertTicker(page, `${label}/initial`, fontMode, reducedMotion, expectedText);
     if (scenario === 'press') {
       await page.evaluate(() => sessionStorage.setItem('ticker-smoke-transition', 'short-press'));
