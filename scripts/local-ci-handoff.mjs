@@ -85,7 +85,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 });
 
 // Updated only alongside a reviewed workflow/scope/command contract change.
-const SUPPORTED_CI_FINGERPRINT = 'acbf1ea90023bfd76ebe3f4daceea86c503cd2cee713df03d06ffacd33309238';
+const SUPPORTED_CI_FINGERPRINT = '44678a3aa02f9894c6322a4169ad9992dd4acd369b91c34167e3a52cce268370';
 
 function fail(message) {
   throw new Error(message);
