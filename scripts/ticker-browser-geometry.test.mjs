@@ -803,14 +803,13 @@ test('still rejects a CSS clock that leaps past 1 ms while the track is idle at 
   assert.ok(result.failures.some((failure) => failure.includes('discontinuous animation currentTime')));
 });
 
-test('waits out a first frame sampled before the CSS clock positioned either group', () => {
+test('rejects a negative CSS clock while the groups are stacked at the track origin', () => {
   const samples = [ciUnpositionedSample(968.7), ...createCiRunningSamples()];
 
   const result = assessCiSamples(samples);
-  assert.deepEqual(result.failures, []);
-  assert.equal(result.initialSampleEdgeValid, true);
-  assert.equal(result.speedStable, true);
-  assert.deepEqual(tickerGeometry.findTickerGroupOverlaps(samples), []);
+  assert.equal(result.speedStable, false);
+  assert.ok(result.failures.some((failure) => failure.includes('animation currentTime')));
+  assert.ok(tickerGeometry.findTickerGroupOverlaps(samples).length > 0);
 });
 
 test('reports positioned groups that overlap while the CSS clock runs', () => {
@@ -851,14 +850,42 @@ function ciNegativeClockSample(elapsed, lefts) {
   };
 }
 
-test('still rejects a leading negative CSS clock unless every group sits at the track origin', () => {
-  const positionedAtStarts = ciNegativeClockSample(968.7, ciStarts.map((start) => start.left));
-  const oneGroupAwayFromOrigin = ciNegativeClockSample(968.7, [0, 100]);
+// Leading start-up frames with the given CSS clocks, each painted at the
+// configured starts, followed by a running clock at the observed speed.
+function createCiStartupOrderSamples(leadingClocks) {
+  const samples = leadingClocks.map((clock, index) => ciPositionedSample(985.4 + (index * 16.7), clock));
+  const lastElapsed = samples[samples.length - 1].elapsed;
+  const lastClock = leadingClocks[leadingClocks.length - 1];
+  for (let index = 1; index <= 28; index += 1) {
+    samples.push(ciPositionedSample(lastElapsed + (index * 16.7), lastClock + (index * 16.7)));
+  }
+  return samples;
+}
 
-  for (const leading of [positionedAtStarts, oneGroupAwayFromOrigin]) {
-    const result = assessCiSamples([leading, ...createCiRunningSamples()]);
+test('accepts a CSS clock just below 0 at the configured starts during start-up', () => {
+  const result = assessCiSamples(createCiStartupOrderSamples([0, 0, -0.04999999994614868]));
+
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.speedStable, true);
+});
+
+test('rejects a start-up CSS clock below -1 ms or away from the configured starts', () => {
+  const belowBound = createCiStartupOrderSamples([0, 0, -1.5]);
+  const awayFromStarts = [ciNegativeClockSample(968.7, [0, 100]), ...createCiRunningSamples()];
+
+  for (const samples of [belowBound, awayFromStarts]) {
+    const result = assessCiSamples(samples);
     assert.equal(result.speedStable, false);
     assert.ok(result.failures.some((failure) => failure.includes('animation currentTime')));
+  }
+});
+
+test('rejects a CSS clock that is still waiting to start after the third start-up interval', () => {
+  const lateNegative = createCiStartupOrderSamples([0, 0, 0, 0, 0, -0.04999999994614868]);
+  const lateStart = createCiStartupOrderSamples([0, 0, 0, 0, 0, 0.014000000028602244]);
+
+  for (const samples of [lateNegative, lateStart]) {
+    assert.equal(assessCiSamples(samples).speedStable, false);
   }
 });
 
