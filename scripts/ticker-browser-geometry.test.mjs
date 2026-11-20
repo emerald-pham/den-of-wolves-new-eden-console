@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assessTickerGeometry } from './ticker-browser-geometry.mjs';
+import * as tickerGeometry from './ticker-browser-geometry.mjs';
 
 const frame = { left: 100, right: 200, width: 100 };
 const initialPosition = {
@@ -711,4 +712,158 @@ test('requires actual rAF samples to show the offscreen-to-visible entry', () =>
   assert.equal(result.initialEdgeValid, true);
   assert.equal(result.entryTransitionObserved, false);
   assert.ok(result.failures.some((failure) => failure.includes('entry transition')));
+});
+
+// Start-up frames recorded by CI on GitHub Free 2-vCPU runners (refs #500).
+// Run 43687934479 (press/pending/normal/844x390/short-geometry) supplied the
+// frame, group widths, starts, the first three rAF timestamps and the 0.014 ms
+// clock start. Run 44671150141 (press/*/normal/844x390/initial-geometry)
+// supplied the unpositioned first frame: both groups at the track origin with
+// width 1342.3125 and currentTime -0.05 ms. Later samples continue at the
+// observed 48 px/s on the CSS clock.
+const ciFrame = { left: 0, right: 350.421875, width: 350.421875 };
+const ciGroupWidth = 988;
+const ciStarts = [
+  { id: 'ci-group-0', startX: 350.421875 },
+  { id: 'ci-group-1', startX: 1338.421875 },
+].map((start) => ({
+  ...start,
+  left: start.startX,
+  right: start.startX + ciGroupWidth,
+  width: ciGroupWidth,
+  frame: ciFrame,
+  elapsed: 0,
+}));
+const ciSpeedPxPerMs = 48 / 1_000;
+
+function ciPositionedSample(elapsed, animationTimeMs) {
+  const offset = ciSpeedPxPerMs * Math.max(0, animationTimeMs);
+  return {
+    elapsed,
+    frame: ciFrame,
+    groups: ciStarts.map((start) => ({
+      id: start.id,
+      left: start.left - offset,
+      right: start.right - offset,
+      width: ciGroupWidth,
+      animationTimeMs,
+    })),
+  };
+}
+
+function ciUnpositionedSample(elapsed) {
+  return {
+    elapsed,
+    frame: ciFrame,
+    groups: ciStarts.map((start) => ({
+      id: start.id,
+      left: 0,
+      right: 1342.3125,
+      width: 1342.3125,
+      animationTimeMs: -0.04999999994614868,
+    })),
+  };
+}
+
+function createCiClockStartSamples({ startedClockMs = 0.014000000028602244 } = {}) {
+  const samples = [ciPositionedSample(985.4, 0), ciPositionedSample(1052, 0)];
+  for (let index = 0; index < 28; index += 1) {
+    samples.push(ciPositionedSample(1085.4 + (index * 16.7), startedClockMs + (index * 16.7)));
+  }
+  return samples;
+}
+
+function createCiRunningSamples(firstElapsed = 985.4) {
+  return Array.from({ length: 30 }, (_, index) => (
+    ciPositionedSample(firstElapsed + (index * 16.7), index * 16.7)
+  ));
+}
+
+function assessCiSamples(samples) {
+  return assessTickerGeometry({
+    initialPosition: ciStarts[0],
+    initialPositions: ciStarts,
+    samples,
+    requireAnimationClock: true,
+  });
+}
+
+test('accepts a CSS clock that starts from 0 by a fraction of a millisecond while idle at the offscreen edge', () => {
+  const result = assessCiSamples(createCiClockStartSamples());
+
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.entryTransitionObserved, true);
+  assert.equal(result.speedStable, true);
+});
+
+test('still rejects a CSS clock that leaps past 1 ms while the track is idle at the offscreen edge', () => {
+  const result = assessCiSamples(createCiClockStartSamples({ startedClockMs: 5 }));
+
+  assert.equal(result.speedStable, false);
+  assert.ok(result.failures.some((failure) => failure.includes('discontinuous animation currentTime')));
+});
+
+test('waits out a first frame sampled before the CSS clock positioned either group', () => {
+  const samples = [ciUnpositionedSample(968.7), ...createCiRunningSamples()];
+
+  const result = assessCiSamples(samples);
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.initialSampleEdgeValid, true);
+  assert.equal(result.speedStable, true);
+  assert.deepEqual(tickerGeometry.findTickerGroupOverlaps(samples), []);
+});
+
+test('reports positioned groups that overlap while the CSS clock runs', () => {
+  const samples = createCiRunningSamples();
+  const overlapping = samples[12].groups[1];
+  Object.assign(overlapping, { left: 10, right: 10 + ciGroupWidth });
+
+  const overlaps = tickerGeometry.findTickerGroupOverlaps(samples);
+  assert.equal(overlaps.length, 1);
+  assert.equal(overlaps[0].current.id, 'ci-group-0');
+});
+
+test('still reports unpositioned overlapping groups after start-up', () => {
+  const afterClockStarted = createCiRunningSamples();
+  afterClockStarted.splice(5, 0, ciUnpositionedSample(afterClockStarted[4].elapsed + 8));
+  const beyondStartupBound = [
+    ...[0, 1, 2, 3].map((index) => ciUnpositionedSample(900 + (index * 16.7))),
+    ...createCiRunningSamples(),
+  ];
+
+  for (const samples of [afterClockStarted, beyondStartupBound]) {
+    assert.ok(tickerGeometry.findTickerGroupOverlaps(samples).length > 0);
+    assert.equal(assessCiSamples(samples).speedStable, false);
+  }
+});
+
+function ciNegativeClockSample(elapsed, lefts) {
+  return {
+    elapsed,
+    frame: ciFrame,
+    groups: ciStarts.map((start, index) => ({
+      id: start.id,
+      left: lefts[index],
+      right: lefts[index] + ciGroupWidth,
+      width: ciGroupWidth,
+      animationTimeMs: -0.04999999994614868,
+    })),
+  };
+}
+
+test('still rejects a leading negative CSS clock unless every group sits at the track origin', () => {
+  const positionedAtStarts = ciNegativeClockSample(968.7, ciStarts.map((start) => start.left));
+  const oneGroupAwayFromOrigin = ciNegativeClockSample(968.7, [0, 100]);
+
+  for (const leading of [positionedAtStarts, oneGroupAwayFromOrigin]) {
+    const result = assessCiSamples([leading, ...createCiRunningSamples()]);
+    assert.equal(result.speedStable, false);
+    assert.ok(result.failures.some((failure) => failure.includes('animation currentTime')));
+  }
+});
+
+test('reports a leading negative-clock frame whose groups overlap away from the track origin', () => {
+  const samples = [ciNegativeClockSample(968.7, [0, 100]), ...createCiRunningSamples()];
+
+  assert.ok(tickerGeometry.findTickerGroupOverlaps(samples).length > 0);
 });
