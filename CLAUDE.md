@@ -184,12 +184,12 @@ the changed files. Reconcile the owner branch with current `main`, commit the
 reviewed candidate, and resolve conflicts before final validation. Rerun
 validation only after a meaningful input changed, a check failed, or an unresolved
 concern remains. Land only with the `automerge` label (never native auto-merge,
-overriding any global step) or an owner merge in the GitHub web UI, never a direct push
-to `main`: a private (or soon private) GitHub Free repo enforces no required checks. The
-owner hand-merges PRs into other branches, PRs that trigger no CI (no `verify`) and PRs
-changing `.github/workflows/`. Then verify any deployment and report the exact result. A
-pushed workflow is not proof that production finished; check the deployed behavior or
-workflow result separately. Never claim capacity, CI or live Firebase health from a
+overriding any global step) or an owner merge, never a direct push to `main`: a private GitHub Free
+repo enforces no required checks. The label skips PRs into other branches, PRs with no CI (no `verify`)
+and PRs changing `.github/workflows/`; once their checks pass, the owner merges those in the web UI, or says
+yes in chat and an agent runs `gh pr merge --merge` with the owner's login. Then verify any deployment and
+report the exact result. A pushed workflow is not proof that production finished; check the
+deployed behavior or workflow result separately. Never claim capacity, CI or live Firebase health from a
 local green test. Out of Actions minutes, player-facing releases wait for the reset;
 [the fallback](README.md#when-actions-minutes-run-out) deploys only an urgent
 non-player-facing repair's surfaces, and [deployment setup](docs/ci-deploy-setup.md)

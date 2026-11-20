@@ -7,6 +7,10 @@ const INITIAL_EDGE_STEP_TOLERANCE_PX = 1.5;
 const MAX_OFFSCREEN_MOUNT_DELAY_INTERVALS = 3;
 const MAX_OFFSCREEN_STARTUP_CATCHUP_INTERVALS = 3;
 const INITIAL_FRAME_CORRECTION_TOLERANCE_PX = 1.5;
+const IDLE_CLOCK_START_MAX_MS = 1;
+const NEGATIVE_STARTUP_CLOCK_MIN_MS = -1;
+const CONFIGURED_START_TOLERANCE_PX = 0.5;
+const IDLE_CLOCK_START_EDGE_TOLERANCE_PX = 0.25;
 
 function finite(value) {
   return typeof value === 'number' && Number.isFinite(value);
@@ -31,6 +35,22 @@ function overlapsFrame(position) {
   return finite(position.left) && finite(position.right) &&
     finite(position.frameLeft) && finite(position.frameRight) &&
     position.left < position.frameRight && position.right > position.frameLeft;
+}
+
+export function findTickerGroupOverlaps(samples) {
+  const overlap = [];
+  for (const sample of Array.isArray(samples) ? samples : []) {
+    if (!sample?.frame || !Array.isArray(sample.groups)) continue;
+    const ordered = sample.groups.filter((group) => (
+      group.left < sample.frame.right && group.right > sample.frame.left
+    )).sort((left, right) => left.left - right.left);
+    for (let index = 1; index < ordered.length; index += 1) {
+      const previous = ordered[index - 1];
+      const current = ordered[index];
+      if (current.left < previous.right - 1) overlap.push({ previous, current });
+    }
+  }
+  return overlap;
 }
 
 export function assessTickerGeometry({
@@ -128,6 +148,8 @@ export function assessTickerGeometry({
   })();
   const isFullyOffscreen = (position) => finite(position.left) &&
     finite(position.frameRight) && position.left >= position.frameRight;
+  const isAtOffscreenEdge = (position) => finite(position.left) && finite(position.frameRight) &&
+    position.left >= position.frameRight - IDLE_CLOCK_START_EDGE_TOLERANCE_PX;
 
   const velocitiesByTrack = new Map();
   const ignoredMountDelayTracks = [];
@@ -158,6 +180,28 @@ export function assessTickerGeometry({
     let initialMotionStarted = false;
     let acceptedStartupClockCatchup = false;
     let usedFrameReflowCorrection = false;
+    // A slow runner can sample a CSS clock just below 0 before the animation
+    // starts. The group then holds its configured start (refs #507). Accept
+    // that only from -1 ms, within the start-up window, at the configured
+    // start, and before any clock has run; a group stacked at the track origin
+    // or any later negative clock still fails.
+    const trackStart = startsById.get(id);
+    const allowedNegativeStartupClock = (positionIndex) => {
+      const position = positions[positionIndex];
+      const time = position.animationTimeMs;
+      return finite(time) && time < 0 && time >= NEGATIVE_STARTUP_CLOCK_MIN_MS &&
+        positionIndex <= MAX_OFFSCREEN_STARTUP_CATCHUP_INTERVALS && Boolean(trackStart) &&
+        Math.abs(position.left - trackStart.left) <= CONFIGURED_START_TOLERANCE_PX &&
+        positions.slice(0, positionIndex).every((earlier) => (
+          earlier.animationTimeMs == null || (finite(earlier.animationTimeMs) &&
+            earlier.animationTimeMs >= NEGATIVE_STARTUP_CLOCK_MIN_MS &&
+            earlier.animationTimeMs <= IDLE_CLOCK_START_MAX_MS)
+        ));
+    };
+    const validClock = (positionIndex) => {
+      const time = positions[positionIndex].animationTimeMs;
+      return finite(time) && (time >= 0 || allowedNegativeStartupClock(positionIndex));
+    };
 
     for (let index = 1; index < positions.length; index += 1) {
       const previous = positions[index - 1];
@@ -174,16 +218,15 @@ export function assessTickerGeometry({
       ));
       const windowOffscreen = isFullyOffscreen(previous) && isFullyOffscreen(current);
       const animationTimesAreFinite = finite(previous.animationTimeMs) && finite(current.animationTimeMs);
-      const validAnimationTimes = animationTimesAreFinite && previous.animationTimeMs >= 0 &&
-        current.animationTimeMs >= 0;
+      const validAnimationTimes = animationTimesAreFinite && validClock(index - 1) && validClock(index);
       const missingAnimationClockEndpoint = previous.animationTimeMs == null ||
         current.animationTimeMs == null;
-      const invalidAnimationClockEndpoint = [previous.animationTimeMs, current.animationTimeMs].some((time) => (
-        time !== null && time !== undefined && (!finite(time) || time < 0)
+      const invalidAnimationClockEndpoint = [index - 1, index].some((positionIndex) => (
+        positions[positionIndex].animationTimeMs != null && !validClock(positionIndex)
       ));
-      const noObservedClockStart = positions.slice(0, index + 1).every((position) => {
+      const noObservedClockStart = positions.slice(0, index + 1).every((position, positionIndex) => {
         const time = position.animationTimeMs;
-        return time == null || (finite(time) && time >= 0 && time <= 1);
+        return time == null || (validClock(positionIndex) && time <= IDLE_CLOCK_START_MAX_MS);
       });
       const idleOffscreenBeforeStart = index <= MAX_OFFSCREEN_STARTUP_CATCHUP_INTERVALS &&
         noEarlierMotion && noObservedClockStart && Math.abs(displacement) <= 0.25 && windowOffscreen;
@@ -195,6 +238,15 @@ export function assessTickerGeometry({
         failures.push(`track ${id} has missing, negative, or reset animation currentTime`);
         continue;
       }
+      // The CSS clock may leave its 0 hold time, or an accepted start-up time
+      // just below 0, between two rAF samples while the track is still idle at
+      // the offscreen edge. Accept a step to at most 1 ms; it measures no motion.
+      const idleClockStart = requireAnimationClock && validAnimationTimes &&
+        index <= MAX_OFFSCREEN_STARTUP_CATCHUP_INTERVALS && noEarlierMotion && noObservedClockStart &&
+        previous.animationTimeMs <= 0 && animationElapsed !== 0 &&
+        current.animationTimeMs <= IDLE_CLOCK_START_MAX_MS &&
+        Math.abs(displacement) <= 0.25 && isAtOffscreenEdge(previous) && isAtOffscreenEdge(current);
+      if (idleClockStart) continue;
       const startupClockCatchup = !acceptedStartupClockCatchup &&
         index <= MAX_OFFSCREEN_STARTUP_CATCHUP_INTERVALS &&
         noEarlierMotion && isFullyOffscreen(previous) && displacement < -0.25 &&

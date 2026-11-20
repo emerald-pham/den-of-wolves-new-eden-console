@@ -169,8 +169,11 @@ label is added, when a draft is marked ready, and whenever CI or PR body
 finishes, so the label can go on before or after the checks. It skips drafts
 and any pull request with a failed, pending or missing required check.
 
-The label is only for pull requests into `main`. The owner merges these by hand
-in the GitHub web UI, because the label never merges them:
+The label is only for pull requests into `main`, and it never merges the pull
+requests below. Once their checks pass, the owner merges them in the GitHub web
+UI, or says yes in chat for that pull request and an agent merges it with
+`gh pr merge --merge` using the owner's own GitHub login, which may change
+workflow files:
 
 - a pull request into any other branch. Retargeting one to `main` keeps the
   `verify` it ran against the old base, so remove the label before retargeting;
@@ -180,8 +183,8 @@ in the GitHub web UI, because the label never merges them:
   because the workflow token cannot be given the Workflows permission.
 
 Never land a change by pushing to `main` directly. On GitHub Free a private
-repository, as this one is or is about to be, enforces no required checks, so
-the label and the owner's web merge are the only landing paths.
+repository, as this one is, enforces no required checks, so
+the label and an owner merge are the only landing paths.
 
 A merge made by the workflow's token starts no push workflows, so Automerge then
 dispatches Deploy with `after_automerge`. That run deploys like a push to `main`,
