@@ -894,3 +894,64 @@ test('reports a leading negative-clock frame whose groups overlap away from the 
 
   assert.ok(tickerGeometry.findTickerGroupOverlaps(samples).length > 0);
 });
+
+function summarySample(elapsed, groups) {
+  return {
+    elapsed,
+    frame: { left: 0, right: 390, width: 390 },
+    groups: groups.map(([id, animationTimeMs, left]) => ({
+      id,
+      messageId: 'message',
+      left,
+      right: left + 200,
+      width: 200,
+      animationTimeMs,
+      top: 0,
+      bottom: 28,
+      copyIds: [`${id}:0`],
+    })),
+  };
+}
+
+test('summarises a failed constant-track case with its first three samples before the snapshot', () => {
+  const snapshot = {
+    samples: [
+      summarySample(1000.123, [['a', 0, 390], ['b', null, 812.46]]),
+      summarySample(1016.79, [['a', 16.7, 389.2], ['b', -0.077, 812.46]]),
+      summarySample(1033.45, [['a', 33.3, 388.4]]),
+      summarySample(1050.12, [['a', 50, 387.6]]),
+    ],
+    motionAssessment: {
+      failures: [
+        'initial group did not move toward the viewport',
+        'track a has discontinuous animation currentTime',
+      ],
+    },
+  };
+
+  assert.equal(tickerGeometry.formatTickerGeometryFailureSummary({
+    label: 'press/ready/normal/390x844/initial-geometry',
+    kind: 'track',
+    snapshot,
+  }), [
+    'Ticker geometry failure summary',
+    'case: press/ready/normal/390x844/initial-geometry',
+    'kind: track (initial group did not move toward the viewport; track a has discontinuous animation currentTime)',
+    'sample 1: elapsed 1000.1ms, frame 390.0px, a t=0.0ms x=390.0px, b t=n/a x=812.5px',
+    'sample 2: elapsed 1016.8ms, frame 390.0px, a t=16.7ms x=389.2px, b t=-0.1ms x=812.5px',
+    'sample 3: elapsed 1033.5ms, frame 390.0px, a t=33.3ms x=388.4px',
+  ].join('\n'));
+});
+
+test('summarises an overlap case and says when no samples were recorded', () => {
+  assert.equal(tickerGeometry.formatTickerGeometryFailureSummary({
+    label: 'press/ready/normal/844x390/initial-geometry',
+    kind: 'overlap',
+    snapshot: { samples: [] },
+  }), [
+    'Ticker geometry failure summary',
+    'case: press/ready/normal/844x390/initial-geometry',
+    'kind: overlap',
+    'samples: none recorded',
+  ].join('\n'));
+});
