@@ -472,11 +472,10 @@ const reuseEnv = (overrides = {}) => ({
   TARGETS: '', TICKER: 'false', FONT: 'false', RENDER: 'false', UNIT: 'false', WEB_BUILD: 'false', BUNDLE: 'false',
   ...overrides,
 });
-const reuseStep = () => determineSteps().find((step) => step.id === 'reuse');
 
 test('Deploy asks the reuse decision after selecting targets, and logs the run it reuses', async (t) => {
   const steps = determineSteps();
-  const step = reuseStep();
+  const step = steps.find((candidate) => candidate.id === 'reuse');
   assert.ok(step, 'determine-targets has a reuse decision step');
   assert.ok(steps.indexOf(step) > steps.findIndex((candidate) => candidate.id === 'targets'), 'it reads the selected targets and gates');
   assert.match(step.run, /node scripts\/verification-reuse\.mjs/);
@@ -566,7 +565,8 @@ test('Deploy downloads build artifacts from the reused run, and from its own run
 test('Deploy runs at the exact commit the checks a reused pull request run may have skipped', async () => {
   const { DEPLOY_RUN_GAP_STEPS } = await reuseModule();
   const steps = determineSteps();
-  const after = steps.indexOf(reuseStep());
+  const after = steps.findIndex((step) => step.id === 'reuse');
+  assert.ok(after >= 0, 'determine-targets has a reuse decision step');
   const reused = steps.slice(after + 1).filter((step) => step.if === "steps.reuse.outputs.reuse == 'true'");
   const install = reused.findIndex((step) => step.run === 'npm ci --prefer-offline --no-audit');
   assert.ok(install >= 0, 'root dependencies are installed for the checks');
