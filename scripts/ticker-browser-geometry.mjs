@@ -402,3 +402,33 @@ export function assessTickerGeometry({
     failures,
   };
 }
+
+const SUMMARY_SAMPLE_COUNT = 3;
+
+function summaryNumber(value, unit) {
+  return finite(value) ? `${value.toFixed(1)}${unit}` : 'n/a';
+}
+
+export function formatTickerGeometryFailureSummary({ label, kind, snapshot } = {}) {
+  const failures = Array.isArray(snapshot?.motionAssessment?.failures)
+    ? snapshot.motionAssessment.failures
+    : [];
+  const lines = [
+    'Ticker geometry failure summary',
+    `case: ${label}`,
+    failures.length > 0 ? `kind: ${kind} (${failures.join('; ')})` : `kind: ${kind}`,
+  ];
+  const samples = Array.isArray(snapshot?.samples) ? snapshot.samples.slice(0, SUMMARY_SAMPLE_COUNT) : [];
+  if (samples.length === 0) lines.push('samples: none recorded');
+  samples.forEach((sample, index) => {
+    const groups = (Array.isArray(sample?.groups) ? sample.groups : []).map((group) => (
+      `${group.id} t=${summaryNumber(group.animationTimeMs, 'ms')} x=${summaryNumber(group.left, 'px')}`
+    ));
+    lines.push([
+      `sample ${index + 1}: elapsed ${summaryNumber(sample?.elapsed, 'ms')}`,
+      `frame ${summaryNumber(sample?.frame?.width, 'px')}`,
+      ...groups,
+    ].join(', '));
+  });
+  return lines.join('\n');
+}
