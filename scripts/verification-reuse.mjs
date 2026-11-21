@@ -14,7 +14,7 @@
 //   and deploy-targets in the newest PR body run for the same head;
 // - every gate the exact-commit run would need ran and passed in that run's
 //   verify job, except the sub-second, tree-only checks in
-//   DEPLOY_RUN_GAP_STEPS, which a pull request run may skip and Deploy then
+//   STEPS_DEPLOY_RERUNS_ON_REUSE, which a pull request run may skip and Deploy then
 //   runs itself at the exact commit;
 // - the build artifacts the deployment downloads are still held by that run.
 //
@@ -35,7 +35,7 @@ const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 // documentation file, while an exact-commit run always runs them. They read
 // only the tree and finish in about a second, so Deploy runs them at the exact
 // commit whenever it reuses a run.
-export const DEPLOY_RUN_GAP_STEPS = Object.freeze([
+export const STEPS_DEPLOY_RERUNS_ON_REUSE = Object.freeze([
   'Check prompt catalog and generated views',
   'Validate documentation',
 ]);
@@ -187,7 +187,7 @@ function decide({ github, mergeSha, manual, gates }) {
   const verify = ciJobs.find((job) => job?.name === 'verify');
   if (!verify) return refuse(`${describeRun(ciRun)} has no verify job.`);
   const { steps: required, artifacts: neededArtifacts } = exactCommitRequirements(gates);
-  const missing = required.filter((name) => !DEPLOY_RUN_GAP_STEPS.includes(name)).filter((name) => {
+  const missing = required.filter((name) => !STEPS_DEPLOY_RERUNS_ON_REUSE.includes(name)).filter((name) => {
     const steps = (verify.steps ?? []).filter((step) => step?.name === name);
     return steps.length !== 1 || steps[0].conclusion !== 'success';
   });

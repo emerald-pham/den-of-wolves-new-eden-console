@@ -1,7 +1,7 @@
 export const CI_WORKFLOW: string;
 export const PR_BODY_WORKFLOW: string;
 export const TESTED_TREE_ARTIFACT_PREFIX: string;
-export const DEPLOY_RUN_GAP_STEPS: readonly string[];
+export const STEPS_DEPLOY_RERUNS_ON_REUSE: readonly string[];
 
 export interface ReuseGates {
   readonly targets: string;
