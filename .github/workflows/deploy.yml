@@ -255,23 +255,40 @@ jobs:
         if: contains(needs.determine-targets.outputs.targets, 'functions')
         run: npm ci --prefix functions --omit=dev --prefer-offline --no-audit
 
+      # Deploy's own verification uploaded the artifacts to this run, so those
+      # downloads pass no run-id or token. Only an approved reuse reads the
+      # reused pull request run, with this workflow's read-only token.
       - name: Download web build artifact
-        if: contains(needs.determine-targets.outputs.targets, 'hosting')
+        if: contains(needs.determine-targets.outputs.targets, 'hosting') && needs.determine-targets.outputs.reuse_verification != 'true'
         uses: actions/download-artifact@v8
         with:
           name: web-dist
           path: dist
-          run-id: ${{ needs.determine-targets.outputs.reuse_verification == 'true' && needs.determine-targets.outputs.reused_run_id || github.run_id }}
-          github-token: ${{ needs.determine-targets.outputs.reuse_verification == 'true' && github.token || '' }}
+
+      - name: Download web build artifact from the reused pull request run
+        if: contains(needs.determine-targets.outputs.targets, 'hosting') && needs.determine-targets.outputs.reuse_verification == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: dist
+          run-id: ${{ needs.determine-targets.outputs.reused_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Download Functions build artifact
-        if: contains(needs.determine-targets.outputs.targets, 'functions')
+        if: contains(needs.determine-targets.outputs.targets, 'functions') && needs.determine-targets.outputs.reuse_verification != 'true'
         uses: actions/download-artifact@v8
         with:
           name: functions-lib
           path: functions/lib
-          run-id: ${{ needs.determine-targets.outputs.reuse_verification == 'true' && needs.determine-targets.outputs.reused_run_id || github.run_id }}
-          github-token: ${{ needs.determine-targets.outputs.reuse_verification == 'true' && github.token || '' }}
+
+      - name: Download Functions build artifact from the reused pull request run
+        if: contains(needs.determine-targets.outputs.targets, 'functions') && needs.determine-targets.outputs.reuse_verification == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: functions-lib
+          path: functions/lib
+          run-id: ${{ needs.determine-targets.outputs.reused_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Verify Functions runtime artifact
         if: contains(needs.determine-targets.outputs.targets, 'functions')
