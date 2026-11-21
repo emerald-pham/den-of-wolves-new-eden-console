@@ -433,6 +433,38 @@ it('still rejects a persistently wrong Hosting version after bounded retries', a
   }
 });
 
+it('retries a transient Hosting status within the propagation budget, then fails with it', async () => {
+  vi.useFakeTimers();
+  try {
+    for (const status of [503, 429]) {
+      const recovering = vi.fn()
+        .mockResolvedValueOnce({ ok: false, status, json: async () => ({}) })
+        .mockResolvedValue({ ok: true, status: 200, json: async () => ({ version: '0.3.85' }) });
+      const recovered = verifyDeployment({ targets: 'hosting', projectId: 'example', expectedVersion: '0.3.85', fetchImpl: recovering });
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(recovered).resolves.toEqual({ hosting: true, functions: false, firestore: false });
+      expect(recovering).toHaveBeenCalledTimes(2);
+    }
+
+    const down = vi.fn().mockResolvedValue({ ok: false, status: 502, json: async () => ({}) });
+    const exhausted = expect(verifyDeployment({ targets: 'hosting', projectId: 'example', expectedVersion: '0.3.85', fetchImpl: down }))
+      .rejects.toThrow('Hosting build-version check returned HTTP 502.');
+    await vi.advanceTimersByTimeAsync(30000);
+    await exhausted;
+    expect(down).toHaveBeenCalledTimes(7);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('fails at once on a Hosting status that waiting cannot fix', async () => {
+  const fetchImpl = vi.fn().mockResolvedValue({ ok: false, status: 404, json: async () => ({}) });
+  await expect(verifyDeployment({ targets: 'hosting', projectId: 'example', expectedVersion: '0.3.85', fetchImpl }))
+    .rejects.toThrow('Hosting build-version check returned HTTP 404.');
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
 // A fake hash, so these tests never depend on the configured site password.
 const GATE_TEST_HASH = '0123456789abcdef'.repeat(4);
 const LIVE_NOINDEX = 'noindex, nofollow, noarchive';
@@ -541,6 +573,28 @@ it('waits for the gate headers to propagate before failing', async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('retries a transient status from a site gate page, and fails at once on a missing one', async () => {
+  vi.useFakeTimers();
+  try {
+    const { fetchImpl } = fakeHostingFetch(fakeGatedSite({ '/casting': { status: 503 } }), fakeGatedSite());
+    const recovered = verifyDeployment({
+      targets: 'hosting', projectId: 'example', expectedVersion: '0.3.85',
+      expectedSitePasswordHash: GATE_TEST_HASH, fetchImpl,
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(recovered).resolves.toEqual({ hosting: true, functions: false, firestore: false });
+  } finally {
+    vi.useRealTimers();
+  }
+
+  const { fetchImpl: missing, requested } = fakeHostingFetch(fakeGatedSite({ '/casting': { status: 404 } }));
+  await expect(verifyDeployment({
+    targets: 'hosting', projectId: 'example', expectedVersion: '0.3.85',
+    expectedSitePasswordHash: GATE_TEST_HASH, fetchImpl: missing,
+  })).rejects.toThrow('Hosting /casting returned HTTP 404.');
+  expect(requested.filter((path) => path === '/casting')).toHaveLength(1);
 });
 
 it('reads the expected site-password hash from the site-access source', () => {
