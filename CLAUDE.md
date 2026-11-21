@@ -102,15 +102,9 @@ Pure prose/documentation without functional changes needs consistency review.
 Interactive presentation changes require a meaningful failing rendered/consumer
 check first, then the smallest implementation and a passing check.
 Use the smallest cohort per distinct claim; avoid blanket suites/account matrices.
-Evaluate testing improvements by time to a playable build, including execution
-and maintenance. Every new test must protect a distinct failure; extend
-existing coverage where practical. During ordinary self-review, consolidate or
-retire checks that duplicate retained protection or unnecessarily pin internal
-implementation, explaining the surviving coverage for actual requirements.
-Preserve meaningful gameplay, privacy and authorization protection and the
-mandatory rendered typography gate. Deliberate retirement is separate from
-removing an existing test to make a failure pass.
-Future gameplay proof uses normal authenticated local/emulator native, HTTP/UI and rules paths; prepared scenes alone do not establish behavior. Keep local tests, gameplay, rendered QA, CI, production deployment and actual production behavior distinct. Independent risk review, CI and deployment remain required; production-GM gameplay is not a closure prerequisite.
+Every new test must protect a distinct failure; extend existing coverage where
+practical. Before consolidating or retiring tests, or planning gameplay proof,
+read [test economy and retirement](docs/AGENT_EXECUTION_POLICY.md#test-economy-and-retirement).
 
 Typical checks are:
 
@@ -148,10 +142,10 @@ Apply the [routine responsive UI acceptance checklist](docs/AGENT_EXECUTION_POLI
 For browser UI work, follow the
 [browser tooling policy](docs/AGENT_EXECUTION_POLICY.md#browser-tooling-for-ui-proof).
 
-Typography is a mandatory exact-SHA CI/deployment gate for every player-facing candidate. `npm run test:font-consistency` checks the stylesheet contract; `npm run test:typography:browser` verifies rendered computed styles and representative geometry. Both checks are required for a player-facing deployment.
-Local green tests, changed-file selection, workflow choice, or urgency cannot bypass it; accepted fixtures change only with reviewed contract updates and fresh rendered evidence. PC01 is a comparison point, not authority over the documented tokens: repair any proven outlier, then ratchet the corrected result.
-A final checkpoint release also needs an
-[independent typography review](docs/AGENT_EXECUTION_POLICY.md#independent-typography-review-for-final-releases)
+Typography is a mandatory exact-SHA CI/deployment gate for every player-facing
+candidate; before changing styles, fonts or typography fixtures, read
+[how it is enforced](docs/AESTHETICS.md#how-this-is-enforced). A final checkpoint
+release also needs an [independent typography review](docs/AGENT_EXECUTION_POLICY.md#independent-typography-review-for-final-releases)
 of the built candidate.
 
 The shared FleetBroadcast ticker is release-critical. [Ticker Behavior](docs/TICKER_BEHAVIOR.md)
@@ -162,12 +156,11 @@ application chrome, joined routes, session projection, global styling, runtime
 dependencies or the ticker harness, run `npm run test:ticker:browser` and meet
 its [browser smoke gate](docs/TICKER_BEHAVIOR.md#browser-smoke-gate).
 
-Automate every source-deterministic facilitator procedure so one facilitator makes only genuinely required choices, rulings, and interventions. Server-owned automation logs source, inputs, modifiers, outcome, state delta, revision/replay identity, and recovery; never ask a person to calculate, transcribe, relay, approve, or confirm a deterministic result the console can safely own.
-
-Call the numbered game clock a **cycle** in all player-facing labels, help,
-announcements, accessible names, errors, and release notes. Never label it a
-turn. Existing wire fields, callable names, document IDs, and internal symbols
-such as `currentTurn` remain compatible; this is a product-copy convention.
+Gameplay is automation-first. Before adding or changing a facilitator procedure,
+read [calculation receipts and facilitator interventions](docs/AESTHETICS.md#calculation-receipts-and-facilitator-interventions).
+Before writing player-facing copy, read the
+[player copy contract](docs/PLAYER_COPY_LEXICON.md), which owns the cycle
+vocabulary, and run `npm run test:copy-consistency`.
 
 ## Worktrees and emulator rows
 
@@ -209,30 +202,18 @@ and remove eligible worktrees or record their retention owner and reason under
 
 ## Private source boundary
 
-Before designing or changing player-facing game content, consult the authorized
-private source library outside this repository and the source it routes to for
-the affected mechanic. Start with the local-only source index at
-`/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/README.md`;
-its authorized Markdown summaries are under
-`/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/den-of-wolves-new-eden/`.
-These paths are recorded as locators for this single-machine workflow only. Do
-not add repository links to private contents, or copy, quote, reproduce, or
-commit private source files or content. Printed component sheets control their
-named ship, shuttle, fighter wing, console, card, value, or owner when they
-conflict with a generic guide. For ambiguity, cite and paraphrase the precise
-passage in `docs/PRODUCT_MILESTONE_ASSUMPTIONS.md`, choose the best reading,
-and continue. If a routed source leaves a gap or is unavailable, report it and
-work independently; stop only when no useful progress remains. Do not commit
-private wording or files.
-The owner-only archive is outside Git at
-`/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/`;
-do not touch it in routine repository work.
+Before designing or changing player-facing game content, consult the private
+source library through [private source routing](docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing),
+which holds its local paths, precedence and ambiguity rules. Do not add repository
+links to private contents, or copy, quote, reproduce, or commit private source
+files or content.
 
-## Stack
+## Stack and layout
 
 Vite 6, strict TypeScript, React 18 with Zustand, the Firestore Web SDK v12
 modular API and 2nd-gen Cloud Functions on Node 22; the
-[project README](README.md#stack) owns the full stack and setup reference.
+[project README](README.md#stack) owns the full stack and setup reference, and
+its [project map](README.md#project-map) gives source and test locations.
 Keep TypeScript strict and never hide errors with `any` or `@ts-expect-error`.
 `HashRouter` is deliberate: deep links must work on a static host without
 rewrite rules.
@@ -254,35 +235,8 @@ Firestore rules. CI uses short-lived Workload Identity Federation credentials;
 deployment changes must preserve that path and must not add a service-account
 key.
 
-## State and session lifecycle
-
-- Zustand holds local, per-browser view state only; Firestore holds shared
-  authority. Snapshots land in the store and mutations go through callables.
-- Persisted session snapshots render immediately, then `resumeSession` refreshes
-  them from the server. Transient network failures keep the snapshot offline;
-  `not-found`, `permission-denied`, and `failed-precondition` clear stale data.
-- Presence heartbeats refresh every 10 seconds; the server expires a device
-  after 45 seconds and releases only a seat still owned by that stale UID.
-  Reconnect may reclaim an open seat, but must not overwrite a seat another
-  player took.
-- GM and Console are device modes, not freely selectable Firestore roles. Only
-  a server-authorized `gm` may enter GM mode; Console is available to session
-  members; GM Observer is read-only until its explicit write control is used.
-- Disconnect queues or sends the server-aware presence update, clears local
-  session/mode/route state, and returns to `/`. The visible Settings action uses
-  the documented danger-red two-step confirmation.
-- The authoritative session root is readable by current GMs and is never
-  listable. Ordinary players and Press receive the actor-derived current-member
-  callable projection; raw root reads cannot redact foreign group fields.
-  Joining, resuming, seat claims, and releases remain callable and transactional.
-
-Keep Firestore wiring in `src/lib/firestore.ts`; lazy imports protect the landing
-bundle. Preserve the one-seat-per-player pointer checks, live shared snapshots,
-outbox reconciliation, and bundle/dependency audits when changing this flow.
-
-## Layout
-
-Use the [project map](README.md#project-map) for source and test locations.
+Before changing the store, snapshots, presence, reconnect, disconnect, device
+modes or Firestore wiring, read the [session lifecycle](README.md#session-lifecycle).
 
 ## Aesthetic and responsive contract
 
@@ -297,16 +251,9 @@ fonts. Preserve the bounded independently scrollable Settings changelog.
 
 All ship and shuttle role consoles extend
 [`docs/CONSOLE_ARCHITECTURE.md`](docs/CONSOLE_ARCHITECTURE.md). Define each
-vessel once in `src/data/vessels/` with `defineShip` or `defineShuttle`, register
-it once, and derive consumer catalogs. Use shared shells and role templates;
-put real exceptions in typed configuration or modules instead of copying routes
-or scattering vessel-ID branches. Shuttle branding, docking, and equipment are
-opt-in configuration, never accidental SNN defaults. Test the reference vessel
-and a materially different configuration while preserving route guards, role
-ownership, return navigation, and server authority. Damage outcomes identify
-the drawn card and affected system, or explicitly say when armour recycled it,
-a check caused no damage, or the deck was empty; undrawn deck order stays
-server-only.
+vessel once in `src/data/vessels/` with `defineShip` or `defineShuttle`. Before
+adding or changing a vessel, role console or damage outcome, read that guide: it
+owns the shared shells, typed exceptions, tests and server authority.
 
 ## Definition of done
 

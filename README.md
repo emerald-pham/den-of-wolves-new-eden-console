@@ -77,8 +77,8 @@ tests/rules/           emulator-backed security assertions
 Shared vessel composition belongs in [Console Architecture](docs/CONSOLE_ARCHITECTURE.md).
 The [ship](docs/SHIP_TEMPLATE.md) and [shuttle](docs/SHUTTLE_TEMPLATE.md) templates
 specify their respective surfaces. Printed sources stay outside this public
-repository; [CLAUDE.md](CLAUDE.md#private-source-boundary) records the private
-locator and routing rules. Preserve the
+repository; [private source routing](docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing)
+records the private locators and routing rules. Preserve the
 [rollback anchor](docs/PRESERVED_IN_AMBER.md).
 
 ## Quick start
@@ -134,6 +134,32 @@ Functions own claims, secrets, random results and other game mutations inside
 transactions; Firestore rules deny privileged client writes. Never commit a
 service-account key or App Check debug token. Production App Check, monitoring
 and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTION_HANDOFF.md).
+
+## Session lifecycle
+
+- Zustand holds local, per-browser view state only; Firestore holds shared
+  authority. Snapshots land in the store and mutations go through callables.
+- Persisted session snapshots render immediately, then `resumeSession` refreshes
+  them from the server. Transient network failures keep the snapshot offline;
+  `not-found`, `permission-denied`, and `failed-precondition` clear stale data.
+- Presence heartbeats refresh every 10 seconds; the server expires a device
+  after 45 seconds and releases only a seat still owned by that stale UID.
+  Reconnect may reclaim an open seat, but must not overwrite a seat another
+  player took.
+- GM and Console are device modes, not freely selectable Firestore roles. Only
+  a server-authorized `gm` may enter GM mode; Console is available to session
+  members; GM Observer is read-only until its explicit write control is used.
+- Disconnect queues or sends the server-aware presence update, clears local
+  session/mode/route state, and returns to `/`. The visible Settings action uses
+  the documented danger-red two-step confirmation.
+- The authoritative session root is readable by current GMs and is never
+  listable. Ordinary players and Press receive the actor-derived current-member
+  callable projection; raw root reads cannot redact foreign group fields.
+  Joining, resuming, seat claims, and releases remain callable and transactional.
+
+Keep Firestore wiring in `src/lib/firestore.ts`; lazy imports protect the landing
+bundle. Preserve the one-seat-per-player pointer checks, live shared snapshots,
+outbox reconciliation, and bundle/dependency audits when changing this flow.
 
 ## Deployment
 
