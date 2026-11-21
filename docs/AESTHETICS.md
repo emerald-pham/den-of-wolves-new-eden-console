@@ -87,6 +87,10 @@ corners, and shadows without offsets. Every player-facing deployment also runs
 `npm run test:typography:browser` for computed fonts and representative geometry
 at phone, short-landscape and desktop sizes. Keep both checks: stylesheet
 assertions and rendered measurements cover different failure modes.
+Local green tests, changed-file selection, workflow choice, or urgency cannot
+bypass them; accepted fixtures change only with reviewed contract updates and
+fresh rendered evidence. PC01 is a comparison point, not authority over the
+documented tokens: repair any proven outlier, then ratchet the corrected result.
 It is a ratchet — it holds the line where it is rather than passing judgement
 on what exists, and it carries a short, annotated list of deviations that
 predate it:

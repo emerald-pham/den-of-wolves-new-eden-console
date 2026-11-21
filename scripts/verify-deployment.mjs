@@ -85,6 +85,67 @@ async function verifyHosting({ hostingUrl, expectedVersion, fetchImpl }) {
   }
 }
 
+export const SITE_ACCESS_SOURCE = 'src/lib/siteAccess.ts';
+const SITE_ACCESS_CHUNK_PATTERN = /\/assets\/siteAccess-[A-Za-z0-9_-]+\.js/g;
+
+/** The configured SHA-256 site-password hash, read from the site-access source. */
+export function readSitePasswordHash(source) {
+  const match = /export const SITE_PASSWORD_SHA256 = '([0-9a-f]{64})';/.exec(String(source));
+  if (!match) throw new Error(`${SITE_ACCESS_SOURCE} does not declare a SHA-256 SITE_PASSWORD_SHA256.`);
+  return match[1];
+}
+
+function headerTokens(response, name) {
+  const value = response.headers?.get?.(name) ?? '';
+  // X-Robots-Tag may scope a rule to one crawler, as in "googlebot: noindex".
+  return String(value).toLowerCase().split(',').map((token) => token.split(':').at(-1).trim());
+}
+
+async function fetchGatePage(baseUrl, path, fetchImpl) {
+  const response = await fetchImpl(`${baseUrl}${path}`, { cache: 'no-store' });
+  if (!response.ok) throw new Error(`Hosting ${path} returned HTTP ${response.status}.`);
+  return response;
+}
+
+// One read of the live gate. HTTP errors throw; a missing gate property is
+// returned as a message so the caller can wait for propagation.
+async function siteGateProblem({ baseUrl, expectedSitePasswordHash, fetchImpl }) {
+  const chunks = new Set();
+  for (const path of ['/', '/casting']) {
+    const page = await fetchGatePage(baseUrl, path, fetchImpl);
+    if (!headerTokens(page, 'x-robots-tag').includes('noindex')) {
+      return `Hosting ${path} is missing X-Robots-Tag: noindex.`;
+    }
+    if (path === '/' && !headerTokens(page, 'cache-control').includes('no-cache')) {
+      return 'Hosting / is missing Cache-Control: no-cache.';
+    }
+    const referenced = String(await page.text()).match(SITE_ACCESS_CHUNK_PATTERN) ?? [];
+    if (path === '/' && referenced.length === 0) return 'Hosting / references no site-access code.';
+    referenced.forEach((chunk) => chunks.add(chunk));
+  }
+  for (const chunk of chunks) {
+    const code = String(await (await fetchGatePage(baseUrl, chunk, fetchImpl)).text());
+    if (!code.includes(expectedSitePasswordHash)) {
+      return 'Deployed site-access code does not carry the configured site-password hash.';
+    }
+  }
+  return null;
+}
+
+async function verifySiteGate({ hostingUrl, expectedSitePasswordHash, fetchImpl }) {
+  if (!/^[0-9a-f]{64}$/.test(String(expectedSitePasswordHash))) {
+    throw new Error('Site gate verification requires a SHA-256 site-password hash.');
+  }
+  const baseUrl = hostingUrl.replace(/\/$/, '');
+  // Same bounded 30-second propagation allowance as the version check.
+  for (let attempt = 0; attempt < 7; attempt += 1) {
+    const problem = await siteGateProblem({ baseUrl, expectedSitePasswordHash, fetchImpl });
+    if (!problem) return;
+    if (attempt === 6) throw new Error(problem);
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
+}
+
 async function verifyFunctions({ functionNames, projectId, region, runCommand }) {
   const listOutput = await runCommand('gcloud', [
     'functions', 'list', '--v2', `--project=${projectId}`, `--regions=${region}`, '--format=json',
@@ -225,6 +286,7 @@ export async function verifyDeployment({
   region = 'us-central1',
   functionNames = '',
   previousFunctionRevisions,
+  expectedSitePasswordHash,
   fetchImpl = globalThis.fetch,
   runCommand = defaultRunCommand,
 } = {}) {
@@ -233,6 +295,9 @@ export async function verifyDeployment({
   if (selectedTargets.includes('hosting')) {
     if (typeof fetchImpl !== 'function') throw new Error('Hosting verification requires fetch.');
     await verifyHosting({ hostingUrl, expectedVersion, fetchImpl });
+    if (expectedSitePasswordHash !== undefined) {
+      await verifySiteGate({ hostingUrl, expectedSitePasswordHash, fetchImpl });
+    }
     result.hosting = true;
   }
   if (selectedTargets.includes('functions')) {
@@ -281,6 +346,10 @@ if (process.argv[1] && process.argv[1].endsWith('/verify-deployment.mjs')) {
     const previousFunctionRevisions = options['function-revisions-file']
       ? JSON.parse(await readFile(options['function-revisions-file'], 'utf8'))
       : undefined;
+    // A Hosting deploy always proves the site gate against the source hash.
+    const expectedSitePasswordHash = targetList(options.targets).includes('hosting')
+      ? readSitePasswordHash(await readFile(new URL(`../${SITE_ACCESS_SOURCE}`, import.meta.url), 'utf8'))
+      : undefined;
     verifyDeployment({
     targets: options.targets,
     projectId: options.project,
@@ -289,6 +358,7 @@ if (process.argv[1] && process.argv[1].endsWith('/verify-deployment.mjs')) {
     region: options.region || undefined,
     functionNames: options['function-names'] || '',
     previousFunctionRevisions,
+    expectedSitePasswordHash,
   }).then(() => {
     console.log('Deployment verification passed.');
   }).catch((error) => {

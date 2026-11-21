@@ -285,6 +285,22 @@ validates a guard retrospectively but does not establish test-first chronology.
 Report missing contemporaneous evidence honestly and hold unvalidated
 functionality from release. This correction supersedes contrary earlier rules.
 
+### Test economy and retirement
+
+Evaluate testing improvements by time to a playable build, including execution
+and maintenance. During ordinary self-review, consolidate or retire checks that
+duplicate retained protection or unnecessarily pin internal implementation,
+explaining the surviving coverage for actual requirements. Preserve meaningful
+gameplay, privacy and authorization protection and the mandatory rendered
+typography gate. Deliberate retirement is separate from removing an existing
+test to make a failure pass.
+
+Future gameplay proof uses normal authenticated local/emulator native, HTTP/UI
+and rules paths; prepared scenes alone do not establish behavior. Keep local
+tests, gameplay, rendered QA, CI, production deployment and actual production
+behavior distinct. Independent risk review, CI and deployment remain required;
+production-GM gameplay is not a closure prerequisite.
+
 ### Subagent briefs for functional changes
 
 Every brief that asks a subagent for a functional change names the `tdd` skill

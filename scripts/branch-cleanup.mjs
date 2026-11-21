@@ -23,6 +23,7 @@ import { promisify } from 'node:util';
 import {
   coordinationFilePath,
   emptyCoordinationState,
+  findMalformedCoordinationEntries,
   parseCoordinationState,
   pruneDeadReservations,
 } from './emulator-resource-registry.mjs';
@@ -146,17 +147,6 @@ function validateCoordinationPayload(payload) {
   for (const key of ['entries', 'reservations', 'configurations']) {
     if (!Array.isArray(payload[key])) throw new Error(`The coordination ledger ${key} field must be an array.`);
   }
-  for (const [index, entry] of payload.entries.entries()) {
-    if (!isRecord(entry) || !nonEmptyString(entry.id) || !['active', 'parked', 'complete'].includes(entry.status) ||
-        !nonEmptyString(entry.branchName) || !nonEmptyString(entry.worktree)) {
-      throw new Error(`Coordination entry ${index} is missing valid ownership fields.`);
-    }
-    for (const key of ['repositoryIdentity', 'repositoryRoot']) {
-      if (entry[key] !== undefined && !nonEmptyString(entry[key])) {
-        throw new Error(`Coordination entry ${index} has malformed ${key}.`);
-      }
-    }
-  }
   for (const [index, reservation] of payload.reservations.entries()) {
     if (!isRecord(reservation) || !nonEmptyString(reservation.worktree) || !Number.isInteger(reservation.slot) || reservation.slot < 0) {
       throw new Error(`Coordination reservation ${index} is missing valid checkout or slot metadata.`);
@@ -177,12 +167,17 @@ function validateCoordinationPayload(payload) {
   }
 }
 
+/**
+ * Reads the ledger, failing closed on ledger-wide damage. Entries without
+ * valid ownership fields are returned separately so callers can decide
+ * whether each one could own the branch or checkout they protect.
+ */
 async function strictCoordinationState(coordinationFile) {
   let contents;
   try {
     contents = await readFile(coordinationFile, 'utf8');
   } catch (error) {
-    if (error?.code === 'ENOENT') return emptyCoordinationState();
+    if (error?.code === 'ENOENT') return { state: emptyCoordinationState(), malformedEntries: [] };
     throw error;
   }
   let payload;
@@ -192,7 +187,10 @@ async function strictCoordinationState(coordinationFile) {
     throw new Error(`The coordination ledger is not valid JSON: ${error.message}`, { cause: error });
   }
   validateCoordinationPayload(payload);
-  return pruneDeadReservations(parseCoordinationState(contents));
+  const malformedEntries = findMalformedCoordinationEntries(payload, coordinationFile);
+  const malformedIndexes = new Set(malformedEntries.map((entry) => entry.index));
+  const wellFormed = { ...payload, entries: payload.entries.filter((_, index) => !malformedIndexes.has(index)) };
+  return { state: pruneDeadReservations(parseCoordinationState(JSON.stringify(wellFormed))), malformedEntries };
 }
 
 function isValidBranchName(branch) {
@@ -366,10 +364,48 @@ async function ledgerIdentity(entry) {
   return null;
 }
 
-async function coordinationReason({ coordinationFile, root, identity, branch }) {
+/**
+ * Returns why a malformed entry could own the branch or the current checkout,
+ * or null once it is proven unrelated. Unknown ownership is never unrelated.
+ */
+async function malformedEntryOwnershipConcern(malformed, { root, identity, branch, currentOrigin }) {
+  if (malformed.problems.includes('entry is not an object')) return 'its ownership cannot be read';
+  if (malformed.branchName === branch) return `it names ${branch}`;
+  const worktree = malformed.worktree ? await canonicalPath(malformed.worktree) : null;
+  if (worktree === root) return 'it names this checkout';
+  if (malformed.branchName && worktree) return null;
+
+  const source = malformed.repositoryIdentity ?? malformed.repositoryRoot ?? malformed.worktree;
+  const entryIdentity = malformed.repositoryIdentity
+    ? await canonicalPath(malformed.repositoryIdentity)
+    : (source ? await repositoryIdentityAt(source) : null);
+  if (!entryIdentity) return 'its branch or checkout is unknown and its repository cannot be identified';
+  if (entryIdentity === identity) return 'its branch or checkout is unknown and it belongs to this repository';
+  const ownerOrigin = await originIdentityAt(source);
+  const ownOrigin = await currentOrigin();
+  if (!ownOrigin || !ownerOrigin) return 'its branch or checkout is unknown and its origin could not be verified as unrelated';
+  if (ownerOrigin === ownOrigin) return 'its branch or checkout is unknown and it belongs to another clone of the same origin';
+  return null;
+}
+
+function malformedEntryDescription(malformed) {
+  return `Coordination entry ${malformed.location} (${malformed.id ? `task ${malformed.id}` : 'id unknown'}, branch ${malformed.branchName ?? 'unknown'}, worktree ${malformed.worktree ?? 'unknown'}) is malformed: ${malformed.problems.join('; ')}.`;
+}
+
+function recordMalformedWarning(warnings, malformed) {
+  if (!warnings || warnings.some((warning) => warning.code === 'coordination-entry-malformed' && warning.entry.location === malformed.location)) return;
+  warnings.push({
+    code: 'coordination-entry-malformed',
+    message: `${malformedEntryDescription(malformed)} It cannot own this branch or checkout, so closeout continued. ${malformed.repairHint}`,
+    entry: malformed,
+  });
+}
+
+async function coordinationReason({ coordinationFile, root, identity, branch, warnings }) {
   let state;
+  let malformedEntries;
   try {
-    state = await strictCoordinationState(coordinationFile);
+    ({ state, malformedEntries } = await strictCoordinationState(coordinationFile));
   } catch (error) {
     return {
       code: 'coordination-metadata-unavailable',
@@ -378,6 +414,25 @@ async function coordinationReason({ coordinationFile, root, identity, branch }) 
   }
 
   let currentOrigin;
+  let currentOriginResolved = false;
+  const resolveCurrentOrigin = async () => {
+    if (!currentOriginResolved) {
+      currentOrigin = await originIdentityAt(root);
+      currentOriginResolved = true;
+    }
+    return currentOrigin;
+  };
+
+  for (const malformed of malformedEntries) {
+    const concern = await malformedEntryOwnershipConcern(malformed, { root, identity, branch, currentOrigin: resolveCurrentOrigin });
+    if (concern) {
+      return {
+        code: 'coordination-metadata-unavailable',
+        message: `${malformedEntryDescription(malformed)} It could own ${branch} or this checkout because ${concern}. ${malformed.repairHint}`,
+      };
+    }
+    recordMalformedWarning(warnings, malformed);
+  }
 
   for (const entry of state.entries ?? []) {
     if (entry?.branchName !== branch) continue;
@@ -397,7 +452,7 @@ async function coordinationReason({ coordinationFile, root, identity, branch }) 
       };
     }
     if (entryIdentity !== identity && (ownershipStatus || entry.status === 'complete')) {
-      currentOrigin ??= await originIdentityAt(root);
+      await resolveCurrentOrigin();
       const ownerRoot = typeof entry.repositoryRoot === 'string' ? entry.repositoryRoot : entry.worktree;
       const ownerOrigin = typeof ownerRoot === 'string' ? await originIdentityAt(ownerRoot) : null;
       if (!currentOrigin || !ownerOrigin) {
@@ -450,12 +505,20 @@ async function coordinationReason({ coordinationFile, root, identity, branch }) 
 
 async function recoveryDirectoryReason({ root, coordinationFile, artifactDirectory }) {
   let state;
+  let malformedEntries;
   try {
-    state = await strictCoordinationState(coordinationFile);
+    ({ state, malformedEntries } = await strictCoordinationState(coordinationFile));
   } catch (error) {
     return {
       code: 'coordination-metadata-unavailable',
       message: `The shared coordination ledger could not be validated safely: ${error.message}`,
+    };
+  }
+  const unlocated = malformedEntries.find((malformed) => !malformed.worktree);
+  if (unlocated) {
+    return {
+      code: 'coordination-metadata-unavailable',
+      message: `${malformedEntryDescription(unlocated)} Its checkout location is unknown, so recovery artifact isolation cannot be verified. ${unlocated.repairHint}`,
     };
   }
   try {
@@ -464,6 +527,7 @@ async function recoveryDirectoryReason({ root, coordinationFile, artifactDirecto
     const registeredPaths = [
       ...worktrees.map((worktree) => worktree.path),
       ...(state.entries ?? []).map((entry) => entry?.worktree),
+      ...malformedEntries.map((malformed) => malformed.worktree),
       ...(state.reservations ?? []).map((reservation) => reservation?.worktree),
       ...(state.configurations ?? []).map((configuration) => configuration?.worktree),
     ].filter((path) => typeof path === 'string' && path.trim());
@@ -601,7 +665,7 @@ async function inspectCandidate(report, context, { allowCurrentWorktree = true }
     const worktreeReason = await branchWorktreeReason(root, branch, { allowCurrentWorktree });
     if (worktreeReason) return { reason: worktreeReason };
 
-    const ownership = await coordinationReason({ coordinationFile, root, identity, branch });
+    const ownership = await coordinationReason({ coordinationFile, root, identity, branch, warnings: report.warnings });
     if (ownership) return { reason: ownership };
 
     if (await currentBranch(root) === branch) {
@@ -907,6 +971,7 @@ function reportFor(branch, apply) {
       localBranchRestored: false,
     },
     reasons: [],
+    warnings: [],
     recovery: null,
   };
 }
@@ -1089,7 +1154,7 @@ async function cleanupBranchInternal({
       }
     }
 
-    const ownership = await coordinationReason({ coordinationFile: coordinationPath, root, identity, branch: targetBranch });
+    const ownership = await coordinationReason({ coordinationFile: coordinationPath, root, identity, branch: targetBranch, warnings: report.warnings });
     if (ownership) return addReason(report, ownership.code, ownership.message);
     try {
       const attached = await branchWorktreeReason(root, targetBranch);
