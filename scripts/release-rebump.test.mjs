@@ -94,7 +94,7 @@ function commitRelease(repo, { version, entries, message, policyChange }) {
 
 // main and a player-facing branch each released 0.5.81 from the same 0.5.80,
 // and each recorded a CI fingerprint for its own reviewed policy change.
-function createConcurrentReleases({ older = ["'0.5.79'", 'Older note.'] } = {}) {
+function createConcurrentReleases({ older = ["'0.5.79'", 'Older note.'], branchReleases = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dow-release-rebump-'));
   roots.push(root);
   const repo = join(root, 'repo');
@@ -116,12 +116,19 @@ function createConcurrentReleases({ older = ["'0.5.79'", 'Older note.'] } = {}) 
   });
 
   git(repo, 'switch', '-c', 'feature');
-  commitRelease(repo, {
-    version: '0.5.81',
-    entries: [['APP_VERSION', 'Branch note.'], ["'0.5.80'", 'Seed release note.'], older],
-    message: 'release: 0.5.81 branch note',
-    policyChange: (cwd) => edit(cwd, '.github/workflows/ci.yml', (text) => `${text}\n# branch-reviewed workflow change\n`),
-  });
+  if (branchReleases) {
+    commitRelease(repo, {
+      version: '0.5.81',
+      entries: [['APP_VERSION', 'Branch note.'], ["'0.5.80'", 'Seed release note.'], older],
+      message: 'release: 0.5.81 branch note',
+      policyChange: (cwd) => edit(cwd, '.github/workflows/ci.yml', (text) => `${text}\n# branch-reviewed workflow change\n`),
+    });
+  } else {
+    // A branch with work of its own but no release note of its own.
+    writeFileSync(join(repo, 'src/feature.ts'), 'export const feature = true;\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', 'feat: unreleased work');
+  }
 
   git(repo, 'switch', 'main');
   commitRelease(repo, {
@@ -178,6 +185,23 @@ test('release:rebump keeps the blank lines that separate older changelog entries
     ["'0.5.80'", 'Seed release note.'],
     older,
   ]));
+});
+
+test('release:rebump refuses a branch whose top note is the merge-base note main already released', () => {
+  const repo = createConcurrentReleases({ branchReleases: false });
+  const merge = spawnSync('git', ['merge', '--no-commit', '--no-ff', 'main'], { cwd: repo, encoding: 'utf8' });
+  assert.equal(merge.status, 0, merge.stderr);
+  const before = {
+    changelog: readFileSync(join(repo, 'src/changelog.ts'), 'utf8'),
+    manifest: readFileSync(join(repo, 'package.json'), 'utf8'),
+  };
+
+  const rebump = node(repo, 'release-rebump.mjs');
+  assert.notEqual(rebump.status, 0, 'a branch without a note of its own must not republish main\'s note');
+  assert.match(rebump.stderr, /no release note of its own/);
+  assert.equal(readFileSync(join(repo, 'src/changelog.ts'), 'utf8'), before.changelog);
+  assert.equal(readFileSync(join(repo, 'package.json'), 'utf8'), before.manifest);
+  assert.equal(JSON.parse(before.manifest).version, '0.5.81');
 });
 
 test('release:rebump refuses to run without a merge from main in progress', () => {
