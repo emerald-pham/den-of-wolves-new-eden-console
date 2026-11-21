@@ -120,13 +120,21 @@ jobs:
           while IFS=$'\t' read -r run_id head_sha; do
             [[ -n "$run_id" && -n "$head_sha" ]] || continue
             verification_ok=""
+            # A run verified its commit when its own exact-commit verification
+            # passed, or when it ran no verification because the reuse decision
+            # approved a passed pull request run of the identical tree: only
+            # then does determine-targets succeed through its final marker step.
             if ! verification_ok=$(gh api \
               "repos/$REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
               --jq '
                 [.jobs[] | select(.name | startswith("verify / "))] as $verification_jobs
-                | (($verification_jobs
+                | ([.jobs[] | select(.name == "determine-targets" and .conclusion == "success")
+                    | .steps[]? | select(.name == "Record approved pull request verification reuse" and .conclusion == "success")]
+                    | length == 1) as $approved_reuse
+                | ((($verification_jobs
                     | map(select(.name == "verify / verify" and .conclusion == "success"))
                     | length) == 1)
+                  or ($approved_reuse and (($verification_jobs | map(select(.conclusion == "success")) | length) == 0)))
                   and (($verification_jobs
                     | map(select(.conclusion != "success" and .conclusion != "skipped"))
                     | length) == 0)
@@ -139,7 +147,7 @@ jobs:
             fi
           done <<< "$runs"
           if [[ -z "$baseline" ]]; then
-            echo 'No prior exact-SHA verification completed successfully; verification will fail closed.'
+            echo 'No prior exact-tree verification or approved reuse completed successfully; verification will fail closed.'
           fi
           echo "base_sha=$baseline" >> "$GITHUB_OUTPUT"
 
@@ -211,6 +219,14 @@ jobs:
       - name: Validate documentation at the exact commit
         if: steps.reuse.outputs.reuse == 'true'
         run: npm run coordination:docs
+
+      # Keep this step last: its success marks a verified commit for the next
+      # deployment's verification baseline, after every exact-commit check.
+      - name: Record approved pull request verification reuse
+        if: steps.reuse.outputs.reuse == 'true'
+        env:
+          REUSED_RUN_ID: ${{ steps.reuse.outputs.run_id }}
+        run: echo "This deployment's verification is pull request run $REUSED_RUN_ID."
 
   verify:
     if: needs.determine-targets.outputs.current_tip == 'true' && (needs.determine-targets.outputs.has_targets == 'true' || needs.determine-targets.outputs.verification_required == 'true') && needs.determine-targets.outputs.reuse_verification != 'true'
