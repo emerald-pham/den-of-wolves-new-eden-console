@@ -92,9 +92,16 @@ function commitRelease(repo, { version, entries, message, policyChange }) {
   git(repo, 'commit', '-m', message);
 }
 
+// A policy edit committed after the fingerprint was recorded, so the recorded
+// fingerprint no longer vouches for that side's tree.
+function commitUnreviewedPolicyChange(repo) {
+  edit(repo, 'scripts/risk-gates.mjs', (text) => `${text}\n// unreviewed risk-gate change\n`);
+  git(repo, 'commit', '-am', 'chore: unreviewed risk-gate edit');
+}
+
 // main and a player-facing branch each released 0.5.81 from the same 0.5.80,
 // and each recorded a CI fingerprint for its own reviewed policy change.
-function createConcurrentReleases({ older = ["'0.5.79'", 'Older note.'], branchReleases = true } = {}) {
+function createConcurrentReleases({ older = ["'0.5.79'", 'Older note.'], branchReleases = true, unreviewedOn = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dow-release-rebump-'));
   roots.push(root);
   const repo = join(root, 'repo');
@@ -130,6 +137,8 @@ function createConcurrentReleases({ older = ["'0.5.79'", 'Older note.'], branchR
     git(repo, 'commit', '-m', 'feat: unreleased work');
   }
 
+  if (unreviewedOn === 'feature') commitUnreviewedPolicyChange(repo);
+
   git(repo, 'switch', 'main');
   commitRelease(repo, {
     version: '0.5.81',
@@ -140,6 +149,7 @@ function createConcurrentReleases({ older = ["'0.5.79'", 'Older note.'], branchR
       '"lint": "eslint . --ext .ts,.tsx --quiet"',
     )),
   });
+  if (unreviewedOn === 'main') commitUnreviewedPolicyChange(repo);
   git(repo, 'switch', 'feature');
   return repo;
 }
@@ -202,6 +212,24 @@ test('release:rebump refuses a branch whose top note is the merge-base note main
   assert.equal(readFileSync(join(repo, 'src/changelog.ts'), 'utf8'), before.changelog);
   assert.equal(readFileSync(join(repo, 'package.json'), 'utf8'), before.manifest);
   assert.equal(JSON.parse(before.manifest).version, '0.5.81');
+});
+
+test('release:rebump refuses a conflicted fingerprint when either side recorded it for a different tree', async (t) => {
+  for (const [side, named] of [['feature', /HEAD/], ['main', /MERGE_HEAD/]]) {
+    await t.test(`an unreviewed policy edit on ${side}`, () => {
+      const repo = createConcurrentReleases({ unreviewedOn: side });
+      const merge = spawnSync('git', ['merge', '--no-edit', 'main'], { cwd: repo, encoding: 'utf8' });
+      assert.notEqual(merge.status, 0, 'the release notes and fingerprints should conflict');
+      const handoffBefore = readFileSync(join(repo, 'scripts/local-ci-handoff.mjs'), 'utf8');
+
+      const rebump = node(repo, 'release-rebump.mjs');
+      assert.notEqual(rebump.status, 0, rebump.stdout);
+      assert.match(rebump.stderr, /fingerprint/);
+      assert.match(rebump.stderr, named);
+      assert.equal(readFileSync(join(repo, 'scripts/local-ci-handoff.mjs'), 'utf8'), handoffBefore);
+      assert.notEqual(node(repo, 'ci-fingerprint.mjs').status, 0, 'no fingerprint was recorded for the unreviewed edit');
+    });
+  }
 });
 
 test('release:rebump refuses to run without a merge from main in progress', () => {
