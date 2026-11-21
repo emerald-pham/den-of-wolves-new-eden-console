@@ -435,6 +435,8 @@ it('still rejects a persistently wrong Hosting version after bounded retries', a
 // A fake hash, so these tests never depend on the configured site password.
 const GATE_TEST_HASH = '0123456789abcdef'.repeat(4);
 const LIVE_NOINDEX = 'noindex, nofollow, noarchive';
+const GATED_ROOT_HTML = '<script type="module" src="/assets/index-A1b2.js"></script>'
+  + '<link rel="modulepreload" crossorigin href="/assets/siteAccess-C3d4_e.js">';
 
 interface FakeHostingPage {
   readonly status?: number;
@@ -447,8 +449,7 @@ function fakeGatedSite(overrides: Record<string, FakeHostingPage> = {}, hash = G
     '/build-version.json': { body: JSON.stringify({ version: '0.3.85' }) },
     '/': {
       headers: { 'cache-control': 'no-cache', 'x-robots-tag': LIVE_NOINDEX },
-      body: '<script type="module" src="/assets/index-A1b2.js"></script>'
-        + '<link rel="modulepreload" crossorigin href="/assets/siteAccess-C3d4_e.js">',
+      body: GATED_ROOT_HTML,
     },
     '/casting': {
       headers: { 'cache-control': 'no-store', 'x-robots-tag': LIVE_NOINDEX },
@@ -497,12 +498,12 @@ it('proves the site password gate and noindex headers after a Hosting deploy', a
 });
 
 it.each([
-  ['/ has no noindex header', { '/': { headers: { 'cache-control': 'no-cache' }, body: fakeGatedSite()['/']!.body } },
+  ['/ has no noindex header', { '/': { headers: { 'cache-control': 'no-cache' }, body: GATED_ROOT_HTML } },
     'Hosting / is missing X-Robots-Tag: noindex.'],
   ['/casting has no noindex header', { '/casting': { headers: { 'cache-control': 'no-store', 'x-robots-tag': 'nofollow' } } },
     'Hosting /casting is missing X-Robots-Tag: noindex.'],
   ['/ is cached', {
-    '/': { headers: { 'cache-control': 'public, max-age=3600', 'x-robots-tag': LIVE_NOINDEX }, body: fakeGatedSite()['/']!.body },
+    '/': { headers: { 'cache-control': 'public, max-age=3600', 'x-robots-tag': LIVE_NOINDEX }, body: GATED_ROOT_HTML },
   }, 'Hosting / is missing Cache-Control: no-cache.'],
   ['/ loads no site-access code', {
     '/': { headers: { 'cache-control': 'no-cache', 'x-robots-tag': LIVE_NOINDEX }, body: '<script src="/assets/index-A1b2.js"></script>' },
