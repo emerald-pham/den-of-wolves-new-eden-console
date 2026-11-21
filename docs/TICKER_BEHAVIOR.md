@@ -200,11 +200,13 @@ or away from their configured starts, a clock still waiting after the third
 interval, a clock that jumps or resets, groups that overlap once the clock
 runs, and a track that teleports still fail the gate.
 
-When a geometry case fails, its error opens with a short `Ticker geometry
-failure summary`: the case label, the failure kind (`overlap`, or `track` with
-the assessment's reasons) and, for each of the first three rAF samples, the
-elapsed time, frame width and every group's animation time and left position.
-The full JSON snapshot follows it. The per-case geometry files and failure
+When a geometry or lifecycle case fails, its error opens with a short `Ticker
+geometry failure summary`: the case label, the failure kind (`overlap`,
+`track`, `held-start`, `reduced-motion`, `error`, or a lifecycle check such as
+`exits` or `speed`, with the failed check's reasons) and, for each of the first
+three samples, the elapsed time, frame width and every group's animation time
+and left position, with `n/a` where that capture records no value. The full
+JSON snapshot follows it. The per-case geometry files and failure
 screenshot are uploaded as the `fleet-ticker-smoke-failure` artifact (with a
 shard suffix on sharded runs). To read only the failed step instead of the
 whole job log, run `gh run view <run-id> --log-failed` and search for that
