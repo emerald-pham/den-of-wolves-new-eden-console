@@ -195,6 +195,8 @@ label is added, when a draft is marked ready, and whenever CI or PR body
 finishes, so the label can go on before or after the checks. It skips drafts
 and any pull request with a failed, pending or missing required check.
 
+Before opening a pull request or editing its text, run `npm run pr:preflight -- --title TEXT --body-file PATH --base origin/BASE`, which applies the `closing-keywords` rules to the title, body file and branch commits.
+
 The label is only for pull requests into `main`, and it never merges the pull
 requests below. Once their checks pass, the owner merges them in the GitHub web
 UI, or says yes in chat for that pull request and an agent merges it with
@@ -233,6 +235,8 @@ has a 60-minute limit. Deploy verifies the merged commit again, so each merged
 pull request spends verification minutes at least twice. The typography gate is mandatory for every
 player-facing deployment and a local run cannot replace it, so player-facing
 releases wait for the monthly reset.
+
+Before opening a pull request or rerunning CI, `npm run ci:minutes` reports the minutes used and left this month; without the token's `user` scope it names the owner's `gh auth refresh -h github.com -s user` step instead.
 
 Only an urgent repair that changes nothing players see may be deployed by hand
 in the meantime, and only the surfaces it touches. The owner works from a clean
