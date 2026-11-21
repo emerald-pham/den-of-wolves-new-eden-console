@@ -14,7 +14,9 @@ export interface DeploymentVerificationResult {
 export interface DeploymentFetchResponse {
   readonly ok: boolean;
   readonly status?: number;
+  readonly headers?: { get(name: string): string | null };
   json(): Promise<unknown>;
+  text?(): Promise<string>;
 }
 
 export interface DeploymentVerificationOptions {
@@ -25,6 +27,8 @@ export interface DeploymentVerificationOptions {
   readonly region?: string;
   readonly functionNames?: string;
   readonly previousFunctionRevisions?: Readonly<Record<string, string>>;
+  /** When set with a Hosting target, proves the site gate and noindex headers. */
+  readonly expectedSitePasswordHash?: string;
   readonly fetchImpl?: (
     input: string,
     init: { readonly cache: 'no-store' },
@@ -35,6 +39,29 @@ export interface DeploymentVerificationOptions {
 export function verifyDeployment(
   options: DeploymentVerificationOptions,
 ): Promise<DeploymentVerificationResult>;
+
+export const SITE_ACCESS_SOURCE: 'src/lib/siteAccess.ts';
+
+export const SITE_ACCESS_CHUNK: 'siteAccess';
+
+export interface HostingConfiguration {
+  readonly cleanUrls?: boolean;
+  readonly headers?: ReadonlyArray<{ readonly source: string; readonly headers?: ReadonlyArray<{ readonly key: string; readonly value: string }> }>;
+  readonly rewrites?: ReadonlyArray<{ readonly source: string; readonly destination: string }>;
+}
+
+export function builtSiteFetch(options: {
+  readonly distDirectory: string;
+  readonly hosting: HostingConfiguration;
+}): (input: string) => Promise<DeploymentFetchResponse>;
+
+export function verifyBuiltSiteGate(options: {
+  readonly distDirectory: string;
+  readonly expectedSitePasswordHash: string;
+  readonly firebaseConfigPath?: string | URL;
+}): Promise<void>;
+
+export function readSitePasswordHash(source: string): string;
 
 export function captureFunctionRevisions(options: {
   readonly functionNames: string;

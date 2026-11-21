@@ -96,6 +96,17 @@ jobs:
       - name: Attach exact-SHA verification branch
         run: git switch --create "ci-verify-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
+      # Deploy may reuse this run for a merge commit with the same tree
+      # (scripts/verification-reuse.mjs). Record GitHub's test merge before
+      # any pull request code is installed or run.
+      - name: Record the tested tree for Deploy
+        id: tested_tree
+        if: github.event_name == 'pull_request'
+        run: |
+          commit=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          printf 'commit=%s\ntree=%s\n' "$commit" "$tree" | tee "$RUNNER_TEMP/verified-tree.txt" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -191,6 +202,9 @@ jobs:
       - name: Automerge contracts
         run: node --test scripts/automerge-decision.test.mjs scripts/automerge-workflow.test.mjs
 
+      - name: Tooling script contracts
+        run: node --test scripts/release-rebump.test.mjs scripts/actions-minutes.test.mjs scripts/ticker-browser-geometry.test.mjs
+
       - name: Check prompt catalog and generated views
         if: steps.change_scope.outputs.roadmap_changed == 'true'
         run: npm run roadmap:check
@@ -240,6 +254,10 @@ jobs:
         env:
           VITE_CASTING_ENABLED: '1'
         run: npm run build
+
+      - name: Check built site-access gate
+        if: steps.change_scope.outputs.web_build == 'true'
+        run: node scripts/verify-deployment.mjs --built-dist dist
 
       - name: Console font consistency
         if: steps.change_scope.outputs.font == 'true'
@@ -343,6 +361,17 @@ jobs:
         with:
           name: functions-lib
           path: functions/lib
+          if-no-files-found: error
+          retention-days: 1
+
+      # Last, so the record exists only when every step above passed. It names
+      # the tested commit and tree, and lasts as long as web-dist.
+      - name: Upload tested tree record for Deploy
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-tree-${{ steps.tested_tree.outputs.commit }}-${{ steps.tested_tree.outputs.tree }}
+          path: ${{ runner.temp }}/verified-tree.txt
           if-no-files-found: error
           retention-days: 1
 

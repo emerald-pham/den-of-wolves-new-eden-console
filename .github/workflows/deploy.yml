@@ -48,6 +48,8 @@ jobs:
       unit_required: ${{ steps.targets.outputs.unit }}
       web_build_required: ${{ steps.targets.outputs.web_build }}
       bundle_required: ${{ steps.targets.outputs.bundle }}
+      reuse_verification: ${{ steps.reuse.outputs.reuse }}
+      reused_run_id: ${{ steps.reuse.outputs.run_id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -118,13 +120,21 @@ jobs:
           while IFS=$'\t' read -r run_id head_sha; do
             [[ -n "$run_id" && -n "$head_sha" ]] || continue
             verification_ok=""
+            # A run verified its commit when its own exact-commit verification
+            # passed, or when it ran no verification because the reuse decision
+            # approved a passed pull request run of the identical tree: only
+            # then does determine-targets succeed through its final marker step.
             if ! verification_ok=$(gh api \
               "repos/$REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
               --jq '
                 [.jobs[] | select(.name | startswith("verify / "))] as $verification_jobs
-                | (($verification_jobs
+                | ([.jobs[] | select(.name == "determine-targets" and .conclusion == "success")
+                    | .steps[]? | select(.name == "Record approved pull request verification reuse" and .conclusion == "success")]
+                    | length == 1) as $approved_reuse
+                | ((($verification_jobs
                     | map(select(.name == "verify / verify" and .conclusion == "success"))
                     | length) == 1)
+                  or ($approved_reuse and (($verification_jobs | map(select(.conclusion == "success")) | length) == 0)))
                   and (($verification_jobs
                     | map(select(.conclusion != "success" and .conclusion != "skipped"))
                     | length) == 0)
@@ -137,7 +147,7 @@ jobs:
             fi
           done <<< "$runs"
           if [[ -z "$baseline" ]]; then
-            echo 'No prior exact-SHA verification completed successfully; verification will fail closed.'
+            echo 'No prior exact-tree verification or approved reuse completed successfully; verification will fail closed.'
           fi
           echo "base_sha=$baseline" >> "$GITHUB_OUTPUT"
 
@@ -157,8 +167,69 @@ jobs:
             --manual "$([[ "$MANUAL_DEPLOY" == "true" ]] && echo true || echo false)" \
             >> "$GITHUB_OUTPUT"
 
+      # A merged pull request has usually just passed CI on GitHub's test
+      # merge. When that tree is this commit's tree and the run passed every
+      # gate this release needs, scripts/verification-reuse.mjs approves
+      # reusing it; anything else, including an error, runs full verification.
+      - name: Decide whether a passed pull request verification covers this commit
+        id: reuse
+        if: steps.targets.outputs.current_tip == 'true' && (steps.targets.outputs.has_targets == 'true' || steps.targets.outputs.root_install == 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          TARGETS: ${{ steps.targets.outputs.targets }}
+          TICKER: ${{ steps.targets.outputs.ticker }}
+          FONT: ${{ steps.targets.outputs.font }}
+          RENDER: ${{ steps.targets.outputs.render }}
+          UNIT: ${{ steps.targets.outputs.unit }}
+          WEB_BUILD: ${{ steps.targets.outputs.web_build }}
+          BUNDLE: ${{ steps.targets.outputs.bundle }}
+        run: |
+          if ! decision=$(node scripts/verification-reuse.mjs \
+            --merge-commit "$COMMIT_SHA" \
+            --manual "$([[ "$MANUAL_DEPLOY" == "true" ]] && echo true || echo false)" \
+            --targets "$TARGETS" --ticker "$TICKER" --font "$FONT" --render "$RENDER" \
+            --unit "$UNIT" --web-build "$WEB_BUILD" --bundle "$BUNDLE"); then
+            decision=$'reuse=false\nrun_id=\nreason=The reuse decision failed; Deploy runs full exact-commit verification.'
+          fi
+          printf '%s\n' "$decision"
+          printf '%s\n' "$decision" >> "$GITHUB_OUTPUT"
+          if grep -qx 'reuse=true' <<< "$decision"; then
+            echo "::notice title=Reused pull request verification::$(sed -n 's/^reason=//p' <<< "$decision")"
+          fi
+
+      # A pull request run skips these tree-only checks unless it changed a
+      # roadmap or documentation file; an exact-commit run always runs them.
+      - uses: actions/setup-node@v7
+        if: steps.reuse.outputs.reuse == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install locked root dependencies for the exact-commit checks
+        if: steps.reuse.outputs.reuse == 'true'
+        run: npm ci --prefer-offline --no-audit
+
+      - name: Check prompt catalog and generated views at the exact commit
+        if: steps.reuse.outputs.reuse == 'true'
+        run: npm run roadmap:check
+
+      - name: Validate documentation at the exact commit
+        if: steps.reuse.outputs.reuse == 'true'
+        run: npm run coordination:docs
+
+      # Keep this step last: its success marks a verified commit for the next
+      # deployment's verification baseline, after every exact-commit check.
+      - name: Record approved pull request verification reuse
+        if: steps.reuse.outputs.reuse == 'true'
+        env:
+          REUSED_RUN_ID: ${{ steps.reuse.outputs.run_id }}
+        run: echo "This deployment's verification is pull request run $REUSED_RUN_ID."
+
   verify:
-    if: needs.determine-targets.outputs.current_tip == 'true' && (needs.determine-targets.outputs.has_targets == 'true' || needs.determine-targets.outputs.verification_required == 'true')
+    if: needs.determine-targets.outputs.current_tip == 'true' && (needs.determine-targets.outputs.has_targets == 'true' || needs.determine-targets.outputs.verification_required == 'true') && needs.determine-targets.outputs.reuse_verification != 'true'
     needs: determine-targets
     uses: ./.github/workflows/ci.yml
     with:
@@ -173,8 +244,10 @@ jobs:
       web_build_required: ${{ needs.determine-targets.outputs.web_build_required == 'true' }}
       bundle_required: ${{ needs.determine-targets.outputs.bundle_required == 'true' }}
 
+  # A skipped verify job deploys only when Deploy approved reusing a passed
+  # pull request verification of this exact tree.
   deploy:
-    if: needs.determine-targets.outputs.has_targets == 'true' && needs.determine-targets.outputs.current_tip == 'true'
+    if: needs.determine-targets.outputs.has_targets == 'true' && needs.determine-targets.outputs.current_tip == 'true' && !cancelled() && needs.determine-targets.result == 'success' && (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.determine-targets.outputs.reuse_verification == 'true'))
     needs: [determine-targets, verify]
     runs-on: ubuntu-latest
     # Automatic audited target sets use sequential batches of at most ten Functions.
@@ -198,19 +271,40 @@ jobs:
         if: contains(needs.determine-targets.outputs.targets, 'functions')
         run: npm ci --prefix functions --omit=dev --prefer-offline --no-audit
 
+      # Deploy's own verification uploaded the artifacts to this run, so those
+      # downloads pass no run-id or token. Only an approved reuse reads the
+      # reused pull request run, with this workflow's read-only token.
       - name: Download web build artifact
-        if: contains(needs.determine-targets.outputs.targets, 'hosting')
+        if: contains(needs.determine-targets.outputs.targets, 'hosting') && needs.determine-targets.outputs.reuse_verification != 'true'
         uses: actions/download-artifact@v8
         with:
           name: web-dist
           path: dist
 
+      - name: Download web build artifact from the reused pull request run
+        if: contains(needs.determine-targets.outputs.targets, 'hosting') && needs.determine-targets.outputs.reuse_verification == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: dist
+          run-id: ${{ needs.determine-targets.outputs.reused_run_id }}
+          github-token: ${{ github.token }}
+
       - name: Download Functions build artifact
-        if: contains(needs.determine-targets.outputs.targets, 'functions')
+        if: contains(needs.determine-targets.outputs.targets, 'functions') && needs.determine-targets.outputs.reuse_verification != 'true'
         uses: actions/download-artifact@v8
         with:
           name: functions-lib
           path: functions/lib
+
+      - name: Download Functions build artifact from the reused pull request run
+        if: contains(needs.determine-targets.outputs.targets, 'functions') && needs.determine-targets.outputs.reuse_verification == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: functions-lib
+          path: functions/lib
+          run-id: ${{ needs.determine-targets.outputs.reused_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Verify Functions runtime artifact
         if: contains(needs.determine-targets.outputs.targets, 'functions')

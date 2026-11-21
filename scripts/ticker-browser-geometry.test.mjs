@@ -894,3 +894,126 @@ test('reports a leading negative-clock frame whose groups overlap away from the 
 
   assert.ok(tickerGeometry.findTickerGroupOverlaps(samples).length > 0);
 });
+
+function summarySample(elapsed, groups) {
+  return {
+    elapsed,
+    frame: { left: 0, right: 390, width: 390 },
+    groups: groups.map(([id, animationTimeMs, left]) => ({
+      id,
+      messageId: 'message',
+      left,
+      right: left + 200,
+      width: 200,
+      animationTimeMs,
+      top: 0,
+      bottom: 28,
+      copyIds: [`${id}:0`],
+    })),
+  };
+}
+
+test('summarises a failed constant-track case with its first three samples before the snapshot', () => {
+  const snapshot = {
+    samples: [
+      summarySample(1000.123, [['a', 0, 390], ['b', null, 812.46]]),
+      summarySample(1016.79, [['a', 16.7, 389.2], ['b', -0.077, 812.46]]),
+      summarySample(1033.45, [['a', 33.3, 388.4]]),
+      summarySample(1050.12, [['a', 50, 387.6]]),
+    ],
+    motionAssessment: {
+      failures: [
+        'initial group did not move toward the viewport',
+        'track a has discontinuous animation currentTime',
+      ],
+    },
+  };
+
+  assert.equal(tickerGeometry.formatTickerGeometryFailureSummary({
+    label: 'press/ready/normal/390x844/initial-geometry',
+    kind: 'track',
+    snapshot,
+  }), [
+    'Ticker geometry failure summary',
+    'case: press/ready/normal/390x844/initial-geometry',
+    'kind: track (initial group did not move toward the viewport; track a has discontinuous animation currentTime)',
+    'sample 1: elapsed 1000.1ms, frame 390.0px, a t=0.0ms x=390.0px, b t=n/a x=812.5px',
+    'sample 2: elapsed 1016.8ms, frame 390.0px, a t=16.7ms x=389.2px, b t=-0.1ms x=812.5px',
+    'sample 3: elapsed 1033.5ms, frame 390.0px, a t=33.3ms x=388.4px',
+  ].join('\n'));
+});
+
+test('summarises an overlap case and says when no samples were recorded', () => {
+  assert.equal(tickerGeometry.formatTickerGeometryFailureSummary({
+    label: 'press/ready/normal/844x390/initial-geometry',
+    kind: 'overlap',
+    snapshot: { samples: [] },
+  }), [
+    'Ticker geometry failure summary',
+    'case: press/ready/normal/844x390/initial-geometry',
+    'kind: overlap',
+    'samples: none recorded',
+  ].join('\n'));
+});
+
+test('summarises a held-start paint failure from the held clock positions', () => {
+  const held = {
+    groupCount: 2,
+    positions: [
+      { id: 'a', currentTime: -120.54, left: 390, startX: 390 },
+      { id: 'b', currentTime: null, left: 700.04, startX: 650 },
+    ],
+  };
+  assert.equal(tickerGeometry.formatTickerGeometryFailureSummary({
+    label: 'press/ready/normal/390x844/held-start',
+    kind: 'held-start',
+    snapshot: tickerGeometry.heldStartSummarySnapshot(held),
+  }), [
+    'Ticker geometry failure summary',
+    'case: press/ready/normal/390x844/held-start',
+    'kind: held-start',
+    'sample 1: elapsed n/a, frame n/a, a t=-120.5ms x=390.0px, b t=n/a x=700.0px',
+  ].join('\n'));
+});
+
+test('summarises a lifecycle failure from its first three sampled rows', () => {
+  const row = (elapsed, left) => ({ elapsed, frameLeft: 10, frameRight: 400, groups: [{ id: 'x', messageId: 'press', left, right: left + 300 }] });
+  const result = { rows: [row(0, 400), row(16.66, 399.2), row(33.33, 398.4), row(50, 397.6)] };
+  assert.equal(tickerGeometry.formatTickerGeometryFailureSummary({
+    label: 'lifecycle/press-to-red-alert',
+    kind: 'exits',
+    detail: 'target did not prove 2 complete left exits',
+    snapshot: tickerGeometry.lifecycleSummarySnapshot(result),
+  }), [
+    'Ticker geometry failure summary',
+    'case: lifecycle/press-to-red-alert',
+    'kind: exits (target did not prove 2 complete left exits)',
+    'sample 1: elapsed 0.0ms, frame 390.0px, x t=n/a x=400.0px',
+    'sample 2: elapsed 16.7ms, frame 390.0px, x t=n/a x=399.2px',
+    'sample 3: elapsed 33.3ms, frame 390.0px, x t=n/a x=398.4px',
+  ].join('\n'));
+});
+
+test('summarises a sampling error or a moving reduced-motion ticker with no samples', () => {
+  assert.equal(tickerGeometry.formatTickerGeometryFailureSummary({
+    label: 'press/ready/normal/390x844/initial-geometry',
+    kind: 'error',
+    detail: 'ticker frame missing',
+    snapshot: { reduced: false, error: 'ticker frame missing' },
+  }), [
+    'Ticker geometry failure summary',
+    'case: press/ready/normal/390x844/initial-geometry',
+    'kind: error (ticker frame missing)',
+    'samples: none recorded',
+  ].join('\n'));
+  assert.equal(tickerGeometry.formatTickerGeometryFailureSummary({
+    label: 'press/ready/reduced/390x844/initial-geometry',
+    kind: 'reduced-motion',
+    snapshot: { reduced: true, stationary: false },
+  }), [
+    'Ticker geometry failure summary',
+    'case: press/ready/reduced/390x844/initial-geometry',
+    'kind: reduced-motion',
+    'samples: none recorded',
+  ].join('\n'));
+});

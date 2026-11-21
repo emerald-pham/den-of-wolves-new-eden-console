@@ -2,7 +2,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { assessTickerGeometry, findTickerGroupOverlaps } from './ticker-browser-geometry.mjs';
+import {
+  assessTickerGeometry,
+  findTickerGroupOverlaps,
+  formatTickerGeometryFailureSummary,
+  heldStartSummarySnapshot,
+  lifecycleSummarySnapshot,
+} from './ticker-browser-geometry.mjs';
 import { resolveTickerSmokePlan } from './ticker-smoke-shards.mjs';
 import { createTickerSmokeRuntime } from './ticker-smoke-runtime.mjs';
 
@@ -392,7 +398,8 @@ async function assertNegativeClockPaint(page, label) {
     !Number.isFinite(position.startX) || Math.abs(position.left - position.startX) > 1
   ));
   if (held.groupCount === 0 || misplaced.length > 0) {
-    throw new Error(`${label}: ticker groups did not paint at their configured start before the CSS clock started: ${JSON.stringify(held)}`);
+    throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'held-start', snapshot: heldStartSummarySnapshot(held) })}\n` +
+      `${label}: ticker groups did not paint at their configured start before the CSS clock started: ${JSON.stringify(held)}`);
   }
 }
 
@@ -457,13 +464,20 @@ async function assertTickerGeometry(page, label, reducedMotion) {
     `${JSON.stringify(snapshot, null, 2)}\n`,
   );
 
-  if (snapshot.error) throw new Error(`${label}: ${snapshot.error}`);
+  if (snapshot.error) {
+    throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'error', detail: snapshot.error, snapshot })}\n` +
+      `${label}: ${snapshot.error}`);
+  }
   if (reducedMotion) {
-    if (!snapshot.stationary) throw new Error(`${label}: reduced ticker is not stationary and readable: ${JSON.stringify(snapshot)}`);
+    if (!snapshot.stationary) {
+      throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'reduced-motion', snapshot })}\n` +
+        `${label}: reduced ticker is not stationary and readable: ${JSON.stringify(snapshot)}`);
+    }
     return;
   }
   if (snapshot.overlap.length > 0) {
-    throw new Error(`${label}: ticker groups overlap during rAF geometry sampling: ${JSON.stringify(snapshot.overlap[0])}`);
+    throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'overlap', snapshot })}\n` +
+      `${label}: ticker groups overlap during rAF geometry sampling: ${JSON.stringify(snapshot.overlap[0])}`);
   }
   if (!snapshot.stablePhysicalInstances) {
     throw new Error(`${label}: ticker did not expose stable physical group and copy identities`);
@@ -472,7 +486,8 @@ async function assertTickerGeometry(page, label, reducedMotion) {
   if (!assessment?.initialEdgeValid || !assessment.initialSampleEdgeValid ||
       !assessment.movedTowardViewport ||
       !assessment.entryTransitionObserved || !assessment.speedStable) {
-    throw new Error(`${label}: ticker did not maintain a measurable constant linear track: ${JSON.stringify(snapshot)}`);
+    throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'track', snapshot })}\n` +
+      `${label}: ticker did not maintain a measurable constant linear track: ${JSON.stringify(snapshot)}`);
   }
 }
 
@@ -760,18 +775,38 @@ async function runTickerLifecycleCase() {
       path.join(artifactDirectory, `ticker-lifecycle-${label}.json`),
       `${JSON.stringify(result, null, 2)}\n`,
     );
-    if (result.error) throw new Error(`lifecycle/${label}: ${result.error}`);
+    // Each failure prints the shared summary before its full detail.
+    const fail = (kind, detail, message) => {
+      throw new Error(`${formatTickerGeometryFailureSummary({
+        label: `lifecycle/${label}`, kind, detail, snapshot: lifecycleSummarySnapshot(result),
+      })}\nlifecycle/${label}: ${message}`);
+    };
+    if (result.error) fail('error', result.error, result.error);
     if (result.textRangeMeasurementFailureCount > 0) {
-      throw new Error(`lifecycle/${label}: could not measure ${result.textRangeMeasurementFailureCount} painted text ranges: ${JSON.stringify(result.textRangeMeasurementFailures)}`);
+      fail('text-range', `could not measure ${result.textRangeMeasurementFailureCount} painted text ranges`,
+        `could not measure ${result.textRangeMeasurementFailureCount} painted text ranges: ${JSON.stringify(result.textRangeMeasurementFailures)}`);
     }
-    if (result.targetSamples < 8 || result.targetInstances.length < result.requiredExits) throw new Error(`lifecycle/${label}: target was not sampled across its full physical instances: ${JSON.stringify(result)}`);
-    if (result.targetExitCount < result.requiredExits) throw new Error(`lifecycle/${label}: target did not prove ${result.requiredExits} complete left exits: ${JSON.stringify(result)}`);
-    if (!result.endpointValid) throw new Error(`lifecycle/${label}: target endpoints did not begin beyond the right edge and finish beyond the left edge: ${JSON.stringify(result.targetInstances)}`);
-    if (handoffId && !result.handoff?.enteredBeforeSecondExit) throw new Error(`lifecycle/${label}: ${handoffId} did not enter behind the second target tail before that tail exited: ${JSON.stringify(result.handoff)}`);
-    if (result.overlap.length > 0) throw new Error(`lifecycle/${label}: groups overlap: ${JSON.stringify(result.overlap[0])}`);
+    if (result.targetSamples < 8 || result.targetInstances.length < result.requiredExits) {
+      fail('sampling', 'target was not sampled across its full physical instances',
+        `target was not sampled across its full physical instances: ${JSON.stringify(result)}`);
+    }
+    if (result.targetExitCount < result.requiredExits) {
+      fail('exits', `target did not prove ${result.requiredExits} complete left exits`,
+        `target did not prove ${result.requiredExits} complete left exits: ${JSON.stringify(result)}`);
+    }
+    if (!result.endpointValid) {
+      fail('endpoints', 'target endpoints did not begin beyond the right edge and finish beyond the left edge',
+        `target endpoints did not begin beyond the right edge and finish beyond the left edge: ${JSON.stringify(result.targetInstances)}`);
+    }
+    if (handoffId && !result.handoff?.enteredBeforeSecondExit) {
+      fail('handoff', `${handoffId} did not enter behind the second target tail before that tail exited`,
+        `${handoffId} did not enter behind the second target tail before that tail exited: ${JSON.stringify(result.handoff)}`);
+    }
+    if (result.overlap.length > 0) fail('overlap', 'groups overlap', `groups overlap: ${JSON.stringify(result.overlap[0])}`);
     if (result.velocitySamples.length < 8 || result.velocitySamples.some((speed) => speed < -64 || speed > -32)) {
       const speeds = result.velocitySamples;
-      throw new Error(`lifecycle/${label}: movement was not normalized to the 48px/s track: samples=${speeds.length}, min=${Math.min(...speeds)}, max=${Math.max(...speeds)}`);
+      fail('speed', 'movement was not normalized to the 48px/s track',
+        `movement was not normalized to the 48px/s track: samples=${speeds.length}, min=${Math.min(...speeds)}, max=${Math.max(...speeds)}`);
     }
   };
 

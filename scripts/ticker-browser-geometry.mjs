@@ -402,3 +402,64 @@ export function assessTickerGeometry({
     failures,
   };
 }
+
+const SUMMARY_SAMPLE_COUNT = 3;
+
+function summaryNumber(value, unit) {
+  return finite(value) ? `${value.toFixed(1)}${unit}` : 'n/a';
+}
+
+/**
+ * `detail` names the failed check when the snapshot's own motion assessment
+ * does not. Samples are `{ elapsed, frame: { width }, groups: [{ id,
+ * animationTimeMs, left }] }`; the adapters below shape other captures to it.
+ */
+export function formatTickerGeometryFailureSummary({ label, kind, detail, snapshot } = {}) {
+  const failures = [
+    ...(detail ? [detail] : []),
+    ...(Array.isArray(snapshot?.motionAssessment?.failures) ? snapshot.motionAssessment.failures : []),
+  ];
+  const lines = [
+    'Ticker geometry failure summary',
+    `case: ${label}`,
+    failures.length > 0 ? `kind: ${kind} (${failures.join('; ')})` : `kind: ${kind}`,
+  ];
+  const samples = Array.isArray(snapshot?.samples) ? snapshot.samples.slice(0, SUMMARY_SAMPLE_COUNT) : [];
+  if (samples.length === 0) lines.push('samples: none recorded');
+  samples.forEach((sample, index) => {
+    const groups = (Array.isArray(sample?.groups) ? sample.groups : []).map((group) => (
+      `${group.id} t=${summaryNumber(group.animationTimeMs, 'ms')} x=${summaryNumber(group.left, 'px')}`
+    ));
+    lines.push([
+      `sample ${index + 1}: elapsed ${summaryNumber(sample?.elapsed, 'ms')}`,
+      `frame ${summaryNumber(sample?.frame?.width, 'px')}`,
+      ...groups,
+    ].join(', '));
+  });
+  return lines.join('\n');
+}
+
+/** A held-start capture as one sample: each group's held clock and position. */
+export function heldStartSummarySnapshot(held) {
+  const positions = Array.isArray(held?.positions) ? held.positions : [];
+  if (positions.length === 0) return { samples: [] };
+  return {
+    samples: [{
+      elapsed: null,
+      frame: { width: null },
+      groups: positions.map((position) => ({ id: position.id, animationTimeMs: position.currentTime, left: position.left })),
+    }],
+  };
+}
+
+/** Lifecycle rows as samples; the lifecycle capture records no animation clock. */
+export function lifecycleSummarySnapshot(result) {
+  const rows = Array.isArray(result?.rows) ? result.rows : [];
+  return {
+    samples: rows.map((row) => ({
+      elapsed: row?.elapsed,
+      frame: { width: finite(row?.frameRight) && finite(row?.frameLeft) ? row.frameRight - row.frameLeft : null },
+      groups: (Array.isArray(row?.groups) ? row.groups : []).map((group) => ({ id: group.id, animationTimeMs: null, left: group.left })),
+    })),
+  };
+}
