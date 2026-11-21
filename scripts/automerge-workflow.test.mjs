@@ -445,7 +445,7 @@ const REUSE_TREE = 'a'.repeat(40);
 const ALWAYS_PASSING = [
   'Typography release-gate contract', 'Bounded proof-tool contract preflight', 'PT2A Base consumer contracts',
   'Branch cleanup safeguards', 'Firebase deployment batching contract', 'Local CI handoff contract',
-  'Automerge contracts', 'Validate runtime threat model', 'Lint',
+  'Automerge contracts', 'Tooling script contracts', 'Validate runtime threat model', 'Lint',
 ];
 
 function reuseResponses() {
