@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifyRiskGates } from './risk-gates.mjs';
+import { POLICY_FILES, policyFingerprint } from './ci-fingerprint.mjs';
 
 const ZERO_SHA = '0000000000000000000000000000000000000000';
 const DOCUMENTATION_TRIGGER_PATHS = new Set([
@@ -35,20 +36,9 @@ const DOCUMENTATION_TRIGGER_PATHS = new Set([
   'docs/TICKER_BEHAVIOR.md',
   'docs/LOCAL_STORAGE.md',
 ]);
-const POLICY_FILES = Object.freeze([
-  '.github/workflows/ci.yml',
-  'package.json',
-  'package-lock.json',
-  'functions/package.json',
-  'functions/package-lock.json',
-  'scripts/ci-changed-paths.mjs',
-  'scripts/risk-gates.mjs',
-  'scripts/tracker-paths.mjs',
-  'scripts/install-git-hooks.mjs',
-  '.githooks/pre-push',
-]);
 const LIVE_FILES = Object.freeze([
   ...POLICY_FILES,
+  'scripts/ci-fingerprint.mjs',
   'scripts/local-ci-handoff.mjs',
   'scripts/local-ci-handoff.test.mjs',
 ]);
@@ -84,8 +74,9 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
   darwin: Object.freeze(['playwright', 'install', 'chromium']),
 });
 
-// Updated only alongside a reviewed workflow/scope/command contract change.
-const SUPPORTED_CI_FINGERPRINT = '07053634fd22bb62b8b2fa21d563a28d94b816b3686e6e73a47d382410520752';
+// Updated only alongside a reviewed workflow/scope/command contract change,
+// with `npm run ci:fingerprint -- --write`.
+const SUPPORTED_CI_FINGERPRINT = '41117c5dcded8612da0e99b5ec62d31d029b430e3e91cc6676edf887751c72b6';
 
 function fail(message) {
   throw new Error(message);
@@ -93,34 +84,6 @@ function fail(message) {
 
 function fileDigest(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
-}
-
-// The application version changes with every player-facing release; it is not
-// part of the CI contract, so it is blanked before the root package files hash.
-const VERSION_BLANKED_FILES = Object.freeze({
-  'package.json': (manifest) => { delete manifest.version; },
-  'package-lock.json': (lockfile) => {
-    delete lockfile.version;
-    if (lockfile.packages?.['']) delete lockfile.packages[''].version;
-  },
-});
-
-function policyFileDigest(cwd, relativePath) {
-  const path = resolve(cwd, relativePath);
-  const blankVersion = VERSION_BLANKED_FILES[relativePath];
-  if (!blankVersion) return fileDigest(path);
-  const parsed = JSON.parse(readFileSync(path, 'utf8'));
-  blankVersion(parsed);
-  return createHash('sha256').update(JSON.stringify(parsed)).digest('hex');
-}
-
-function policyFingerprint(cwd) {
-  const hash = createHash('sha256');
-  for (const relativePath of POLICY_FILES) {
-    const digest = policyFileDigest(cwd, relativePath);
-    hash.update(`${relativePath}\0${digest}\n`);
-  }
-  return hash.digest('hex');
 }
 
 function git(cwd, args, { allowFailure = false } = {}) {
