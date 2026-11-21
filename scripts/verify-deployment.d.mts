@@ -14,7 +14,9 @@ export interface DeploymentVerificationResult {
 export interface DeploymentFetchResponse {
   readonly ok: boolean;
   readonly status?: number;
+  readonly headers?: { get(name: string): string | null };
   json(): Promise<unknown>;
+  text?(): Promise<string>;
 }
 
 export interface DeploymentVerificationOptions {
@@ -25,6 +27,8 @@ export interface DeploymentVerificationOptions {
   readonly region?: string;
   readonly functionNames?: string;
   readonly previousFunctionRevisions?: Readonly<Record<string, string>>;
+  /** When set with a Hosting target, proves the site gate and noindex headers. */
+  readonly expectedSitePasswordHash?: string;
   readonly fetchImpl?: (
     input: string,
     init: { readonly cache: 'no-store' },
@@ -35,6 +39,10 @@ export interface DeploymentVerificationOptions {
 export function verifyDeployment(
   options: DeploymentVerificationOptions,
 ): Promise<DeploymentVerificationResult>;
+
+export const SITE_ACCESS_SOURCE: 'src/lib/siteAccess.ts';
+
+export function readSitePasswordHash(source: string): string;
 
 export function captureFunctionRevisions(options: {
   readonly functionNames: string;
