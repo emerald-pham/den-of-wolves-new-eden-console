@@ -3,9 +3,8 @@
 When a printed rule is ambiguous during an approved milestone build, use the
 best reading supported by the rulebook and keep building. Record the decision
 here **before the dependent behavior is claimed complete**. This is not a
-request to wait for the product owner. Do not invent a source passage: if the
-relevant source is unavailable, report the limitation and continue independent
-work.
+request to wait for the product owner. Do not invent a source passage; the
+[private source routing](#private-source-routing) covers an unavailable source.
 
 For each assumption, record:
 
@@ -23,6 +22,25 @@ end report, including ID, short reading, and rulebook citation. A correction
 from the owner enters [feedback](PRODUCT_MILESTONE_FEEDBACK.md) and is fixed in
 the cooldown pass before a new milestone build. Do not retroactively rewrite
 the original assumption; append the resolution so the decision is traceable.
+
+## Private source routing
+
+Consult the authorized private source library outside this repository and the
+source it routes to for the affected mechanic. Start with the local-only source index at
+`/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/README.md`;
+its authorized Markdown summaries are under
+`/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/den-of-wolves-new-eden/`.
+These paths are recorded as locators for this single-machine workflow only.
+[CLAUDE.md](../CLAUDE.md#private-source-boundary) owns the rule that keeps
+private content out of the repository. Printed component sheets control their
+named ship, shuttle, fighter wing, console, card, value, or owner when they
+conflict with a generic guide. For ambiguity, cite and paraphrase the precise
+passage in an entry below, choose the best reading, and continue. If a routed
+source leaves a gap or is unavailable, report it and work independently; stop
+only when no useful progress remains.
+The owner-only archive is outside Git at
+`/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/`;
+do not touch it in routine repository work.
 
 ## Entries
 

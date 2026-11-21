@@ -16,6 +16,11 @@ vendors, web-product jargon, or retired fictional middleware.
 | Optional setup controls | `enable` / `disable` | `turn on` / `turn off` |
 | Motion control | `Reduce motion` | announcing that an inactive system preference is off |
 
+Call the numbered game clock a **cycle** in all player-facing labels, help,
+announcements, accessible names, errors, and release notes. Never label it a
+turn. Existing wire fields, callable names, document IDs, and internal symbols
+such as `currentTurn` remain compatible; this is a product-copy convention.
+
 ATC, Press, Aegis, DRADIS, CIC, fleet, ship, station, role, phase, session,
 cycle, and console are established terms. Player-visible errors state what the
 operator can do next. Update and installation surfaces may use ordinary device
@@ -33,10 +38,10 @@ or wire text rather than player copy.
 Raw Firebase configuration failures in `src/lib/firebase.ts` and
 `src/lib/firebaseConfig.ts` are reviewed developer diagnostics. Reachable
 command failures pass through `src/lib/commandErrors.ts`, whose friendly copy
-remains inside the scanned inventory. Internal fields such as `currentTurn`
-remain stable for compatibility; their rendered labels must say `cycle`.
+remains inside the scanned inventory.
 
 The machine-readable vocabulary, forbidden patterns, and reviewed exclusions
-live in `config/player-copy-contract.json`. `scripts/player-copy-contract.mjs`
-fails with the source file, line, rule, and offending literal. The unit gate
+live in `config/player-copy-contract.json`. `npm run test:copy-consistency`
+runs `scripts/player-copy-contract.mjs`, which fails with the source file, line,
+rule, and offending literal. The unit gate
 runs the guard for every web release candidate.

@@ -329,7 +329,7 @@ when hidden Wolf identities change; committed history remains durable.
 
 ## 1. Source and ambiguity ledger — Prompt 003
 
-The [private source boundary](../CLAUDE.md#private-source-boundary) owns source
+The [private source routing](PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing) owns source
 routing. Printed ship,
 shuttle, fighter, console, and card sheets win over generic rules text for
 specific values. A facilitator call is not a deterministic rule result: it
