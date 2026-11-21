@@ -400,6 +400,9 @@ Every player-facing release follows the version and changelog rule in
 to another version entry. Derive the visible build reference from package
 metadata rather than hardcoding a version in source, tests, or docs.
 
+- `npm run release:rebump`: run during `git merge origin/main` on a player-facing branch to freeze main's top changelog entry under its version, move this branch's note to a new top entry, bump to the next version and keep the CI fingerprint valid.
+- `npm run ci:fingerprint`: checks the supported CI fingerprint in `scripts/local-ci-handoff.mjs`; add `-- --write` to record it after a reviewed CI contract change (version-only bumps leave it unchanged).
+
 Patch versions stop at `99`: after `0.x.99`, increment the minor version and
 reset the patch to zero (`0.3.99` → `0.4.0`). Never issue `0.x.100` or higher.
 If an existing release has already exceeded that limit, use the next minor
