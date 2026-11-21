@@ -713,6 +713,7 @@ export function findMalformedCoordinationEntries(payload, filePath) {
       worktree: field('worktree'),
       repositoryIdentity: field('repositoryIdentity'),
       repositoryRoot: field('repositoryRoot'),
+      detachedHead: record && entry.detachedHead === true,
       problems,
       repairHint,
     }];

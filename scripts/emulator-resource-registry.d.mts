@@ -267,6 +267,7 @@ export interface MalformedCoordinationEntry {
   readonly worktree: string | null;
   readonly repositoryIdentity: string | null;
   readonly repositoryRoot: string | null;
+  readonly detachedHead: boolean;
   readonly problems: readonly string[];
   readonly repairHint: string;
 }

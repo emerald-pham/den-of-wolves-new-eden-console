@@ -376,24 +376,31 @@ async function ownerOriginRelation(ownerRoot, currentOrigin) {
   return ownerOrigin === ownOrigin ? 'same' : 'different';
 }
 
+/** The repository a malformed entry belongs to, or null when it cannot be identified. */
+async function malformedEntryIdentity(malformed) {
+  if (malformed.repositoryIdentity) return canonicalPath(malformed.repositoryIdentity);
+  const source = malformed.repositoryRoot ?? malformed.worktree;
+  return source ? repositoryIdentityAt(source) : null;
+}
+
 /**
  * Returns why a malformed entry could own the branch or the current checkout,
  * or null once it is proven unrelated. Unknown ownership is never unrelated.
+ * Like a well-formed entry, one that names another branch owns only that
+ * branch; a detached checkout with a known other worktree owns no branch.
  */
 async function malformedEntryOwnershipConcern(malformed, { root, identity, branch, currentOrigin }) {
   if (malformed.problems.includes('entry is not an object')) return 'its ownership cannot be read';
   if (malformed.branchName === branch) return `it names ${branch}`;
   const worktree = malformed.worktree ? await canonicalPath(malformed.worktree) : null;
   if (worktree === root) return 'it names this checkout';
-  if (malformed.branchName && worktree) return null;
+  if (malformed.branchName) return null;
+  if (malformed.detachedHead && worktree) return null;
 
-  const source = malformed.repositoryIdentity ?? malformed.repositoryRoot ?? malformed.worktree;
-  const entryIdentity = malformed.repositoryIdentity
-    ? await canonicalPath(malformed.repositoryIdentity)
-    : (source ? await repositoryIdentityAt(source) : null);
+  const entryIdentity = await malformedEntryIdentity(malformed);
   if (!entryIdentity) return 'its branch or checkout is unknown and its repository cannot be identified';
   if (entryIdentity === identity) return 'its branch or checkout is unknown and it belongs to this repository';
-  const relation = await ownerOriginRelation(source, currentOrigin);
+  const relation = await ownerOriginRelation(malformed.repositoryIdentity ?? malformed.repositoryRoot ?? malformed.worktree, currentOrigin);
   if (relation === 'unverified') return 'its branch or checkout is unknown and its origin could not be verified as unrelated';
   if (relation === 'same') return 'its branch or checkout is unknown and it belongs to another clone of the same origin';
   return null;
@@ -514,7 +521,7 @@ async function coordinationReason({ coordinationFile, root, identity, branch, wa
   return null;
 }
 
-async function recoveryDirectoryReason({ root, coordinationFile, artifactDirectory }) {
+async function recoveryDirectoryReason({ root, identity, branch, coordinationFile, artifactDirectory }) {
   let state;
   let malformedEntries;
   try {
@@ -525,12 +532,27 @@ async function recoveryDirectoryReason({ root, coordinationFile, artifactDirecto
       message: `The shared coordination ledger could not be validated safely: ${error.message}`,
     };
   }
-  const unlocated = malformedEntries.find((malformed) => !malformed.worktree);
-  if (unlocated) {
-    return {
-      code: 'coordination-metadata-unavailable',
-      message: `${malformedEntryDescription(unlocated)} Its checkout location is unknown, so recovery artifact isolation cannot be verified. ${unlocated.repairHint}`,
-    };
+  // An entry without a worktree blocks recovery only when it could own the
+  // branch, or when its checkout cannot be placed: every checkout of this
+  // repository is in `git worktree list` below, but a checkout of another or
+  // unidentifiable repository could be anywhere, including around the
+  // recovery directory, so that one keeps refusing with its repair.
+  let currentOrigin;
+  const resolveCurrentOrigin = async () => (currentOrigin ??= { value: await originIdentityAt(root) }).value;
+  for (const malformed of malformedEntries.filter((entry) => !entry.worktree)) {
+    const concern = await malformedEntryOwnershipConcern(malformed, { root, identity, branch, currentOrigin: resolveCurrentOrigin });
+    if (concern) {
+      return {
+        code: 'coordination-metadata-unavailable',
+        message: `${malformedEntryDescription(malformed)} It could own ${branch} or this checkout because ${concern}. ${malformed.repairHint}`,
+      };
+    }
+    if (await malformedEntryIdentity(malformed) !== identity) {
+      return {
+        code: 'coordination-metadata-unavailable',
+        message: `${malformedEntryDescription(malformed)} It belongs to another or unidentifiable repository and its checkout location is unknown, so recovery artifact isolation cannot be verified. ${malformed.repairHint}`,
+      };
+    }
   }
   try {
     const prospectiveArtifactRoot = await resolveProspectivePath(artifactDirectory);
@@ -708,11 +730,11 @@ async function inspectCandidate(report, context, { allowCurrentWorktree = true }
 async function prepareRecovery({ root, identity, branch, targetSha, defaultBranch, defaultSha, coordinationFile, artifactDirectory }) {
   let directory;
   try {
-    const initialPathReason = await recoveryDirectoryReason({ root, coordinationFile, artifactDirectory });
+    const initialPathReason = await recoveryDirectoryReason({ root, identity, branch, coordinationFile, artifactDirectory });
     if (initialPathReason) return { reason: initialPathReason };
     await mkdir(artifactDirectory, { recursive: true, mode: 0o700 });
     const actualArtifactRoot = await realpath(artifactDirectory);
-    const postCreatePathReason = await recoveryDirectoryReason({ root, coordinationFile, artifactDirectory });
+    const postCreatePathReason = await recoveryDirectoryReason({ root, identity, branch, coordinationFile, artifactDirectory });
     if (postCreatePathReason) return { reason: postCreatePathReason };
     if (within(root, actualArtifactRoot)) return { reason: { code: 'recovery-directory-inside-worktree', message: 'Recovery artifacts must be stored outside the repository working tree.' } };
 
@@ -722,7 +744,7 @@ async function prepareRecovery({ root, identity, branch, targetSha, defaultBranc
       new Date().toISOString().replaceAll(':', '-'),
       randomUUID().slice(0, 8),
     ].join('-'));
-    const beforeBundleReason = await recoveryDirectoryReason({ root, coordinationFile, artifactDirectory });
+    const beforeBundleReason = await recoveryDirectoryReason({ root, identity, branch, coordinationFile, artifactDirectory });
     if (beforeBundleReason) return { reason: beforeBundleReason };
     await mkdir(directory, { recursive: false, mode: 0o700 });
     const bundlePath = resolve(directory, 'recovery.bundle');
@@ -759,7 +781,7 @@ async function prepareRecovery({ root, identity, branch, targetSha, defaultBranc
     };
     const temporaryManifest = `${manifestPath}.${randomUUID()}.tmp`;
     try {
-      const beforeManifestReason = await recoveryDirectoryReason({ root, coordinationFile, artifactDirectory });
+      const beforeManifestReason = await recoveryDirectoryReason({ root, identity, branch, coordinationFile, artifactDirectory });
       if (beforeManifestReason) return { recovery: { directory, bundlePath, manifestPath, verified: false }, reason: beforeManifestReason };
       await writeFile(temporaryManifest, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       await rename(temporaryManifest, manifestPath);
@@ -1032,7 +1054,7 @@ async function cleanupBranchInternal({
     ? DEFAULT_ARTIFACT_DIRECTORY
     : (isAbsolute(artifactDirectory) ? resolve(artifactDirectory) : resolve(root, artifactDirectory));
   try {
-    const pathReason = await recoveryDirectoryReason({ root, coordinationFile: coordinationPath, artifactDirectory: proposedArtifactDirectory });
+    const pathReason = await recoveryDirectoryReason({ root, identity, branch: targetBranch, coordinationFile: coordinationPath, artifactDirectory: proposedArtifactDirectory });
     if (pathReason) return addReason(report, pathReason.code, pathReason.message);
   } catch (error) {
     return addReason(report, 'recovery-directory-unavailable', `The recovery directory path could not be resolved safely: ${error.message}`);

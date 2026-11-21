@@ -57,9 +57,12 @@ A ledger entry missing its id, status, branch or worktree is malformed.
 worktree, ledger location and a repair hint. Closeout retains the branch when a
 malformed entry names it or the current checkout, or when the entry's branch or
 checkout is unknown and its repository cannot be proven to have a different
-origin. It also retains it when a malformed entry has no worktree, because
-recovery isolation cannot then be checked. Any other malformed entry is
-reported under `warnings` and closeout continues.
+origin. An entry that names another branch, or a detached checkout with a known
+other worktree, owns no branch closeout touches. A malformed entry with no
+worktree also retains the branch unless it belongs to this repository: Git lists
+every checkout of this repository, so recovery isolation can still be checked,
+but another repository's checkout could be anywhere. Any other malformed entry
+is reported under `warnings` and closeout continues.
 
 Before deleting refs, the command saves a private recovery bundle and manifest
 outside all registered working trees and proves restoration in an independent
