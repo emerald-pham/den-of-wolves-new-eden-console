@@ -229,8 +229,11 @@ The plan includes 2,000 Actions minutes a month for a private repository. The
 Actions spending limit stays at the default $0, so Actions pauses instead of
 billing when the minutes run out. A private repository also gets smaller hosted
 runners than a public one, so pull request `verify` can run past 30 minutes and
-has a 60-minute limit. Deploy verifies the merged commit again, so each merged
-pull request spends verification minutes at least twice. The typography gate is mandatory for every
+has a 60-minute limit. Deploy skips its own verification of the merged commit
+only when the pull request's CI run tested the identical tree and passed every
+gate the release needs (`scripts/verification-reuse.mjs`; the log names the
+reused run); otherwise, as after a manual dispatch or when `main` moved, each
+merged pull request spends verification minutes twice. The typography gate is mandatory for every
 player-facing deployment and a local run cannot replace it, so player-facing
 releases wait for the monthly reset.
 
