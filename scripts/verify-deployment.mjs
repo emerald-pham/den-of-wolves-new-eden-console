@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { readFile, stat } from 'node:fs/promises';
+import { resolve as resolvePath, sep } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -86,7 +88,11 @@ async function verifyHosting({ hostingUrl, expectedVersion, fetchImpl }) {
 }
 
 export const SITE_ACCESS_SOURCE = 'src/lib/siteAccess.ts';
-const SITE_ACCESS_CHUNK_PATTERN = /\/assets\/siteAccess-[A-Za-z0-9_-]+\.js/g;
+// vite.config.ts pins the site-access source to this manual chunk, so the
+// built file name cannot change with Rollup's automatic chunk naming.
+export const SITE_ACCESS_CHUNK = 'siteAccess';
+const SITE_ACCESS_CHUNK_PATTERN = new RegExp(`/assets/${SITE_ACCESS_CHUNK}-[A-Za-z0-9_-]+\\.js`, 'g');
+const SITE_GATE_PAGES = Object.freeze(['/', '/casting']);
 
 /** The configured SHA-256 site-password hash, read from the site-access source. */
 export function readSitePasswordHash(source) {
@@ -111,7 +117,7 @@ async function fetchGatePage(baseUrl, path, fetchImpl) {
 // returned as a message so the caller can wait for propagation.
 async function siteGateProblem({ baseUrl, expectedSitePasswordHash, fetchImpl }) {
   const chunks = new Set();
-  for (const path of ['/', '/casting']) {
+  for (const path of SITE_GATE_PAGES) {
     const page = await fetchGatePage(baseUrl, path, fetchImpl);
     if (!headerTokens(page, 'x-robots-tag').includes('noindex')) {
       return `Hosting ${path} is missing X-Robots-Tag: noindex.`;
@@ -120,7 +126,7 @@ async function siteGateProblem({ baseUrl, expectedSitePasswordHash, fetchImpl })
       return 'Hosting / is missing Cache-Control: no-cache.';
     }
     const referenced = String(await page.text()).match(SITE_ACCESS_CHUNK_PATTERN) ?? [];
-    if (path === '/' && referenced.length === 0) return 'Hosting / references no site-access code.';
+    if (referenced.length === 0) return `Hosting ${path} references no site-access code.`;
     referenced.forEach((chunk) => chunks.add(chunk));
   }
   for (const chunk of chunks) {
@@ -132,18 +138,105 @@ async function siteGateProblem({ baseUrl, expectedSitePasswordHash, fetchImpl })
   return null;
 }
 
-async function verifySiteGate({ hostingUrl, expectedSitePasswordHash, fetchImpl }) {
+async function verifySiteGate({ hostingUrl, expectedSitePasswordHash, fetchImpl, attempts = 7 }) {
   if (!/^[0-9a-f]{64}$/.test(String(expectedSitePasswordHash))) {
     throw new Error('Site gate verification requires a SHA-256 site-password hash.');
   }
   const baseUrl = hostingUrl.replace(/\/$/, '');
   // Same bounded 30-second propagation allowance as the version check.
-  for (let attempt = 0; attempt < 7; attempt += 1) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const problem = await siteGateProblem({ baseUrl, expectedSitePasswordHash, fetchImpl });
     if (!problem) return;
-    if (attempt === 6) throw new Error(problem);
+    if (attempt === attempts) throw new Error(problem);
     await new Promise((resolve) => setTimeout(resolve, 5000));
   }
+}
+
+// Firebase Hosting globs as firebase.json uses them: `**`, `*` and `{a,b}`.
+// Any other glob syntax fails closed rather than matching approximately.
+function hostingGlob(source) {
+  let pattern = '';
+  let depth = 0;
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    if (character === '*' && source[index + 1] === '*') { pattern += '.*'; index += 1; }
+    else if (character === '*') pattern += '[^/]*';
+    else if (character === '{') { pattern += '(?:'; depth += 1; }
+    else if (character === '}' && depth > 0) { pattern += ')'; depth -= 1; }
+    else if (character === ',' && depth > 0) pattern += '|';
+    else if ('?[]!}'.includes(character)) throw new Error(`firebase.json uses unsupported glob syntax in ${source}.`);
+    else pattern += character.replace(/[.+^$()|\\]/g, '\\$&');
+  }
+  if (depth !== 0) throw new Error(`firebase.json has an unbalanced glob in ${source}.`);
+  return new RegExp(`^${pattern}$`);
+}
+
+async function isFile(path) {
+  try {
+    return (await stat(path)).isFile();
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+/**
+ * A fetch that answers from a built dist directory the way firebase.json's
+ * Hosting config serves it: files first, then clean URLs, then rewrites, with
+ * every matching header rule applied to the requested path.
+ */
+export function builtSiteFetch({ distDirectory, hosting }) {
+  const root = resolvePath(distDirectory);
+  const headerRules = (hosting?.headers ?? []).map((rule) => ({ match: hostingGlob(rule.source), headers: rule.headers ?? [] }));
+  const rewrites = (hosting?.rewrites ?? []).map((rule) => ({ match: hostingGlob(rule.source), destination: rule.destination }));
+  const fileFor = (path) => {
+    const file = resolvePath(root, `.${decodeURIComponent(path)}`);
+    if (file !== root && !file.startsWith(`${root}${sep}`)) throw new Error(`Built site path ${path} leaves the dist directory.`);
+    return file;
+  };
+  return async (input) => {
+    const path = new URL(input).pathname;
+    const candidates = [path, ...(hosting?.cleanUrls ? [`${path}.html`] : [])];
+    const rewrite = rewrites.find((rule) => rule.match.test(path));
+    if (rewrite) candidates.push(rewrite.destination);
+    let body = null;
+    for (const candidate of candidates) {
+      const file = fileFor(candidate);
+      if (await isFile(file)) { body = await readFile(file, 'utf8'); break; }
+    }
+    const headers = new Headers();
+    for (const rule of headerRules) {
+      if (rule.match.test(path)) for (const { key, value } of rule.headers) headers.set(key, value);
+    }
+    const status = body === null ? 404 : 200;
+    return {
+      ok: status === 200,
+      status,
+      headers,
+      json: async () => JSON.parse(body ?? ''),
+      text: async () => body ?? '',
+    };
+  };
+}
+
+/**
+ * Runs the deployed-site gate check against a local web build before it is
+ * uploaded, so a build whose pages lose the gate fails CI instead of Deploy.
+ */
+export async function verifyBuiltSiteGate({
+  distDirectory,
+  expectedSitePasswordHash,
+  // Resolved from the working directory: CI and npm scripts run at the root.
+  firebaseConfigPath = resolvePath('firebase.json'),
+}) {
+  const { hosting } = JSON.parse(await readFile(firebaseConfigPath, 'utf8'));
+  if (!hosting || typeof hosting !== 'object') throw new Error('firebase.json has no Hosting configuration.');
+  await verifySiteGate({
+    hostingUrl: 'http://built-site.invalid',
+    expectedSitePasswordHash,
+    fetchImpl: builtSiteFetch({ distDirectory, hosting }),
+    attempts: 1,
+  });
 }
 
 async function verifyFunctions({ functionNames, projectId, region, runCommand }) {
@@ -318,7 +411,7 @@ function parseOptions(argv) {
     const name = argv[index];
     const value = argv[index + 1];
     if (!name?.startsWith('--') || value === undefined) {
-      throw new Error('Usage: verify-deployment.mjs --targets <targets> --project <project> --version <version> [--function-names <names> --function-revisions-file <path>] | --capture-functions <names> --project <project> --output <path>');
+      throw new Error('Usage: verify-deployment.mjs --targets <targets> --project <project> --version <version> [--function-names <names> --function-revisions-file <path>] | --capture-functions <names> --project <project> --output <path> | --built-dist <directory>');
     }
     options[name.slice(2)] = value;
     index += 1;
@@ -328,7 +421,17 @@ function parseOptions(argv) {
 
 if (process.argv[1] && process.argv[1].endsWith('/verify-deployment.mjs')) {
   const options = parseOptions(process.argv.slice(2));
-  if (options['capture-functions']) {
+  if (options['built-dist']) {
+    verifyBuiltSiteGate({
+      distDirectory: options['built-dist'],
+      expectedSitePasswordHash: readSitePasswordHash(await readFile(new URL(`../${SITE_ACCESS_SOURCE}`, import.meta.url), 'utf8')),
+    }).then(() => {
+      console.log(`Built site gate check passed for ${options['built-dist']}.`);
+    }).catch((error) => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    });
+  } else if (options['capture-functions']) {
     captureFunctionRevisions({
       functionNames: options['capture-functions'],
       projectId: options.project,
@@ -342,7 +445,6 @@ if (process.argv[1] && process.argv[1].endsWith('/verify-deployment.mjs')) {
       process.exitCode = 1;
     });
   } else {
-    const { readFile } = await import('node:fs/promises');
     const previousFunctionRevisions = options['function-revisions-file']
       ? JSON.parse(await readFile(options['function-revisions-file'], 'utf8'))
       : undefined;

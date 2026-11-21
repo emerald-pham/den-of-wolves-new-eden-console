@@ -42,6 +42,25 @@ export function verifyDeployment(
 
 export const SITE_ACCESS_SOURCE: 'src/lib/siteAccess.ts';
 
+export const SITE_ACCESS_CHUNK: 'siteAccess';
+
+export interface HostingConfiguration {
+  readonly cleanUrls?: boolean;
+  readonly headers?: ReadonlyArray<{ readonly source: string; readonly headers?: ReadonlyArray<{ readonly key: string; readonly value: string }> }>;
+  readonly rewrites?: ReadonlyArray<{ readonly source: string; readonly destination: string }>;
+}
+
+export function builtSiteFetch(options: {
+  readonly distDirectory: string;
+  readonly hosting: HostingConfiguration;
+}): (input: string) => Promise<DeploymentFetchResponse>;
+
+export function verifyBuiltSiteGate(options: {
+  readonly distDirectory: string;
+  readonly expectedSitePasswordHash: string;
+  readonly firebaseConfigPath?: string | URL;
+}): Promise<void>;
+
 export function readSitePasswordHash(source: string): string;
 
 export function captureFunctionRevisions(options: {

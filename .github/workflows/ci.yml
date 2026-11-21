@@ -252,6 +252,10 @@ jobs:
           VITE_CASTING_ENABLED: '1'
         run: npm run build
 
+      - name: Check built site-access gate
+        if: steps.change_scope.outputs.web_build == 'true'
+        run: node scripts/verify-deployment.mjs --built-dist dist
+
       - name: Console font consistency
         if: steps.change_scope.outputs.font == 'true'
         run: npm run test:font-consistency

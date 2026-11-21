@@ -76,7 +76,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 
 // Updated only alongside a reviewed workflow/scope/command contract change,
 // with `npm run ci:fingerprint -- --write`.
-const SUPPORTED_CI_FINGERPRINT = 'be537854d10c12b2e8b30c0a5de00f312b0063f728c46c346a1e1462fd451ad4';
+const SUPPORTED_CI_FINGERPRINT = 'c3c60edb23871702b33caece24be5b4b1c1072aa092dfd4f880d5b4e0872e2e2';
 
 function fail(message) {
   throw new Error(message);
@@ -380,6 +380,7 @@ function buildCohort(profile, platform = process.platform) {
   if (profile.firestore) steps.push(step('Firestore security-rule tests', 'npm', ['run', 'test:rules']));
   if (profile.webBuild) {
     steps.push(step('Build web', 'npm', ['run', 'build'], { VITE_CASTING_ENABLED: '1' }));
+    steps.push(step('Check built site-access gate', process.execPath, ['scripts/verify-deployment.mjs', '--built-dist', 'dist']));
   }
   if (profile.font) steps.push(step('Console font consistency', 'npm', ['run', 'test:font-consistency']));
   if (profile.typography) {

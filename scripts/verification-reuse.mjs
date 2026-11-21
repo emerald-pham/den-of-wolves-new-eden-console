@@ -63,6 +63,7 @@ const GATED = [
   ['functions', 'Functions tests'],
   ['firestore', 'Firestore security-rule tests'],
   ['webBuild', 'Build web'],
+  ['webBuild', 'Check built site-access gate'],
   ['font', 'Console font consistency'],
   ['unit', 'Fleetwide Red Alert selector browser smoke'],
   ['unit', 'PT2A Base consumer browser checks'],
