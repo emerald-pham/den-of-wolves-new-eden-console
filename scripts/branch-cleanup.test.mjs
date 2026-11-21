@@ -1274,3 +1274,54 @@ test('coordination status lists each malformed ledger entry with its owner, loca
     await rm(root, { recursive: true, force: true });
   }
 });
+
+async function cleanupBesideEntry(entryFor) {
+  const fixture = await createBranchCleanupFixture();
+  try {
+    const identity = await fixture.runGit(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    await fixture.writeCoordination({ entries: [entryFor({ identity, root: fixture.root })] });
+    return await fixture.cleanup({ apply: true });
+  } finally {
+    await fixture.dispose();
+  }
+}
+
+test('a same-repository detached checkout with a known other worktree cannot own the branch', async () => {
+  const report = await cleanupBesideEntry(({ identity, root }) => ({
+    id: 'same-repo-detached-elsewhere', status: 'complete', detachedHead: true,
+    worktree: join(root, 'other-detached-checkout'), repositoryIdentity: identity,
+  }));
+  assert.equal(report.decision, 'removed', JSON.stringify(report, null, 2));
+  assert.ok(malformedWarning(report, 0), JSON.stringify(report, null, 2));
+});
+
+test('a same-repository entry that names another branch cannot own the branch, even without a worktree', async () => {
+  const report = await cleanupBesideEntry(({ identity }) => ({
+    id: 'other-branch-no-worktree', status: 'complete', branchName: 'task/other', repositoryIdentity: identity,
+  }));
+  assert.equal(report.decision, 'removed', JSON.stringify(report, null, 2));
+  assert.ok(malformedWarning(report, 0), JSON.stringify(report, null, 2));
+});
+
+test('an entry with no worktree retains the branch only when it could own it or its checkout cannot be placed', async () => {
+  const fixture = await createBranchCleanupFixture();
+  try {
+    const localTip = await fixture.localSha();
+    const identity = await fixture.runGit(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    for (const [label, entry] of [
+      ['names the branch', { id: 'owner-no-worktree', status: 'complete', branchName: fixture.branchName, repositoryIdentity: identity }],
+      ['another branch in an unidentifiable repository', { id: 'unplaceable', status: 'complete', branchName: 'task/other' }],
+    ]) {
+      await fixture.writeCoordination({ entries: [entry] });
+      const report = await fixture.cleanup({ apply: true });
+      assert.equal(report.decision, 'retained', `${label}: ${JSON.stringify(report, null, 2)}`);
+      const reason = report.reasons.find((candidate) => candidate.code === 'coordination-metadata-unavailable');
+      assert.ok(reason, `${label}: ${JSON.stringify(report, null, 2)}`);
+      assert.match(reason.message, new RegExp(entry.id), label);
+      assert.match(reason.message, /Repair:/, label);
+      assert.equal(await fixture.localSha(), localTip, label);
+    }
+  } finally {
+    await fixture.dispose();
+  }
+});
