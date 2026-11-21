@@ -87,9 +87,13 @@ corners, and shadows without offsets. Every player-facing deployment also runs
 `npm run test:typography:browser` for computed fonts and representative geometry
 at phone, short-landscape and desktop sizes. Keep both checks: stylesheet
 assertions and rendered measurements cover different failure modes.
-Local green tests, changed-file selection, workflow choice, or urgency cannot
-bypass them; accepted fixtures change only with reviewed contract updates and
-fresh rendered evidence. PC01 is a comparison point, not authority over the
+Both gates hold for the exact tree that deploys. Deploy runs them at the exact
+commit, or reuses a pull request run only when that run passed them on the
+identical tree, under the reuse rule in `scripts/verification-reuse.mjs`. Then
+Deploy's `Reused pull request verification` notice names the reused run, which
+is the typography evidence for that deployment. Local green tests,
+changed-file selection or urgency cannot bypass them; accepted fixtures change
+only with reviewed contract updates and fresh rendered evidence. PC01 is a comparison point, not authority over the
 documented tokens: repair any proven outlier, then ratchet the corrected result.
 It is a ratchet — it holds the line where it is rather than passing judgement
 on what exists, and it carries a short, annotated list of deviations that

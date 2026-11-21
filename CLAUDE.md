@@ -30,9 +30,9 @@ push, CI, or deployment gate; it adds no enforcement machinery.
    branch must be attached and not `main`, and any existing changes must be
    understood and preserved. Never edit a parent checkout or another task's
    worktree.
-2. Run `npm run storage:status` before adding worktrees or dependencies; follow [local storage cleanup](docs/LOCAL_STORAGE.md). Install locked dependencies only when needed (`npm ci`, and
-   `npm ci --prefix functions` when Functions checks are needed). Do not commit
-   dependency directories or local Firebase configuration.
+2. Run `npm run storage:status` before adding worktrees or dependencies; follow [local storage cleanup](docs/LOCAL_STORAGE.md).
+   Install locked dependencies only when needed (`npm ci`, and `npm ci --prefix functions` when
+   Functions checks are needed). Do not commit dependency directories or local Firebase configuration.
 3. For prompt-driven work, start from the matching GitHub issue (found
    through `docs/tracker/github-crosswalk.json` or the refinement publication
    table). GitHub issues are the mutable authority for every open prompt, brief
@@ -63,11 +63,10 @@ Optional goals may stay in the chat or ordinary session record; there is no
 immutable goal file, digest comparison, one-shot provenance or repair chain,
 or cleanup gate.
 
-Before delegating, shaping a checkpoint or preparing a release, follow the
-[Agent execution policy](docs/AGENT_EXECUTION_POLICY.md) for checkpoint
-ownership, worker groups and handbacks, parent-only dependencies, waits and
-batched CI.
-Choose every agent's model and effort from [model and effort routing](docs/AGENT_EXECUTION_POLICY.md#model-and-effort-routing), in the subsection for your agent tool.
+Before delegating, shaping a checkpoint or preparing a release, follow the [Agent execution policy](docs/AGENT_EXECUTION_POLICY.md)
+for checkpoint ownership, worker groups and handbacks, parent-only dependencies, waits and batched CI.
+Choose every agent's model and effort from [model and effort routing](docs/AGENT_EXECUTION_POLICY.md#model-and-effort-routing),
+in the subsection for your agent tool.
 
 Behavior changes to shared session state, callable behavior (including
 authorization and rules), Firestore rules, deployment/auth infrastructure, or
@@ -84,27 +83,25 @@ For error handling, retries, reconnects or stale reads, follow
 
 ## Testing and review
 
-Use focused, meaningful tests that prove the behavior. Security and authority changes
-need focused rules and callable tests: assert Firestore denies privileged
-client writes, callable authorization rejects the wrong actor, and the server
-transaction owns the mutation. New routes need a route-level test that activates
-the visible return control. Components should use accessible roles and text;
-pure logic belongs in focused unit tests. For every functional change, including
-repairs and interactive layout, visibility, defaults, parsers and provider behavior,
-run and observe a meaningful failing test before implementation; commit the test
-before code, in separate commits. Risk determines test selection, execution
-breadth and regression depth, never permission to implement low-risk functionality
-first. Later base-versus-fixed validation does not establish test-first chronology. Never weaken, skip, or delete an
-existing test to pass; leave a suspect test intact and flag it. Never modify
-an existing test in the code commit it covers. Record reasons for every test
-added, changed, skipped, or deleted in the nontechnical checkpoint report.
+Use focused, meaningful tests that prove the behavior. Security and authority changes need focused
+rules and callable tests: assert Firestore denies privileged client writes, callable authorization
+rejects the wrong actor, and the server transaction owns the mutation. New routes need a route-level
+test that activates the visible return control. Components should use accessible roles and text;
+pure logic belongs in focused unit tests. For every functional change, including repairs and
+interactive layout, visibility, defaults, parsers and provider behavior, run and observe a
+meaningful failing test before implementation; commit the test before code, in separate commits.
+Risk determines test selection, execution breadth and regression depth, never permission to
+implement low-risk functionality first. Later base-versus-fixed validation does not establish
+test-first chronology. Never weaken, skip, or delete an existing test to pass; leave a suspect test
+intact and flag it. Never modify an existing test in the code commit it covers. Record reasons for
+every test added, changed, skipped, or deleted in the nontechnical checkpoint report.
 Pure prose/documentation without functional changes needs consistency review.
 Interactive presentation changes require a meaningful failing rendered/consumer
 check first, then the smallest implementation and a passing check.
 Use the smallest cohort per distinct claim; avoid blanket suites/account matrices.
-Every new test must protect a distinct failure; extend existing coverage where
-practical. Before consolidating or retiring tests, or planning gameplay proof,
-read [test economy and retirement](docs/AGENT_EXECUTION_POLICY.md#test-economy-and-retirement).
+Every new test must protect a distinct failure; extend existing coverage where practical.
+Before consolidating or retiring tests, or planning gameplay proof, read
+[test economy and retirement](docs/AGENT_EXECUTION_POLICY.md#test-economy-and-retirement).
 
 Typical checks are:
 
@@ -138,14 +135,16 @@ Verify the actual font and navigation contract, not only a source-string test.
 Every non-landing screen and device mode has a visible, keyboard-accessible
 route back to its logical parent, normally Roles; do not rely on browser Back,
 Settings, disconnecting, or a route guard as the only exit.
-Apply the [routine responsive UI acceptance checklist](docs/AGENT_EXECUTION_POLICY.md#routine-responsive-ui-acceptance) to every UI change, including enlarged text and relevant content/state risks.
+Apply the [routine responsive UI acceptance checklist](docs/AGENT_EXECUTION_POLICY.md#routine-responsive-ui-acceptance)
+to every UI change, including enlarged text and relevant content/state risks.
 For browser UI work, follow the
 [browser tooling policy](docs/AGENT_EXECUTION_POLICY.md#browser-tooling-for-ui-proof).
 
-Typography is a mandatory exact-SHA CI/deployment gate for every player-facing
-candidate; before changing styles, fonts or typography fixtures, read
-[how it is enforced](docs/AESTHETICS.md#how-this-is-enforced). A final checkpoint
-release also needs an [independent typography review](docs/AGENT_EXECUTION_POLICY.md#independent-typography-review-for-final-releases)
+Typography is a mandatory exact-tree CI/deployment gate for every player-facing candidate.
+Before changing styles, fonts or typography fixtures, or judging a deployment's typography evidence,
+read [how it is enforced](docs/AESTHETICS.md#how-this-is-enforced).
+A final checkpoint release also needs an
+[independent typography review](docs/AGENT_EXECUTION_POLICY.md#independent-typography-review-for-final-releases)
 of the built candidate.
 
 The shared FleetBroadcast ticker is release-critical. [Ticker Behavior](docs/TICKER_BEHAVIOR.md)
@@ -156,11 +155,11 @@ application chrome, joined routes, session projection, global styling, runtime
 dependencies or the ticker harness, run `npm run test:ticker:browser` and meet
 its [browser smoke gate](docs/TICKER_BEHAVIOR.md#browser-smoke-gate).
 
-Gameplay is automation-first. Before adding or changing a facilitator procedure,
-read [calculation receipts and facilitator interventions](docs/AESTHETICS.md#calculation-receipts-and-facilitator-interventions).
-Before writing player-facing copy, read the
-[player copy contract](docs/PLAYER_COPY_LEXICON.md), which owns the cycle
-vocabulary, and run `npm run test:copy-consistency`.
+Gameplay is automation-first.
+Before adding or changing a facilitator procedure, read
+[calculation receipts and facilitator interventions](docs/AESTHETICS.md#calculation-receipts-and-facilitator-interventions).
+Before writing player-facing copy, read the [player copy contract](docs/PLAYER_COPY_LEXICON.md),
+which owns the cycle vocabulary, and run `npm run test:copy-consistency`.
 
 ## Worktrees and emulator rows
 
@@ -202,18 +201,18 @@ and remove eligible worktrees or record their retention owner and reason under
 
 ## Private source boundary
 
-Before designing or changing player-facing game content, consult the private
-source library through [private source routing](docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing),
-which holds its local paths, precedence and ambiguity rules. Do not add repository
-links to private contents, or copy, quote, reproduce, or commit private source
-files or content.
+Before designing or changing player-facing game content, consult the private source library through
+[private source routing](docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing),
+which holds its local paths, precedence and ambiguity rules.
+Do not add repository links to private contents, or copy, quote, reproduce, or commit private source
+files or content. Outside Git, do not touch the owner-only archive in routine repository work.
 
 ## Stack and layout
 
 Vite 6, strict TypeScript, React 18 with Zustand, the Firestore Web SDK v12
-modular API and 2nd-gen Cloud Functions on Node 22; the
-[project README](README.md#stack) owns the full stack and setup reference, and
-its [project map](README.md#project-map) gives source and test locations.
+modular API and 2nd-gen Cloud Functions on Node 22.
+The [project README](README.md#stack) owns the full stack and setup reference.
+Its [project map](README.md#project-map) gives source and test locations.
 Keep TypeScript strict and never hide errors with `any` or `@ts-expect-error`.
 `HashRouter` is deliberate: deep links must work on a static host without
 rewrite rules.
@@ -235,8 +234,8 @@ Firestore rules. CI uses short-lived Workload Identity Federation credentials;
 deployment changes must preserve that path and must not add a service-account
 key.
 
-Before changing the store, snapshots, presence, reconnect, disconnect, device
-modes or Firestore wiring, read the [session lifecycle](README.md#session-lifecycle).
+Before changing the store, snapshots, presence, reconnect, disconnect, device modes or Firestore wiring,
+read the [session lifecycle](README.md#session-lifecycle).
 
 ## Aesthetic and responsive contract
 
@@ -251,9 +250,9 @@ fonts. Preserve the bounded independently scrollable Settings changelog.
 
 All ship and shuttle role consoles extend
 [`docs/CONSOLE_ARCHITECTURE.md`](docs/CONSOLE_ARCHITECTURE.md). Define each
-vessel once in `src/data/vessels/` with `defineShip` or `defineShuttle`. Before
-adding or changing a vessel, role console or damage outcome, read that guide: it
-owns the shared shells, typed exceptions, tests and server authority.
+vessel once in `src/data/vessels/` with `defineShip` or `defineShuttle`.
+Before adding or changing a vessel, role console or damage outcome, read that guide:
+it owns the shared shells, typed exceptions, tests and server authority.
 
 ## Definition of done
 
@@ -278,7 +277,8 @@ owns the shared shells, typed exceptions, tests and server authority.
 ## Agent skills
 
 ### Issue tracker
-Engineering skills use the existing prompt catalog. Read [tracker workflow](docs/agents/issue-tracker.md) before publishing or triaging work.
+Engineering skills use the existing prompt catalog.
+Read [tracker workflow](docs/agents/issue-tracker.md) before publishing or triaging work.
 
 ### Triage labels
 Map skill roles to existing records without new completion states: [triage mappings](docs/agents/triage-labels.md).
@@ -287,7 +287,9 @@ Map skill roles to existing records without new completion states: [triage mappi
 Single-context glossary and ADRs, created lazily: [domain documentation rules](docs/agents/domain.md).
 
 ### Test-first briefs
-For a functional change, use the `tdd` skill at the brief's agreed seams and read its `tests.md` and `mocking.md` before the first test, even when the brief omits it: [subagent briefs](docs/AGENT_EXECUTION_POLICY.md#subagent-briefs-for-functional-changes).
+For a functional change, use the `tdd` skill at the brief's agreed seams and read its `tests.md` and
+`mocking.md` before the first test, even when the brief omits it:
+[subagent briefs](docs/AGENT_EXECUTION_POLICY.md#subagent-briefs-for-functional-changes).
 
 ### Retrospectives
 When invoking a retrospective, include the target session ID or checkpoint.
