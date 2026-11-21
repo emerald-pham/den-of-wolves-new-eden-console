@@ -85,7 +85,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 });
 
 // Updated only alongside a reviewed workflow/scope/command contract change.
-const SUPPORTED_CI_FINGERPRINT = 'a49bfb56a9bf0118bb5d2b0c0c24019f53f80151b5f777d407089deb037db143';
+const SUPPORTED_CI_FINGERPRINT = '07053634fd22bb62b8b2fa21d563a28d94b816b3686e6e73a47d382410520752';
 
 function fail(message) {
   throw new Error(message);
@@ -95,10 +95,29 @@ function fileDigest(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
+// The application version changes with every player-facing release; it is not
+// part of the CI contract, so it is blanked before the root package files hash.
+const VERSION_BLANKED_FILES = Object.freeze({
+  'package.json': (manifest) => { delete manifest.version; },
+  'package-lock.json': (lockfile) => {
+    delete lockfile.version;
+    if (lockfile.packages?.['']) delete lockfile.packages[''].version;
+  },
+});
+
+function policyFileDigest(cwd, relativePath) {
+  const path = resolve(cwd, relativePath);
+  const blankVersion = VERSION_BLANKED_FILES[relativePath];
+  if (!blankVersion) return fileDigest(path);
+  const parsed = JSON.parse(readFileSync(path, 'utf8'));
+  blankVersion(parsed);
+  return createHash('sha256').update(JSON.stringify(parsed)).digest('hex');
+}
+
 function policyFingerprint(cwd) {
   const hash = createHash('sha256');
   for (const relativePath of POLICY_FILES) {
-    const digest = fileDigest(resolve(cwd, relativePath));
+    const digest = policyFileDigest(cwd, relativePath);
     hash.update(`${relativePath}\0${digest}\n`);
   }
   return hash.digest('hex');
