@@ -34,7 +34,7 @@ describe('repository guidance', () => {
   it('keeps CLAUDE concise and preserves the high-value game contracts', () => {
     const guidance = readGuidance('CLAUDE.md');
     const normalized = guidance.replace(/\s+/g, ' ');
-    expect(guidance.split(/\r?\n/).length).toBeLessThanOrEqual(350);
+    expect(guidance.split(/\r?\n/).length).toBeLessThanOrEqual(300);
     for (const required of [
       'server authority',
       'focused, meaningful tests',
@@ -48,12 +48,22 @@ describe('repository guidance', () => {
       'readable fonts',
       'visible, keyboard-accessible',
       'CONSOLE_ARCHITECTURE.md',
+      'commit private source files or content',
+      'npm run test:copy-consistency',
+    ]) {
+      expect(normalized, `CLAUDE.md must retain ${required}`).toContain(required);
+    }
+  });
+
+  it('keeps the private source locators and routing rules in their one home', () => {
+    const routing = readGuidance('docs/PRODUCT_MILESTONE_ASSUMPTIONS.md').replace(/\s+/g, ' ');
+    for (const required of [
       '/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/README.md',
       '/Users/emeraldpham/.codex/private-reference/den-of-wolves-new-eden-console/docs/reference/den-of-wolves-new-eden/',
       'These paths are recorded as locators',
       'routed source leaves a gap',
     ]) {
-      expect(normalized, `CLAUDE.md must retain ${required}`).toContain(required);
+      expect(routing, `the private source routing must retain ${required}`).toContain(required);
     }
   });
 
@@ -122,9 +132,17 @@ describe('repository guidance', () => {
       ['docs/agents/issue-tracker.md', 'docs/agents/issue-tracker.md', 'Include each newly queued item in the generated dependency chart'],
       ['docs/WORKTREE_COORDINATION.md#optional-coordination', 'docs/WORKTREE_COORDINATION.md', 'Do not run a status/heartbeat polling loop.'],
       ['docs/LOCAL_STORAGE.md#automatic-branch-closeout', 'docs/LOCAL_STORAGE.md', 'without asking the owner again'],
+      ['README.md#session-lifecycle', 'README.md', 'releases only a seat still owned by that stale UID'],
+      ['docs/AESTHETICS.md#how-this-is-enforced', 'docs/AESTHETICS.md', 'PC01 is a comparison point, not authority over the documented tokens'],
+      ['docs/AESTHETICS.md#calculation-receipts-and-facilitator-interventions', 'docs/AESTHETICS.md', 'not a queue of routine approvals'],
+      ['docs/PLAYER_COPY_LEXICON.md', 'docs/PLAYER_COPY_LEXICON.md', 'accessible names, errors, and release notes'],
+      ['docs/CONSOLE_ARCHITECTURE.md', 'docs/CONSOLE_ARCHITECTURE.md', 'never accidental SNN defaults'],
+      ['docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing', 'docs/PRODUCT_MILESTONE_ASSUMPTIONS.md', 'Printed component sheets control their named ship'],
+      ['docs/AGENT_EXECUTION_POLICY.md#test-economy-and-retirement', 'docs/AGENT_EXECUTION_POLICY.md', 'Deliberate retirement is separate from removing an existing test to make a failure pass.'],
     ] as const) {
       expect(claude, `CLAUDE.md must point to ${pointer}`).toContain(pointer);
       expect(normalize(surface), `${surface} must hold the moved rule`).toContain(rule);
+      expect(normalize('CLAUDE.md'), `CLAUDE.md must not repeat the rule moved to ${surface}`).not.toContain(rule);
     }
   });
 
