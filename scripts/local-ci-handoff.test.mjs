@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { afterEach, test } from 'node:test';
 import { buildCohort, runLocalCiHandoff } from './local-ci-handoff.mjs';
@@ -850,7 +850,13 @@ test('ci:fingerprint --write records a reviewed policy change so the handoff acc
   assert.equal(runFingerprintCommand(fixture.repo).status, 0);
   git(fixture.repo, 'commit', '-am', 'build: record the reviewed workflow fingerprint');
 
-  const result = await runFixtureHandoff(fixture, { runCommand: successfulAdapter([]) });
+  // The fixture's own copy of the handoff carries the value that was written.
+  const fixtureHandoff = await import(pathToFileURL(join(fixture.repo, 'scripts/local-ci-handoff.mjs')).href);
+  const result = await fixtureHandoff.runLocalCiHandoff({
+    cwd: fixture.repo,
+    attemptRoot: join(fixture.root, 'attempts'),
+    runCommand: successfulAdapter([]),
+  });
   assert.equal(result.remoteSha, git(fixture.repo, 'rev-parse', 'HEAD'));
 });
 
