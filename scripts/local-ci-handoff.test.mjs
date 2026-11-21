@@ -865,6 +865,19 @@ test('the supported CI fingerprint recorded in this repository matches its polic
   assert.equal(check.status, 0, check.stderr);
 });
 
+test('a formatting-only edit to package.json or the root lockfile still changes the CI fingerprint', async (t) => {
+  for (const relativePath of ['package.json', 'package-lock.json']) {
+    await t.test(relativePath, () => {
+      const fixture = createFixture();
+      assert.equal(runFingerprintCommand(fixture.repo).status, 0);
+      const path = join(fixture.repo, relativePath);
+      // The same JSON value, indented with four spaces instead of two.
+      writeFileSync(path, `${JSON.stringify(JSON.parse(readFileSync(path, 'utf8')), null, 4)}\n`);
+      assert.notEqual(runFingerprintCommand(fixture.repo).status, 0, `${relativePath} formatting must count`);
+    });
+  }
+});
+
 test('ci:fingerprint --write records a reviewed policy change so the handoff accepts it', async () => {
   const fixture = createFixture({ alteredWorkflow: true });
   const before = runFingerprintCommand(fixture.repo);
