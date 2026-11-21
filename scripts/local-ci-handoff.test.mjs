@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { afterEach, test } from 'node:test';
+import { load } from 'js-yaml';
 import { buildCohort, runLocalCiHandoff } from './local-ci-handoff.mjs';
 import { classifyRiskGates } from './risk-gates.mjs';
 
@@ -253,6 +254,7 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
     'Firebase deployment batching contract',
     'Local CI handoff contract',
     'Automerge contracts',
+    'Tooling script contracts',
   ];
 
   await t.test('documentation scope', () => {
@@ -303,6 +305,28 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
       'Check web bundle size',
     ]);
   });
+});
+
+// Node test files that no npm script runs; CI runs only the files it names.
+const TOOLING_SCRIPT_TESTS = Object.freeze([
+  'scripts/release-rebump.test.mjs',
+  'scripts/actions-minutes.test.mjs',
+  'scripts/ticker-browser-geometry.test.mjs',
+]);
+
+test('every verification and local handoff runs the tooling script node tests', () => {
+  const ci = load(readFileSync(join(sourceRoot, '.github/workflows/ci.yml'), 'utf8'));
+  const ciStep = ci.jobs.verify.steps.find((step) => step.name === 'Tooling script contracts');
+  assert.ok(ciStep, 'ci.yml verify runs a Tooling script contracts step');
+  assert.equal(ciStep.if, undefined, 'the step runs for every change scope');
+  assert.equal(ciStep.run, `node --test ${TOOLING_SCRIPT_TESTS.join(' ')}`);
+
+  for (const files of [['docs/IMPLEMENTATION_PLAN.md'], ['src/index.css']]) {
+    const local = buildCohort(classifyRiskGates(files), 'darwin').find((step) => step.label === 'Tooling script contracts');
+    assert.ok(local, `the handoff runs the tooling contracts for ${files}`);
+    assert.equal(local.program, process.execPath);
+    assert.deepEqual(local.args, ['--test', ...TOOLING_SCRIPT_TESTS]);
+  }
 });
 
 test('a failed or cancelled required stage blocks handoff', async (t) => {

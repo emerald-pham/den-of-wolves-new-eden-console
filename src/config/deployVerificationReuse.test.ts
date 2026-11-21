@@ -38,6 +38,7 @@ const PR_VERIFY_STEPS: Array<[string, string]> = [
   ['Firebase deployment batching contract', 'success'],
   ['Local CI handoff contract', 'success'],
   ['Automerge contracts', 'success'],
+  ['Tooling script contracts', 'success'],
   ['Check prompt catalog and generated views', 'skipped'],
   ['Check GitHub tracker consumers', 'skipped'],
   ['Validate documentation', 'skipped'],
