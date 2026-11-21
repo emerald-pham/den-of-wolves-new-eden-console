@@ -463,7 +463,8 @@ function reuseResponses() {
       { id: 9101, name: 'closing-keywords', status: 'completed', conclusion: 'success', steps: [] },
       { id: 9102, name: 'deploy-targets', status: 'completed', conclusion: 'success', steps: [] }] },
     'repos/owner/console/actions/runs/101/artifacts': { total_count: 1, artifacts: [
-      { id: 1, name: `verified-tree-${REUSE_TEST_MERGE}-${REUSE_TREE}`, expired: false }] },
+      { id: 1, name: `verified-tree-${REUSE_TEST_MERGE}-${REUSE_TREE}`, expired: false,
+        expires_at: new Date(Date.now() + 20 * 60 * 60 * 1000).toISOString() }] },
   };
 }
 

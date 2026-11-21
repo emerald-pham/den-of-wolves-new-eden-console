@@ -120,8 +120,15 @@ function verifyJob(steps: Array<[string, string]> = PR_VERIFY_STEPS, overrides: 
   };
 }
 
-function artifact(name: string, expired = false) {
-  return { id: name.length, name, expired, workflow_run: { id: CI_RUN, head_sha: PR_HEAD } };
+// The decision's clock, and an expiry a full day of retention away from it.
+const NOW = Date.parse('2026-11-20T14:30:00Z');
+const RETAINED_UNTIL = '2026-11-21T14:20:00Z';
+
+function artifact(name: string, expired = false, expiresAt: string | undefined = RETAINED_UNTIL) {
+  return {
+    id: name.length, name, expired, workflow_run: { id: CI_RUN, head_sha: PR_HEAD },
+    ...(expiresAt === undefined ? {} : { expires_at: expiresAt }),
+  };
 }
 
 function passingScenario(): Scenario {
@@ -183,7 +190,7 @@ function decide(edit: (scenario: Scenario) => void = () => {}, {
 }: { gates?: ReuseGates; manual?: boolean } = {}) {
   const scenario = passingScenario();
   edit(scenario);
-  return evaluateVerificationReuse({ github: fakeGitHub(scenario), mergeSha: MERGE, manual, gates });
+  return evaluateVerificationReuse({ github: fakeGitHub(scenario), mergeSha: MERGE, manual, gates, now: NOW });
 }
 
 function replaceStep(name: string, conclusion: string): Array<[string, string]> {
@@ -329,6 +336,23 @@ describe('Deploy reuse of a passed pull request verification', () => {
     }, { gates: { ...HOSTING_GATES, targets: 'hosting,functions' } });
     expect(functions.reuse).toBe(false);
     expect(functions.reason).toContain('functions-lib');
+  });
+
+  it('does not reuse an artifact that could expire before Deploy downloads it', () => {
+    const soon = '2026-11-20T15:20:00Z';
+    for (const [label, artifacts, named] of [
+      ['web-dist expires within the hour', [artifact(`verified-tree-${TEST_MERGE}-${TREE}`), artifact('web-dist', false, soon)], 'web-dist'],
+      ['the tested-tree record expires within the hour', [artifact(`verified-tree-${TEST_MERGE}-${TREE}`, false, soon), artifact('web-dist')], 'tested-tree record'],
+      ['web-dist has no expiry time', [artifact(`verified-tree-${TEST_MERGE}-${TREE}`), artifact('web-dist', false, undefined)], 'web-dist'],
+    ] as const) {
+      const decision = decide((scenario) => { scenario.artifacts[CI_RUN] = [...artifacts]; });
+      expect(decision.reuse, label).toBe(false);
+      expect(decision.reason, label).toContain(named);
+    }
+    const lastHour = decide((scenario) => {
+      scenario.artifacts[CI_RUN] = [artifact(`verified-tree-${TEST_MERGE}-${TREE}`), artifact('web-dist', false, '2026-11-20T15:30:00Z')];
+    });
+    expect(lastHour.reuse).toBe(true);
   });
 
   it('does not reuse unless the newest pull request body run passed closing-keywords and deploy-targets', () => {
