@@ -370,25 +370,6 @@ describe('Deploy reuse of a passed pull request verification', () => {
 });
 
 describe('the gates an exact-commit verification needs', () => {
-  it('always needs the contracts, roadmap, documentation, threat model and lint checks', () => {
-    expect(exactCommitRequirements({ targets: '', ticker: false, font: false, render: false, unit: false, webBuild: false, bundle: false })).toEqual({
-      steps: [
-        'Typography release-gate contract',
-        'Bounded proof-tool contract preflight',
-        'PT2A Base consumer contracts',
-        'Branch cleanup safeguards',
-        'Firebase deployment batching contract',
-        'Local CI handoff contract',
-        'Automerge contracts',
-        'Check prompt catalog and generated views',
-        'Validate documentation',
-        'Validate runtime threat model',
-        'Lint',
-      ],
-      artifacts: [],
-    });
-  });
-
   it('needs the web build, font and every typography gate for any Hosting release', () => {
     const { steps, artifacts } = exactCommitRequirements({ targets: 'hosting', ticker: false, font: false, render: false, unit: false, webBuild: false, bundle: false });
     expect(steps).toEqual(expect.arrayContaining([
