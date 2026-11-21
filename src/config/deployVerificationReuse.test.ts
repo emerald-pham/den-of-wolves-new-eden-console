@@ -124,10 +124,11 @@ function verifyJob(steps: Array<[string, string]> = PR_VERIFY_STEPS, overrides: 
 const NOW = Date.parse('2026-11-20T14:30:00Z');
 const RETAINED_UNTIL = '2026-11-21T14:20:00Z';
 
-function artifact(name: string, expired = false, expiresAt: string | undefined = RETAINED_UNTIL) {
+/** `expiresAt: null` leaves out the expiry time. */
+function artifact(name: string, expired = false, expiresAt: string | null = RETAINED_UNTIL) {
   return {
     id: name.length, name, expired, workflow_run: { id: CI_RUN, head_sha: PR_HEAD },
-    ...(expiresAt === undefined ? {} : { expires_at: expiresAt }),
+    ...(expiresAt === null ? {} : { expires_at: expiresAt }),
   };
 }
 
@@ -343,7 +344,7 @@ describe('Deploy reuse of a passed pull request verification', () => {
     for (const [label, artifacts, named] of [
       ['web-dist expires within the hour', [artifact(`verified-tree-${TEST_MERGE}-${TREE}`), artifact('web-dist', false, soon)], 'web-dist'],
       ['the tested-tree record expires within the hour', [artifact(`verified-tree-${TEST_MERGE}-${TREE}`, false, soon), artifact('web-dist')], 'tested-tree record'],
-      ['web-dist has no expiry time', [artifact(`verified-tree-${TEST_MERGE}-${TREE}`), artifact('web-dist', false, undefined)], 'web-dist'],
+      ['web-dist has no expiry time', [artifact(`verified-tree-${TEST_MERGE}-${TREE}`), artifact('web-dist', false, null)], 'web-dist'],
     ] as const) {
       const decision = decide((scenario) => { scenario.artifacts[CI_RUN] = [...artifacts]; });
       expect(decision.reuse, label).toBe(false);
