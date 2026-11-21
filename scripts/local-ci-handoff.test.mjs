@@ -788,6 +788,44 @@ test('unreviewed workflow contents fail closed before any CI stage', async () =>
   assert.equal(git(fixture.repo, 'ls-remote', 'origin', 'refs/heads/topic/ci-handoff'), '');
 });
 
+function commitPackageEdit(fixture, relativePath, edit, message) {
+  const path = join(fixture.repo, relativePath);
+  writeFileSync(path, edit(readFileSync(path, 'utf8')));
+  git(fixture.repo, 'add', relativePath);
+  git(fixture.repo, 'commit', '-m', message);
+}
+
+function replaceAppVersion(text, count, nextVersion) {
+  const current = JSON.parse(text).version;
+  let remaining = count;
+  return text.replace(new RegExp(`"version": "${current.replaceAll('.', '\\.')}"`, 'g'), (match) => (
+    remaining-- > 0 ? `"version": "${nextVersion}"` : match
+  ));
+}
+
+test('a version-only bump of package.json and the root lockfile keeps the supported CI fingerprint', async () => {
+  const fixture = createFixture();
+  commitPackageEdit(fixture, 'package.json', (text) => replaceAppVersion(text, 1, '7.7.7'), 'release: 7.7.7');
+  commitPackageEdit(fixture, 'package-lock.json', (text) => replaceAppVersion(text, 2, '7.7.7'), 'release: 7.7.7 lockfile');
+  assert.equal(JSON.parse(readFileSync(join(fixture.repo, 'package-lock.json'), 'utf8')).packages[''].version, '7.7.7');
+
+  const result = await runFixtureHandoff(fixture, { runCommand: successfulAdapter([]) });
+  assert.equal(result.remoteSha, git(fixture.repo, 'rev-parse', 'HEAD'));
+});
+
+test('any package.json change other than its version still fails closed on the CI fingerprint', async () => {
+  const fixture = createFixture();
+  commitPackageEdit(fixture, 'package.json', (text) => text.replace(
+    '"lint": "eslint . --ext .ts,.tsx"',
+    '"lint": "eslint . --ext .ts,.tsx --quiet"',
+  ), 'build: quieter lint');
+  const calls = [];
+  await assert.rejects(runFixtureHandoff(fixture, {
+    runCommand: successfulAdapter(calls),
+  }), /fingerprint/i);
+  assert.equal(calls.length, 0);
+});
+
 test('paths excluded by the GitHub Actions trigger are rejected before local work', async () => {
   const fixture = createFixture({ changePath: 'docs/notes.md' });
   const calls = [];
