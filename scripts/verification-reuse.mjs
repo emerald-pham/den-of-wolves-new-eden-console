@@ -49,6 +49,7 @@ const ALWAYS = [
   'Firebase deployment batching contract',
   'Local CI handoff contract',
   'Automerge contracts',
+  'Tooling script contracts',
   'Check prompt catalog and generated views',
   'Validate documentation',
   'Validate runtime threat model',
