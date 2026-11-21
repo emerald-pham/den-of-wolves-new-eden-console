@@ -1,6 +1,8 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -16,7 +18,12 @@ import {
   deploymentSelector,
   formatGitHubOutputs,
 } from '../scripts/deployment-targets.mjs';
-import { captureFunctionRevisions, verifyDeployment } from '../scripts/verify-deployment.mjs';
+import {
+  captureFunctionRevisions,
+  readSitePasswordHash,
+  verifyDeployment,
+} from '../scripts/verify-deployment.mjs';
+import { SITE_PASSWORD_SHA256 } from './lib/siteAccess';
 import { classifyDeploymentRange } from '../scripts/deployment-targets.mjs';
 
 const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
@@ -424,6 +431,156 @@ it('still rejects a persistently wrong Hosting version after bounded retries', a
     vi.useRealTimers();
   }
 });
+
+// A fake hash, so these tests never depend on the configured site password.
+const GATE_TEST_HASH = '0123456789abcdef'.repeat(4);
+const LIVE_NOINDEX = 'noindex, nofollow, noarchive';
+
+interface FakeHostingPage {
+  readonly status?: number;
+  readonly headers?: Record<string, string>;
+  readonly body?: string;
+}
+
+function fakeGatedSite(overrides: Record<string, FakeHostingPage> = {}, hash = GATE_TEST_HASH) {
+  const pages: Record<string, FakeHostingPage> = {
+    '/build-version.json': { body: JSON.stringify({ version: '0.3.85' }) },
+    '/': {
+      headers: { 'cache-control': 'no-cache', 'x-robots-tag': LIVE_NOINDEX },
+      body: '<script type="module" src="/assets/index-A1b2.js"></script>'
+        + '<link rel="modulepreload" crossorigin href="/assets/siteAccess-C3d4_e.js">',
+    },
+    '/casting': {
+      headers: { 'cache-control': 'no-store', 'x-robots-tag': LIVE_NOINDEX },
+      body: '<link rel="modulepreload" crossorigin href="/assets/siteAccess-C3d4_e.js">',
+    },
+    '/assets/siteAccess-C3d4_e.js': { body: `const t="${hash}";export{t as S};` },
+    ...overrides,
+  };
+  return pages;
+}
+
+function fakeHostingFetch(...attempts: Array<Record<string, FakeHostingPage>>) {
+  const requested: string[] = [];
+  let round = 0;
+  const fetchImpl = vi.fn(async (input: string) => {
+    const path = new URL(input).pathname;
+    requested.push(path);
+    // Each read of `/` after the first starts the next site snapshot.
+    if (path === '/' && requested.filter((entry) => entry === '/').length > 1) {
+      round = Math.min(round + 1, attempts.length - 1);
+    }
+    const page = attempts[round]?.[path];
+    const status = page?.status ?? (page ? 200 : 404);
+    const body = page?.body ?? '';
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: new Headers(page?.headers ?? {}),
+      json: async () => JSON.parse(body) as unknown,
+      text: async () => body,
+    };
+  });
+  return { fetchImpl, requested };
+}
+
+it('proves the site password gate and noindex headers after a Hosting deploy', async () => {
+  const { fetchImpl, requested } = fakeHostingFetch(fakeGatedSite());
+
+  await expect(verifyDeployment({
+    targets: 'hosting', projectId: 'example', expectedVersion: '0.3.85',
+    expectedSitePasswordHash: GATE_TEST_HASH, fetchImpl,
+  })).resolves.toEqual({ hosting: true, functions: false, firestore: false });
+
+  expect(requested).toEqual(expect.arrayContaining(['/', '/casting', '/assets/siteAccess-C3d4_e.js']));
+  expect(requested).not.toContain('/casting.html');
+});
+
+it.each([
+  ['/ has no noindex header', { '/': { headers: { 'cache-control': 'no-cache' }, body: fakeGatedSite()['/']!.body } },
+    'Hosting / is missing X-Robots-Tag: noindex.'],
+  ['/casting has no noindex header', { '/casting': { headers: { 'cache-control': 'no-store', 'x-robots-tag': 'nofollow' } } },
+    'Hosting /casting is missing X-Robots-Tag: noindex.'],
+  ['/ is cached', {
+    '/': { headers: { 'cache-control': 'public, max-age=3600', 'x-robots-tag': LIVE_NOINDEX }, body: fakeGatedSite()['/']!.body },
+  }, 'Hosting / is missing Cache-Control: no-cache.'],
+  ['/ loads no site-access code', {
+    '/': { headers: { 'cache-control': 'no-cache', 'x-robots-tag': LIVE_NOINDEX }, body: '<script src="/assets/index-A1b2.js"></script>' },
+  }, 'Hosting / references no site-access code.'],
+  ['the site-access code carries another hash', fakeGatedSite({}, 'f'.repeat(64)),
+    'Deployed site-access code does not carry the configured site-password hash.'],
+])('fails deployment verification when %s, after bounded retries', async (_case, overrides, message) => {
+  vi.useFakeTimers();
+  try {
+    const { fetchImpl } = fakeHostingFetch(fakeGatedSite(overrides));
+    const check = expect(verifyDeployment({
+      targets: 'hosting', projectId: 'example', expectedVersion: '0.3.85',
+      expectedSitePasswordHash: GATE_TEST_HASH, fetchImpl,
+    })).rejects.toThrow(message);
+    await vi.advanceTimersByTimeAsync(30000);
+    await check;
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('waits for the gate headers to propagate before failing', async () => {
+  vi.useFakeTimers();
+  try {
+    const stale = fakeGatedSite({ '/casting': { headers: {}, body: '' } });
+    const { fetchImpl } = fakeHostingFetch(stale, fakeGatedSite());
+    const check = verifyDeployment({
+      targets: 'hosting', projectId: 'example', expectedVersion: '0.3.85',
+      expectedSitePasswordHash: GATE_TEST_HASH, fetchImpl,
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(check).resolves.toEqual({ hosting: true, functions: false, firestore: false });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reads the expected site-password hash from the site-access source', () => {
+  expect(readSitePasswordHash(readFileSync('src/lib/siteAccess.ts', 'utf8'))).toBe(SITE_PASSWORD_SHA256);
+  expect(() => readSitePasswordHash('export const SITE_PASSWORD_SHA256 = PLACEHOLDER;'))
+    .toThrow('src/lib/siteAccess.ts does not declare a SHA-256 SITE_PASSWORD_SHA256.');
+});
+
+it('runs the site gate checks from the Deploy verification command after Hosting deploys', async () => {
+  const pages = fakeGatedSite({ '/build-version.json': { body: JSON.stringify({ version: packageVersion() }) } },
+    SITE_PASSWORD_SHA256);
+  const requested: string[] = [];
+  const server = createServer((request, response) => {
+    const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+    requested.push(path);
+    const page = pages[path];
+    response.writeHead(page ? 200 : 404, page?.headers ?? {});
+    response.end(page?.body ?? '');
+  });
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const { stdout } = await execFileAsync(process.execPath, [
+      'scripts/verify-deployment.mjs', '--targets', 'hosting', '--project', 'example',
+      '--version', packageVersion(), '--hosting-url', `http://127.0.0.1:${port}`,
+    ], { encoding: 'utf8' });
+    expect(stdout).toContain('Deployment verification passed.');
+    expect(requested).toEqual(expect.arrayContaining(['/', '/casting', '/assets/siteAccess-C3d4_e.js']));
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+
+  const deployStep = deploy.indexOf('      - name: Deploy affected Firebase surfaces');
+  const verifyStep = deploy.indexOf('      - name: Verify deployed surfaces');
+  expect(deployStep).toBeGreaterThan(-1);
+  expect(verifyStep).toBeGreaterThan(deployStep);
+  expect(deploy.slice(verifyStep)).toContain('--targets "$DEPLOY_TARGETS"');
+});
+
+function packageVersion() {
+  return (JSON.parse(readFileSync('package.json', 'utf8')) as { version: string }).version;
+}
 
 it('verifies Hosting and public Functions through injected production adapters', async () => {
   const commands: string[][] = [];
