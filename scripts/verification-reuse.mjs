@@ -16,7 +16,8 @@
 //   verify job, except the sub-second, tree-only checks in
 //   STEPS_DEPLOY_RERUNS_ON_REUSE, which a pull request run may skip and Deploy then
 //   runs itself at the exact commit;
-// - the build artifacts the deployment downloads are still held by that run.
+// - the build artifacts the deployment downloads are still held by that run,
+//   and stay held for at least another hour.
 //
 // The decision uses only Node built-ins, so the runner's own Node serves.
 
@@ -30,6 +31,9 @@ export const PR_BODY_WORKFLOW = 'pr-body.yml';
 export const TESTED_TREE_ARTIFACT_PREFIX = 'verified-tree-';
 const TESTED_TREE_ARTIFACT = /^verified-tree-([0-9a-f]{40}(?:[0-9a-f]{24})?)-([0-9a-f]{40}(?:[0-9a-f]{24})?)$/;
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+// Deploy downloads the reused artifacts after the verify and deploy jobs start,
+// so an artifact must stay retained at least this long after the decision.
+export const ARTIFACT_RETENTION_MARGIN_MS = 60 * 60 * 1000;
 
 // A pull request run skips these unless the pull request changed a roadmap or
 // documentation file, while an exact-commit run always runs them. They read
@@ -139,15 +143,23 @@ function describeRun(run) {
  * }} input
  * @returns {{ reuse: boolean, reason: string, runId?: number }}
  */
-export function evaluateVerificationReuse({ github, mergeSha, manual, gates }) {
+export function evaluateVerificationReuse({ github, mergeSha, manual, gates, now = Date.now() }) {
   try {
-    return decide({ github, mergeSha, manual, gates });
+    return decide({ github, mergeSha, manual, gates, now });
   } catch (error) {
     return refuse(`The reuse evidence could not be read: ${error instanceof Error ? error.message : String(error)}.`);
   }
 }
 
-function decide({ github, mergeSha, manual, gates }) {
+// Retained, with a known expiry far enough away; a missing or unreadable
+// expiry time counts as about to expire.
+function retainedLongEnough(artifact, now) {
+  if (!artifact || artifact.expired !== false) return false;
+  const expiresAt = Date.parse(String(artifact.expires_at ?? ''));
+  return Number.isFinite(expiresAt) && expiresAt - now >= ARTIFACT_RETENTION_MARGIN_MS;
+}
+
+function decide({ github, mergeSha, manual, gates, now }) {
   if (manual !== false) return refuse('A manual deployment never reuses a pull request verification.');
   if (typeof gates?.targets !== 'string' || GATE_NAMES.some((name) => typeof gates[name] !== 'boolean')) {
     return refuse('The selected gates are incomplete or not booleans.');
@@ -195,12 +207,13 @@ function decide({ github, mergeSha, manual, gates }) {
     return refuse(`${describeRun(ciRun)} did not pass every gate this release needs: ${missing.join(', ')}.`);
   }
 
-  const artifacts = (github.listArtifacts(ciRun.id) ?? []).filter((artifact) => artifact && artifact.expired === false);
+  if (!Number.isFinite(now)) return refuse('The decision has no valid clock.');
+  const artifacts = (github.listArtifacts(ciRun.id) ?? []).filter((artifact) => retainedLongEnough(artifact, now));
   const records = [...new Set(artifacts.map((artifact) => artifact.name)
     .filter((name) => String(name).startsWith(TESTED_TREE_ARTIFACT_PREFIX)))];
   const record = records.length === 1 ? TESTED_TREE_ARTIFACT.exec(records[0]) : null;
   if (!record) {
-    return refuse(`${describeRun(ciRun)} holds ${records.length === 0 ? 'no unexpired' : 'more than one'} tested-tree record.`);
+    return refuse(`${describeRun(ciRun)} holds ${records.length === 0 ? 'no' : 'more than one'} tested-tree record retained for at least another hour.`);
   }
   const [, testedSha, recordedTree] = record;
   if (recordedTree !== mergeTree) {
@@ -216,7 +229,7 @@ function decide({ github, mergeSha, manual, gates }) {
 
   const unavailable = neededArtifacts.filter((name) => !artifacts.some((artifact) => artifact.name === name));
   if (unavailable.length > 0) {
-    return refuse(`${describeRun(ciRun)} no longer holds the deployment artifact ${unavailable.join(', ')}.`);
+    return refuse(`${describeRun(ciRun)} does not hold the deployment artifact ${unavailable.join(', ')} for at least another hour.`);
   }
 
   return {

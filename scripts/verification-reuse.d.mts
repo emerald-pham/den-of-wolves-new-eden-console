@@ -1,6 +1,7 @@
 export const CI_WORKFLOW: string;
 export const PR_BODY_WORKFLOW: string;
 export const TESTED_TREE_ARTIFACT_PREFIX: string;
+export const ARTIFACT_RETENTION_MARGIN_MS: number;
 export const STEPS_DEPLOY_RERUNS_ON_REUSE: readonly string[];
 
 export interface ReuseGates {
@@ -34,6 +35,8 @@ export function evaluateVerificationReuse(input: {
   readonly mergeSha: string;
   readonly manual: boolean;
   readonly gates: ReuseGates;
+  /** The decision's clock in epoch milliseconds; defaults to now. */
+  readonly now?: number;
 }): ReuseDecision;
 
 export function formatReuseOutputs(decision: ReuseDecision): string;
