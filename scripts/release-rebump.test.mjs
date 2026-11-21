@@ -54,7 +54,9 @@ function setAppVersion(repo, version) {
 }
 
 function changelog(entries) {
-  const body = entries.map(([version, note]) => [
+  // A third element puts a blank line before that entry, as older entries have.
+  const body = entries.map(([version, note, gap]) => [
+    ...(gap ? [''] : []),
     '  {',
     `    version: ${version},`,
     '    changes: [',
@@ -92,7 +94,7 @@ function commitRelease(repo, { version, entries, message, policyChange }) {
 
 // main and a player-facing branch each released 0.5.81 from the same 0.5.80,
 // and each recorded a CI fingerprint for its own reviewed policy change.
-function createConcurrentReleases() {
+function createConcurrentReleases({ older = ["'0.5.79'", 'Older note.'] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dow-release-rebump-'));
   roots.push(root);
   const repo = join(root, 'repo');
@@ -108,7 +110,7 @@ function createConcurrentReleases() {
   mkdirSync(join(repo, 'src'));
   commitRelease(repo, {
     version: '0.5.80',
-    entries: [['APP_VERSION', 'Seed release note.'], ["'0.5.79'", 'Older note.']],
+    entries: [['APP_VERSION', 'Seed release note.'], older],
     message: 'release: 0.5.80',
     policyChange: () => {},
   });
@@ -116,7 +118,7 @@ function createConcurrentReleases() {
   git(repo, 'switch', '-c', 'feature');
   commitRelease(repo, {
     version: '0.5.81',
-    entries: [['APP_VERSION', 'Branch note.'], ["'0.5.80'", 'Seed release note.'], ["'0.5.79'", 'Older note.']],
+    entries: [['APP_VERSION', 'Branch note.'], ["'0.5.80'", 'Seed release note.'], older],
     message: 'release: 0.5.81 branch note',
     policyChange: (cwd) => edit(cwd, '.github/workflows/ci.yml', (text) => `${text}\n# branch-reviewed workflow change\n`),
   });
@@ -124,7 +126,7 @@ function createConcurrentReleases() {
   git(repo, 'switch', 'main');
   commitRelease(repo, {
     version: '0.5.81',
-    entries: [['APP_VERSION', 'Main note.'], ["'0.5.80'", 'Seed release note.'], ["'0.5.79'", 'Older note.']],
+    entries: [['APP_VERSION', 'Main note.'], ["'0.5.80'", 'Seed release note.'], older],
     message: 'release: 0.5.81 main note',
     policyChange: (cwd) => edit(cwd, 'package.json', (text) => text.replace(
       '"lint": "eslint . --ext .ts,.tsx"',
@@ -161,6 +163,21 @@ test('after main merges into a branch with a concurrent release note, release:re
   assert.equal(check.status, 0, check.stderr);
   assert.equal(git(repo, 'diff', '--name-only', '--diff-filter=U'), '');
   git(repo, 'commit', '--no-edit');
+});
+
+test('release:rebump keeps the blank lines that separate older changelog entries', () => {
+  const older = ["'0.5.79'", 'Older note.', true];
+  const repo = createConcurrentReleases({ older });
+  spawnSync('git', ['merge', '--no-edit', 'main'], { cwd: repo, encoding: 'utf8' });
+
+  const rebump = node(repo, 'release-rebump.mjs');
+  assert.equal(rebump.status, 0, rebump.stderr);
+  assert.equal(readFileSync(join(repo, 'src/changelog.ts'), 'utf8'), changelog([
+    ['APP_VERSION', 'Branch note.'],
+    ["'0.5.81'", 'Main note.'],
+    ["'0.5.80'", 'Seed release note.'],
+    older,
+  ]));
 });
 
 test('release:rebump refuses to run without a merge from main in progress', () => {
