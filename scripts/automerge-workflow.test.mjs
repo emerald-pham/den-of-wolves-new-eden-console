@@ -563,15 +563,15 @@ test('Deploy downloads build artifacts from the reused run, and from its own run
 });
 
 test('Deploy runs at the exact commit the checks a reused pull request run may have skipped', async () => {
-  const { DEPLOY_RUN_GAP_STEPS } = await reuseModule();
+  const { STEPS_DEPLOY_RERUNS_ON_REUSE } = await reuseModule();
   const steps = determineSteps();
   const after = steps.findIndex((step) => step.id === 'reuse');
   assert.ok(after >= 0, 'determine-targets has a reuse decision step');
   const reused = steps.slice(after + 1).filter((step) => step.if === "steps.reuse.outputs.reuse == 'true'");
   const install = reused.findIndex((step) => step.run === 'npm ci --prefer-offline --no-audit');
   assert.ok(install >= 0, 'root dependencies are installed for the checks');
-  assert.ok(DEPLOY_RUN_GAP_STEPS.length > 0);
-  for (const name of DEPLOY_RUN_GAP_STEPS) {
+  assert.ok(STEPS_DEPLOY_RERUNS_ON_REUSE.length > 0);
+  for (const name of STEPS_DEPLOY_RERUNS_ON_REUSE) {
     const ciStep = verifySteps().find((step) => step.name === name);
     assert.ok(ciStep, `${name} is a CI verify step`);
     const index = reused.findIndex((step) => step.run === ciStep.run);
