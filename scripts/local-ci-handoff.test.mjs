@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirS
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { afterEach, test } from 'node:test';
 import { buildCohort, runLocalCiHandoff } from './local-ci-handoff.mjs';
 import { classifyRiskGates } from './risk-gates.mjs';
@@ -48,6 +48,7 @@ function createFixture({ commitMessage = 'test: handoff candidate', alteredWorkf
     'scripts/risk-gates.mjs',
     'scripts/tracker-paths.mjs',
     'scripts/install-git-hooks.mjs',
+    'scripts/ci-fingerprint.mjs',
     'scripts/local-ci-handoff.mjs',
     'scripts/local-ci-handoff.test.mjs',
   ]) copyPolicyFile(repo, path);
@@ -824,6 +825,33 @@ test('any package.json change other than its version still fails closed on the C
     runCommand: successfulAdapter(calls),
   }), /fingerprint/i);
   assert.equal(calls.length, 0);
+});
+
+function runFingerprintCommand(cwd, ...args) {
+  return spawnSync(process.execPath, [join(sourceRoot, 'scripts/ci-fingerprint.mjs'), ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+}
+
+test('the supported CI fingerprint recorded in this repository matches its policy files', () => {
+  const check = runFingerprintCommand(sourceRoot);
+  assert.equal(check.status, 0, check.stderr);
+});
+
+test('ci:fingerprint --write records a reviewed policy change so the handoff accepts it', async () => {
+  const fixture = createFixture({ alteredWorkflow: true });
+  const before = runFingerprintCommand(fixture.repo);
+  assert.notEqual(before.status, 0);
+  assert.match(before.stderr, /--write/);
+
+  const write = runFingerprintCommand(fixture.repo, '--write');
+  assert.equal(write.status, 0, write.stderr);
+  assert.equal(runFingerprintCommand(fixture.repo).status, 0);
+  git(fixture.repo, 'commit', '-am', 'build: record the reviewed workflow fingerprint');
+
+  const result = await runFixtureHandoff(fixture, { runCommand: successfulAdapter([]) });
+  assert.equal(result.remoteSha, git(fixture.repo, 'rev-parse', 'HEAD'));
 });
 
 test('paths excluded by the GitHub Actions trigger are rejected before local work', async () => {
