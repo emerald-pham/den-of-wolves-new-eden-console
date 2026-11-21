@@ -76,7 +76,7 @@ tests/rules/           emulator-backed security assertions
 
 Shared vessel composition belongs in [Console Architecture](docs/CONSOLE_ARCHITECTURE.md).
 The [ship](docs/SHIP_TEMPLATE.md) and [shuttle](docs/SHUTTLE_TEMPLATE.md) templates
-specify their respective surfaces. Printed sources stay outside this public
+specify their respective surfaces. Printed sources stay outside this private
 repository; [private source routing](docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing)
 records the private locators and routing rules. Preserve the
 [rollback anchor](docs/PRESERVED_IN_AMBER.md).
@@ -196,6 +196,7 @@ finishes, so the label can go on before or after the checks. It skips drafts
 and any pull request with a failed, pending or missing required check.
 
 Before opening a pull request or editing its text, run `npm run pr:preflight -- --title TEXT --body-file PATH --base origin/BASE`, which applies the `closing-keywords` rules to the title, body file and branch commits.
+Before opening a pull request or rerunning CI, run `npm run ci:minutes` for the Actions minutes left this month.
 
 The label is only for pull requests into `main`, and it never merges the pull
 requests below. Once their checks pass, the owner merges them in the GitHub web
