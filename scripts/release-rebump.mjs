@@ -8,19 +8,20 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  HANDOFF_PATH,
   policyFingerprint,
   readSupportedFingerprint,
+  SUPPORTED_FINGERPRINT_LINE,
   supportedFingerprintIn,
+  withAppVersion,
   writeSupportedFingerprint,
 } from './ci-fingerprint.mjs';
 
 const CHANGELOG_PATH = 'src/changelog.ts';
-const HANDOFF_PATH = 'scripts/local-ci-handoff.mjs';
 const PACKAGE_PATHS = ['package.json', 'package-lock.json'];
 const ARRAY_OPENER = 'export const CHANGELOG: readonly ChangelogEntry[] = [';
 const FLOATING_VERSION = '    version: APP_VERSION,';
 const VERSION_LINE = /^ {4}version: (?:APP_VERSION|'([^']+)'),$/;
-const FINGERPRINT_LINE = /^const SUPPORTED_CI_FINGERPRINT = '[0-9a-f]{64}';$/;
 const PACKAGE_VERSION_LINE = /^\s*"version": "[^"]*",?$/;
 
 function fail(message) {
@@ -162,10 +163,8 @@ function resolveConflicts(text, resolvable, path) {
 
 function bumpPackageFile(cwd, path, version) {
   const absolute = resolve(cwd, path);
-  const parsed = JSON.parse(resolveConflicts(readFileSync(absolute, 'utf8'), PACKAGE_VERSION_LINE, path));
-  parsed.version = version;
-  if (path === 'package-lock.json' && parsed.packages?.['']) parsed.packages[''].version = version;
-  writeFileSync(absolute, `${JSON.stringify(parsed, null, 2)}\n`);
+  const resolved = resolveConflicts(readFileSync(absolute, 'utf8'), PACKAGE_VERSION_LINE, path);
+  writeFileSync(absolute, withAppVersion(path, resolved, version));
 }
 
 function rebumpRelease(cwd) {
@@ -179,7 +178,7 @@ function rebumpRelease(cwd) {
 
   const handoffPath = resolve(cwd, HANDOFF_PATH);
   const handoffText = readFileSync(handoffPath, 'utf8');
-  const resolvedHandoff = resolveConflicts(handoffText, FINGERPRINT_LINE, HANDOFF_PATH);
+  const resolvedHandoff = resolveConflicts(handoffText, SUPPORTED_FINGERPRINT_LINE, HANDOFF_PATH);
   if (resolvedHandoff !== handoffText) requireReviewedFingerprints(cwd);
   const changelogText = composeChangelog({
     workingText: readFileSync(resolve(cwd, CHANGELOG_PATH), 'utf8'),

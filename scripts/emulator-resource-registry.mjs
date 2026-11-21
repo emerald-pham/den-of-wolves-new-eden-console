@@ -719,13 +719,26 @@ export function findMalformedCoordinationEntries(payload, filePath) {
   });
 }
 
+/** The identifying fields of a malformed entry, with `unknown` for each one it lacks. */
+export function describeMalformedCoordinationEntry(entry) {
+  return {
+    location: entry.location,
+    task: entry.id ? `task ${entry.id}` : 'id unknown',
+    branch: entry.branchName ?? 'unknown',
+    worktree: entry.worktree ?? 'unknown',
+    repository: entry.repositoryIdentity ?? entry.repositoryRoot ?? 'unknown',
+    problems: entry.problems.join('; '),
+  };
+}
+
 export function formatMalformedCoordinationEntries(malformedEntries) {
   const lines = ['## Malformed ledger entries'];
   if (!malformedEntries.length) lines.push('- none');
   for (const entry of malformedEntries) {
+    const described = describeMalformedCoordinationEntry(entry);
     lines.push(
-      `- ${entry.location} — ${entry.id ? `task ${entry.id}` : 'id unknown'} — ${entry.problems.join('; ')}`,
-      `  branch: ${entry.branchName ?? 'unknown'} | worktree: ${entry.worktree ?? 'unknown'} | repository: ${entry.repositoryIdentity ?? entry.repositoryRoot ?? 'unknown'}`,
+      `- ${described.location} — ${described.task} — ${described.problems}`,
+      `  branch: ${described.branch} | worktree: ${described.worktree} | repository: ${described.repository}`,
       `  repair: ${entry.repairHint.replace(/^Repair: /, '')}`,
     );
   }

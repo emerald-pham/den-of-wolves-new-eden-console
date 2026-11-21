@@ -21,7 +21,9 @@ const POLICY_FILES = Object.freeze([
 ]);
 
 const HANDOFF_PATH = 'scripts/local-ci-handoff.mjs';
-const SUPPORTED_LINE = /^const SUPPORTED_CI_FINGERPRINT = '([0-9a-f]{64})';$/m;
+/** The one line of HANDOFF_PATH that records the supported fingerprint. */
+const SUPPORTED_FINGERPRINT_LINE = /^const SUPPORTED_CI_FINGERPRINT = '([0-9a-f]{64})';$/;
+const SUPPORTED_LINE = new RegExp(SUPPORTED_FINGERPRINT_LINE.source, 'm');
 
 // The application version changes with every player-facing release; it is not
 // part of the CI contract. These are the JSON key paths that hold it, in the
@@ -142,7 +144,9 @@ function writeSupportedFingerprint(cwd) {
 }
 
 export {
+  HANDOFF_PATH,
   POLICY_FILES,
+  SUPPORTED_FINGERPRINT_LINE,
   policyFingerprint,
   readSupportedFingerprint,
   supportedFingerprintIn,

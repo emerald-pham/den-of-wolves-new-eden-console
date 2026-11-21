@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   coordinationFilePath,
+  describeMalformedCoordinationEntry,
   emptyCoordinationState,
   findMalformedCoordinationEntries,
   parseCoordinationState,
@@ -365,6 +366,17 @@ async function ledgerIdentity(entry) {
 }
 
 /**
+ * Compares a ledger owner's origin with this checkout's: 'same', 'different',
+ * or 'unverified' when either origin cannot be read as one verified destination.
+ */
+async function ownerOriginRelation(ownerRoot, currentOrigin) {
+  const ownOrigin = await currentOrigin();
+  const ownerOrigin = typeof ownerRoot === 'string' ? await originIdentityAt(ownerRoot) : null;
+  if (!ownOrigin || !ownerOrigin) return 'unverified';
+  return ownerOrigin === ownOrigin ? 'same' : 'different';
+}
+
+/**
  * Returns why a malformed entry could own the branch or the current checkout,
  * or null once it is proven unrelated. Unknown ownership is never unrelated.
  */
@@ -381,15 +393,15 @@ async function malformedEntryOwnershipConcern(malformed, { root, identity, branc
     : (source ? await repositoryIdentityAt(source) : null);
   if (!entryIdentity) return 'its branch or checkout is unknown and its repository cannot be identified';
   if (entryIdentity === identity) return 'its branch or checkout is unknown and it belongs to this repository';
-  const ownerOrigin = await originIdentityAt(source);
-  const ownOrigin = await currentOrigin();
-  if (!ownOrigin || !ownerOrigin) return 'its branch or checkout is unknown and its origin could not be verified as unrelated';
-  if (ownerOrigin === ownOrigin) return 'its branch or checkout is unknown and it belongs to another clone of the same origin';
+  const relation = await ownerOriginRelation(source, currentOrigin);
+  if (relation === 'unverified') return 'its branch or checkout is unknown and its origin could not be verified as unrelated';
+  if (relation === 'same') return 'its branch or checkout is unknown and it belongs to another clone of the same origin';
   return null;
 }
 
 function malformedEntryDescription(malformed) {
-  return `Coordination entry ${malformed.location} (${malformed.id ? `task ${malformed.id}` : 'id unknown'}, branch ${malformed.branchName ?? 'unknown'}, worktree ${malformed.worktree ?? 'unknown'}) is malformed: ${malformed.problems.join('; ')}.`;
+  const { location, task, branch, worktree, problems } = describeMalformedCoordinationEntry(malformed);
+  return `Coordination entry ${location} (${task}, branch ${branch}, worktree ${worktree}) is malformed: ${problems}.`;
 }
 
 function recordMalformedWarning(warnings, malformed) {
@@ -452,16 +464,15 @@ async function coordinationReason({ coordinationFile, root, identity, branch, wa
       };
     }
     if (entryIdentity !== identity && (ownershipStatus || entry.status === 'complete')) {
-      await resolveCurrentOrigin();
       const ownerRoot = typeof entry.repositoryRoot === 'string' ? entry.repositoryRoot : entry.worktree;
-      const ownerOrigin = typeof ownerRoot === 'string' ? await originIdentityAt(ownerRoot) : null;
-      if (!currentOrigin || !ownerOrigin) {
+      const relation = await ownerOriginRelation(ownerRoot, resolveCurrentOrigin);
+      if (relation === 'unverified') {
         return {
           code: ownershipStatus ? 'coordination-ownership' : 'branch-in-other-worktree',
           message: `The ${entry.status} ledger entry ${entry.id} registers ${branch}, but its origin could not be verified as unrelated to this checkout.`,
         };
       }
-      if (ownerOrigin !== currentOrigin) continue;
+      if (relation === 'different') continue;
       if (ownershipStatus) {
         return {
           code: 'coordination-ownership',
