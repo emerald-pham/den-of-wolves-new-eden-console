@@ -2,7 +2,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { assessTickerGeometry, findTickerGroupOverlaps } from './ticker-browser-geometry.mjs';
+import {
+  assessTickerGeometry,
+  findTickerGroupOverlaps,
+  formatTickerGeometryFailureSummary,
+} from './ticker-browser-geometry.mjs';
 import { resolveTickerSmokePlan } from './ticker-smoke-shards.mjs';
 import { createTickerSmokeRuntime } from './ticker-smoke-runtime.mjs';
 
@@ -463,7 +467,8 @@ async function assertTickerGeometry(page, label, reducedMotion) {
     return;
   }
   if (snapshot.overlap.length > 0) {
-    throw new Error(`${label}: ticker groups overlap during rAF geometry sampling: ${JSON.stringify(snapshot.overlap[0])}`);
+    throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'overlap', snapshot })}\n` +
+      `${label}: ticker groups overlap during rAF geometry sampling: ${JSON.stringify(snapshot.overlap[0])}`);
   }
   if (!snapshot.stablePhysicalInstances) {
     throw new Error(`${label}: ticker did not expose stable physical group and copy identities`);
@@ -472,7 +477,8 @@ async function assertTickerGeometry(page, label, reducedMotion) {
   if (!assessment?.initialEdgeValid || !assessment.initialSampleEdgeValid ||
       !assessment.movedTowardViewport ||
       !assessment.entryTransitionObserved || !assessment.speedStable) {
-    throw new Error(`${label}: ticker did not maintain a measurable constant linear track: ${JSON.stringify(snapshot)}`);
+    throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'track', snapshot })}\n` +
+      `${label}: ticker did not maintain a measurable constant linear track: ${JSON.stringify(snapshot)}`);
   }
 }
 

@@ -312,3 +312,96 @@ describe('pull request closing-keyword gate', () => {
     expect(workflow.match(/\$\{\{[^}]*title[^}]*\}\}/g)).toHaveLength(1);
   });
 });
+
+describe('local pull request closing-keyword preflight', () => {
+  const preflightScript = resolve(process.cwd(), 'scripts/pr-preflight.mjs');
+
+  /** A repository on `main` with one earlier commit closing #1, and a branch holding `messages`. */
+  async function branchWith(messages: string[], body: string) {
+    const repository = await mkdtemp(resolve(tmpdir(), 'den-of-wolves-pr-preflight-'));
+    const git = async (args: string[]) => (await execFileAsync('git', args, { cwd: repository, encoding: 'utf8' })).stdout.trim();
+    await git(['init', '--quiet', '--initial-branch=main']);
+    await git(['config', 'user.email', 'ci@example.test']);
+    await git(['config', 'user.name', 'CI']);
+    await git(['commit', '--quiet', '--allow-empty', '-m', 'chore: earlier work\n\nCloses #1']);
+    await git(['switch', '--quiet', '--create', 'feature']);
+    const shas: string[] = [];
+    for (const message of messages) {
+      await git(['commit', '--quiet', '--allow-empty', '-m', message]);
+      shas.push(await git(['rev-parse', 'HEAD']));
+    }
+    const bodyFile = resolve(repository, '.pr-body.md');
+    await writeFile(bodyFile, body);
+    return { repository, bodyFile, shas };
+  }
+
+  async function preflight(cwd: string, args: string[]) {
+    return execFileAsync(process.execPath, [preflightScript, ...args], { cwd, encoding: 'utf8' }).then(
+      ({ stdout, stderr }) => ({ code: 0, output: `${stdout}${stderr}` }),
+      (error: { code: number; stdout: string; stderr: string }) => ({
+        code: error.code,
+        output: `${error.stdout}${error.stderr}`,
+      }),
+    );
+  }
+
+  it('fails a body file that would close an issue, with the required check\'s own message', async () => {
+    const branch = await branchWith(['feat: add the thing'], 'Summary\n\nClose #492\n');
+    try {
+      const result = await preflight(branch.repository, ['--title', 'Add the thing', '--body-file', branch.bodyFile, '--base', 'main']);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain('PR body: Close #492');
+      expect(result.output).toContain('npm run prompt-tracker -- update --issue NUMBER');
+    } finally {
+      await rm(branch.repository, { recursive: true, force: true });
+    }
+  });
+
+  it('fails a title that would close an issue', async () => {
+    const branch = await branchWith(['feat: add the thing'], 'Refs #492\n');
+    try {
+      const result = await preflight(branch.repository, ['--title', 'Add the thing, fixes #492', '--body-file', branch.bodyFile, '--base', 'main']);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain('PR title: fixes #492');
+    } finally {
+      await rm(branch.repository, { recursive: true, force: true });
+    }
+  });
+
+  it('fails a branch commit that would close an issue, and ignores commits already on the base', async () => {
+    const branch = await branchWith(['feat: add the thing', 'fix: the selector\n\nResolves #12'], 'Refs #492\n');
+    try {
+      const result = await preflight(branch.repository, ['--title', 'Add the thing', '--body-file', branch.bodyFile, '--base', 'main']);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(`commit ${branch.shas[1]!.slice(0, 12)}: Resolves #12`);
+      expect(result.output).not.toMatch(/Closes #1\b/);
+    } finally {
+      await rm(branch.repository, { recursive: true, force: true });
+    }
+  });
+
+  it('passes a title, body file and branch that close nothing', async () => {
+    const branch = await branchWith(['feat: add the thing'], 'Refs #492\n');
+    try {
+      const result = await preflight(branch.repository, ['--title', 'Add the thing (refs #492)', '--body-file', branch.bodyFile, '--base', 'main']);
+      expect(result.output).toContain('No GitHub closing keywords found');
+      expect(result.code).toBe(0);
+    } finally {
+      await rm(branch.repository, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to pass when the title or body file is missing, so a forgotten argument is never a clean result', async () => {
+    const branch = await branchWith(['feat: add the thing'], 'Refs #492\n');
+    try {
+      const noTitle = await preflight(branch.repository, ['--body-file', branch.bodyFile, '--base', 'main']);
+      expect(noTitle.code).not.toBe(0);
+      expect(noTitle.output).toContain('--title');
+      const noBody = await preflight(branch.repository, ['--title', 'Add the thing', '--base', 'main']);
+      expect(noBody.code).not.toBe(0);
+      expect(noBody.output).toContain('--body-file');
+    } finally {
+      await rm(branch.repository, { recursive: true, force: true });
+    }
+  });
+});
