@@ -1,0 +1,41 @@
+export const CI_WORKFLOW: string;
+export const PR_BODY_WORKFLOW: string;
+export const TESTED_TREE_ARTIFACT_PREFIX: string;
+export const DEPLOY_RUN_GAP_STEPS: readonly string[];
+
+export interface ReuseGates {
+  readonly targets: string;
+  readonly ticker: boolean;
+  readonly font: boolean;
+  readonly render: boolean;
+  readonly unit: boolean;
+  readonly webBuild: boolean;
+  readonly bundle: boolean;
+}
+
+/** The GitHub REST reads the decision makes; each returns the API's JSON shape. */
+export interface ReuseGitHub {
+  getCommit(sha: string): unknown;
+  listWorkflowRuns(workflow: string, headSha: string): readonly unknown[];
+  listJobs(runId: number): readonly unknown[];
+  listArtifacts(runId: number): readonly unknown[];
+}
+
+export interface ReuseDecision {
+  readonly reuse: boolean;
+  readonly reason: string;
+  readonly runId?: number;
+}
+
+export function exactCommitRequirements(gates: ReuseGates): { steps: string[]; artifacts: string[] };
+
+export function evaluateVerificationReuse(input: {
+  readonly github: ReuseGitHub;
+  readonly mergeSha: string;
+  readonly manual: boolean;
+  readonly gates: ReuseGates;
+}): ReuseDecision;
+
+export function formatReuseOutputs(decision: ReuseDecision): string;
+
+export function githubCli(repository: string): ReuseGitHub;
