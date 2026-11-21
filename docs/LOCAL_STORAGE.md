@@ -52,6 +52,15 @@ commits, changed tips, or unavailable safety information retain the branch with
 a concrete reason. Metadata commands are bounded and noninteractive. Main and
 the remote default branch are protected.
 
+A ledger entry missing its id, status, branch or worktree is malformed.
+`npm run coordination:status` lists each one with its task id, branch,
+worktree, ledger location and a repair hint. Closeout retains the branch when a
+malformed entry names it or the current checkout, or when the entry's branch or
+checkout is unknown and its repository cannot be proven to have a different
+origin. It also retains it when a malformed entry has no worktree, because
+recovery isolation cannot then be checked. Any other malformed entry is
+reported under `warnings` and closeout continues.
+
 Before deleting refs, the command saves a private recovery bundle and manifest
 outside all registered working trees and proves restoration in an independent
 empty repository before accepting the backup. Remote deletion

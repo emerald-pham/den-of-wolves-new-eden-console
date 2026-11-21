@@ -1168,3 +1168,109 @@ for (const replaceAfterDelete of [false, true]) {
     }
   });
 }
+
+function malformedWarning(report, index) {
+  return (report.warnings ?? []).find((warning) => warning.code === 'coordination-entry-malformed' && warning.entry?.index === index);
+}
+
+test('an unrelated malformed ledger entry is reported as a warning while closeout continues', async () => {
+  const fixture = await createBranchCleanupFixture();
+  const unrelatedRepository = await createBranchCleanupFixture({ branchName: 'other/unrelated-task' });
+  try {
+    const unrelatedIdentity = await unrelatedRepository.runGit(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const removedCheckout = join(unrelatedRepository.root, 'removed-detached-checkout');
+    await fixture.writeCoordination({ entries: [{
+      id: 'detached-foreign-entry',
+      status: 'complete',
+      detachedHead: true,
+      worktree: removedCheckout,
+      repositoryRoot: removedCheckout,
+      repositoryIdentity: unrelatedIdentity,
+    }] });
+
+    const report = await fixture.cleanup({ apply: true });
+    assert.equal(report.decision, 'removed', JSON.stringify(report, null, 2));
+    assert.equal(await fixture.localSha().catch(() => null), null);
+    assert.equal(await fixture.remoteSha(), null);
+    const warning = malformedWarning(report, 0);
+    assert.ok(warning, JSON.stringify(report, null, 2));
+    assert.equal(warning.entry.id, 'detached-foreign-entry');
+    assert.equal(warning.entry.branchName, null);
+    assert.equal(warning.entry.worktree, removedCheckout);
+    assert.equal(warning.entry.location, `${fixture.coordinationFile} entries[0]`);
+    assert.match(warning.entry.repairHint, /entries\[0\]/);
+    assert.match(warning.message, /detached-foreign-entry/);
+  } finally {
+    await Promise.all([fixture.dispose(), unrelatedRepository.dispose()]);
+  }
+});
+
+test('a malformed ledger entry that could own the branch or its checkout retains both refs', async () => {
+  const fixture = await createBranchCleanupFixture();
+  const sharedClone = join(fixture.root, 'shared-origin-clone');
+  try {
+    const localTip = await fixture.localSha();
+    const remoteTip = await fixture.remoteSha();
+    const identity = await fixture.runGit(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    await runGit(fixture.root, ['clone', `file://${fixture.origin}`, sharedClone]);
+    const cloneIdentity = await runGit(sharedClone, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const elsewhere = join(fixture.root, 'missing-checkout');
+    const cases = [
+      ['names the branch without an id', { status: 'complete', branchName: fixture.branchName, worktree: elsewhere }],
+      ['same repository with an unknown branch', { id: 'same-repo-detached', status: 'complete', worktree: elsewhere, repositoryIdentity: identity }],
+      ['same-origin clone with an unknown branch', {
+        id: 'same-origin-detached', status: 'complete', worktree: sharedClone, repositoryRoot: sharedClone, repositoryIdentity: cloneIdentity,
+      }],
+      ['unknown repository and branch', { id: 'unidentifiable', status: 'complete', worktree: elsewhere }],
+      ['not an object', 'discarded entry'],
+    ];
+    for (const [label, entry] of cases) {
+      await fixture.writeCoordination({ entries: [entry] });
+      const report = await fixture.cleanup({ apply: true });
+      assert.equal(report.decision, 'retained', `${label}: ${JSON.stringify(report, null, 2)}`);
+      const reason = report.reasons.find((candidate) => candidate.code === 'coordination-metadata-unavailable');
+      assert.ok(reason, `${label}: ${JSON.stringify(report, null, 2)}`);
+      assert.match(reason.message, /entries\[0\]/, label);
+      assert.match(reason.message, new RegExp(fixture.coordinationFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), label);
+      assert.match(reason.message, /Repair:/, label);
+      assert.equal(await fixture.localSha(), localTip, label);
+      assert.equal(await fixture.remoteSha(), remoteTip, label);
+    }
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test('coordination status lists each malformed ledger entry with its owner, location and repair hint', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'den-wolves-coordination-status-'));
+  try {
+    const coordinationFile = join(root, 'coordination.json');
+    const detachedCheckout = join(root, 'detached-checkout');
+    await writeFile(coordinationFile, `${JSON.stringify({
+      version: 1,
+      scope: 'codex-wide',
+      versionAgreement: 'fixture',
+      entries: [
+        { id: 'healthy-entry', status: 'complete', branchName: 'task/healthy', worktree: join(root, 'healthy') },
+        { id: 'detached-entry', status: 'complete', detachedHead: true, worktree: detachedCheckout },
+        { status: 'active', branchName: 'task/no-id', worktree: join(root, 'no-id') },
+      ],
+      reservations: [],
+      configurations: [],
+    })}\n`);
+    const { stdout } = await execFileAsync(process.execPath, [
+      join(import.meta.dirname, 'emulator-resource-registry.mjs'), 'status',
+    ], { encoding: 'utf8', env: { ...process.env, CODEX_COORDINATION_FILE: coordinationFile } });
+    const section = stdout.slice(stdout.indexOf('## Malformed ledger entries'));
+    assert.notEqual(stdout.indexOf('## Malformed ledger entries'), -1, stdout);
+    assert.doesNotMatch(section, /healthy-entry/);
+    assert.match(section, new RegExp(`entries\\[1\\].*detached-entry`));
+    assert.match(section, new RegExp(`branch: unknown \\| worktree: ${detachedCheckout.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.match(section, /entries\[2\].*id unknown/);
+    assert.match(section, /branch: task\/no-id/);
+    assert.equal((section.match(/repair: /g) ?? []).length, 2, section);
+    assert.ok(section.includes(coordinationFile), section);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
