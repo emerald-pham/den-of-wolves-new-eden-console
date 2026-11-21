@@ -37,27 +37,35 @@ function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-function policyFileDigest(cwd, relativePath) {
-  const path = resolve(cwd, relativePath);
+function policyFileDigest(relativePath, bytes) {
   const blankVersion = VERSION_BLANKED_FILES[relativePath];
-  if (!blankVersion) return sha256(readFileSync(path));
-  const parsed = JSON.parse(readFileSync(path, 'utf8'));
+  if (!blankVersion) return sha256(bytes);
+  const parsed = JSON.parse(bytes.toString('utf8'));
   blankVersion(parsed);
   return sha256(JSON.stringify(parsed));
 }
 
-function policyFingerprint(cwd) {
+/**
+ * `readPolicyFile(relativePath)` returns a policy file's bytes; by default it
+ * reads the working tree, and a caller may read another tree, such as a commit.
+ */
+function policyFingerprint(cwd, readPolicyFile = (relativePath) => readFileSync(resolve(cwd, relativePath))) {
   const hash = createHash('sha256');
   for (const relativePath of POLICY_FILES) {
-    hash.update(`${relativePath}\0${policyFileDigest(cwd, relativePath)}\n`);
+    hash.update(`${relativePath}\0${policyFileDigest(relativePath, Buffer.from(readPolicyFile(relativePath)))}\n`);
   }
   return hash.digest('hex');
 }
 
-function readSupportedFingerprint(cwd) {
-  const match = readFileSync(resolve(cwd, HANDOFF_PATH), 'utf8').match(SUPPORTED_LINE);
+/** The fingerprint recorded in the text of scripts/local-ci-handoff.mjs. */
+function supportedFingerprintIn(handoffText) {
+  const match = String(handoffText).match(SUPPORTED_LINE);
   if (!match) throw new Error(`${HANDOFF_PATH} has no single SUPPORTED_CI_FINGERPRINT line.`);
   return match[1];
+}
+
+function readSupportedFingerprint(cwd) {
+  return supportedFingerprintIn(readFileSync(resolve(cwd, HANDOFF_PATH), 'utf8'));
 }
 
 function writeSupportedFingerprint(cwd) {
@@ -69,7 +77,7 @@ function writeSupportedFingerprint(cwd) {
   return fingerprint;
 }
 
-export { POLICY_FILES, policyFingerprint, readSupportedFingerprint, writeSupportedFingerprint };
+export { POLICY_FILES, policyFingerprint, readSupportedFingerprint, supportedFingerprintIn, writeSupportedFingerprint };
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cwd = process.cwd();

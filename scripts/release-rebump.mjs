@@ -7,7 +7,12 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { policyFingerprint, readSupportedFingerprint, writeSupportedFingerprint } from './ci-fingerprint.mjs';
+import {
+  policyFingerprint,
+  readSupportedFingerprint,
+  supportedFingerprintIn,
+  writeSupportedFingerprint,
+} from './ci-fingerprint.mjs';
 
 const CHANGELOG_PATH = 'src/changelog.ts';
 const HANDOFF_PATH = 'scripts/local-ci-handoff.mjs';
@@ -32,6 +37,27 @@ function showFile(cwd, ref, path) {
   const result = git(cwd, ['show', `${ref}:${path}`]);
   if (result.status !== 0) fail(`Could not read ${path} at ${ref}: ${result.stderr.trim()}`);
   return result.stdout;
+}
+
+function showBytes(cwd, ref, path) {
+  const result = spawnSync('git', ['show', `${ref}:${path}`], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (result.error) throw result.error;
+  if (result.status !== 0) fail(`Could not read ${path} at ${ref}: ${result.stderr.toString('utf8').trim()}`);
+  return result.stdout;
+}
+
+// A conflicted fingerprint line is recomputed only when each side's recorded
+// fingerprint vouches for that side's own policy files, so the merge combines
+// two reviewed changes rather than accepting an unreviewed one.
+function requireReviewedFingerprints(cwd) {
+  for (const [ref, side] of [['HEAD', 'this branch'], ['MERGE_HEAD', 'main']]) {
+    const recorded = supportedFingerprintIn(showFile(cwd, ref, HANDOFF_PATH));
+    const actual = policyFingerprint(cwd, (path) => showBytes(cwd, ref, path));
+    if (recorded !== actual) {
+      fail(`The CI fingerprint recorded at ${ref} (${side}) does not match its own policy files, so its policy change ` +
+        'was not reviewed. Review it there and run `npm run ci:fingerprint -- --write` before merging.');
+    }
+  }
 }
 
 /** Next version under the release-versioning patch limit; 0.9.x and 1.0.0 are owner-only. */
@@ -154,6 +180,7 @@ function rebumpRelease(cwd) {
   const handoffPath = resolve(cwd, HANDOFF_PATH);
   const handoffText = readFileSync(handoffPath, 'utf8');
   const resolvedHandoff = resolveConflicts(handoffText, FINGERPRINT_LINE, HANDOFF_PATH);
+  if (resolvedHandoff !== handoffText) requireReviewedFingerprints(cwd);
   const changelogText = composeChangelog({
     workingText: readFileSync(resolve(cwd, CHANGELOG_PATH), 'utf8'),
     mainText: showFile(cwd, 'MERGE_HEAD', CHANGELOG_PATH),
@@ -167,7 +194,7 @@ function rebumpRelease(cwd) {
   const touched = [CHANGELOG_PATH, ...PACKAGE_PATHS];
   let fingerprintCurrent = true;
   if (resolvedHandoff !== handoffText) {
-    // Both sides recorded a reviewed fingerprint; the merge holds both changes.
+    // Both sides recorded a reviewed fingerprint (checked above); the merge holds both changes.
     writeFileSync(handoffPath, resolvedHandoff);
     writeSupportedFingerprint(cwd);
     touched.push(HANDOFF_PATH);
