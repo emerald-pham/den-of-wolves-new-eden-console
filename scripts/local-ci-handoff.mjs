@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifyRiskGates } from './risk-gates.mjs';
+import { POLICY_FILES, policyFingerprint } from './ci-fingerprint.mjs';
 
 const ZERO_SHA = '0000000000000000000000000000000000000000';
 const DOCUMENTATION_TRIGGER_PATHS = new Set([
@@ -35,20 +36,9 @@ const DOCUMENTATION_TRIGGER_PATHS = new Set([
   'docs/TICKER_BEHAVIOR.md',
   'docs/LOCAL_STORAGE.md',
 ]);
-const POLICY_FILES = Object.freeze([
-  '.github/workflows/ci.yml',
-  'package.json',
-  'package-lock.json',
-  'functions/package.json',
-  'functions/package-lock.json',
-  'scripts/ci-changed-paths.mjs',
-  'scripts/risk-gates.mjs',
-  'scripts/tracker-paths.mjs',
-  'scripts/install-git-hooks.mjs',
-  '.githooks/pre-push',
-]);
 const LIVE_FILES = Object.freeze([
   ...POLICY_FILES,
+  'scripts/ci-fingerprint.mjs',
   'scripts/local-ci-handoff.mjs',
   'scripts/local-ci-handoff.test.mjs',
 ]);
@@ -84,8 +74,9 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
   darwin: Object.freeze(['playwright', 'install', 'chromium']),
 });
 
-// Updated only alongside a reviewed workflow/scope/command contract change.
-const SUPPORTED_CI_FINGERPRINT = 'a49bfb56a9bf0118bb5d2b0c0c24019f53f80151b5f777d407089deb037db143';
+// Updated only alongside a reviewed workflow/scope/command contract change,
+// with `npm run ci:fingerprint -- --write`.
+const SUPPORTED_CI_FINGERPRINT = '809e09d0019d6e31007ec4bd650cdd962f0eab9aa03c09080d3bb648a340f12e';
 
 function fail(message) {
   throw new Error(message);
@@ -93,15 +84,6 @@ function fail(message) {
 
 function fileDigest(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
-}
-
-function policyFingerprint(cwd) {
-  const hash = createHash('sha256');
-  for (const relativePath of POLICY_FILES) {
-    const digest = fileDigest(resolve(cwd, relativePath));
-    hash.update(`${relativePath}\0${digest}\n`);
-  }
-  return hash.digest('hex');
 }
 
 function git(cwd, args, { allowFailure = false } = {}) {

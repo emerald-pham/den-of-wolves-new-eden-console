@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { afterEach, test } from 'node:test';
 import { buildCohort, runLocalCiHandoff } from './local-ci-handoff.mjs';
 import { classifyRiskGates } from './risk-gates.mjs';
@@ -48,6 +48,7 @@ function createFixture({ commitMessage = 'test: handoff candidate', alteredWorkf
     'scripts/risk-gates.mjs',
     'scripts/tracker-paths.mjs',
     'scripts/install-git-hooks.mjs',
+    'scripts/ci-fingerprint.mjs',
     'scripts/local-ci-handoff.mjs',
     'scripts/local-ci-handoff.test.mjs',
   ]) copyPolicyFile(repo, path);
@@ -786,6 +787,77 @@ test('unreviewed workflow contents fail closed before any CI stage', async () =>
   }), /workflow|supported|fingerprint|plan/i);
   assert.equal(calls.length, 0);
   assert.equal(git(fixture.repo, 'ls-remote', 'origin', 'refs/heads/topic/ci-handoff'), '');
+});
+
+function commitPackageEdit(fixture, relativePath, edit, message) {
+  const path = join(fixture.repo, relativePath);
+  writeFileSync(path, edit(readFileSync(path, 'utf8')));
+  git(fixture.repo, 'add', relativePath);
+  git(fixture.repo, 'commit', '-m', message);
+}
+
+function replaceAppVersion(text, count, nextVersion) {
+  const current = JSON.parse(text).version;
+  let remaining = count;
+  return text.replace(new RegExp(`"version": "${current.replaceAll('.', '\\.')}"`, 'g'), (match) => (
+    remaining-- > 0 ? `"version": "${nextVersion}"` : match
+  ));
+}
+
+test('a version-only bump of package.json and the root lockfile keeps the supported CI fingerprint', async () => {
+  const fixture = createFixture();
+  commitPackageEdit(fixture, 'package.json', (text) => replaceAppVersion(text, 1, '7.7.7'), 'release: 7.7.7');
+  commitPackageEdit(fixture, 'package-lock.json', (text) => replaceAppVersion(text, 2, '7.7.7'), 'release: 7.7.7 lockfile');
+  assert.equal(JSON.parse(readFileSync(join(fixture.repo, 'package-lock.json'), 'utf8')).packages[''].version, '7.7.7');
+
+  const result = await runFixtureHandoff(fixture, { runCommand: successfulAdapter([]) });
+  assert.equal(result.remoteSha, git(fixture.repo, 'rev-parse', 'HEAD'));
+});
+
+test('any package.json change other than its version still fails closed on the CI fingerprint', async () => {
+  const fixture = createFixture();
+  commitPackageEdit(fixture, 'package.json', (text) => text.replace(
+    '"lint": "eslint . --ext .ts,.tsx"',
+    '"lint": "eslint . --ext .ts,.tsx --quiet"',
+  ), 'build: quieter lint');
+  const calls = [];
+  await assert.rejects(runFixtureHandoff(fixture, {
+    runCommand: successfulAdapter(calls),
+  }), /fingerprint/i);
+  assert.equal(calls.length, 0);
+});
+
+function runFingerprintCommand(cwd, ...args) {
+  return spawnSync(process.execPath, [join(sourceRoot, 'scripts/ci-fingerprint.mjs'), ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+}
+
+test('the supported CI fingerprint recorded in this repository matches its policy files', () => {
+  const check = runFingerprintCommand(sourceRoot);
+  assert.equal(check.status, 0, check.stderr);
+});
+
+test('ci:fingerprint --write records a reviewed policy change so the handoff accepts it', async () => {
+  const fixture = createFixture({ alteredWorkflow: true });
+  const before = runFingerprintCommand(fixture.repo);
+  assert.notEqual(before.status, 0);
+  assert.match(before.stderr, /--write/);
+
+  const write = runFingerprintCommand(fixture.repo, '--write');
+  assert.equal(write.status, 0, write.stderr);
+  assert.equal(runFingerprintCommand(fixture.repo).status, 0);
+  git(fixture.repo, 'commit', '-am', 'build: record the reviewed workflow fingerprint');
+
+  // The fixture's own copy of the handoff carries the value that was written.
+  const fixtureHandoff = await import(pathToFileURL(join(fixture.repo, 'scripts/local-ci-handoff.mjs')).href);
+  const result = await fixtureHandoff.runLocalCiHandoff({
+    cwd: fixture.repo,
+    attemptRoot: join(fixture.root, 'attempts'),
+    runCommand: successfulAdapter([]),
+  });
+  assert.equal(result.remoteSha, git(fixture.repo, 'rev-parse', 'HEAD'));
 });
 
 test('paths excluded by the GitHub Actions trigger are rejected before local work', async () => {

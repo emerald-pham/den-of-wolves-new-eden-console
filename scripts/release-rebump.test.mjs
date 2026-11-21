@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { afterEach, test } from 'node:test';
+import { nextReleaseVersion } from './release-rebump.mjs';
+
+const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const roots = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+const COPIED_FILES = [
+  '.github/workflows/ci.yml',
+  '.githooks/pre-push',
+  'package.json',
+  'package-lock.json',
+  'functions/package.json',
+  'functions/package-lock.json',
+  'scripts/ci-changed-paths.mjs',
+  'scripts/risk-gates.mjs',
+  'scripts/tracker-paths.mjs',
+  'scripts/install-git-hooks.mjs',
+  'scripts/local-ci-handoff.mjs',
+];
+
+function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function node(cwd, script, ...args) {
+  return spawnSync(process.execPath, [join(sourceRoot, 'scripts', script), ...args], { cwd, encoding: 'utf8' });
+}
+
+function edit(repo, relativePath, change) {
+  const path = join(repo, relativePath);
+  writeFileSync(path, change(readFileSync(path, 'utf8')));
+}
+
+function setAppVersion(repo, version) {
+  for (const [relativePath, count] of [['package.json', 1], ['package-lock.json', 2]]) {
+    edit(repo, relativePath, (text) => {
+      const current = JSON.parse(text).version;
+      let remaining = count;
+      return text.replace(new RegExp(`"version": "${current.replaceAll('.', '\\.')}"`, 'g'), (match) => (
+        remaining-- > 0 ? `"version": "${version}"` : match
+      ));
+    });
+  }
+}
+
+function changelog(entries) {
+  // A third element puts a blank line before that entry, as older entries have.
+  const body = entries.map(([version, note, gap]) => [
+    ...(gap ? [''] : []),
+    '  {',
+    `    version: ${version},`,
+    '    changes: [',
+    `      '${note}',`,
+    '    ],',
+    '  },',
+  ].join('\n')).join('\n');
+  return `import { APP_VERSION } from './version';
+
+export interface ChangelogEntry {
+  readonly version: string;
+  readonly changes: readonly string[];
+}
+
+/** Release notes written for the people playing and facilitating the game. */
+export const CHANGELOG: readonly ChangelogEntry[] = [
+${body}
+];
+`;
+}
+
+function recordFingerprint(repo) {
+  const write = node(repo, 'ci-fingerprint.mjs', '--write');
+  assert.equal(write.status, 0, write.stderr);
+}
+
+function commitRelease(repo, { version, entries, message, policyChange }) {
+  setAppVersion(repo, version);
+  writeFileSync(join(repo, 'src/changelog.ts'), changelog(entries));
+  policyChange(repo);
+  recordFingerprint(repo);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-m', message);
+}
+
+// main and a player-facing branch each released 0.5.81 from the same 0.5.80,
+// and each recorded a CI fingerprint for its own reviewed policy change.
+function createConcurrentReleases({ older = ["'0.5.79'", 'Older note.'] } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dow-release-rebump-'));
+  roots.push(root);
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-b', 'main');
+  git(repo, 'config', 'user.name', 'Release Rebump Test');
+  git(repo, 'config', 'user.email', 'release-rebump@example.invalid');
+  git(repo, 'config', 'merge.conflictStyle', 'diff3');
+  for (const relativePath of COPIED_FILES) {
+    mkdirSync(dirname(join(repo, relativePath)), { recursive: true });
+    copyFileSync(join(sourceRoot, relativePath), join(repo, relativePath));
+  }
+  mkdirSync(join(repo, 'src'));
+  commitRelease(repo, {
+    version: '0.5.80',
+    entries: [['APP_VERSION', 'Seed release note.'], older],
+    message: 'release: 0.5.80',
+    policyChange: () => {},
+  });
+
+  git(repo, 'switch', '-c', 'feature');
+  commitRelease(repo, {
+    version: '0.5.81',
+    entries: [['APP_VERSION', 'Branch note.'], ["'0.5.80'", 'Seed release note.'], older],
+    message: 'release: 0.5.81 branch note',
+    policyChange: (cwd) => edit(cwd, '.github/workflows/ci.yml', (text) => `${text}\n# branch-reviewed workflow change\n`),
+  });
+
+  git(repo, 'switch', 'main');
+  commitRelease(repo, {
+    version: '0.5.81',
+    entries: [['APP_VERSION', 'Main note.'], ["'0.5.80'", 'Seed release note.'], older],
+    message: 'release: 0.5.81 main note',
+    policyChange: (cwd) => edit(cwd, 'package.json', (text) => text.replace(
+      '"lint": "eslint . --ext .ts,.tsx"',
+      '"lint": "eslint . --ext .ts,.tsx --quiet"',
+    )),
+  });
+  git(repo, 'switch', 'feature');
+  return repo;
+}
+
+test('after main merges into a branch with a concurrent release note, release:rebump gives the branch the next version', () => {
+  const repo = createConcurrentReleases();
+  const merge = spawnSync('git', ['merge', '--no-edit', 'main'], { cwd: repo, encoding: 'utf8' });
+  assert.notEqual(merge.status, 0, 'the two release notes should conflict');
+
+  const rebump = node(repo, 'release-rebump.mjs');
+  assert.equal(rebump.status, 0, rebump.stderr);
+
+  assert.equal(readFileSync(join(repo, 'src/changelog.ts'), 'utf8'), changelog([
+    ['APP_VERSION', 'Branch note.'],
+    ["'0.5.81'", 'Main note.'],
+    ["'0.5.80'", 'Seed release note.'],
+    ["'0.5.79'", 'Older note.'],
+  ]));
+  const manifest = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
+  const lockfile = JSON.parse(readFileSync(join(repo, 'package-lock.json'), 'utf8'));
+  assert.equal(manifest.version, '0.5.82');
+  assert.equal(lockfile.version, '0.5.82');
+  assert.equal(lockfile.packages[''].version, '0.5.82');
+  assert.equal(manifest.scripts.lint, 'eslint . --ext .ts,.tsx --quiet');
+  assert.match(readFileSync(join(repo, '.github/workflows/ci.yml'), 'utf8'), /branch-reviewed workflow change/);
+
+  const check = node(repo, 'ci-fingerprint.mjs');
+  assert.equal(check.status, 0, check.stderr);
+  assert.equal(git(repo, 'diff', '--name-only', '--diff-filter=U'), '');
+  git(repo, 'commit', '--no-edit');
+});
+
+test('release:rebump keeps the blank lines that separate older changelog entries', () => {
+  const older = ["'0.5.79'", 'Older note.', true];
+  const repo = createConcurrentReleases({ older });
+  spawnSync('git', ['merge', '--no-edit', 'main'], { cwd: repo, encoding: 'utf8' });
+
+  const rebump = node(repo, 'release-rebump.mjs');
+  assert.equal(rebump.status, 0, rebump.stderr);
+  assert.equal(readFileSync(join(repo, 'src/changelog.ts'), 'utf8'), changelog([
+    ['APP_VERSION', 'Branch note.'],
+    ["'0.5.81'", 'Main note.'],
+    ["'0.5.80'", 'Seed release note.'],
+    older,
+  ]));
+});
+
+test('release:rebump refuses to run without a merge from main in progress', () => {
+  const repo = createConcurrentReleases();
+  const before = readFileSync(join(repo, 'src/changelog.ts'), 'utf8');
+  const rebump = node(repo, 'release-rebump.mjs');
+  assert.notEqual(rebump.status, 0);
+  assert.match(rebump.stderr, /git merge/);
+  assert.equal(readFileSync(join(repo, 'src/changelog.ts'), 'utf8'), before);
+});
+
+test('the next release version respects the patch limit and the owner-only versions', () => {
+  assert.equal(nextReleaseVersion('0.5.81'), '0.5.82');
+  assert.equal(nextReleaseVersion('0.3.99'), '0.4.0');
+  assert.equal(nextReleaseVersion('0.4.105'), '0.5.0');
+  assert.throws(() => nextReleaseVersion('0.8.99'), /owner/);
+});
