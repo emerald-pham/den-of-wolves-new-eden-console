@@ -576,6 +576,44 @@ test('Deploy downloads build artifacts from the reused run, and from its own run
   }
 });
 
+const REUSE_MARKER = 'Record approved pull request verification reuse';
+
+test('Deploy marks an approved reuse with a final determine-targets step that runs only then', () => {
+  const steps = determineSteps();
+  const marker = steps.at(-1);
+  assert.equal(marker.name, REUSE_MARKER);
+  assert.equal(marker.if, "steps.reuse.outputs.reuse == 'true'");
+});
+
+test('a deployment that reused an exact-tree verification counts as the next verification baseline', async (t) => {
+  const step = determineSteps().find((candidate) => candidate.id === 'verification-baseline');
+  const job = (name, conclusion, steps = []) => ({ name, status: 'completed', conclusion,
+    steps: steps.map(([stepName, stepConclusion], index) => ({ name: stepName, number: index + 1, status: 'completed', conclusion: stepConclusion })) });
+  const reuseRun = (marker, { targets = 'success', verify = 'skipped' } = {}) => [
+    job('determine-targets', targets, [['Decide whether a passed pull request verification covers this commit', 'success'], [REUSE_MARKER, marker]]),
+    ...(verify === 'skipped' ? [job('verify', 'skipped')] : [job('verify / verify', verify)]),
+    job('deploy', 'success'),
+  ];
+  const baseline = (newest) => {
+    const { output } = runStep(step, {
+      env: { REPOSITORY: 'owner/console', GH_TOKEN: 'token', MANUAL_DEPLOY: 'false' },
+      responses: {
+        'repos/owner/console/actions/workflows/deploy.yml/runs': { workflow_runs: [
+          { id: 2, head_sha: 'b'.repeat(40), status: 'completed', conclusion: 'success' },
+          { id: 1, head_sha: 'a'.repeat(40), status: 'completed', conclusion: 'success' },
+        ] },
+        'repos/owner/console/actions/runs/2/jobs': { jobs: newest },
+        'repos/owner/console/actions/runs/1/jobs': { jobs: [job('determine-targets', 'success'), job('verify / verify', 'success'), job('deploy', 'success')] },
+      },
+    });
+    return /^base_sha=(.*)$/m.exec(output)?.[1];
+  };
+  await t.test('an approved reuse', () => assert.equal(baseline(reuseRun('success')), 'b'.repeat(40)));
+  await t.test('a skipped verification without an approved reuse', () => assert.equal(baseline(reuseRun('skipped')), 'a'.repeat(40)));
+  await t.test('an approved reuse whose target job failed', () => assert.equal(baseline(reuseRun('success', { targets: 'failure' })), 'a'.repeat(40)));
+  await t.test('an approved reuse beside a failed verification', () => assert.equal(baseline(reuseRun('success', { verify: 'failure' })), 'a'.repeat(40)));
+});
+
 test('Deploy runs at the exact commit the checks a reused pull request run may have skipped', async () => {
   const { STEPS_DEPLOY_RERUNS_ON_REUSE } = await reuseModule();
   const steps = determineSteps();
