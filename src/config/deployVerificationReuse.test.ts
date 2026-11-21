@@ -50,6 +50,7 @@ const PR_VERIFY_STEPS: Array<[string, string]> = [
   ['Functions tests', 'skipped'],
   ['Firestore security-rule tests', 'skipped'],
   ['Build web', 'success'],
+  ['Check built site-access gate', 'success'],
   ['Console font consistency', 'success'],
   ['Install rendered typography browser', 'success'],
   ['Fleetwide Red Alert selector browser smoke', 'success'],
@@ -391,6 +392,7 @@ describe('the gates an exact-commit verification needs', () => {
     const { steps, artifacts } = exactCommitRequirements({ targets: 'hosting', ticker: false, font: false, render: false, unit: false, webBuild: false, bundle: false });
     expect(steps).toEqual(expect.arrayContaining([
       'Build web',
+      'Check built site-access gate',
       'Upload web build artifact',
       'Console font consistency',
       'Computed-style typography gate',

@@ -21,6 +21,9 @@ import {
 import {
   captureFunctionRevisions,
   readSitePasswordHash,
+  SITE_ACCESS_CHUNK,
+  SITE_ACCESS_SOURCE,
+  verifyBuiltSiteGate,
   verifyDeployment,
 } from '../scripts/verify-deployment.mjs';
 import { SITE_PASSWORD_SHA256 } from './lib/siteAccess';
@@ -577,6 +580,79 @@ it('runs the site gate checks from the Deploy verification command after Hosting
   expect(deployStep).toBeGreaterThan(-1);
   expect(verifyStep).toBeGreaterThan(deployStep);
   expect(deploy.slice(verifyStep)).toContain('--targets "$DEPLOY_TARGETS"');
+});
+
+it('requires /casting as well as / to load the site-access code', async () => {
+  vi.useFakeTimers();
+  try {
+    const { fetchImpl } = fakeHostingFetch(fakeGatedSite({
+      '/casting': { headers: { 'cache-control': 'no-store', 'x-robots-tag': LIVE_NOINDEX }, body: '<main></main>' },
+    }));
+    const check = expect(verifyDeployment({
+      targets: 'hosting', projectId: 'example', expectedVersion: '0.3.85',
+      expectedSitePasswordHash: GATE_TEST_HASH, fetchImpl,
+    })).rejects.toThrow('Hosting /casting references no site-access code.');
+    await vi.advanceTimersByTimeAsync(30000);
+    await check;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('pins the site-access code to a named chunk the gate check looks for', async () => {
+  expect(SITE_ACCESS_CHUNK).toBe('siteAccess');
+  const { default: viteConfig } = await import('../vite.config');
+  const config = typeof viteConfig === 'function'
+    ? await viteConfig({ mode: 'production', command: 'build', isSsrBuild: false, isPreview: false })
+    : viteConfig;
+  const output = config.build?.rollupOptions?.output;
+  const manualChunks = (Array.isArray(output) ? output[0] : output)?.manualChunks as Record<string, string[]>;
+  expect(manualChunks[SITE_ACCESS_CHUNK]).toEqual([`./${SITE_ACCESS_SOURCE}`]);
+});
+
+async function builtSite(pages: Record<string, string>) {
+  const directory = await mkdtemp(resolve(tmpdir(), 'dow-built-site-'));
+  for (const [path, body] of Object.entries(pages)) {
+    await mkdir(resolve(directory, path, '..'), { recursive: true });
+    await writeFile(resolve(directory, path), body);
+  }
+  return directory;
+}
+
+const BUILT_CHUNK = 'assets/siteAccess-Zx9_q-1.js';
+const BUILT_REFERENCE = `<link rel="modulepreload" crossorigin href="/${BUILT_CHUNK}">`;
+
+it('checks the built site gate from dist with the Hosting headers firebase.json serves', async () => {
+  const good = {
+    'index.html': `<script type="module" src="/assets/index-A1b2.js"></script>${BUILT_REFERENCE}`,
+    'casting/index.html': BUILT_REFERENCE,
+    [BUILT_CHUNK]: `const t="${GATE_TEST_HASH}";export{t as S};`,
+  };
+  const passing = await builtSite(good);
+  const castingUngated = await builtSite({ ...good, 'casting/index.html': '<main></main>' });
+  const wrongHash = await builtSite({ ...good, [BUILT_CHUNK]: `const t="${'f'.repeat(64)}";` });
+  try {
+    await expect(verifyBuiltSiteGate({ distDirectory: passing, expectedSitePasswordHash: GATE_TEST_HASH }))
+      .resolves.toBeUndefined();
+    await expect(verifyBuiltSiteGate({ distDirectory: castingUngated, expectedSitePasswordHash: GATE_TEST_HASH }))
+      .rejects.toThrow('Hosting /casting references no site-access code.');
+    await expect(verifyBuiltSiteGate({ distDirectory: wrongHash, expectedSitePasswordHash: GATE_TEST_HASH }))
+      .rejects.toThrow('Deployed site-access code does not carry the configured site-password hash.');
+  } finally {
+    await Promise.all([passing, castingUngated, wrongHash].map((directory) => rm(directory, { recursive: true, force: true })));
+  }
+});
+
+it('runs the built site gate check against the web build in CI before the build is uploaded', () => {
+  const build = ci.indexOf('      - name: Build web\n');
+  const gate = ci.indexOf('      - name: Check built site-access gate\n');
+  const upload = ci.indexOf('      - name: Upload web build artifact\n');
+  expect(build).toBeGreaterThan(-1);
+  expect(gate).toBeGreaterThan(build);
+  expect(upload).toBeGreaterThan(gate);
+  const step = ci.slice(gate, ci.indexOf('\n      - ', gate + 1));
+  expect(step).toContain("if: steps.change_scope.outputs.web_build == 'true'");
+  expect(step).toContain('run: node scripts/verify-deployment.mjs --built-dist dist');
 });
 
 function packageVersion() {
