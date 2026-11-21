@@ -50,6 +50,7 @@ describe('repository guidance', () => {
       'CONSOLE_ARCHITECTURE.md',
       'commit private source files or content',
       'npm run test:copy-consistency',
+      'do not touch the owner-only archive in routine repository work',
     ]) {
       expect(normalized, `CLAUDE.md must retain ${required}`).toContain(required);
     }
