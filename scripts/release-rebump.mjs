@@ -77,13 +77,21 @@ function parseEntries(text, label) {
   return entries;
 }
 
-function composeChangelog({ workingText, mainText, branchText, mainVersion }) {
+// An entry's note without its version line, so a note frozen under a version
+// still matches the same note while it followed APP_VERSION.
+function noteText(entry) {
+  return entry.lines.filter((line) => !VERSION_LINE.test(line)).join('\n');
+}
+
+function composeChangelog({ workingText, mainText, branchText, baseText, mainVersion }) {
   const mainEntries = parseEntries(mainText, 'main\'s changelog');
   const branchEntries = parseEntries(branchText, 'this branch\'s changelog');
+  const baseTop = parseEntries(baseText, 'the merge base\'s changelog')[0];
   const [branchTop, ...branchRest] = branchEntries;
   if (!branchTop || branchTop.version !== null) fail('This branch\'s top changelog entry does not follow APP_VERSION.');
-  if (mainEntries[0] && branchTop.lines.join('\n') === mainEntries[0].lines.join('\n')) {
-    fail('This branch has no release note of its own above main\'s.');
+  const released = [baseTop, ...mainEntries].filter(Boolean).map(noteText);
+  if (released.includes(noteText(branchTop))) {
+    fail('This branch has no release note of its own: its top note is the merge base\'s or one main already has.');
   }
   // main's body is kept as written; only its floating top entry is frozen.
   const mainBody = splitChangelog(mainText, 'main\'s changelog').body;
@@ -140,6 +148,8 @@ function rebumpRelease(cwd) {
   }
   const mainVersion = JSON.parse(showFile(cwd, 'MERGE_HEAD', 'package.json')).version;
   const nextVersion = nextReleaseVersion(mainVersion);
+  const base = git(cwd, ['merge-base', 'HEAD', 'MERGE_HEAD']);
+  if (base.status !== 0 || !base.stdout.trim()) fail(`Could not find the merge base of HEAD and MERGE_HEAD: ${base.stderr.trim()}`);
 
   const handoffPath = resolve(cwd, HANDOFF_PATH);
   const handoffText = readFileSync(handoffPath, 'utf8');
@@ -148,6 +158,7 @@ function rebumpRelease(cwd) {
     workingText: readFileSync(resolve(cwd, CHANGELOG_PATH), 'utf8'),
     mainText: showFile(cwd, 'MERGE_HEAD', CHANGELOG_PATH),
     branchText: showFile(cwd, 'HEAD', CHANGELOG_PATH),
+    baseText: showFile(cwd, base.stdout.trim(), CHANGELOG_PATH),
     mainVersion,
   });
 
