@@ -67,24 +67,57 @@ async function defaultRunCommand(command, args) {
   return result.stdout;
 }
 
-async function verifyHosting({ hostingUrl, expectedVersion, fetchImpl }) {
-  // Hosting can briefly serve the previous release after Firebase reports
-  // deployment success. Keep the exact-version requirement, but allow up to
-  // 30 seconds for propagation; other failures remain immediate errors.
-  for (let attempt = 0; attempt < 7; attempt += 1) {
-    const response = await fetchImpl(`${hostingUrl.replace(/\/$/, '')}/build-version.json`, {
-      cache: 'no-store',
-    });
-    if (!response.ok) throw new Error(`Hosting build-version check returned HTTP ${response.status}.`);
-    const metadata = await response.json();
-    if (metadata?.version === expectedVersion) return;
-    if (attempt === 6) {
-      throw new Error(
-        `Hosting version ${String(metadata?.version)} does not match expected ${expectedVersion}.`,
-      );
+// Hosting can briefly serve the previous release, or a transient error, after
+// Firebase reports deployment success. Every propagation check gets the same
+// bounded budget: 7 reads, 5 seconds apart, so at most 30 seconds of waiting.
+const PROPAGATION_ATTEMPTS = 7;
+const PROPAGATION_DELAY_MS = 5000;
+
+// A status that can clear while a release propagates. Any other non-OK status,
+// including 404, cannot be fixed by waiting and fails at once.
+function isTransientStatus(status) {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+class TransientHostingError extends Error {}
+
+async function fetchHosting(url, fetchImpl, describe) {
+  const response = await fetchImpl(url, { cache: 'no-store' });
+  if (response.ok) return response;
+  const message = `${describe} returned HTTP ${response.status}.`;
+  throw isTransientStatus(response.status) ? new TransientHostingError(message) : new Error(message);
+}
+
+/**
+ * Runs one read of the live site until it reports no problem. A problem string
+ * or a transient HTTP status is retried within the budget; the last one is the
+ * error. Any other error fails at once.
+ */
+async function untilPropagated(check, attempts = PROPAGATION_ATTEMPTS) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    let problem;
+    try {
+      problem = await check();
+    } catch (error) {
+      if (!(error instanceof TransientHostingError)) throw error;
+      problem = error.message;
     }
-    await new Promise((resolve) => setTimeout(resolve, 5000));
+    if (!problem) return;
+    if (attempt === attempts) throw new Error(problem);
+    await new Promise((resolve) => setTimeout(resolve, PROPAGATION_DELAY_MS));
   }
+}
+
+async function verifyHosting({ hostingUrl, expectedVersion, fetchImpl }) {
+  // Keep the exact-version requirement while the release propagates.
+  await untilPropagated(async () => {
+    const response = await fetchHosting(`${hostingUrl.replace(/\/$/, '')}/build-version.json`, fetchImpl,
+      'Hosting build-version check');
+    const metadata = await response.json();
+    return metadata?.version === expectedVersion
+      ? null
+      : `Hosting version ${String(metadata?.version)} does not match expected ${expectedVersion}.`;
+  });
 }
 
 export const SITE_ACCESS_SOURCE = 'src/lib/siteAccess.ts';
@@ -107,10 +140,8 @@ function headerTokens(response, name) {
   return String(value).toLowerCase().split(',').map((token) => token.split(':').at(-1).trim());
 }
 
-async function fetchGatePage(baseUrl, path, fetchImpl) {
-  const response = await fetchImpl(`${baseUrl}${path}`, { cache: 'no-store' });
-  if (!response.ok) throw new Error(`Hosting ${path} returned HTTP ${response.status}.`);
-  return response;
+function fetchGatePage(baseUrl, path, fetchImpl) {
+  return fetchHosting(`${baseUrl}${path}`, fetchImpl, `Hosting ${path}`);
 }
 
 // One read of the live gate. HTTP errors throw; a missing gate property is
@@ -138,18 +169,12 @@ async function siteGateProblem({ baseUrl, expectedSitePasswordHash, fetchImpl })
   return null;
 }
 
-async function verifySiteGate({ hostingUrl, expectedSitePasswordHash, fetchImpl, attempts = 7 }) {
+async function verifySiteGate({ hostingUrl, expectedSitePasswordHash, fetchImpl, attempts = PROPAGATION_ATTEMPTS }) {
   if (!/^[0-9a-f]{64}$/.test(String(expectedSitePasswordHash))) {
     throw new Error('Site gate verification requires a SHA-256 site-password hash.');
   }
   const baseUrl = hostingUrl.replace(/\/$/, '');
-  // Same bounded 30-second propagation allowance as the version check.
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const problem = await siteGateProblem({ baseUrl, expectedSitePasswordHash, fetchImpl });
-    if (!problem) return;
-    if (attempt === attempts) throw new Error(problem);
-    await new Promise((resolve) => setTimeout(resolve, 5000));
-  }
+  await untilPropagated(() => siteGateProblem({ baseUrl, expectedSitePasswordHash, fetchImpl }), attempts);
 }
 
 // Firebase Hosting globs as firebase.json uses them: `**`, `*` and `{a,b}`.
