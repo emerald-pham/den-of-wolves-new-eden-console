@@ -24,25 +24,89 @@ const HANDOFF_PATH = 'scripts/local-ci-handoff.mjs';
 const SUPPORTED_LINE = /^const SUPPORTED_CI_FINGERPRINT = '([0-9a-f]{64})';$/m;
 
 // The application version changes with every player-facing release; it is not
-// part of the CI contract, so it is blanked before the root package files hash.
-const VERSION_BLANKED_FILES = Object.freeze({
-  'package.json': (manifest) => { delete manifest.version; },
-  'package-lock.json': (lockfile) => {
-    delete lockfile.version;
-    if (lockfile.packages?.['']) delete lockfile.packages[''].version;
-  },
+// part of the CI contract. These are the JSON key paths that hold it, in the
+// root package files; every other byte of those files still counts.
+const APP_VERSION_PATHS = Object.freeze({
+  'package.json': Object.freeze([Object.freeze(['version'])]),
+  'package-lock.json': Object.freeze([Object.freeze(['version']), Object.freeze(['packages', '', 'version'])]),
 });
+
+const JSON_LITERAL = /true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+
+/** The [start, end) text spans of the string values at `paths` in JSON `text`. */
+function jsonStringSpans(text, paths) {
+  JSON.parse(text);
+  const wanted = new Set(paths.map((path) => JSON.stringify(path)));
+  const spans = [];
+  let index = 0;
+  const skipSpace = () => { while (index < text.length && ' \t\n\r'.includes(text[index])) index += 1; };
+  const expect = (character) => {
+    if (text[index] !== character) throw new Error(`Unexpected JSON at offset ${index}.`);
+    index += 1;
+  };
+  const string = () => {
+    const start = index;
+    expect('"');
+    while (text[index] !== '"') index += text[index] === '\\' ? 2 : 1;
+    index += 1;
+    return { start, end: index, value: JSON.parse(text.slice(start, index)) };
+  };
+  const value = (path) => {
+    skipSpace();
+    if (text[index] === '{' || text[index] === '[') {
+      const object = text[index] === '{';
+      index += 1;
+      skipSpace();
+      if (text[index] === (object ? '}' : ']')) { index += 1; return; }
+      for (let item = 0; ; item += 1) {
+        skipSpace();
+        let key = item;
+        if (object) {
+          key = string().value;
+          skipSpace();
+          expect(':');
+        }
+        value([...path, key]);
+        skipSpace();
+        if (text[index] === ',') { index += 1; continue; }
+        expect(object ? '}' : ']');
+        return;
+      }
+    }
+    if (text[index] === '"') {
+      const span = string();
+      if (wanted.has(JSON.stringify(path))) spans.push([span.start, span.end]);
+      return;
+    }
+    JSON_LITERAL.lastIndex = index;
+    if (!JSON_LITERAL.test(text)) throw new Error(`Unexpected JSON at offset ${index}.`);
+    index = JSON_LITERAL.lastIndex;
+  };
+  value([]);
+  return spans;
+}
+
+/**
+ * Rewrites the application version of a root package file in place, leaving
+ * every other byte as written. Other files are returned unchanged.
+ */
+function withAppVersion(relativePath, text, version) {
+  const paths = APP_VERSION_PATHS[relativePath];
+  if (!paths) return text;
+  let output = text;
+  for (const [start, end] of jsonStringSpans(text, paths).sort((left, right) => right[0] - left[0])) {
+    output = `${output.slice(0, start)}${JSON.stringify(version)}${output.slice(end)}`;
+  }
+  return output;
+}
 
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
 function policyFileDigest(relativePath, bytes) {
-  const blankVersion = VERSION_BLANKED_FILES[relativePath];
-  if (!blankVersion) return sha256(bytes);
-  const parsed = JSON.parse(bytes.toString('utf8'));
-  blankVersion(parsed);
-  return sha256(JSON.stringify(parsed));
+  if (!APP_VERSION_PATHS[relativePath]) return sha256(bytes);
+  return sha256(withAppVersion(relativePath, bytes.toString('utf8'), ''));
 }
 
 /**
@@ -77,7 +141,14 @@ function writeSupportedFingerprint(cwd) {
   return fingerprint;
 }
 
-export { POLICY_FILES, policyFingerprint, readSupportedFingerprint, supportedFingerprintIn, writeSupportedFingerprint };
+export {
+  POLICY_FILES,
+  policyFingerprint,
+  readSupportedFingerprint,
+  supportedFingerprintIn,
+  withAppVersion,
+  writeSupportedFingerprint,
+};
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cwd = process.cwd();
