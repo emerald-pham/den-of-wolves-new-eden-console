@@ -543,22 +543,35 @@ test('Deploy deploys after a passed verification or an approved reuse, and never
   }
 });
 
-test('Deploy downloads build artifacts from the reused run, and from its own run otherwise', async (t) => {
+test('Deploy downloads build artifacts from the reused run, and from its own run without cross-run parameters', async (t) => {
   const downloads = deployWorkflow().jobs.deploy.steps.filter((step) => String(step.uses ?? '').startsWith('actions/download-artifact@'));
-  assert.deepEqual(downloads.map((step) => step.with.name), ['web-dist', 'functions-lib']);
+  assert.deepEqual([...new Set(downloads.map((step) => step.with.name))], ['web-dist', 'functions-lib']);
   const contexts = (reuse) => ({
     github: { run_id: 555, token: 'workflow-token' },
-    needs: { 'determine-targets': { outputs: { reuse_verification: reuse, reused_run_id: reuse === 'true' ? '101' : '' } } },
+    needs: { 'determine-targets': { outputs: { targets: 'hosting,functions', reuse_verification: reuse, reused_run_id: reuse === 'true' ? '101' : '' } } },
   });
-  for (const step of downloads) {
-    await t.test(`${step.with.name} after a reuse`, () => {
-      assert.equal(String(expressionValue(hyphenatedJobs(step.with['run-id']), contexts('true'))), '101');
-      assert.equal(expressionValue(hyphenatedJobs(step.with['github-token']), contexts('true')), 'workflow-token');
+  const running = (name, reuse) => downloads.filter((step) => step.with.name === name)
+    .filter((step) => jobRuns(hyphenatedJobs(step.if), contexts(reuse).github, { needs: contexts(reuse).needs }));
+  for (const name of ['web-dist', 'functions-lib']) {
+    await t.test(`${name} after its own verification`, () => {
+      const steps = running(name, 'false');
+      assert.equal(steps.length, 1, 'exactly one download runs');
+      assert.deepEqual(Object.keys(steps[0].with).sort(), ['name', 'path'], 'it reads its own run with no run-id or github-token');
     });
-    await t.test(`${step.with.name} after its own verification`, () => {
-      assert.equal(String(expressionValue(hyphenatedJobs(step.with['run-id']), contexts('false'))), '555');
-      // An empty token makes download-artifact read the current run, as before.
-      assert.equal(expressionValue(hyphenatedJobs(step.with['github-token']), contexts('false')), '');
+    for (const reuse of ['', 'yes']) {
+      await t.test(`${name} with reuse output ${JSON.stringify(reuse)}`, () => {
+        const steps = running(name, reuse);
+        assert.equal(steps.length, 1, 'anything but an approved reuse reads its own run');
+        assert.deepEqual(Object.keys(steps[0].with).sort(), ['name', 'path']);
+      });
+    }
+    await t.test(`${name} after a reuse`, () => {
+      const steps = running(name, 'true');
+      assert.equal(steps.length, 1, 'exactly one download runs');
+      assert.equal(String(expressionValue(hyphenatedJobs(steps[0].with['run-id']), contexts('true'))), '101');
+      assert.equal(expressionValue(hyphenatedJobs(steps[0].with['github-token']), contexts('true')), 'workflow-token');
+      const own = downloads.find((step) => step.with.name === name && !('run-id' in step.with));
+      assert.equal(own.with.path, steps[0].with.path, 'both downloads fill the same path');
     });
   }
 });

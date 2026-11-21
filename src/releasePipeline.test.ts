@@ -1376,7 +1376,8 @@ it('uses current artifact action majors throughout the exact-SHA pipeline', () =
   const uploadActions = ci.match(/actions\/upload-artifact@v\d+/g) ?? [];
   expect(uploadActions.length).toBeGreaterThan(0);
   expect(new Set(uploadActions)).toEqual(new Set(['actions/upload-artifact@v7']));
-  expect(deploy.match(/actions\/download-artifact@v8/g)).toHaveLength(2);
+  // Each build artifact has one download from Deploy's own run and one from a reused run.
+  expect(deploy.match(/actions\/download-artifact@v8/g)).toHaveLength(4);
   expect(`${ci}\n${deploy}`).not.toMatch(/actions\/(?:upload|download)-artifact@v[1-6]/);
 });
 
