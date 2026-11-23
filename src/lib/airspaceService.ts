@@ -1,6 +1,7 @@
 import { httpsCallable } from 'firebase/functions';
 import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
+import { dispatchSessionEvent } from './sessionDispatch';
 import {
   turnLimitForSession,
   turnPhaseState,
@@ -40,6 +41,6 @@ export async function unlockPressAirspace(): Promise<void> {
       activeSession.currentTurn,
       turnLimitForSession(activeSession),
     );
-    useSessionStore.getState().setSession(replaceTurnStateOnPhase(activeSession, phaseClock, turnState));
+    dispatchSessionEvent({ type: 'feature-reply', basis: activeSession, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
   }
 }
