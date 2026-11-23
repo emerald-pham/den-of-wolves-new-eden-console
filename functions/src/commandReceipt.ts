@@ -7,7 +7,10 @@ import {
   type ActionAuditDetail,
   type ActionAuditRecord,
 } from './actionAudit';
-import { commandError } from './commandErrors';
+import { HttpsError, type FunctionsErrorCode } from 'firebase-functions/v2/https';
+import { ACTION_ADMISSION, type AdmissionPath, type DeclaredActionName } from './actionAdmission';
+import { admitActor, type ActorDenial, type ActorSnapshots } from './actor';
+import { commandError, type CommandErrorKind } from './commandErrors';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
 
 /**
@@ -22,9 +25,14 @@ import { commandReceiptDisposition, type CommandFingerprint } from './commandIde
  *    terminal no-op;
  * 6. write the domain writes, audit, facilitator detail and receipt together.
  *
- * An action supplies its fingerprint, its domain step and its audit
- * classification. Who may act stays with the actor module and the action: this
- * module only refuses a request id reused by a different actor.
+ * Before any of that, it enforces the action's row in the admission
+ * declaration table (`actionAdmission.ts`): the caller must satisfy one of the
+ * declared actor paths, answered by the actor module from snapshots the action
+ * read inside the same transaction. Each failed requirement is refused with
+ * one shared denial.
+ *
+ * An action supplies its declared name, its actor snapshots, its fingerprint,
+ * its domain step and its audit classification.
  *
  * Stored shapes are the wire contract: the receipt at
  * `sessions/{sessionId}/commandReceipts/{requestId}` is
@@ -88,7 +96,16 @@ export type CommandReplayAudit =
   | Readonly<{ kind: 'unaudited' }>
   | Readonly<{ kind: 'mismatch' }>;
 
+/** What the module needs to enforce an action's declared admission row. */
+export type CommandAdmission = Readonly<{
+  /** The exported callable whose declaration row applies. */
+  action: DeclaredActionName;
+  /** Snapshots the action read in this transaction; `uid` must be the fingerprint's actor. */
+  actor: ActorSnapshots;
+}>;
+
 export type CommandReceiptInput<R> = Readonly<{
+  admission: CommandAdmission;
   fingerprint: CommandFingerprint;
   /** Human wording for refusals, such as "fighter construction". */
   label: string;
@@ -134,6 +151,54 @@ export function legacyCommandPaths(sessionId: string, requestId: string): readon
   ];
 }
 
+/** One shared refusal per failed admission requirement. */
+export type AdmissionDenial = ActorDenial;
+
+const ADMISSION_DENIALS: Readonly<Record<AdmissionDenial, readonly [FunctionsErrorCode, CommandErrorKind, string]>> = {
+  'unauthenticated': ['unauthenticated', 'unauthenticated', 'Sign in before taking this action.'],
+  'missing-player': ['permission-denied', 'unauthorized', 'Join the session first.'],
+  'kicked': ['permission-denied', 'unauthorized', 'This browser was kicked from this session.'],
+  'disconnected': ['permission-denied', 'unauthorized', 'Reconnect to the session first.'],
+  'stale-presence': ['permission-denied', 'unauthorized', 'Reconnect to the session first.'],
+  'not-player-role': ['permission-denied', 'unauthorized', 'Only a player may take this action.'],
+  'not-gm-role': ['permission-denied', 'unauthorized', 'Only a facilitator may take this action.'],
+  // Keeps the wording every ship action already uses for the escape transition.
+  'escaping': ['failed-precondition', 'conflict', 'Flee the destroyed ship before taking another ship action.'],
+  'not-console-holder': ['permission-denied', 'unauthorized', 'Only the player holding this console may take this action.'],
+  'not-verified-facilitator': ['permission-denied', 'unauthorized', 'Active GM instance required.'],
+};
+
+function admissionDenied(denial: AdmissionDenial): HttpsError {
+  const [code, kind, message] = ADMISSION_DENIALS[denial];
+  return new HttpsError(code, message, { commandError: kind, admissionDenial: denial });
+}
+
+function isFacilitatorPath(path: AdmissionPath): boolean {
+  return path.includes('verified-facilitator') || path.includes('gm-role');
+}
+
+/**
+ * Admit the caller through any one declared path. When every path refuses,
+ * report the path meant for the caller's own role, so a facilitator hears the
+ * facilitator reason and a player the player reason.
+ */
+function enforceDeclaredActor(admission: CommandAdmission, actorUid: string): void {
+  if (admission.actor.uid !== undefined && admission.actor.uid !== actorUid) {
+    throw new Error('A command is admitted only for the actor its fingerprint names.');
+  }
+  const paths: readonly AdmissionPath[] = ACTION_ADMISSION[admission.action].actor;
+  const denials: Array<readonly [AdmissionPath, ActorDenial]> = [];
+  for (const path of paths) {
+    const decision = admitActor(path, admission.actor);
+    if (decision.admitted) return;
+    denials.push([path, decision.denial]);
+  }
+  const facilitator = admission.actor.player?.exists === true && admission.actor.player.get('role') === 'gm';
+  const reported = denials.find(([path]) => isFacilitatorPath(path) === facilitator) ?? denials[0];
+  if (!reported) throw new Error(`${admission.action} declares no actor path.`);
+  throw admissionDenied(reported[1]);
+}
+
 function conflict(message: string) {
   return commandError('failed-precondition', message, 'conflict');
 }
@@ -167,6 +232,9 @@ export async function runCommandReceipt<R>(
   const { fingerprint, label } = input;
   const { sessionId, requestId } = fingerprint;
   if (sessionId === null) throw new Error('A command receipt needs the session it belongs to.');
+  // Who may act is decided before the receipt, so a caller who lost admission
+  // cannot read back an earlier reply either.
+  enforceDeclaredActor(input.admission, fingerprint.actorUid);
   const bound = { ...fingerprint, sessionId };
   const receiptRef = db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);

@@ -39284,18 +39284,27 @@ export const buildFighter = onCall<{
   );
   const attackStateRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current`);
   return db.runTransaction(async tx => {
-    const [player, session, attackState] = await Promise.all([
+    const [player, session, attackState, facilitatorInstance] = await Promise.all([
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
       tx.get(sessionRef),
       tx.get(attackStateRef),
+      change.instanceId === undefined
+        ? Promise.resolve(undefined)
+        : tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
     ]);
     await requireConsoleAuthority(tx, change.sessionId, player, 'wing-commander', change.instanceId);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (player.get('role') !== 'gm' &&
-        (!isActivePlayer(player) || player.get('activeConsoleRoleId') !== 'wing-commander')) {
-      throw new HttpsError('permission-denied', 'An active Wing Commander console is required.');
-    }
     const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'buildFighter',
+        actor: {
+          uid,
+          player,
+          consoleHolderUid: player.get('activeConsoleRoleId') === 'wing-commander' ? uid : undefined,
+          facilitatorInstance,
+          now: new Date(),
+        },
+      },
       fingerprint,
       label: 'fighter construction',
       createdAt: FieldValue.serverTimestamp(),
