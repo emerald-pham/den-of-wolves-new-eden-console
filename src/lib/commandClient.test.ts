@@ -266,12 +266,16 @@ it('throws normalised copy, not the server text, for a caller that expects a rep
   expect((failure as Error).message).toBe('This command is not available to the current station.');
 });
 
-it('resolves no reply for a caller that expects one when its duplicate was dropped', async () => {
+it('throws "already being sent" copy, not a silent success, for a caller that expects a reply when its duplicate was dropped (C3)', async () => {
   const client = createCommandClient(transport);
   transport.handle(() => new Promise(() => undefined));
   void client.send(spec);
 
-  await expect(expectReply(client.send(spec))).resolves.toBeUndefined();
+  const failure = await expectReply(client.send(spec)).catch((cause: unknown) => cause);
+
+  expect(failure).toBeInstanceOf(CommandFailure);
+  expect((failure as CommandFailure).message).toBe('This command is already being sent. Wait for its result.');
+  expect(commandOutcomeUnknown((failure as CommandFailure).error)).toBe(false);
 });
 
 it('keeps the server failure as the cause, so a caller can read its structured details, while the message stays normalised', async () => {
