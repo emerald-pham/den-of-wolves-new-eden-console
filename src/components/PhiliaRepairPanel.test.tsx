@@ -1,16 +1,15 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as renderView, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { SHUTTLECRAFT } from '@/data/shuttles';
-import type { PhiliaRepairResult, PhiliaRepairStaleResult } from '@/lib/philiaRepairService';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
+import type { PhiliaRepairStaleResult } from '@/lib/philiaRepairService';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 
-const mocks = vi.hoisted(() => ({ repair: vi.fn() }));
-vi.mock('@/lib/philiaRepairService', async (importOriginal) => ({
-  ...await importOriginal<Record<string, unknown>>(),
-  repairConsolesFromPhilia: mocks.repair,
-}));
 vi.mock('./ShuttleControl', () => ({ default: () => <div aria-label="Shuttle control" /> }));
 
 import ShuttleConsoleTemplate from './ShuttleConsoleTemplate';
@@ -27,6 +26,40 @@ const shipResources = {
   aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 8, securityTeams: 9 },
   shepherd: { ore: 0, fuel: 4, food: 10, water: 8, materials: 8, securityTeams: 2 },
 };
+type Payload = Readonly<Record<string, unknown>>;
+
+/** The in-memory server for the panel's repair commands, and the client the panel sends through. */
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+/** Request ids the command module mints, in order. */
+let requestIds: string[];
+
+/** The Philia repair commands sent, without any other console read. */
+const repairCalls = () => transport.calls.filter(({ callable }) => callable === 'repairConsolesFromPhilia');
+
+/** Answer the next Philia repair commands in order: a reply builder or a pending reply. */
+function answerRepairs(...answers: ((payload: Payload) => unknown)[]): void {
+  transport.handle((callable, payload) => {
+    if (callable !== 'repairConsolesFromPhilia') throw new Error(`No in-memory reply for ${callable}.`);
+    const answer = answers.shift();
+    if (!answer) throw new Error('No Philia repair reply left.');
+    return answer(payload);
+  });
+}
+
+/** The wire reply for a committed or replayed repair of this exact request. */
+const repairReply = (patch: Readonly<Record<string, unknown>> = {}) => (payload: Payload) => ({
+  status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: 'philia',
+  hostShipId: 'dione', systemIds: [...(payload.systemIds as string[])].sort(),
+  materialsRemaining: 4, cycle: payload.expectedCycle, repairRevision: (payload.expectedRepairRevision as number) + 1,
+  ...patch,
+});
+
+function render(ui: ReactElement) {
+  return renderView(ui, { wrapper: ({ children }: { children: ReactNode }) =>
+    <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider> });
+}
+
 const staleReply = (patch: Partial<PhiliaRepairStaleResult> = {}): PhiliaRepairStaleResult => ({
   status: 'stale', sessionId: 's1', requestId: 'philia-repair-stable-id', shuttleId: 'philia',
   expectedHostShipId: 'dione', systemIds: ['reactor', 'storage'],
@@ -102,18 +135,14 @@ it('respects redacted prior repair usage without showing foreign host details', 
 });
 
 beforeEach(() => {
-  mocks.repair.mockReset();
-  vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'philia-repair-stable-id') });
+  transport = createInMemoryCommandTransport();
+  requestIds = ['philia-repair-stable-id'];
+  commands = createCommandClient(transport, () => requestIds.length > 1 ? requestIds.shift()! : requestIds[0]!);
   installSession();
 });
 
-afterEach(() => vi.unstubAllGlobals());
-
 it('places a playable repair control in Philia operations and sends the selected console', async () => {
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'dione', systemIds: ['reactor', 'storage'],
-    materialsRemaining: 4, cycle: 3, repairRevision: 1,
-  });
+  answerRepairs(repairReply());
   renderPhilia();
 
   const repair = screen.getByRole('region', { name: 'Philia console repair' });
@@ -123,11 +152,11 @@ it('places a playable repair control in Philia operations and sends the selected
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
 
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith({
-    requestId: 'philia-repair-stable-id', systemIds: ['reactor', 'storage'],
+  await waitFor(() => expect(repairCalls()).toEqual([{ callable: 'repairConsolesFromPhilia', payload: {
+    sessionId: 's1', requestId: 'philia-repair-stable-id', systemIds: ['reactor', 'storage'],
     expectedControlRevision: 2, expectedRepairRevision: 0,
     expectedCycle: 3, expectedHostShipId: 'dione',
-  }));
+  } }]));
   expect(await within(repair).findByRole('status'))
     .toHaveTextContent('Repaired 2 consoles // 4 materials remain.');
 });
@@ -177,37 +206,35 @@ it('requires fuel before choosing a second ship and enables the control after re
 
 it('keeps a failed request id for exact replay and exposes pending and error states', async () => {
   let rejectFirst!: (cause: Error) => void;
-  mocks.repair.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectFirst = reject; }))
-    .mockResolvedValueOnce({
-      status: 'replayed', hostShipId: 'dione', systemIds: ['reactor'],
-      materialsRemaining: 8, cycle: 3, repairRevision: 1,
-    });
+  answerRepairs(
+    () => new Promise((_resolve, reject) => { rejectFirst = reject; }),
+    repairReply({ status: 'replayed', systemIds: ['reactor'], materialsRemaining: 8 }),
+  );
   renderPhilia();
   const repair = screen.getByRole('region', { name: 'Philia console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   const repairButton = within(repair).getByRole('button', { name: 'Repair selected consoles' });
   fireEvent.click(repairButton);
   expect(within(repair).getByRole('button', { name: 'Repairing consoles…' })).toBeDisabled();
-  const firstCommand = mocks.repair.mock.calls[0]![0];
+  requestIds = ['philia-repair-unused-id'];
+  await waitFor(() => expect(repairCalls()).toHaveLength(1));
+  const firstPayload = repairCalls()[0]!.payload;
 
   await act(async () => rejectFirst(Object.assign(new Error('Connection lost before confirmation.'), { code: 'functions/unavailable' })));
   expect(await within(repair).findByRole('alert')).toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
   const retry = within(repair).getByRole('button', { name: 'Retry exact repair request' });
   fireEvent.click(retry);
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-  expect(mocks.repair.mock.calls[1]![0]).toEqual(firstCommand);
+  await waitFor(() => expect(repairCalls()).toHaveLength(2));
+  expect(repairCalls()[1]!.payload).toEqual(firstPayload);
+  expect(firstPayload.requestId).toBe('philia-repair-stable-id');
   expect(await within(repair).findByRole('status'))
     .toHaveTextContent('This repair was already recorded // 8 materials remain.');
 });
 
 it('preserves selected consoles, waits for current projection, then retries stale state explicitly with a new request', async () => {
-  const first = deferred<PhiliaRepairResult | PhiliaRepairStaleResult>();
-  mocks.repair.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
-    status: 'committed', hostShipId: 'dione', systemIds: ['reactor', 'storage'],
-    materialsRemaining: 4, cycle: 3, repairRevision: 2,
-  });
-  vi.stubGlobal('crypto', { randomUUID: vi.fn()
-    .mockReturnValueOnce('philia-repair-stable-id').mockReturnValueOnce('philia-repair-fresh-id') });
+  const first = deferred<unknown>();
+  answerRepairs(() => first.promise, repairReply({ repairRevision: 2 }));
+  requestIds = ['philia-repair-stable-id', 'philia-repair-fresh-id'];
   const view = renderPhilia();
   const repair = screen.getByRole('region', { name: 'Philia console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -229,11 +256,11 @@ it('preserves selected consoles, waits for current projection, then retries stal
     docking={dioneDocking} fuelled={false} /></MemoryRouter>);
   const retry = within(repair).getByRole('button', { name: 'Retry selected consoles with current state' });
   expect(retry).toBeEnabled();
-  expect(mocks.repair).toHaveBeenCalledTimes(1);
+  expect(repairCalls()).toHaveLength(1);
   fireEvent.click(retry);
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-  expect(mocks.repair.mock.calls[1]![0]).toEqual({
-    requestId: 'philia-repair-fresh-id', systemIds: ['reactor', 'storage'],
+  await waitFor(() => expect(repairCalls()).toHaveLength(2));
+  expect(repairCalls()[1]!.payload).toEqual({
+    sessionId: 's1', requestId: 'philia-repair-fresh-id', systemIds: ['reactor', 'storage'],
     expectedControlRevision: 3, expectedRepairRevision: 0,
     expectedCycle: 3, expectedHostShipId: 'dione',
   });
@@ -242,18 +269,14 @@ it('preserves selected consoles, waits for current projection, then retries stal
 });
 
 it('accepts a stale reply after its newer projection arrives without replaying automatically', async () => {
-  const first = deferred<PhiliaRepairResult | PhiliaRepairStaleResult>();
-  mocks.repair.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
-    status: 'committed', hostShipId: 'dione', systemIds: ['reactor'],
-    materialsRemaining: 8, cycle: 3, repairRevision: 2,
-  });
-  vi.stubGlobal('crypto', { randomUUID: vi.fn()
-    .mockReturnValueOnce('philia-repair-stable-id').mockReturnValueOnce('philia-repair-newer-snapshot-id') });
+  const first = deferred<unknown>();
+  answerRepairs(() => first.promise, repairReply({ materialsRemaining: 8 }));
+  requestIds = ['philia-repair-stable-id', 'philia-repair-newer-snapshot-id'];
   const view = renderPhilia();
   const repair = screen.getByRole('region', { name: 'Philia console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  expect(mocks.repair).toHaveBeenCalledTimes(1);
+  expect(repairCalls()).toHaveLength(1);
 
   const current = useSessionStore.getState();
   act(() => useSessionStore.getState().setSession({
@@ -266,17 +289,17 @@ it('accepts a stale reply after its newer projection arrives without replaying a
     docking={dioneDocking} fuelled={false} /></MemoryRouter>);
 
   await act(async () => first.resolve(staleReply({ systemIds: ['reactor'], currentRepairRevision: 1 })));
-  expect(mocks.repair).toHaveBeenCalledTimes(1);
+  expect(repairCalls()).toHaveLength(1);
   expect(within(repair).getByRole('button', { name: 'Retry selected consoles with current state' })).toBeEnabled();
   fireEvent.click(within(repair).getByRole('button', { name: 'Retry selected consoles with current state' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-  expect(mocks.repair.mock.calls[1]![0]).toMatchObject({
+  await waitFor(() => expect(repairCalls()).toHaveLength(2));
+  expect(repairCalls()[1]!.payload).toMatchObject({
     requestId: 'philia-repair-newer-snapshot-id', expectedControlRevision: 3, expectedRepairRevision: 1,
   });
 });
 
 it('invalidates stale retry readiness when the player edits the selected consoles', async () => {
-  mocks.repair.mockResolvedValueOnce(staleReply({ systemIds: ['reactor'] }));
+  answerRepairs(() => staleReply({ systemIds: ['reactor'] }));
   const view = renderPhilia();
   const repair = screen.getByRole('region', { name: 'Philia console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -300,8 +323,8 @@ it('invalidates stale retry readiness when the player edits the selected console
 });
 
 it('ignores a pending stale response after Dione Engineer authority is lost', async () => {
-  const first = deferred<PhiliaRepairResult | PhiliaRepairStaleResult>();
-  mocks.repair.mockReturnValueOnce(first.promise);
+  const first = deferred<unknown>();
+  answerRepairs(() => first.promise);
   renderPhilia();
   const repair = screen.getByRole('region', { name: 'Philia console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -319,9 +342,14 @@ it('ignores a pending stale response after Dione Engineer authority is lost', as
 it.each(['success', 'error'] as const)(
   'ignores an old-session %s callback after the member changes identity',
   async (oldOutcome) => {
-    const first = deferred<PhiliaRepairResult>();
-    const second = deferred<PhiliaRepairResult>();
-    mocks.repair.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    let firstPayload!: Payload;
+    let secondPayload!: Payload;
+    answerRepairs(
+      (payload) => { firstPayload = payload; return first.promise; },
+      (payload) => { secondPayload = payload; return second.promise; },
+    );
     const view = renderPhilia();
     const repair = screen.getByRole('region', { name: 'Philia console repair' });
     fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -344,15 +372,12 @@ it.each(['success', 'error'] as const)(
 
     fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
     fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-    expect(mocks.repair).toHaveBeenCalledTimes(2);
+    expect(repairCalls()).toHaveLength(2);
     expect(within(repair).getByRole('button', { name: 'Repairing consoles…' })).toBeDisabled();
 
     await act(async () => {
       if (oldOutcome === 'success') {
-        first.resolve({
-          status: 'committed', hostShipId: 'dione', systemIds: ['reactor'],
-          materialsRemaining: 8, cycle: 3, repairRevision: 1,
-        });
+        first.resolve(repairReply({ materialsRemaining: 8 })(firstPayload));
       } else {
         first.reject(new Error('Old session failed.'));
       }
@@ -361,10 +386,7 @@ it.each(['success', 'error'] as const)(
     expect(within(repair).queryByRole('alert')).not.toBeInTheDocument();
     expect(within(repair).queryByRole('status')).not.toBeInTheDocument();
 
-    await act(async () => second.resolve({
-      status: 'committed', hostShipId: 'dione', systemIds: ['reactor'],
-      materialsRemaining: 8, cycle: 3, repairRevision: 1,
-    }));
+    await act(async () => second.resolve(repairReply({ materialsRemaining: 8 })(secondPayload)));
     expect(await within(repair).findByRole('status'))
       .toHaveTextContent('Repaired 1 console // 8 materials remain.');
   },
