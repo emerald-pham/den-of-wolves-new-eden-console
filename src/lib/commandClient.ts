@@ -45,6 +45,13 @@ export interface ActionSpec<Reply> {
    */
   readonly replyEchoesRequest?: false;
   /**
+   * Whether the module adds `requestId` to the payload. Defaults to true. Set
+   * false only for a callable that takes no request id, whose idempotency key
+   * (if any) is in the payload; its reply cannot echo one, so binding is left
+   * to `parseReply`, and `request.requestId` there names nothing sent.
+   */
+  readonly sendsRequestId?: false;
+  /**
    * Actions sent through this module fail fast while the session is not fresh.
    * Actions that queue offline stay on the session outbox for now.
    */
@@ -151,8 +158,11 @@ export function createCommandClient(
       unsettled.set(key, requestId);
       inFlight.add(key);
       try {
-        const data = await transport.call(spec.callable, { sessionId, ...spec.payload, requestId });
-        const bound = spec.replyEchoesRequest === false || echoesRequest(data, requestId);
+        const sendsRequestId = spec.sendsRequestId !== false;
+        const data = await transport.call(spec.callable, sendsRequestId
+          ? { sessionId, ...spec.payload, requestId }
+          : { sessionId, ...spec.payload });
+        const bound = !sendsRequestId || spec.replyEchoesRequest === false || echoesRequest(data, requestId);
         const reply = bound ? spec.parseReply(data, { sessionId, requestId }) : undefined;
         if (reply === undefined) return { kind: 'error', error: UNBOUND_REPLY_ERROR };
         unsettled.delete(key);
