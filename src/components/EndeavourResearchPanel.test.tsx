@@ -22,6 +22,7 @@ vi.mock('@/lib/firestore', async (importOriginal) => {
   };
 });
 
+import { wolfAgentDetectorTestAction } from '@/lib/wolfAgentDetectorService';
 import EndeavourResearchPanel from './EndeavourResearchPanel';
 
 // The in-memory server answers each callable the panels send through the command module.
@@ -826,4 +827,33 @@ it('ignores a delayed stale reply after the Scientist loses Endeavour authority'
   });
   expect(screen.queryByRole('button', { name: 'Retry choice with current revisions' })).not.toBeInTheDocument();
   expect(screen.queryByText(/research changed while this choice was being checked/i)).not.toBeInTheDocument();
+});
+
+it('does not treat a detector test that is already being sent as recorded (C3)', async () => {
+  const user = userEvent.setup();
+  mocks.read.mockResolvedValue({
+    ...workspace,
+    tracks: [...workspace.tracks, {
+      trackId: 'wolf-agent-detector', name: 'Wolf Agent Detector', crossedBoxes: 4,
+      totalBoxes: 4, currentMaterialCost: null, complete: true,
+    }],
+    progress: { ...workspace.progress, 'wolf-agent-detector': 4 },
+    scienceDevices: {
+      revision: 1, ecmBuilt: false, detectorBuilt: true, ecmUsed: false, shepherdMaterials: 20,
+      buildCosts: { 'ecm-device': 18, 'wolf-agent-detector': 10 },
+    },
+  });
+  mocks.detectorState.mockImplementation((_sessionId, _uid, onState) => {
+    onState({ cycle: 3, revision: 2, testsUsed: 1 });
+    return vi.fn();
+  });
+  mocks.runDetector.mockImplementation(() => new Promise(() => undefined));
+  void client.send(wolfAgentDetectorTestAction('target', 2));
+
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  await user.selectOptions(await screen.findByLabelText('Player to test'), 'target');
+  await user.click(screen.getByRole('button', { name: 'Run detector test' }));
+
+  expect(await screen.findByText('The detector test could not be recorded. Refresh the console and try again.')).toBeVisible();
+  expect(mocks.runDetector).toHaveBeenCalledTimes(1);
 });
