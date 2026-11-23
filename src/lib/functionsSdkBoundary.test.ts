@@ -15,14 +15,6 @@ const ALLOWED = [
   join('src', 'lib', 'firebase.ts'),
 ];
 
-/**
- * Services the parallel #485/#486 leftovers work is moving onto the command
- * module. Remove each one as it lands; the check fails while a listed file no
- * longer calls the SDK, so this list can only shrink.
- */
-const MIGRATING_IN_485_486 = [
-];
-
 function applicationSources(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
@@ -36,5 +28,5 @@ it('only the command transport calls the Functions SDK', () => {
     .filter((path) => SDK_IMPORT.test(readFileSync(path, 'utf8')))
     .sort();
 
-  expect(callers).toEqual([...ALLOWED, ...MIGRATING_IN_485_486].sort());
+  expect(callers).toEqual([...ALLOWED].sort());
 });
