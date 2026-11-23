@@ -13,6 +13,11 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
   ['Wolf-attack hold', /\bwolfAttackBlocksNormalMovement\(/],
   ['Wolf-attack hold', /\brequireWolfAttackMovementReleased\(/],
   ['revision comparison', /expectedRevision\s*[!=]==|[!=]==\s*[\w.]*expectedRevision\b/],
+  // requireConsoleAuthority repeats the escape and live GM-instance checks a
+  // declared actor path makes; these actions keep only the console checks.
+  ['escape or GM-instance check inside console authority', /\brequireConsoleAuthority\(/],
+  ['escape check', /\brequirePlayerShipActionAuthority\(|\bplayerEscapeState\(/],
+  ['GM-instance check', /\bisLiveGmInstance\(/],
 ];
 
 /** Each exported callable in the main callables file that runs the command-receipt module. */

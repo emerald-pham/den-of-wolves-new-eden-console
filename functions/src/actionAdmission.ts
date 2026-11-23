@@ -24,10 +24,25 @@ import type { ActorRequirement } from './actor';
  *   same kind. Behaviour is unchanged; see PRODUCT_MILESTONE_ASSUMPTIONS.md
  *   entry ENG-478-A1.
  *
+ * - `trigger` marks a server task handler that Firebase runs on a document
+ *   write, a task queue or a schedule instead of a client call. It has no
+ *   actor path (`[]`): no client may invoke it, so the command-receipt module
+ *   admits nobody through its row.
+ * - `handlerAuthorization` records authorization the handler applies that no
+ *   actor path can express, such as "only the session owner" or "these command
+ *   types are facilitator-only". The row's paths are then broader than the
+ *   handler, so they are necessary, never sufficient.
+ *
  * The command-receipt module enforces a row for each action that runs through
  * it (`runCommandReceipt` in `commandReceipt.ts`). Every other action still
  * applies its own checks until a migration ticket routes it through that
  * module, so for those actions the row is a declaration, not enforcement.
+ *
+ * Authorization a row cannot express stays before `runCommandReceipt` reads
+ * the receipt: in the handler before the call, or as the admission's
+ * `authorize`, which the module runs right after the actor paths and requires
+ * for a row with `handlerAuthorization`. It never belongs in `preconditions`:
+ * a replay skips those, so a caller who fails it could read back a reply.
  */
 
 export type AdmissionPath = readonly ActorRequirement[];
@@ -44,6 +59,10 @@ export type ActionAdmissionDeclaration = Readonly<{
   revisionFields: readonly string[];
   /** Extra admission checks at the call site, in one plain sentence. */
   callSite: string;
+  /** Authorization the handler applies that `actor` cannot express; see the header. */
+  handlerAuthorization?: string;
+  /** How Firebase runs a server task handler; absent for a callable. */
+  trigger?: 'document-write' | 'task-queue' | 'schedule';
   /** A disagreement with same-kind actions, left for a rules decision. */
   openQuestion?: string;
 }>;
@@ -127,7 +146,7 @@ export const ACTION_ADMISSION = {
       'crisis revision.',
     openQuestion: 'When an admission already exists for the same crisis, the call returns a ' +
       'replayed result (and may finish a missing arrival activation) without comparing ' +
-      'expectedRevision (index.ts:15558-15598).',
+      'expectedRevision.',
   },
   advanceEndeavourResearchTrack: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -165,7 +184,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Same Quellon Explorer and fleet-group authority as the roll; no candidate ' +
       'disposition; Scouting action phase.',
-    openQuestion: 'Unlike rollHummingbirdHarvest (index.ts:40551-40552), allocation does not call ' +
+    openQuestion: 'Unlike rollHummingbirdHarvest, allocation does not call ' +
       'requireUsableShip for Quellon or the host, so a mutinous ship does not block allocation.',
   },
   applyAegisCommandAndControl: {
@@ -356,6 +375,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path needs activeConsoleRoleId wing-commander plus requireConsoleAuthority ' +
       '(pending replacement refused, AEGIS not in mutiny); GM path needs a scoped GM ship write ' +
       'grant for aegis; Maintenance action phase.',
+    handlerAuthorization: 'Before the receipt: a pending replacement and a mutinous AEGIS are ' +
+      'refused, and a GM needs a scoped GM ship write grant for aegis.',
     openQuestion: 'Non-GM path does not require role === \'player\'; ' +
       'requirePlayerShipActionAuthority only refuses escape when role is player.',
   },
@@ -443,6 +464,9 @@ export const ACTION_ADMISSION = {
       'facilitator-only; other commands need a recorded mission participant (Mission Leader for ' +
       'distributeExtraCard and dropOff); the player path checks neither role nor escape state; a ' +
       'mismatch records and returns a stale reply.',
+    handlerAuthorization: 'The player path admits only a recorded mission participant (the Mission ' +
+      'Leader for distributeExtraCard and dropOff), and openDiscards, addFacilitatorCards, resolve ' +
+      'and exploreSystems are facilitator-only.',
     openQuestion: 'Disagrees with discardPrivateMissionCard: the legacy discard requires role ' +
       'player, while this command\'s discardCard accepts any active member who is a recorded ' +
       'participant; neither refuses an escaping player.',
@@ -456,10 +480,10 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be the unique current P.D.F. Fighter Ace replacement (no pending ' +
       'replacement, no active console) aboard Refinery 124 with a matching source-officer ' +
       'permission; Refinery 124 must be usable.',
-    openQuestion: 'Escape refusal comes only from currentPdfFighterAceOwners ' +
-      '(index.ts:13764-13768), not from requirePlayerShipActionAuthority; ' +
+    openQuestion: 'Escape refusal comes only from currentPdfFighterAceOwners, ' +
+      'not from requirePlayerShipActionAuthority; ' +
       'getPdfFighterAceCombatView has no such refusal. permissionRevision is bound through ' +
-      'requirePdfFighterAcePermission (index.ts:14440) and was not traced further.',
+      'requirePdfFighterAcePermission and was not traced further.',
   },
   commitWolfBoardingDefenceChoice: {
     actor: [['active-player', 'player-role', 'not-escaping']],
@@ -760,6 +784,7 @@ export const ACTION_ADMISSION = {
     callSite: 'First path: the session owner (ownerUid), with no role or GM instance check; ' +
       'second path: a GM with a live owned instance; the target must be active and hold no core ' +
       'seat, assignment or Press state; no phase gate.',
+    handlerAuthorization: 'The first path admits only the session owner (ownerUid).',
   },
   evacuateShuttleSurvivorsCommand: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -911,7 +936,7 @@ export const ACTION_ADMISSION = {
       'usable.',
     openQuestion: 'No escape-state check on this read (currentPdfFighterAce does not check ' +
       'escapeState), while commitPdfFighterAceCombat and grantPdfFighterAcePermission refuse an ' +
-      'escaping Ace through currentPdfFighterAceOwners (index.ts:13764-13768). Console-holder here ' +
+      'escaping Ace through currentPdfFighterAceOwners. Console-holder here ' +
       'means holding the Fighter Ace replacement role, not a console.',
   },
   getPdfFighterAcePermissionView: {
@@ -1278,6 +1303,17 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedSetupRevision'],
     callSite: 'A mismatch records and returns a stale reply.',
   },
+  parkShuttlesAtAirspaceClosure: {
+    actor: [],
+    trigger: 'task-queue',
+    wolfAttack: { exception: 'While an attack blocks normal movement the task is stale and parks ' +
+      'nothing.' },
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Private Cloud Tasks queue; re-reads the session in its transaction and parks only ' +
+      'when the task still matches the live turn, ordinary airspace window and deadline, otherwise ' +
+      'it retries early, reschedules a successor or drops as stale.',
+  },
   passAegisCommandAndControl: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
     wolfAttack: { exception: 'Requires a declared attack in its targeting step after Commander ' +
@@ -1433,6 +1469,16 @@ export const ACTION_ADMISSION = {
     callSite: 'Current service-shuttle holder in a fleet group containing the docked host; ' +
       'Coordination phase; expectedCycle also compared; a mismatch returns a stale reply.',
   },
+  reconcileAirspaceClosureTasks: {
+    actor: [],
+    trigger: 'schedule',
+    wolfAttack: { exception: 'Enqueues no deadline task for a session whose attack blocks normal ' +
+      'movement.' },
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Every five minutes, one bounded page of active sessions; enqueues a missing or due ' +
+      'deadline task, writes only its page cursor and never mutates a session.',
+  },
   recordApproachingVesselResponse: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'allowed',
@@ -1547,7 +1593,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true with a scoped GM ship write ' +
       'grant.',
-    openQuestion: 'addShipDamage requires expectedRevision on new commands (index.ts:38520), but ' +
+    openQuestion: 'addShipDamage requires expectedRevision on new commands, but ' +
       'repairAllShipDamage still accepts a new command without it.',
   },
   repairConsolesFromAlly: {
@@ -1862,8 +1908,7 @@ export const ACTION_ADMISSION = {
       'group; host ship not in mutiny; needs lifted airspace in the live Coordination window; no GM ' +
       'path.',
     openQuestion: 'No Wolf attack-state read; the lifted-airspace requirement may indirectly ' +
-      'block mining during an attack because attack state keeps airspace restricted ' +
-      '(index.ts:1615-1626).',
+      'block mining during an attack because attack state keeps airspace restricted.',
   },
   runMaintenance: {
     actor: [
@@ -1938,6 +1983,15 @@ export const ACTION_ADMISSION = {
     callSite: 'GM-only: no player path; source-ship vessel revision mismatch returns a stale ' +
       'receipt without mutation; requires active gameplay phase and the destroyed ship not already ' +
       'scavenged.',
+  },
+  scheduleAirspaceClosureParking: {
+    actor: [],
+    trigger: 'document-write',
+    wolfAttack: { exception: 'Plans no deadline task while an attack blocks normal movement.' },
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Runs on each session write whose closure schedule changed; enqueues the deadline or ' +
+      'pause-watch task and never mutates a session.',
   },
   sendFleetGroupMessage: {
     actor: [['active-player']],

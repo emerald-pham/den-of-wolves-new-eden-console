@@ -22,13 +22,32 @@ export function productionBuildRefusal({ command, env }) {
   return null;
 }
 
+// Every build records what it was built for, so a Hosting release can refuse a
+// dist meant for another project or wired to the emulators
+// (scripts/deploy-firebase-surfaces.mjs). A demo- build passes the guard above
+// but must never reach a live project's Hosting.
+export const BUILD_TARGET_FILE = 'build-target.json';
+
+export function buildTarget(env) {
+  return {
+    projectId: env.VITE_FIREBASE_PROJECT_ID ?? COMMITTED_PROJECT_ID,
+    useEmulators: env.VITE_USE_EMULATORS === '1',
+    castingEnabled: env.VITE_CASTING_ENABLED === '1',
+  };
+}
+
 export function productionBuildGuardPlugin() {
+  let env = {};
   return {
     name: 'production-build-guard',
     apply: 'build',
     configResolved(config) {
       const refusal = productionBuildRefusal({ command: config.command, env: config.env });
       if (refusal) throw new Error(refusal);
+      env = config.env;
+    },
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: BUILD_TARGET_FILE, source: `${JSON.stringify(buildTarget(env))}\n` });
     },
   };
 }

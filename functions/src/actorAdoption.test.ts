@@ -17,14 +17,13 @@ const REMAINING_COPIES: Readonly<Record<string, string>> = {
   'castingCallableTransport.ts': 'hashes the uid for transport telemetry; admits nobody',
   'smallShipJump.ts': 'passes the uid to the requireUid injected from index.ts',
   'voyage33MovementCallable.ts': 'passes the uid to the requireUid injected from index.ts',
-  'sameTableTradeCallable.ts': 'passes the uid to the requireUid injected from index.ts',
   'scoutResultCallable.ts': 'read projection whose presence check also refuses future timestamps',
   'memberSessionCallable.ts': 'read projection with no presence-freshness check',
   'castingCompanionCallable.ts': 'facilitator casting tool that refuses legacy records without presence',
 };
 
 const OWN_ACTOR_CHECK = [
-  /\bfunction\s+(requireUid|requireActorUid|activePlayer|isActivePlayer|connectedPlayer|activeMember)\s*\(/,
+  /\bfunction\s+(requireUid|requireActorUid|activePlayer|isActivePlayer|requireActivePlayer|connectedPlayer|activeMember)\s*\(/,
   /\bisPresenceStale\(/,
   /\bauth\?\.uid\b/,
   /\.get\('connected'\) !== true/,
