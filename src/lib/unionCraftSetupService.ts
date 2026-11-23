@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import type { ActionSpec } from './commandClient';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { UnionCraftStartingHostReply } from '../../functions/src/unionCraftSetupCallable';
@@ -18,16 +19,16 @@ export function unionCraftStartingHostAction(
   const { session, me, gmInstance } = useSessionStore.getState();
   if (!session || !me || me.role !== 'gm' || me.sessionId !== session.id || !gmInstance ||
       gmInstance.sessionId !== session.id || gmInstance.uid !== me.uid)
-    throw Error('A current facilitator instance is required.');
+    throw new ClientGuardError('A current facilitator instance is required.');
   if (session.setupConfirmed !== true || session.configurationLocked === true || session.currentTurn !== 0 ||
-      !['lobby', 'casting'].includes(session.phase)) throw Error('Confirm the current setup before choosing the Union starting host.');
+      !['lobby', 'casting'].includes(session.phase)) throw new ClientGuardError('Confirm the current setup before choosing the Union starting host.');
   const choice = UNION_CRAFT_STARTING_HOSTS[craftId];
-  if (!session.activeRoleIds?.includes(choice.roleId)) throw Error('The confirmed Union station is unavailable.');
+  if (!session.activeRoleIds?.includes(choice.roleId)) throw new ClientGuardError('The confirmed Union station is unavailable.');
   if (!(choice.hosts as readonly string[]).includes(hostShipId) || !session.activeVesselIds?.includes(hostShipId))
-    throw Error('Choose one of the Union station’s paired active ships.');
+    throw new ClientGuardError('Choose one of the Union station’s paired active ships.');
   const revision = session.setupRevision;
   if (!Number.isSafeInteger(revision) || (revision as number) < 0 || !Number.isSafeInteger((revision as number) + 1))
-    throw Error('The setup request is invalid.');
+    throw new ClientGuardError('The setup request is invalid.');
   const expectedSetupRevision = revision as number;
   return {
     callable: 'setUnionCraftStartingHost',
