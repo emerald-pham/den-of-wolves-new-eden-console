@@ -1,6 +1,7 @@
 import { httpsCallable } from 'firebase/functions';
 import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
+import { dispatchSessionEvent } from './sessionDispatch';
 import { captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { replaceTurnStateOnPhase, turnLimitForSession, turnPhaseState, turnStateForPhaseContext } from './turnPhase';
 export interface ClearCycleBriefingRequest { readonly expectedCycle: number; readonly expectedPausedAt: string; readonly requestId: string; }
@@ -24,5 +25,5 @@ export async function clearTurnAdvanceInterstitial(request: ClearCycleBriefingRe
       reply.data.status !== 'cleared' || reply.data.cycle !== request.expectedCycle || reply.data.pausedAt !== request.expectedPausedAt ||
       !phase || phase.turn !== request.expectedCycle) return;
   const entity = turnStateForPhaseContext(reply.data.turnState,phase,active.currentTurn,turnLimitForSession(active));
-  useSessionStore.getState().setSession(replaceTurnStateOnPhase(active,phase,entity));
+  dispatchSessionEvent({ type: 'feature-reply', basis: active, session: replaceTurnStateOnPhase(active,phase,entity) });
 }
