@@ -32,13 +32,16 @@ test('eligible Base maintenance waits for the actual workspace before deciding i
   `},bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(root,'src')},
   loader:{'.css':'empty','.png':'dataurl'},define:{'import.meta.env':JSON.stringify({MODE:'test',DEV:false})},
   plugins:[{name:'inert-maintenance-network-ports',setup(builder){
-    builder.onResolve({filter:/^@\/(store\/useSessionStore|lib\/(maintenanceService|shipDamageService|consoleAccess))$/},args=>
+    // The panel sends through the client command module (#486), so the inert
+    // ports are the action builders and the injected command client.
+    builder.onResolve({filter:/^@\/(store\/useSessionStore|lib\/(maintenanceService|shipDamageService|consoleAccess|commandClientContext))$/},args=>
       ({path:args.path,namespace:'maintenance-port'}));
     builder.onLoad({filter:/.*/,namespace:'maintenance-port'},args=>({contents:
       args.path.includes('useSessionStore')?`export const useSessionStore=selector=>selector({session:{id:'fixture-session',currentTurn:1,phase:'active'},me:{uid:'original-eo',role:'player'},connection:'live',sessionSnapshotFreshness:'server'});export const selectHasLiveServerSnapshot=state=>state.connection==='live'&&state.sessionSnapshotFreshness==='server';`:
       args.path.includes('consoleAccess')?`export const useConsoleAccess=()=>({writable:true,roleId:'executive-officer'});`:
-      args.path.includes('maintenanceService')?`export const runMaintenance=async()=>{},rollbackMaintenance=async()=>{};`:
-        `export const assignShipDamage=async()=>{},repairAllShipDamage=async()=>{};`}));
+      args.path.includes('commandClientContext')?`export const useCommandClient=()=>({async send(spec){(window.__proofCalls??=[]).push(spec.payload);return {kind:'reply',reply:{}};}});`:
+      args.path.includes('maintenanceService')?`export const maintenanceAction=(shipId,action,expectedRevision)=>({callable:'runMaintenance',payload:{shipId,action,expectedRevision}}),maintenanceRollbackAction=(shipId,expectedRevision)=>({callable:'rollbackMaintenance',payload:{shipId,expectedRevision}});`:
+        `export const assignShipDamageAction=shipId=>({callable:'addShipDamage',payload:{shipId}}),repairAllShipDamageAction=shipId=>({callable:'repairAllShipDamage',payload:{shipId}});`}));
   }}]});
   await withProofBrowserCleanup(async resources=>{
     resources.browserServer=await chromium.launchServer({headless:true});
