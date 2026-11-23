@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import GorgoneionMissionSupportPanel from './GorgoneionMissionSupportPanel';
 import type { ReadResult } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
+import type { NormalizedCommandError } from '@/lib/commandErrors';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   confirmGorgoneionMissionSupportProjection,
@@ -191,7 +193,7 @@ export default function GorgoneionMissionSupportWorkspace() {
     setSubmitting(true);
     setStatusMessage('Applying the one-use pre-deal deck support…');
     try {
-      let refusedCode: string | undefined;
+      let refused: NormalizedCommandError | undefined;
       try {
         const outcome = await commands.send(gorgoneionMissionSupportAction({
           projection: visibleProjection,
@@ -199,11 +201,14 @@ export default function GorgoneionMissionSupportWorkspace() {
           bottomCardIds: nextBottom,
         }));
         if (outcome.kind === 'dropped') return;
-        if (outcome.kind === 'error') refusedCode = outcome.error.code;
-      } catch {
-        refusedCode = 'client-guard';
+        if (outcome.kind === 'error') refused = outcome.error;
+      } catch (cause) {
+        // The client refused to build the apply, so nothing was sent and there is no receipt to reuse.
+        setStatusMessage(caughtErrorMessage(cause, 'Refresh the exact inspected partition before applying mission support.'));
+        return;
       }
-      if (refusedCode === undefined) {
+      const refusedCode = refused?.code;
+      if (refused === undefined) {
         setProjection(null);
         setTopCardIds([]);
         setBottomCardIds([]);
@@ -213,8 +218,10 @@ export default function GorgoneionMissionSupportWorkspace() {
         setTopCardIds([]);
         setBottomCardIds([]);
         setStatusMessage('The server no longer authorizes this projection. The inspected cards were cleared.');
-      } else {
+      } else if (commandOutcomeUnknown(refused)) {
         setStatusMessage('No confirmation was received. Retry the unchanged inspected partition to reuse its request receipt.');
+      } else {
+        setStatusMessage(refused.message);
       }
     } finally {
       setSubmitting(false);
