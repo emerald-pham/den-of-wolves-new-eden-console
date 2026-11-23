@@ -37,6 +37,17 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
     ],
   },
   {
+    version: '0.5.84',
+    implementationProgress: {
+      completed: 703, total: 751, percentage: '93.61%',
+      done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
+    },
+    changes: [
+      'The single-player demo no longer stops on the last Cycle 1 transmission screen: the transmission now finishes on its own and Cycle 1 begins. A demo already stuck there needs a new session.',
+      '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    ],
+  },
+  {
     version: '0.5.83',
     implementationProgress: {
       completed: 703, total: 751, percentage: '93.61%',
