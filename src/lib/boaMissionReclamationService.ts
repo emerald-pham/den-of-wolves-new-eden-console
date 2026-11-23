@@ -1,6 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec, ReadSpec } from './commandClient';
+import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { dockingForShuttle } from '@/data/shuttles';
 import boa from '@/data/vessels/boa';
@@ -10,8 +9,8 @@ import type {
   BoaMissionReclamationWorkspaceReply,
 } from '../../functions/src/boaMissionReclamationContract';
 
+/** One Boa pre-deal task choice; the command module adds the session and request id. */
 export interface BoaMissionReclamationChoiceCommand {
-  readonly requestId: string;
   readonly missionOpportunityId: string;
   readonly taskOpportunityId: string;
   readonly expectedControlRevision: number;
@@ -119,52 +118,78 @@ function parseWorkspace(value: unknown, expected: Readonly<{
     cycle: expected.cycle, opportunities, lapsedChoices };
 }
 
-export async function readBoaMissionReclamationWorkspace(sessionId: string):
-Promise<BoaMissionReclamationWorkspaceReply> {
+/** The workspace binds to the Boa station that read it; a station that moved while loading is refused. */
+export function boaMissionReclamationWorkspaceRead(): ReadSpec<BoaMissionReclamationWorkspaceReply> {
   const { session, me } = useSessionStore.getState();
-  if (!session || !me || session.id !== sessionId || typeof me.fleetGroupId !== 'string') {
+  if (!session || !me || typeof me.fleetGroupId !== 'string') {
     throw new Error('Reconnect to the current fleet before reading Boa mission opportunities.');
   }
-  requireFreshSessionAuthority('Reconnect to read the current Boa mission opportunities.');
-  const { controlRevision, cycle, hostShipId } = currentBoaHolder(sessionId, me.uid);
-  const binding = { sessionId, actorUid: me.uid, groupId: me.fleetGroupId, hostShipId, controlRevision, cycle };
-  const response = await httpsCallable<{ sessionId: string }, unknown>(
-    functions(), 'readBoaMissionReclamationWorkspace',
-  )({ sessionId });
-  const live = currentBoaHolder(sessionId, me.uid);
-  if (useSessionStore.getState().me?.fleetGroupId !== binding.groupId || live.controlRevision !== binding.controlRevision ||
-      live.cycle !== binding.cycle || live.hostShipId !== binding.hostShipId) {
-    throw new Error('Boa changed stations while loading mission opportunities. Refresh the current workspace.');
-  }
-  return parseWorkspace(response.data, binding);
+  const { controlRevision, cycle, hostShipId } = currentBoaHolder(session.id, me.uid);
+  const binding = {
+    sessionId: session.id, actorUid: me.uid, groupId: me.fleetGroupId, hostShipId, controlRevision, cycle,
+  };
+  return {
+    callable: 'readBoaMissionReclamationWorkspace',
+    parseReply: (data, request) => {
+      try {
+        const live = currentBoaHolder(binding.sessionId, binding.actorUid);
+        return request.sessionId === binding.sessionId &&
+          useSessionStore.getState().me?.fleetGroupId === binding.groupId &&
+          live.controlRevision === binding.controlRevision && live.cycle === binding.cycle &&
+          live.hostShipId === binding.hostShipId ? parseWorkspace(data, binding) : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  };
 }
 
-export async function chooseBoaMissionReclamationOpportunity(
+/**
+ * One Boa pre-deal task choice, sent through the command module. It refuses a
+ * choice for a station or cycle that has moved, and accepts only the receipt
+ * for this request while the same Recycler still holds Boa.
+ */
+export function boaMissionReclamationChoiceAction(
   command: BoaMissionReclamationChoiceCommand,
-): Promise<BoaMissionReclamationChoiceReply> {
+): ActionSpec<BoaMissionReclamationChoiceReply> {
   const { session, me } = useSessionStore.getState();
   if (!session || !me) throw new Error('Reconnect before choosing a Boa mission task.');
-  requireFreshSessionAuthority('Reconnect before choosing a Boa mission task.');
   const { controlRevision, cycle } = currentBoaHolder(session.id, me.uid);
-  if (!ID.test(command.requestId) || !ID.test(command.missionOpportunityId) ||
-      !/^[A-M]-\d+$/.test(command.taskOpportunityId) ||
+  if (!ID.test(command.missionOpportunityId) || !/^[A-M]-\d+$/.test(command.taskOpportunityId) ||
       !isCount(command.expectedControlRevision) || !isCount(command.expectedChoiceRevision) ||
       !Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
       command.expectedControlRevision !== controlRevision || command.expectedCycle !== cycle) {
     throw new Error('Boa changed stations or cycles. Refresh before choosing a mission task.');
   }
-  const payload = { sessionId: session.id, ...command };
-  const response = await httpsCallable<typeof payload, unknown>(
-    functions(), 'chooseBoaMissionReclamationOpportunity',
-  )(payload);
-  currentBoaHolder(session.id, me.uid);
-  const value = response.data;
-  if (!isRecord(value) || (value.status !== 'committed' && value.status !== 'replayed') ||
-      value.sessionId !== session.id || value.requestId !== command.requestId ||
-      value.missionOpportunityId !== command.missionOpportunityId ||
-      value.taskOpportunityId !== command.taskOpportunityId ||
-      value.choiceRevision !== command.expectedChoiceRevision + 1) {
-    throw new Error('The Boa mission choice reply did not match the current request. Refresh before retrying.');
-  }
-  return value as unknown as BoaMissionReclamationChoiceReply;
+  const payload = {
+    missionOpportunityId: command.missionOpportunityId,
+    taskOpportunityId: command.taskOpportunityId,
+    expectedControlRevision: command.expectedControlRevision,
+    expectedChoiceRevision: command.expectedChoiceRevision,
+    expectedCycle: command.expectedCycle,
+  };
+  const uid = me.uid;
+  return {
+    callable: 'chooseBoaMissionReclamationOpportunity',
+    payload,
+    // The same task choice against the same revisions is one command, retried with one request id.
+    retryIdentity: JSON.stringify([
+      payload.missionOpportunityId, payload.taskOpportunityId, payload.expectedControlRevision,
+      payload.expectedChoiceRevision, payload.expectedCycle,
+    ]),
+    offline: 'fail-fast',
+    parseReply: (value, request) => {
+      try {
+        currentBoaHolder(request.sessionId, uid);
+      } catch {
+        return undefined;
+      }
+      return isRecord(value) && (value.status === 'committed' || value.status === 'replayed') &&
+        value.sessionId === request.sessionId && value.requestId === request.requestId &&
+        value.missionOpportunityId === command.missionOpportunityId &&
+        value.taskOpportunityId === command.taskOpportunityId &&
+        value.choiceRevision === command.expectedChoiceRevision + 1
+        ? value as unknown as BoaMissionReclamationChoiceReply : undefined;
+    },
+  };
 }
