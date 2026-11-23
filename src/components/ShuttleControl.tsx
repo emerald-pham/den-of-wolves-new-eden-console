@@ -1,26 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { subscribeConnectedPlayers, subscribeShuttleDeparture } from '@/lib/firestore';
-import { transferShuttleControl } from '@/lib/shuttleControlService';
+import { transferShuttleControlAction } from '@/lib/shuttleControlService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
-  beginShuttleTransit,
-  completeShuttleArrival,
-  requestShuttleDeparture,
-  retargetShuttleTransit,
+  beginShuttleTransitAction,
+  completeShuttleArrivalAction,
+  requestShuttleDepartureAction,
+  retargetShuttleTransitAction,
 } from '@/lib/shuttleDepartureService';
-import {
-  canReplayShuttleCargoTransfer,
-  replayShuttleCargoTransfer,
-  transferShuttleCargo,
-} from '@/lib/shuttleCargoService';
-import type {
-  ShuttleCargoTransferAttempt,
-  ShuttleCargoTransferAuthorityBinding,
-} from '@/lib/shuttleCargoService';
+import { shuttleCargoTransferAction } from '@/lib/shuttleCargoService';
+import type { ShuttleCargoTransferAuthorityBinding } from '@/lib/shuttleCargoService';
 import {
   captureServiceShuttleRechargeAuthority,
   hasCurrentServiceShuttleRechargeReplayAuthority,
-  rechargeHostConsoleFromShuttle,
-  replayServiceShuttleRecharge,
+  serviceShuttleRechargeAction,
 } from '@/lib/serviceShuttleRechargeService';
 import type {
   ServiceShuttleRechargeAuthorityBinding,
@@ -28,7 +21,7 @@ import type {
   ServiceShuttleRechargeStaleResult,
 } from '@/lib/serviceShuttleRechargeService';
 import {
-  evacuateShuttleSurvivors,
+  evacuateShuttleSurvivorsAction,
   MAX_SHUTTLE_EVACUATION_PER_CYCLE,
   validShuttleEvacuationAmounts,
 } from '@/lib/shuttleEvacuationService';
@@ -38,11 +31,11 @@ import { findShip } from '@/data/ships';
 import { dockingForShuttle, SHUTTLECRAFT, shuttleDestinationIsAllowed } from '@/data/shuttles';
 import { RESOURCE_DEFINITIONS, type ResourceId } from '@/data/resources';
 import { SERVICE_SHUTTLE_IDS, serviceRechargeConsoleOptions } from '@/data/serviceShuttleRecharge';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import type { NormalizedCommandError } from '@/lib/commandErrors';
 import {
+  blacksmithRepairAction,
   captureBlacksmithRepairAuthority,
   hasCurrentBlacksmithRepairAuthority,
-  repairConsolesFromBlacksmith,
 } from '@/lib/blacksmithRepairService';
 import type {
   BlacksmithRepairAuthorityBinding,
@@ -57,6 +50,7 @@ import {
   type SessionAuthorityCheckpoint,
 } from '@/lib/sessionMutationAuthority';
 import { readSessionDraft, writeSessionDraft, type SessionDraftScope } from '@/lib/sessionDraftStorage';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -153,38 +147,12 @@ type ServiceShuttleRechargeRecovery =
 
 const EMPTY_SYSTEM_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_CARGO_TYPES: readonly ResourceId[] = Object.freeze([]);
-const AMBIGUOUS_RECHARGE_OUTCOME_CODES = new Set([
-  'unavailable', 'deadline-exceeded',
-]);
 
-function hasAmbiguousServiceShuttleRechargeOutcome(cause: unknown): boolean {
-  const failure = normalizeCommandError(cause);
-  if (!AMBIGUOUS_RECHARGE_OUTCOME_CODES.has(failure.code) || failure.kind !== 'unavailable-service') {
-    return false;
-  }
-  if (typeof cause !== 'object' || cause === null) return false;
+/** A lost movement race: the live shuttle location from the server replaces the player's choice. */
+const MOVEMENT_CONFLICT_MESSAGE = 'Shuttle movement changed; the current server location is available.';
 
-  // A server response with details is a classified outcome, even when its
-  // transport wrapper uses an ambiguous code. Keep exact replay only for a
-  // bare transport failure with no server-declared result.
-  if ('kind' in cause && cause.kind !== undefined) return false;
-  if ('details' in cause && cause.details !== undefined) return false;
-  if (!('customData' in cause) || typeof cause.customData !== 'object' || cause.customData === null) {
-    return true;
-  }
-  const customData = cause.customData as Record<string, unknown>;
-  return customData.serverResponse === undefined;
-}
-
-function isUncertainCargoTransfer(
-  cause: unknown,
-): cause is Error & { readonly attempt: ShuttleCargoTransferAttempt } {
-  return cause instanceof Error && cause.name === 'ShuttleCargoTransferUncertainError' &&
-    'attempt' in cause;
-}
-
-function isConfirmedCargoRejection(cause: unknown): cause is Error {
-  return cause instanceof Error && cause.name === 'ShuttleCargoTransferRejectedError';
+function movementErrorMessage(error: NormalizedCommandError): string {
+  return error.kind === 'conflict' ? MOVEMENT_CONFLICT_MESSAGE : error.message;
 }
 
 function captureCargoAttemptAuthority(
@@ -287,6 +255,7 @@ export default function ShuttleControl({ control }: Props) {
   const session = useSessionStore((state) => state.session)!;
   const me = useSessionStore((state) => state.me)!;
   const connection = useSessionStore((state) => state.connection);
+  const commands = useCommandClient();
   const snapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const [deadlineClock, setDeadlineClock] = useState(() => Date.now());
   const [players, setPlayers] = useState<readonly Player[]>([]);
@@ -309,7 +278,7 @@ export default function ShuttleControl({ control }: Props) {
   });
   const [cargoRetry, setCargoRetry] = useState<CargoRetry | null>(null);
   const [uncertainCargoAttempts, setUncertainCargoAttempts] = useState<
-    ReadonlyMap<string, ShuttleCargoTransferAttempt>
+    ReadonlyMap<string, CargoTransferAttempt>
   >(() => new Map());
   const [cargoStatus, setCargoStatus] = useState<CargoStatus | null>(null);
   const [rechargeConsoleId, setRechargeConsoleId] = useState('');
@@ -397,7 +366,7 @@ export default function ShuttleControl({ control }: Props) {
   const cargoRetryWaiting = Boolean(cargoRetryMatchesDraft && activeCargoRetry &&
     cargoAttemptAuthorityIsCurrent(activeCargoRetry.authority) && !cargoRetryReady);
   const uncertainCargoReady = Boolean(uncertainCargo && currentCargoAuthority &&
-    canReplayShuttleCargoTransfer(uncertainCargo));
+    cargoAttemptAuthorityIsCurrent(uncertainCargo.authority));
   const uncertainCargoAuthorityWaiting = Boolean(uncertainCargo && !uncertainCargoReady);
   const visibleCargoStatus = visibleCargoAuthorityKey &&
     cargoStatus?.authorityKey === visibleCargoAuthorityKey
@@ -623,29 +592,28 @@ export default function ShuttleControl({ control }: Props) {
     setArrivalPendingKey(key);
     setStatus('');
     setArrivalStatus(null);
-    void completeShuttleArrival(
+    void commands.send(completeShuttleArrivalAction(
       control.shuttleId,
       transit?.transitRequestId ?? '',
       control.revision,
-    ).then((result) => {
-      if (!isCurrentArrivalAttempt(attempt)) return;
+    )).then((outcome) => {
+      if (!isCurrentArrivalAttempt(attempt) || outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setArrivalStatus({ key, message: movementErrorMessage(outcome.error) });
+        return;
+      }
+      const result = outcome.reply;
       setArrivalCompleteKey(key);
       setArrivalStatus({
         key,
         message: `Shuttle arrived at ${findShip(result.hostShipId)?.name ?? result.hostShipId}.`,
-      });
-    }).catch((cause) => {
-      if (!isCurrentArrivalAttempt(attempt)) return;
-      setArrivalStatus({
-        key,
-        message: cause instanceof Error ? cause.message : 'Shuttle arrival could not be confirmed.',
       });
     }).finally(() => {
       if (!isCurrentArrivalAttempt(attempt)) return;
       if (arrivalPendingKeyRef.current === key) arrivalPendingKeyRef.current = null;
       setArrivalPendingKey((current) => current === key ? null : current);
     });
-  }, [control.revision, control.shuttleId, isCurrentArrivalAttempt, transit?.transitRequestId]);
+  }, [commands, control.revision, control.shuttleId, isCurrentArrivalAttempt, transit?.transitRequestId]);
 
   useEffect(() => {
     if (!transit || !canRequestDeparture || transit.holderUid !== me.uid) {
@@ -692,16 +660,19 @@ export default function ShuttleControl({ control }: Props) {
     setPending(true);
     setStatus('');
     try {
-      await transferShuttleControl(
+      const outcome = await commands.send(transferShuttleControlAction(
         control.shuttleId,
         action,
         control.revision,
         action === 'handoff' ? targetUid : undefined,
-      );
+      ));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(outcome.error.message);
+        return;
+      }
       setStatus(action === 'reclaim' ? 'Shuttle control reclaimed.' : 'Shuttle control handed off.');
       setTargetUid('');
-    } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Shuttle control transfer failed.');
     } finally {
       setPending(false);
     }
@@ -712,18 +683,21 @@ export default function ShuttleControl({ control }: Props) {
     setPending(true);
     setStatus('');
     try {
-      await requestShuttleDeparture(
+      const outcome = await commands.send(requestShuttleDepartureAction(
         control.shuttleId,
         destinationShipId,
         control.revision,
         session.turnPhase.turn,
-      );
+      ));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(movementErrorMessage(outcome.error));
+        return;
+      }
       // Rules can deny the listener while this private route does not exist.
       // The committed request creates it; bind a fresh current-authority read.
       setDepartureReadRevision(revision => revision + 1);
       setStatus(`Departure requested to ${findShip(destinationShipId)?.name ?? destinationShipId}.`);
-    } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Shuttle departure request failed.');
     } finally {
       setPending(false);
     }
@@ -734,15 +708,18 @@ export default function ShuttleControl({ control }: Props) {
     setPending(true);
     setStatus('');
     try {
-      await beginShuttleTransit(
+      const outcome = await commands.send(beginShuttleTransitAction(
         control.shuttleId,
         departure.requestId,
         control.revision,
         departure.cycle,
-      );
+      ));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(movementErrorMessage(outcome.error));
+        return;
+      }
       setStatus(`Transit begun to ${findShip(departure.destinationShipId)?.name ?? departure.destinationShipId}.`);
-    } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Shuttle transit failed.');
     } finally {
       setPending(false);
     }
@@ -761,19 +738,21 @@ export default function ShuttleControl({ control }: Props) {
     retargetPendingRef.current = checkpoint;
     setPending(true);
     setStatus('');
-    void retargetShuttleTransit(
+    void commands.send(retargetShuttleTransitAction(
       control.shuttleId,
       transit.transitRequestId,
       destination,
       control.revision,
       transit.cycle,
-    ).then(() => {
-      if (!isCurrentRetargetAttempt(attempt)) return;
+      transit.revision,
+    )).then((outcome) => {
+      if (!isCurrentRetargetAttempt(attempt) || outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(movementErrorMessage(outcome.error));
+        return;
+      }
       setStatus(`Course changed to ${findShip(destination)?.name ?? destination}.`);
       setDestinationShipId('');
-    }).catch((cause) => {
-      if (!isCurrentRetargetAttempt(attempt)) return;
-      setStatus(cause instanceof Error ? cause.message : 'Shuttle course change failed.');
     }).finally(() => {
       if (!isCurrentRetargetAttempt(attempt)) return;
       retargetPendingRef.current = null;
@@ -805,15 +784,15 @@ export default function ShuttleControl({ control }: Props) {
       cargoAuthorityScopeKey(current.authority) === authorityKey ? null : current);
   }
 
-  function rememberUncertainCargoAttempt(attempt: ShuttleCargoTransferAttempt): void {
+  function rememberUncertainCargoAttempt(attempt: CargoTransferAttempt): void {
     const authorityKey = cargoAuthorityScopeKey(attempt.authority);
     setUncertainCargoAttempts((current) => new Map(current).set(authorityKey, attempt));
   }
 
-  function clearUncertainCargoAttempt(attempt: ShuttleCargoTransferAttempt): void {
+  function clearUncertainCargoAttempt(attempt: CargoTransferAttempt): void {
     const authorityKey = cargoAuthorityScopeKey(attempt.authority);
     setUncertainCargoAttempts((current) => {
-      if (current.get(authorityKey)?.command.requestId !== attempt.command.requestId) return current;
+      if (current.get(authorityKey) !== attempt) return current;
       const next = new Map(current);
       next.delete(authorityKey);
       return next;
@@ -836,23 +815,34 @@ export default function ShuttleControl({ control }: Props) {
 
   async function performCargoTransfer(
     attempt: CargoTransferAttempt,
-    exactAttempt?: ShuttleCargoTransferAttempt,
+    exactAttempt?: CargoTransferAttempt,
   ): Promise<void> {
     setPending(true);
     setCargoStatusForAuthority(attempt.authority, exactAttempt
       ? 'Checking the exact cargo request with the server…'
       : `Transferring ${attempt.amount} ${RESOURCE_DEFINITIONS.find((resource) => resource.id === attempt.resourceId)?.label ?? attempt.resourceId}…`);
     try {
-      const result = exactAttempt
-        ? await replayShuttleCargoTransfer(exactAttempt)
-        : await transferShuttleCargo(
-            attempt.authority.shuttleId,
-            attempt.resourceId,
-            attempt.direction,
-            attempt.amount,
-            attempt.authority.expectedControlRevision,
-          );
-      if (result?.status === 'stale') {
+      // An exact retry rebuilds the same choice under the same authority, so the
+      // command module resends its original request id.
+      const outcome = await commands.send(shuttleCargoTransferAction(
+        attempt.authority, attempt.resourceId, attempt.direction, attempt.amount,
+      ));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        if (commandOutcomeUnknown(outcome.error)) {
+          rememberUncertainCargoAttempt(attempt);
+          setCargoStatusForAuthority(attempt.authority, exactAttempt
+            ? 'The exact cargo request is retained because its server outcome remains unconfirmed. Restore the same live holder authority before retrying.'
+            : 'The cargo transfer result is uncertain. Retry the exact request to check its server receipt.');
+        } else {
+          if (exactAttempt) clearUncertainCargoAttempt(exactAttempt);
+          clearCargoRetryForAuthority(attempt.authority);
+          setCargoStatusForAuthority(attempt.authority, outcome.error.message);
+        }
+        return;
+      }
+      const result = outcome.reply;
+      if (result.status === 'stale') {
         if (result.hostShipId !== attempt.authority.hostShipId ||
             !Number.isSafeInteger(result.currentControlRevision) ||
             result.currentControlRevision <= attempt.authority.expectedControlRevision) {
@@ -878,21 +868,6 @@ export default function ShuttleControl({ control }: Props) {
       clearCargoRetryForAuthority(attempt.authority);
       setCargoStatusForAuthority(attempt.authority,
         `${attempt.direction === 'load' ? 'Loaded' : 'Unloaded'} ${attempt.amount} ${RESOURCE_DEFINITIONS.find((resource) => resource.id === attempt.resourceId)?.label ?? attempt.resourceId}.`);
-    } catch (cause) {
-      if (isUncertainCargoTransfer(cause)) {
-        rememberUncertainCargoAttempt(cause.attempt);
-        setCargoStatusForAuthority(cause.attempt.authority,
-          'The cargo transfer result is uncertain. Retry the exact request to check its server receipt.');
-      } else if (exactAttempt && !isConfirmedCargoRejection(cause)) {
-        rememberUncertainCargoAttempt(exactAttempt);
-        setCargoStatusForAuthority(exactAttempt.authority,
-          'The exact cargo request is retained because its server outcome remains unconfirmed. Restore the same live holder authority before retrying.');
-      } else {
-        if (exactAttempt) clearUncertainCargoAttempt(exactAttempt);
-        clearCargoRetryForAuthority(attempt.authority);
-        setCargoStatusForAuthority(attempt.authority,
-          cause instanceof Error ? cause.message : 'Shuttle cargo transfer failed.');
-      }
     } finally {
       setPending(false);
     }
@@ -909,13 +884,7 @@ export default function ShuttleControl({ control }: Props) {
 
   async function retryExactCargoTransfer(): Promise<void> {
     if (busy || !uncertainCargo || !uncertainCargoReady) return;
-    const attempt: CargoTransferAttempt = {
-      authority: uncertainCargo.authority,
-      resourceId: uncertainCargo.command.resourceId,
-      direction: uncertainCargo.command.direction,
-      amount: uncertainCargo.command.amount,
-    };
-    await performCargoTransfer(attempt, uncertainCargo);
+    await performCargoTransfer(uncertainCargo, uncertainCargo);
   }
 
   async function retryCargoTransfer(): Promise<void> {
@@ -944,17 +913,25 @@ export default function ShuttleControl({ control }: Props) {
     if (busy || !evacuationAvailable ||
         !evacuationDestinations.includes(evacuationDestinationShipId) ||
         !evacuationAmounts.includes(evacuationAmount)) return;
+    const cycle = session.currentTurn;
+    if (!Number.isSafeInteger(cycle) || (cycle as number) < 1) {
+      setStatus('Reconnect during an active cycle before evacuating survivors.');
+      return;
+    }
     setPending(true);
     setStatus('');
     try {
-      await evacuateShuttleSurvivors(
+      const outcome = await commands.send(evacuateShuttleSurvivorsAction(
         control.shuttleId, evacuationDestinationShipId, evacuationAmount, control.revision,
-        evacuationLedger?.revision ?? 0,
-      );
+        cycle as number, evacuationLedger?.revision ?? 0,
+      ));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(outcome.error.message);
+        return;
+      }
       setStatus(`Moved ${evacuationAmount.toLocaleString()} survivors to ${findShip(evacuationDestinationShipId)?.name ?? evacuationDestinationShipId}.`);
       setEvacuationAmount(0);
-    } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Survivor evacuation failed.');
     } finally {
       setPending(false);
     }
@@ -992,14 +969,12 @@ export default function ShuttleControl({ control }: Props) {
       command = mode === 'stale-retry' && staleRechargeRecovery
         ? {
             ...staleRechargeRecovery.command,
-            requestId: window.crypto.randomUUID(),
             expectedControlRevision: liveControl.revision,
             expectedMaintenanceRevision: liveHostCycle.revision,
             expectedCycle: liveCycle as number,
             expectedHostShipId: liveDocking.shipId,
           }
         : {
-            requestId: window.crypto.randomUUID(),
             shuttleId: control.shuttleId,
             consoleId: rechargeConsoleId,
             expectedControlRevision: liveControl.revision,
@@ -1012,16 +987,31 @@ export default function ShuttleControl({ control }: Props) {
       try {
         authority = captureServiceShuttleRechargeAuthority(liveSession, liveMe, command);
       } catch (cause) {
-        setStatus(cause instanceof Error ? cause.message : 'Refresh the live service-shuttle authority before recharging.');
+        setStatus(caughtErrorMessage(cause, 'Refresh the live service-shuttle authority before recharging.'));
         return;
       }
     }
     setPending(true);
     setStatus('');
     try {
-      const result = mode === 'exact-replay'
-        ? await replayServiceShuttleRecharge(command)
-        : await rechargeHostConsoleFromShuttle(command);
+      // An exact replay resends the stored command, so the command module reuses its request id.
+      const outcome = await commands.send(serviceShuttleRechargeAction(command, authority));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        if (!commandOutcomeUnknown(outcome.error)) {
+          setRechargeRecovery(null);
+          setStatus(outcome.error.kind === 'stale-revision'
+            ? 'The Coordination cycle changed before this request could be accepted. The old recharge request cannot carry into this cycle; change the selection before starting a new request.'
+            : outcome.error.message);
+        } else if (hasCurrentServiceShuttleRechargeReplayAuthority(authority)) {
+          setRechargeRecovery({ kind: 'uncertain', authority, command });
+          setStatus('The service-shuttle recharge result could not be confirmed. Retry the exact request to check its server receipt.');
+        } else {
+          setRechargeRecovery(null);
+        }
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         setRechargeRecovery({ kind: 'stale', stale: result, authority, command });
         return;
@@ -1031,19 +1021,6 @@ export default function ShuttleControl({ control }: Props) {
       setRechargeConsoleId('');
       setRechargeProductionScrap(false);
       setRechargeProductionOreAmount(1);
-    } catch (cause) {
-      if (!hasAmbiguousServiceShuttleRechargeOutcome(cause)) {
-        const failure = normalizeCommandError(cause);
-        setRechargeRecovery(null);
-        setStatus(failure.kind === 'stale-revision'
-          ? 'The Coordination cycle changed before this request could be accepted. The old recharge request cannot carry into this cycle; change the selection before starting a new request.'
-          : failure.message);
-      } else if (hasCurrentServiceShuttleRechargeReplayAuthority(authority)) {
-        setRechargeRecovery({ kind: 'uncertain', authority, command });
-        setStatus(cause instanceof Error ? cause.message : 'Service-shuttle recharge result could not be confirmed.');
-      } else {
-        setRechargeRecovery(null);
-      }
     } finally {
       setPending(false);
     }
@@ -1054,25 +1031,38 @@ export default function ShuttleControl({ control }: Props) {
         !Number.isSafeInteger(session.currentTurn) || !repairSelectionEligible ||
         (retry ? !repairRetryReady : repairRecovery !== null)) return;
     const command = {
-      requestId: window.crypto.randomUUID(),
       systemIds: [...repairSystemIds],
       expectedControlRevision: control.revision,
       expectedRepairRevision: blacksmithRepairRevision,
       expectedCycle: session.currentTurn as number,
       expectedHostShipId: docking.shipId,
     };
+    let action: ReturnType<typeof blacksmithRepairAction>;
     let authority: BlacksmithRepairAuthorityBinding;
     try {
+      // The builder refuses a selection or holder that cannot repair now, before anything is sent.
+      action = blacksmithRepairAction(command);
       authority = captureBlacksmithRepairAuthority(session as GameSession, me as Player, command);
     } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Refresh the live Blacksmith authority before repairing.');
+      setStatus(caughtErrorMessage(cause, 'Refresh the live Blacksmith authority before repairing.'));
       return;
     }
     if (retry) setRepairRecovery(null);
     setPending(true);
     setStatus('');
     try {
-      const result = await repairConsolesFromBlacksmith(command);
+      const outcome = await commands.send(action);
+      if (outcome.kind === 'dropped') return;
+      if (!hasCurrentBlacksmithRepairAuthority(authority)) {
+        setRepairRecovery(null);
+        setStatus('Blacksmith repair authority changed. Refresh the live console before retrying.');
+        return;
+      }
+      if (outcome.kind === 'error') {
+        setStatus(outcome.error.message);
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         setRepairRecovery({ stale: result, authority });
         setRepairSystemIds([...command.systemIds]);
@@ -1082,8 +1072,6 @@ export default function ShuttleControl({ control }: Props) {
         setStatus(`Repaired ${result.systemIds.length} console${result.systemIds.length === 1 ? '' : 's'} // ${result.materialsRemaining} materials remain.`);
         setRepairSystemIds([]);
       }
-    } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Blacksmith repair failed.');
     } finally {
       setPending(false);
     }

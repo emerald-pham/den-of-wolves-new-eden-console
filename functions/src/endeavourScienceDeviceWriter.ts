@@ -1,21 +1,18 @@
-import { FieldValue, Timestamp, getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { decideActionAuthorization } from './actionMetadata';
+import { requireSignedInUid } from './actor';
+import { requireEndeavourScientist } from './endeavourScientistAuthority';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
 import { parseEndeavourEcmDeviceState } from './endeavourEcmDevice';
 import { endeavourScienceDeviceBuildCost, parseEndeavourScienceDevicesState,
   resolveEndeavourScienceDeviceBuild, type EndeavourScienceDeviceId } from './endeavourScienceDevices';
+import { isEndeavourScienceDeviceBuildCost } from './endeavourScienceDeviceCosts';
 import { parseEndeavourResearchCadenceState } from './endeavourResearchCadence';
-import { fleetGroupRecord } from './fleetGroups';
-import { boundCoreConsoleRole } from './consoleRolePolicy';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { isPresenceStale } from './sessionLifecycle';
-import { parseShuttleControl } from './shuttleControl';
 import { turnPhaseState } from './turnZero';
 import { serviceRechargeResourceState } from './serviceShuttleRecharge';
-import { isResourceShipId } from './resources';
-import { ROLE_IDS } from './roleConfiguration';
 import { requirePursuitEmergencyWindowAbsent } from './pursuitEmergencyWindow';
 
 type Fields = Record<string, unknown>;
@@ -59,6 +56,22 @@ function commandFor(value: unknown): BuildCommand {
   return value as BuildCommand;
 }
 
+const DEVICE_SCIENTIST_DENIAL = 'Only the current connected Shepherd Scientist may build science devices.';
+const DEVICE_SCIENTIST_DENIALS = Object.freeze({
+  actor: DEVICE_SCIENTIST_DENIAL,
+  escaping: DEVICE_SCIENTIST_DENIAL,
+  roster: 'The Shepherd Scientist role is unavailable.',
+  holder: 'The current Scientist must hold Endeavour.',
+  fleetState: 'The authoritative Shepherd fleet state is unavailable.',
+  group: 'The Scientist is outside the current Shepherd group.',
+});
+
+/** Device builds also refuse a pending replacement and a different selected console. */
+function deviceBuilderRecord(actor: DocumentSnapshot): boolean {
+  return actor.get('replacementStatus') == null &&
+    (actor.get('activeConsoleRoleId') == null || actor.get('activeConsoleRoleId') === 'shepherd-scientist');
+}
+
 async function requireScientist(
   tx: Transaction,
   session: DocumentSnapshot,
@@ -66,39 +79,10 @@ async function requireScientist(
   sessionId: string,
   uid: string,
 ): Promise<number> {
-  const lastSeen = actor.get('lastSeenAt');
-  const rawEscape = actor.get('escapeState');
-  if (!actor.exists || actor.get('role') !== 'player' || actor.get('connected') !== true || actor.get('kickedAt') != null ||
-      actor.get('replacementRoleId') != null || actor.get('replacementStatus') != null ||
-      boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist' ||
-      (actor.get('activeConsoleRoleId') != null && actor.get('activeConsoleRoleId') !== 'shepherd-scientist') ||
-      (lastSeen !== undefined && (!(lastSeen instanceof Timestamp) || isPresenceStale(lastSeen.toDate(), new Date()))) ||
-      (rawEscape !== undefined && rawEscape !== null)) {
-    throw new HttpsError('permission-denied', 'Only the current connected Shepherd Scientist may build science devices.');
-  }
-  const roleIds = session.get('activeRoleIds');
-  if (!Array.isArray(roleIds) || roleIds.some((role) =>
-    typeof role !== 'string' || !ROLE_IDS.includes(role as typeof ROLE_IDS[number])) ||
-      new Set(roleIds).size !== roleIds.length || !roleIds.includes('shepherd-scientist')) {
-    throw new HttpsError('permission-denied', 'The Shepherd Scientist role is unavailable.');
-  }
-  const control = parseShuttleControl(session.get('shuttleControl'))?.endeavour;
-  if (!control || control.ownerRoleId !== 'shepherd-scientist' || control.holderUid !== uid) {
-    throw new HttpsError('permission-denied', 'The current Scientist must hold Endeavour.');
-  }
-  const groupId = actor.get('fleetGroupId');
-  const vesselIds = session.get('activeVesselIds');
-  if (typeof groupId !== 'string' || !Array.isArray(vesselIds) ||
-      vesselIds.some((id) => typeof id !== 'string' || !isResourceShipId(id)) ||
-      new Set(vesselIds).size !== vesselIds.length || !vesselIds.includes('shepherd')) {
-    throw new HttpsError('failed-precondition', 'The authoritative Shepherd fleet state is unavailable.');
-  }
-  const groupSnapshot = await tx.get(getFirestore().doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-  const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-  if (!group || group.id !== groupId || !group.memberUids.includes(uid) || !group.vesselIds.includes('shepherd')) {
-    throw new HttpsError('permission-denied', 'The Scientist is outside the current Shepherd group.');
-  }
-  return control.revision;
+  const { controlRevision } = await requireEndeavourScientist({
+    tx, session, actor, sessionId, uid, denials: DEVICE_SCIENTIST_DENIALS, actorAlsoRequires: deviceBuilderRecord,
+  });
+  return controlRevision;
 }
 
 function legacyRequestPaths(sessionId: string, requestId: string): string[] {
@@ -133,16 +117,12 @@ function safeCommittedResult(value: unknown, command: BuildCommand): value is Fi
       value.cycle !== command.expectedCycle || value.deviceId !== command.deviceId || value.built !== true ||
       value.deviceRevision !== command.expectedDeviceRevision + 1 || !counter(value.shepherdMaterials) ||
       !counter(value.materialCost)) return false;
-  const validCosts = command.deviceId === 'ecm-device' ? [18, 13, 9, 7, 5] : [18, 12, 10];
-  return validCosts.includes(value.materialCost as number);
+  return isEndeavourScienceDeviceBuildCost(command.deviceId, value.materialCost);
 }
 
 /** Charge the printed construction price and persist Built in one private transaction. */
 export const buildEndeavourScienceDevice = onCall<Fields>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = request.auth?.uid;
-  if (typeof uid !== 'string' || uid.length === 0) {
-    throw new HttpsError('unauthenticated', 'Sign in before purchasing an Endeavour science device.');
-  }
+  const uid = requireSignedInUid(request.auth, 'Sign in before purchasing an Endeavour science device.');
   const command = commandFor(request.data);
   const fingerprint = fingerprintFor(uid, command);
   const db = getFirestore();

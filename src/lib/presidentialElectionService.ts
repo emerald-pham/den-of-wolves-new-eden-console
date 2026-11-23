@@ -1,55 +1,61 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
+import {
+  CommandFailure,
+  defaultCommandClient,
+  expectReply,
+  type ActionSpec,
+  type CommandClient,
+} from './commandClient';
 import type { PresidentialElectionPolicyInput } from '@/types/presidentialElection';
 
-function sessionAuthority(): {
-  readonly sessionId: string;
-  readonly revision: number;
-  readonly instanceId?: string;
-} {
+/** The server answers with the election projection; the workspace waits for the session projection. */
+type ElectionReply = Readonly<Record<string, unknown>>;
+
+/** A facilitator action names its claimed console instance; a ballot is a member's own vote. */
+function electionAction(callable: string, payload: Readonly<Record<string, unknown>>,
+  facilitatorRequired?: string): ActionSpec<ElectionReply> {
   const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before using the election workspace.');
-  requireFreshSessionAuthority();
-  return { sessionId: session.id, revision: session.presidentialElection?.revision ?? 0,
-    ...(gmInstance ? { instanceId: gmInstance.id } : {}) };
+  if (facilitatorRequired !== undefined && !gmInstance) {
+    throw new CommandFailure({ kind: 'unauthorized', code: 'permission-denied', message: facilitatorRequired });
+  }
+  return {
+    callable,
+    payload: {
+      ...(facilitatorRequired !== undefined && gmInstance ? { instanceId: gmInstance.id } : {}),
+      expectedRevision: session?.presidentialElection?.revision ?? 0,
+      ...payload,
+    },
+    replyEchoesRequest: false,
+    parseReply: (data) => typeof data === 'object' && data !== null ? data as ElectionReply : undefined,
+  };
 }
 
-export async function configurePresidentialElection(policy: PresidentialElectionPolicyInput): Promise<void> {
-  const authority = sessionAuthority();
-  if (!authority.instanceId) throw new Error('Claim the facilitator console before fixing election procedure.');
-  await httpsCallable(functions(), 'configurePresidentialElection')({
-    sessionId: authority.sessionId, instanceId: authority.instanceId, requestId: window.crypto.randomUUID(),
-    expectedRevision: authority.revision,
-    policy: { ...policy, eligibleVoterUids: [...policy.eligibleVoterUids] },
-  });
+export async function configurePresidentialElection(policy: PresidentialElectionPolicyInput,
+  commands: CommandClient = defaultCommandClient): Promise<void> {
+  await expectReply(commands.send(electionAction('configurePresidentialElection',
+    { policy: { ...policy, eligibleVoterUids: [...policy.eligibleVoterUids] } },
+    'Claim the facilitator console before fixing election procedure.')));
 }
 
 export async function castPresidentialBallot(ballot: {
   readonly presidentCandidateId: string;
   readonly vicePresidentCandidateId?: string;
-}): Promise<void> {
-  const authority = sessionAuthority();
-  await httpsCallable(functions(), 'castPresidentialBallot')({
-    sessionId: authority.sessionId, requestId: window.crypto.randomUUID(), expectedRevision: authority.revision,
+}, commands: CommandClient = defaultCommandClient): Promise<void> {
+  await expectReply(commands.send(electionAction('castPresidentialBallot', {
     presidentCandidateId: ballot.presidentCandidateId,
     ...(ballot.vicePresidentCandidateId ? { vicePresidentCandidateId: ballot.vicePresidentCandidateId } : {}),
-  });
+  })));
 }
 
+/** A refused resolution keeps the server failure as the CommandFailure cause, for the vacancy details. */
 export async function resolvePresidentialElection(decision?: {
   readonly presidentCandidateId?: string;
   readonly vicePresidentCandidateId?: string;
   readonly confirmVicePresidentVacancy?: boolean;
-}): Promise<void> {
-  const authority = sessionAuthority();
-  if (!authority.instanceId) throw new Error('Claim the facilitator console before resolving an election.');
-  await httpsCallable(functions(), 'resolvePresidentialElection')({
-    sessionId: authority.sessionId, instanceId: authority.instanceId, requestId: window.crypto.randomUUID(),
-    expectedRevision: authority.revision,
+}, commands: CommandClient = defaultCommandClient): Promise<void> {
+  await expectReply(commands.send(electionAction('resolvePresidentialElection', {
     ...(decision?.presidentCandidateId ? { presidentCandidateId: decision.presidentCandidateId } : {}),
     ...(decision?.vicePresidentCandidateId ? { vicePresidentCandidateId: decision.vicePresidentCandidateId } : {}),
     ...(decision?.confirmVicePresidentVacancy ? { confirmVicePresidentVacancy: true } : {}),
-  });
+  }, 'Claim the facilitator console before resolving an election.')));
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { listPendingScoutRequests, resolvePendingScoutRequest, listGmScoutResolutionLog } from '@/lib/scoutResultService';
 import { GmScoutRevealPanel, GmScoutResolutionLog, type GmScoutResolutionLogView, type PendingScoutRequestView } from './ScoutResultPanels';
 
@@ -11,6 +12,7 @@ export default function GmScoutRevealController() {
   const instanceId = useSessionStore((state) => state.gmInstance?.id);
   const connection = useSessionStore((state) => state.connection);
   const freshness = useSessionStore((state) => state.sessionSnapshotFreshness);
+  const { transport } = useCommandClient();
   const [log, setLog] = useState<readonly GmScoutResolutionLogView[]>([]);
   const [requests, setRequests] = useState<readonly PendingScoutRequestView[]>([]);
   const [refreshCount, setRefreshCount] = useState(0);
@@ -27,7 +29,9 @@ export default function GmScoutRevealController() {
         connection !== 'live' || freshness !== 'server') return;
     const load = async () => {
       try {
-        const [pending, results] = await Promise.all([listPendingScoutRequests(), listGmScoutResolutionLog()]);
+        const [pending, results] = await Promise.all([
+          listPendingScoutRequests(transport), listGmScoutResolutionLog(transport),
+        ]);
         if (!disposed) { setRequests(pending); setLog(results); }
       } catch {
         if (!disposed) {
@@ -40,7 +44,7 @@ export default function GmScoutRevealController() {
     };
     void load();
     return () => { disposed = true; if (timer) clearTimeout(timer); };
-  }, [sessionId, uid, role, instanceId, connection, freshness, refreshCount]);
+  }, [sessionId, uid, role, instanceId, connection, freshness, refreshCount, transport]);
 
   if (!sessionId || !uid || role !== 'gm' || !instanceId) return null;
   if (connection !== 'live' || freshness !== 'server') {
@@ -52,9 +56,11 @@ export default function GmScoutRevealController() {
     setRevealingRequestId(requestId);
     setFeedback('');
     try {
-      const result = await resolvePendingScoutRequest(requestId);
+      const result = await resolvePendingScoutRequest(requestId, transport);
       setFeedback(`System ${result.targetCoordinate} // ${result.systemFact.title} revealed to its requester.`);
-      const [pending, results] = await Promise.all([listPendingScoutRequests(), listGmScoutResolutionLog()]);
+      const [pending, results] = await Promise.all([
+        listPendingScoutRequests(transport), listGmScoutResolutionLog(transport),
+      ]);
       setRequests(pending); setLog(results);
     } catch {
       setFeedback('Reveal not confirmed. Refresh the queue and retry this request.');

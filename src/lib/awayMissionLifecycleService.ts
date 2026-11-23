@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
@@ -8,8 +9,9 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
-import { app, auth, functions } from './firebase';
+import { app, auth } from './firebase';
+import { callableCommandTransport, CommandFailure, type CommandTransport } from './commandClient';
+import { normalizeCommandError } from './commandErrors';
 import { useSessionStore } from '@/store/useSessionStore';
 import { hasSecretD6DifficultySite } from '../../functions/src/missionSecretDifficulty';
 import {
@@ -201,6 +203,8 @@ export interface AwayMissionLifecycleClientActions {
 
 export interface AwayMissionLifecycleActionDependencies {
   readonly invoke?: (payload: AwayMissionLifecycleCallablePayload) => Promise<unknown>;
+  /** The port the default invoker sends through; ignored when `invoke` is supplied. */
+  readonly transport?: CommandTransport;
   readonly createRequestId?: () => string;
 }
 
@@ -700,7 +704,7 @@ function parseLifecycleReply(
   actorUid: string,
   expectsPrivateState: boolean,
 ): AwayMissionLifecycleCallableReply {
-  if (!isRecord(value)) throw new Error('The server returned an invalid away-mission lifecycle result.');
+  if (!isRecord(value)) throw new ClientGuardError('The server returned an invalid away-mission lifecycle result.');
   const stale = value.status === 'stale';
   const expectedKeys = stale
     ? ['status', 'sessionId', 'missionId', 'requestId', 'revision', 'expectedRevision', 'currentRevision', 'publicState', 'privateState']
@@ -712,7 +716,7 @@ function parseLifecycleReply(
       value.requestId !== expected.requestId || !isRevision(revision) ||
       !parseAwayMissionLifecyclePublicState(value.publicState, expected.missionId) ||
       (value.publicState as Data).revision !== revision) {
-    throw new Error('The server returned an invalid away-mission lifecycle result.');
+    throw new ClientGuardError('The server returned an invalid away-mission lifecycle result.');
   }
   const publicState = parseAwayMissionLifecyclePublicState(value.publicState, expected.missionId)!;
   const privateState = value.privateState === null
@@ -724,12 +728,12 @@ function parseLifecycleReply(
     });
   if ((value.privateState !== null && !privateState) || (expectsPrivateState && !privateState) ||
       (!expectsPrivateState && value.privateState !== null)) {
-    throw new Error('The server returned an invalid private away-mission projection.');
+    throw new ClientGuardError('The server returned an invalid private away-mission projection.');
   }
   if (stale && (!isRevision(value.expectedRevision) || value.expectedRevision !== expected.expectedRevision ||
       !isRevision(value.currentRevision) || value.currentRevision !== revision ||
       (value.currentRevision as number) <= expected.expectedRevision)) {
-    throw new Error('The server returned an invalid stale away-mission result.');
+    throw new ClientGuardError('The server returned an invalid stale away-mission result.');
   }
   return {
     status: value.status as AwayMissionLifecycleCallableReply['status'],
@@ -753,14 +757,24 @@ function commandFingerprint(payload: Data): string {
 }
 
 function isAmbiguousTransportFailure(error: unknown): boolean {
-  return AMBIGUOUS_TRANSPORT_ERRORS.has(errorCode(error) ?? '');
+  const code = error instanceof CommandFailure ? `functions/${error.error.code}` : errorCode(error);
+  return AMBIGUOUS_TRANSPORT_ERRORS.has(code ?? '');
+}
+
+/** A server or transport failure reaches the player as normalised copy, never as its own text. */
+function safeCommandFailure(error: unknown): unknown {
+  return error instanceof CommandFailure || errorCode(error) === undefined
+    ? error
+    : new CommandFailure(normalizeCommandError(error));
 }
 
 export function createAwayMissionLifecycleActions(
   readContext: () => AwayMissionLifecycleClientContext,
   dependencies: AwayMissionLifecycleActionDependencies = {},
 ): AwayMissionLifecycleClientActions {
-  const invoke = dependencies.invoke ?? invokeLifecycleCallable;
+  const transport = dependencies.transport ?? callableCommandTransport;
+  const invoke = dependencies.invoke ?? ((payload: AwayMissionLifecycleCallablePayload) =>
+    invokeLifecycleCallable(transport, payload));
   const createRequestId = dependencies.createRequestId ?? (() => globalThis.crypto.randomUUID());
   let pendingRequest: Readonly<{
     fingerprint: string;
@@ -773,24 +787,24 @@ export function createAwayMissionLifecycleActions(
   ): Promise<void> => {
     const context = readContext();
     if (!context.sessionId || !context.actorUid || context.authenticatedUid !== context.actorUid) {
-      throw new Error('The away-mission command belongs to a different authenticated player identity.');
+      throw new ClientGuardError('The away-mission command belongs to a different authenticated player identity.');
     }
     if (!context.hasFreshServerAuthority) {
-      throw new Error('Reconnect until the current mission state is available before continuing.');
+      throw new ClientGuardError('Reconnect until the current mission state is available before continuing.');
     }
     if (!context.sessionIsActive && !pendingRequest) {
-      throw new Error('Away-mission commands require the active game session.');
+      throw new ClientGuardError('Away-mission commands require the active game session.');
     }
     if (!isNonEmptyString(context.missionId) || !isNonEmptyString(context.missionLeaderUid) ||
-        !isRevision(context.revision)) throw new Error('The current away-mission projection is incomplete.');
+        !isRevision(context.revision)) throw new ClientGuardError('The current away-mission projection is incomplete.');
     if (GM_COMMANDS.has(type)) {
       if (context.actorRole !== 'gm' || !isNonEmptyString(context.instanceId)) {
-        throw new Error('Claim an active facilitator instance before changing facilitator mission state.');
+        throw new ClientGuardError('Claim an active facilitator instance before changing facilitator mission state.');
       }
     } else {
-      if (context.actorRole !== 'player') throw new Error('Join the mission as an active player before continuing.');
+      if (context.actorRole !== 'player') throw new ClientGuardError('Join the mission as an active player before continuing.');
       if (LEADER_COMMANDS.has(type) && context.actorUid !== context.missionLeaderUid) {
-        throw new Error('Only the Mission Leader can perform this away-mission action.');
+        throw new ClientGuardError('Only the Mission Leader can perform this away-mission action.');
       }
     }
     const base: Omit<AwayMissionLifecycleCallablePayload, 'requestId'> = {
@@ -810,24 +824,23 @@ export function createAwayMissionLifecycleActions(
       actorRole: context.actorRole,
     });
     if (pendingRequest && pendingRequest.fingerprint !== fingerprint) {
-      throw new Error('Retry the same away-mission request before submitting a different request.');
+      throw new ClientGuardError('Retry the same away-mission request before submitting a different request.');
     }
     const payload = pendingRequest?.payload ?? {
       ...base,
       requestId: createRequestId(),
     };
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(payload.requestId)) {
-      throw new Error('The away-mission request identifier is invalid.');
+      throw new ClientGuardError('The away-mission request identifier is invalid.');
     }
     pendingRequest = { fingerprint, payload };
 
     try {
-      const reply = parseLifecycleReply(
-        await invoke(payload), payload, context.actorUid, !GM_COMMANDS.has(type),
-      );
+      const sent = await invoke(payload).catch((error: unknown) => { throw safeCommandFailure(error); });
+      const reply = parseLifecycleReply(sent, payload, context.actorUid, !GM_COMMANDS.has(type));
       if (reply.status === 'stale') {
         pendingRequest = null;
-        throw new Error('The mission state changed while you were working. Review the refreshed mission state and retry.');
+        throw new ClientGuardError('The mission state changed while you were working. Review the refreshed mission state and retry.');
       }
       pendingRequest = null;
     } catch (error) {
@@ -854,20 +867,26 @@ export function createAwayMissionLifecycleActions(
   };
 }
 
-async function invokeLifecycleCallable(payload: AwayMissionLifecycleCallablePayload): Promise<unknown> {
+async function invokeLifecycleCallable(
+  transport: CommandTransport,
+  payload: AwayMissionLifecycleCallablePayload,
+): Promise<unknown> {
   const store = useSessionStore.getState();
   const actorUid = store.me?.uid;
   if (!actorUid || store.session?.id !== payload.sessionId) {
-    throw new Error('The away-mission command belongs to a different session identity.');
+    throw new ClientGuardError('The away-mission command belongs to a different session identity.');
   }
   requireFreshSessionAuthority();
   const checkpoint = captureSessionAuthority(payload.sessionId, actorUid);
-  const call = httpsCallable<AwayMissionLifecycleCallablePayload, unknown>(
-    functions(), 'commitAwayMissionLifecycleCommand',
-  );
-  const result = (await call(payload)).data;
+  let result: unknown;
+  try {
+    result = await transport.call('commitAwayMissionLifecycleCommand', { ...payload });
+  } catch (error) {
+    // Any transport failure, coded or not, becomes normalised copy; its outcome stays as its code says.
+    throw new CommandFailure(normalizeCommandError(error));
+  }
   if (!isCurrentSessionAuthority(checkpoint)) {
-    throw new Error('The away-mission reply belongs to an earlier session identity. Refresh before continuing.');
+    throw new ClientGuardError('The away-mission reply belongs to an earlier session identity. Refresh before continuing.');
   }
   return result;
 }
@@ -876,10 +895,11 @@ export function createCurrentAwayMissionLifecycleActions(
   readMission: () => Readonly<{ missionId: string; missionLeaderUid: string; revision: number }>,
   sessionId: string,
   actorUid: string,
+  transport: CommandTransport = callableCommandTransport,
 ): AwayMissionLifecycleClientActions {
   return createAwayMissionLifecycleActions(() => createCurrentAwayMissionLifecycleContext(
     readMission(), sessionId, actorUid,
-  ));
+  ), { transport });
 }
 
 export function createCurrentAwayMissionLifecycleContext(

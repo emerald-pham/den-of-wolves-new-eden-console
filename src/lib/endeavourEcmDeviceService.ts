@@ -1,9 +1,8 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
+import type { ActionSpec, CommandRequest, ReadSpec } from './commandClient';
 import {
   captureSessionAuthority,
+  hasFreshSessionAuthority,
   isCurrentSessionAuthority,
-  requireFreshSessionAuthority,
 } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 
@@ -27,9 +26,9 @@ export interface EndeavourEcmDeviceWorkspace {
   readonly pursuit: Readonly<{ groupId: string; current: number }>;
 }
 
+/** The observed revisions one activation is bound to; the command module adds the request id. */
 export interface EndeavourEcmDeviceAttempt {
   readonly sessionId: string;
-  readonly requestId: string;
   readonly expectedControlRevision: number;
   readonly expectedDeviceRevision: number;
   readonly expectedCycle: number;
@@ -108,7 +107,7 @@ export function parseEndeavourEcmDeviceWorkspace(
 
 export function parseEndeavourEcmDeviceReply(
   value: unknown,
-  attempt: EndeavourEcmDeviceAttempt,
+  attempt: EndeavourEcmDeviceAttempt & CommandRequest,
 ): EndeavourEcmDeviceReply | null {
   if (!isRecord(value) || !hasExactKeys(value, [
     'status', 'sessionId', 'requestId', 'cycle', 'deviceRevision',
@@ -140,40 +139,32 @@ function currentScientistAuthority() {
       control.holderUid !== me.uid || !Number.isSafeInteger(control.revision) || control.revision < 0) {
     throw new Error('Reconnect as the current Shepherd Scientist holding Endeavour.');
   }
-  requireFreshSessionAuthority();
-  const checkpoint = captureSessionAuthority(session.id, me.uid);
-  if (!checkpoint) throw new Error('Reconnect before viewing the Endeavour ECM Device.');
-  return { session, me, control, checkpoint };
+  return { session, me, control };
 }
 
-function assertCurrentScientistAuthority(sessionId: string, uid: string): void {
-  requireFreshSessionAuthority();
+/** A reply is kept only while the same Scientist still holds Endeavour in this session. */
+function isCurrentScientist(sessionId: string, uid: string): boolean {
   const { session, me } = useSessionStore.getState();
   const control = session?.shuttleControl?.endeavour;
-  if (!session || !me || session.id !== sessionId || me.sessionId !== sessionId || me.uid !== uid ||
-      session.phase !== 'active' || me.role !== 'player' || me.activeConsoleRoleId !== 'shepherd-scientist' ||
-      !session.activeRoleIds?.includes('shepherd-scientist') ||
-      control?.ownerRoleId !== 'shepherd-scientist' || control.holderUid !== uid) {
-    throw new Error('Endeavour authority changed. Reconnect and refresh the Scientist console.');
-  }
+  return hasFreshSessionAuthority() && Boolean(session && me) && session?.id === sessionId &&
+    me?.sessionId === sessionId && me.uid === uid && session.phase === 'active' && me.role === 'player' &&
+    me.activeConsoleRoleId === 'shepherd-scientist' &&
+    session.activeRoleIds?.includes('shepherd-scientist') === true &&
+    control?.ownerRoleId === 'shepherd-scientist' && control.holderUid === uid;
 }
 
-function requestId(): string {
-  return window.crypto.randomUUID();
-}
-
-export async function readEndeavourEcmDeviceWorkspace(): Promise<EndeavourEcmDeviceWorkspace> {
-  const { session, me, checkpoint } = currentScientistAuthority();
-  const response = await httpsCallable<{ sessionId: string }, unknown>(
-    functions(), 'readEndeavourEcmDeviceWorkspace',
-  )({ sessionId: session.id });
-  if (!isCurrentSessionAuthority(checkpoint)) {
-    throw new Error('Endeavour authority changed. Reconnect and refresh the Scientist console.');
-  }
-  assertCurrentScientistAuthority(session.id, me.uid);
-  const workspace = parseEndeavourEcmDeviceWorkspace(response.data, session.id);
-  if (!workspace) throw new Error('The server returned invalid ECM Device data.');
-  return workspace;
+/** Load the Scientist's private ECM Device workspace through the command module. */
+export function endeavourEcmDeviceWorkspaceRead(): ReadSpec<EndeavourEcmDeviceWorkspace> {
+  const { session, me } = currentScientistAuthority();
+  const checkpoint = captureSessionAuthority(session.id, me.uid);
+  return {
+    callable: 'readEndeavourEcmDeviceWorkspace',
+    parseReply: (data, request) => {
+      if (request.sessionId !== session.id || !isCurrentSessionAuthority(checkpoint) ||
+          !isCurrentScientist(session.id, me.uid)) return undefined;
+      return parseEndeavourEcmDeviceWorkspace(data, session.id) ?? undefined;
+    },
+  };
 }
 
 export function createEndeavourEcmDeviceAttempt(
@@ -188,7 +179,6 @@ export function createEndeavourEcmDeviceAttempt(
   }
   return Object.freeze({
     sessionId: session.id,
-    requestId: requestId(),
     expectedControlRevision: control.revision,
     expectedDeviceRevision: workspace.device.revision,
     expectedCycle: workspace.cycle,
@@ -197,7 +187,6 @@ export function createEndeavourEcmDeviceAttempt(
 
 function assertWellFormedAttempt(attempt: EndeavourEcmDeviceAttempt, sessionId: string): void {
   if (!attempt || attempt.sessionId !== sessionId ||
-      typeof attempt.requestId !== 'string' || !/^[\w-]{1,128}$/.test(attempt.requestId) ||
       !isCounter(attempt.expectedControlRevision) || !isCounter(attempt.expectedDeviceRevision) ||
       attempt.expectedDeviceRevision !== 0 ||
       !isCounter(attempt.expectedCycle) || attempt.expectedCycle < 1) {
@@ -205,44 +194,36 @@ function assertWellFormedAttempt(attempt: EndeavourEcmDeviceAttempt, sessionId: 
   }
 }
 
-function requestPayload(attempt: EndeavourEcmDeviceAttempt) {
-  return {
-    sessionId: attempt.sessionId,
-    requestId: attempt.requestId,
+function activationSpec(attempt: EndeavourEcmDeviceAttempt, uid: string): ActionSpec<EndeavourEcmDeviceReply> {
+  const payload = {
     expectedControlRevision: attempt.expectedControlRevision,
     expectedDeviceRevision: attempt.expectedDeviceRevision,
     expectedCycle: attempt.expectedCycle,
   };
+  return {
+    callable: 'activateEndeavourEcmDevice',
+    payload,
+    parseReply: (data, request) => request.sessionId === attempt.sessionId &&
+      isCurrentScientist(attempt.sessionId, uid)
+      ? parseEndeavourEcmDeviceReply(data, { ...attempt, ...request }) ?? undefined
+      : undefined,
+  };
 }
 
-export async function activateEndeavourEcmDevice(
-  attempt: EndeavourEcmDeviceAttempt,
-): Promise<EndeavourEcmDeviceReply> {
+/** Use the one-shot ECM Device for the cycle and control revision the Scientist observed. */
+export function endeavourEcmDeviceAction(attempt: EndeavourEcmDeviceAttempt): ActionSpec<EndeavourEcmDeviceReply> {
   const { session, me, control } = currentScientistAuthority();
   assertWellFormedAttempt(attempt, session.id);
   if (attempt.expectedCycle !== session.currentTurn ||
       attempt.expectedControlRevision !== control.revision) {
     throw new Error('Endeavour ECM Device state changed. Refresh before use.');
   }
-  const response = await httpsCallable<typeof attempt, unknown>(
-    functions(), 'activateEndeavourEcmDevice',
-  )(requestPayload(attempt));
-  assertCurrentScientistAuthority(attempt.sessionId, me.uid);
-  const result = parseEndeavourEcmDeviceReply(response.data, attempt);
-  if (!result) throw new Error('The server returned an invalid ECM Device result.');
-  return result;
+  return activationSpec(attempt, me.uid);
 }
 
-export async function retryEndeavourEcmDeviceAttempt(
-  attempt: EndeavourEcmDeviceAttempt,
-): Promise<EndeavourEcmDeviceReply> {
+/** Confirm an uncertain activation with its exact request, even after a same-holder rollover. */
+export function endeavourEcmDeviceRetryAction(attempt: EndeavourEcmDeviceAttempt): ActionSpec<EndeavourEcmDeviceReply> {
   const { session, me } = currentScientistAuthority();
   assertWellFormedAttempt(attempt, session.id);
-  const response = await httpsCallable<typeof attempt, unknown>(
-    functions(), 'activateEndeavourEcmDevice',
-  )(requestPayload(attempt));
-  assertCurrentScientistAuthority(attempt.sessionId, me.uid);
-  const result = parseEndeavourEcmDeviceReply(response.data, attempt);
-  if (!result) throw new Error('The server returned an invalid ECM Device result.');
-  return result;
+  return activationSpec(attempt, me.uid);
 }

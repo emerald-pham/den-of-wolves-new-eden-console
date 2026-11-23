@@ -1,4 +1,4 @@
-import { httpsCallable } from 'firebase/functions';
+import { ClientGuardError } from './clientGuardError';
 import { useSessionStore } from '@/store/useSessionStore';
 import type {
   PdfFighterAceCombatResult,
@@ -8,9 +8,10 @@ import type {
   PdfFighterAceRange,
   PdfFighterAceSourceId,
 } from '@/types/game';
-import { functions } from './firebase';
+import type { ActionSpec, ReadSpec } from './commandClient';
 import {
   captureSessionAuthority,
+  hasFreshSessionAuthority,
   isCurrentSessionAuthority,
   requireFreshSessionAuthority,
 } from './sessionMutationAuthority';
@@ -61,20 +62,20 @@ function currentActor(kind: 'source' | 'ace', sourceId?: PdfFighterAceSourceId) 
   if (!session || session.phase !== 'active' || !me?.uid || me.role !== 'player' ||
       me.sessionId !== session.id || store.connection !== 'live' ||
       !Number.isSafeInteger(currentTurn) || (currentTurn as number) < 1) {
-    throw new Error('Reconnect to the active fleet before using Fighter Ace controls.');
+    throw new ClientGuardError('Reconnect to the active fleet before using Fighter Ace controls.');
   }
   if (kind === 'source') {
     if (!roleId || !session.activeRoleIds?.includes(roleId) || me.assignedRoleId !== roleId ||
         me.activeConsoleRoleId !== roleId || me.replacementStatus != null) {
-      throw new Error(`Only the active ${sourceId ? sourceRoleLabel(sourceId) : 'source commander'} can use Fighter Ace controls.`);
+      throw new ClientGuardError(`Only the active ${sourceId ? sourceRoleLabel(sourceId) : 'source commander'} can use Fighter Ace controls.`);
     }
   } else if (me.replacementRoleId !== 'pdf-fighter-ace' || me.replacementStatus != null ||
       me.activeConsoleRoleId !== null) {
-    throw new Error('Reconnect as the current P.D.F. Fighter Ace.');
+    throw new ClientGuardError('Reconnect as the current P.D.F. Fighter Ace.');
   }
   requireFreshSessionAuthority('Reconnect before using Fighter Ace controls.');
   const checkpoint = captureSessionAuthority(session.id, me.uid);
-  if (!checkpoint) throw new Error('Reconnect before using Fighter Ace controls.');
+  if (!checkpoint) throw new ClientGuardError('Reconnect before using Fighter Ace controls.');
   return { sessionId: session.id, uid: me.uid, cycle: currentTurn as number, checkpoint };
 }
 
@@ -204,64 +205,58 @@ function parseCombatResult(
   return result;
 }
 
-function requestId(): string {
-  return window.crypto.randomUUID();
+type Actor = ReturnType<typeof currentActor>;
+
+/** A reply is accepted only while the same actor still holds the same fresh authority. */
+function stillCurrent(actor: Actor, kind: 'source' | 'ace', sourceId?: PdfFighterAceSourceId): boolean {
+  return hasFreshSessionAuthority() && actorStillCurrent(actor.checkpoint, actor.sessionId, actor.uid, kind, sourceId);
 }
 
-/** Read the active source officer's current attack-scoped permission choices. */
-export async function getPdfFighterAcePermissionView(sourceId: PdfFighterAceSourceId): Promise<PdfFighterAcePermissionView> {
+/** The active source officer's current attack-scoped permission choices, read through the command module. */
+export function pdfFighterAcePermissionRead(sourceId: PdfFighterAceSourceId): ReadSpec<PdfFighterAcePermissionView> {
   const actor = currentActor('source', sourceId);
-  const call = httpsCallable<{ sessionId: string; sourceId: PdfFighterAceSourceId }, unknown>(
-    functions(), 'getPdfFighterAcePermissionView',
-  );
-  const reply = parsePermissionView((await call({ sessionId: actor.sessionId, sourceId })).data, actor.sessionId, sourceId);
-  requireFreshSessionAuthority('Reconnect before accepting Fighter Ace permission authority.');
-  if (!actorStillCurrent(actor.checkpoint, actor.sessionId, actor.uid, 'source', sourceId)) {
-    throw new Error('The source commander authority changed before permission choices arrived.');
-  }
-  if (!reply) throw new Error('The server returned an invalid Fighter Ace permission view.');
-  return reply;
+  return {
+    callable: 'getPdfFighterAcePermissionView',
+    payload: { sourceId },
+    parseReply: (data, request) => request.sessionId === actor.sessionId && stillCurrent(actor, 'source', sourceId)
+      ? parsePermissionView(data, actor.sessionId, sourceId) ?? undefined : undefined,
+  };
 }
 
-/** Record one current source officer's genuine fighter-slot permission. */
-export async function grantPdfFighterAcePermission(input: Readonly<{
+/** One current source officer's genuine fighter-slot permission, sent through the command module. */
+export function pdfFighterAcePermissionAction(input: Readonly<{
   attackId: string; expectedRevision: number; sourceId: PdfFighterAceSourceId; fighterIndex: number;
-}>): Promise<PdfFighterAcePermissionResult> {
+}>): ActionSpec<PdfFighterAcePermissionResult> {
   const actor = currentActor('source', input.sourceId);
   if (!canonical(input.attackId) || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1 ||
       !Number.isSafeInteger(input.fighterIndex) || input.fighterIndex < 0) {
-    throw new Error('Refresh the current Fighter Ace attack and choose an available fighter slot.');
+    throw new ClientGuardError('Refresh the current Fighter Ace attack and choose an available fighter slot.');
   }
-  const payload = { sessionId: actor.sessionId, requestId: requestId(), ...input };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'grantPdfFighterAcePermission');
-  const reply = parsePermissionResult((await call(payload)).data, {
-    sessionId: actor.sessionId, requestId: payload.requestId, attackId: input.attackId,
-    cycle: actor.cycle, expectedRevision: input.expectedRevision, sourceId: input.sourceId,
-    fighterIndex: input.fighterIndex,
-  });
-  requireFreshSessionAuthority('Reconnect before accepting Fighter Ace permission.');
-  if (!actorStillCurrent(actor.checkpoint, actor.sessionId, actor.uid, 'source', input.sourceId)) {
-    throw new Error('The source commander authority changed before permission was committed.');
-  }
-  if (!reply) throw new Error('The server returned an invalid Fighter Ace permission receipt.');
-  return reply;
+  const payload = { ...input };
+  return {
+    callable: 'grantPdfFighterAcePermission',
+    payload,
+    parseReply: (data, request) => request.sessionId === actor.sessionId && stillCurrent(actor, 'source', input.sourceId)
+      ? parsePermissionResult(data, {
+        sessionId: actor.sessionId, requestId: request.requestId, attackId: input.attackId,
+        cycle: actor.cycle, expectedRevision: input.expectedRevision, sourceId: input.sourceId,
+        fighterIndex: input.fighterIndex,
+      }) ?? undefined : undefined,
+  };
 }
 
-/** Read the active Ace's sanitized attack contacts and current commander grants. */
-export async function getPdfFighterAceCombatView(): Promise<PdfFighterAceCombatView> {
+/** The active Ace's sanitized attack contacts and current commander grants, read through the command module. */
+export function pdfFighterAceCombatRead(): ReadSpec<PdfFighterAceCombatView> {
   const actor = currentActor('ace');
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getPdfFighterAceCombatView');
-  const reply = parseCombatView((await call({ sessionId: actor.sessionId })).data, actor.sessionId);
-  requireFreshSessionAuthority('Reconnect before accepting Fighter Ace combat authority.');
-  if (!actorStillCurrent(actor.checkpoint, actor.sessionId, actor.uid, 'ace')) {
-    throw new Error('The Fighter Ace authority changed before combat choices arrived.');
-  }
-  if (!reply) throw new Error('The server returned an invalid Fighter Ace combat view.');
-  return reply;
+  return {
+    callable: 'getPdfFighterAceCombatView',
+    parseReply: (data, request) => request.sessionId === actor.sessionId && stillCurrent(actor, 'ace')
+      ? parseCombatView(data, actor.sessionId) ?? undefined : undefined,
+  };
 }
 
-/** Commit one private, attack-bound Fighter Ace action through the server. */
-export async function commitPdfFighterAceCombat(input: PdfFighterAceCommitInput): Promise<PdfFighterAceCombatResult> {
+/** One private, attack-bound Fighter Ace action, sent through the command module. */
+export function pdfFighterAceCombatAction(input: PdfFighterAceCommitInput): ActionSpec<PdfFighterAceCombatResult> {
   const actor = currentActor('ace');
   if (!canonical(input.attackId) || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1 ||
       !isRange(input.range) || !isSource(input.sourceId) || !Number.isSafeInteger(input.fighterIndex) ||
@@ -271,19 +266,17 @@ export async function commitPdfFighterAceCombat(input: PdfFighterAceCommitInput)
       (input.range !== 'medium' && input.targetShift !== undefined) ||
       (input.targetShift !== undefined && input.targetShift !== -1 && input.targetShift !== 1) ||
       (input.extraTargetId !== undefined && (input.range !== 'short' || !/^contact-[1-9]\d*$/.test(input.extraTargetId)))) {
-    throw new Error('Refresh the current attack and choose a printed Fighter Ace action.');
+    throw new ClientGuardError('Refresh the current attack and choose a printed Fighter Ace action.');
   }
-  const payload = { sessionId: actor.sessionId, requestId: requestId(), ...input };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitPdfFighterAceCombat');
-  const reply = parseCombatResult((await call(payload)).data, {
-    sessionId: actor.sessionId, requestId: payload.requestId, attackId: input.attackId,
-    cycle: actor.cycle, expectedRevision: input.expectedRevision, range: input.range,
-    sourceId: input.sourceId, fighterIndex: input.fighterIndex, targetId: input.targetId,
-  });
-  requireFreshSessionAuthority('Reconnect before accepting the Fighter Ace result.');
-  if (!actorStillCurrent(actor.checkpoint, actor.sessionId, actor.uid, 'ace')) {
-    throw new Error('The Fighter Ace authority changed before combat resolved.');
-  }
-  if (!reply) throw new Error('The server returned an invalid Fighter Ace combat result.');
-  return reply;
+  const payload = { ...input };
+  return {
+    callable: 'commitPdfFighterAceCombat',
+    payload,
+    parseReply: (data, request) => request.sessionId === actor.sessionId && stillCurrent(actor, 'ace')
+      ? parseCombatResult(data, {
+        sessionId: actor.sessionId, requestId: request.requestId, attackId: input.attackId,
+        cycle: actor.cycle, expectedRevision: input.expectedRevision, range: input.range,
+        sourceId: input.sourceId, fighterIndex: input.fighterIndex, targetId: input.targetId,
+      }) ?? undefined : undefined,
+  };
 }

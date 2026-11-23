@@ -1,7 +1,7 @@
+import { ClientGuardError } from './clientGuardError';
 import { doc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
 import { db } from './firestore';
-import { functions } from './firebase';
+import type { ActionSpec } from './commandClient';
 import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { dismantlingRewardFor, PERMISSIONED_DISMANTLING_CRAFT_IDS } from '@/data/shuttles';
@@ -152,7 +152,7 @@ function requireActor(sessionId?: string): ActorBinding {
   const me = current.me as Player | undefined;
   if (!hasFreshSessionAuthority() || !session || !me || me.role !== 'player' ||
       me.sessionId !== session.id || (sessionId !== undefined && session.id !== sessionId)) {
-    throw new Error('Reconnect to the current live player session before using dismantling consent.');
+    throw new ClientGuardError('Reconnect to the current live player session before using dismantling consent.');
   }
   return { session, me };
 }
@@ -162,11 +162,11 @@ function currentProposalBinding(command: DismantlingProposalCommand): ProposalBi
   if (session.phase !== 'active' || me.replacementStatus != null ||
       !ID_PATTERN.test(command.proposalId) || !PERMISSIONED_DISMANTLING_CRAFT_IDS.includes(command.craftId) ||
       !ID_PATTERN.test(command.targetShipId) || !ID_PATTERN.test(command.targetConsoleId)) {
-    throw new Error('The dismantling request is invalid or gameplay is not active.');
+    throw new ClientGuardError('The dismantling request is invalid or gameplay is not active.');
   }
   const control = session.shuttleControl?.[command.craftId];
   if (!control || control.holderUid !== me.uid || !isCounter(control.revision)) {
-    throw new Error('Only the current engineering-craft holder can request dismantling.');
+    throw new ClientGuardError('Only the current engineering-craft holder can request dismantling.');
   }
   const dockings = session.shuttleDockings;
   const matchingDockings = Array.isArray(dockings)
@@ -177,7 +177,7 @@ function currentProposalBinding(command: DismantlingProposalCommand): ProposalBi
       typeof docking.dockedAt !== 'string' || !docking.dockedAt.trim() ||
       docking.inTransit === true || docking.transit === true || docking.status === 'in-transit' ||
       docking.state === 'in-transit' || docking.dockingState === 'in-transit') {
-    throw new Error('The engineering craft must be docked at the exact target ship.');
+    throw new ClientGuardError('The engineering craft must be docked at the exact target ship.');
   }
   return {
     session, me, craftId: command.craftId, targetShipId: command.targetShipId,
@@ -196,7 +196,7 @@ function requireSameProposalAuthority(binding: ProposalBinding): void {
       me.replacementStatus != null || !control || control.holderUid !== binding.uid ||
       control.revision !== binding.controlRevision || dockings.length !== 1 ||
       dockings[0]?.shipId !== binding.targetShipId || !dockings[0]?.dockedAt) {
-    throw new Error('Dismantling authority or docking changed while the request was in flight. Refresh the console.');
+    throw new ClientGuardError('Dismantling authority or docking changed while the request was in flight. Refresh the console.');
   }
 }
 
@@ -206,7 +206,7 @@ function requireSameActor(binding: ActorBinding & { readonly uid: string }): voi
   const me = current.me as Player | undefined;
   if (!hasFreshSessionAuthority() || !session || !me || session.id !== binding.session.id ||
       me.sessionId !== binding.session.id || me.uid !== binding.uid || me.role !== 'player') {
-    throw new Error('Player or session authority changed while the consent request was in flight.');
+    throw new ClientGuardError('Player or session authority changed while the consent request was in flight.');
   }
 }
 
@@ -225,25 +225,17 @@ function parseInbox(value: unknown, sessionId: string, targetShipId: string): Pe
       (value.consentId !== null && (typeof value.consentId !== 'string' || !ID_PATTERN.test(value.consentId))) ||
       (value[craftReward.after] !== null && !isCounter(value[craftReward.after])) ||
       value.updatedAt === undefined || value.updatedAt === null) {
-    throw new Error('The target-ship dismantling inbox projection is malformed.');
+    throw new ClientGuardError('The target-ship dismantling inbox projection is malformed.');
   }
   return value as unknown as PermissionedDismantlingInbox;
 }
 
-function callable<T>(name: string, data: RecordValue): Promise<{ readonly data: T }> {
-  return httpsCallable(functions(), name)(data) as Promise<{ readonly data: T }>;
-}
-
-function requireProposalReply(value: unknown, binding: ProposalBinding, command: DismantlingProposalCommand): DismantlingProposalResult {
-  if (!isRecord(value) || value.sessionId !== binding.session.id || value.proposalId !== command.proposalId) {
-    throw new Error('The permissioned-dismantling proposal reply was malformed.');
-  }
+function proposalReply(value: unknown, binding: ProposalBinding, command: DismantlingProposalCommand): DismantlingProposalResult | undefined {
+  if (!isRecord(value) || value.sessionId !== binding.session.id || value.proposalId !== command.proposalId) return undefined;
   if (value.status === 'stale') {
-    if (!isCounter(value.expectedTargetRevision) || !isCounter(value.currentTargetRevision) ||
-        !isCounter(value.expectedControlRevision) || !isCounter(value.currentControlRevision)) {
-      throw new Error('The stale permissioned-dismantling reply was malformed.');
-    }
-    return value as unknown as DismantlingStaleProposalReply;
+    return isCounter(value.expectedTargetRevision) && isCounter(value.currentTargetRevision) &&
+      isCounter(value.expectedControlRevision) && isCounter(value.currentControlRevision)
+      ? value as unknown as DismantlingStaleProposalReply : undefined;
   }
   const craftReward = reward(command.craftId);
   if (!craftReward || (value.status !== 'proposed' && value.status !== 'replayed') ||
@@ -251,123 +243,146 @@ function requireProposalReply(value: unknown, binding: ProposalBinding, command:
       value.targetConsoleId !== command.targetConsoleId || !isCounter(value.targetRevision) ||
       value.controlRevision !== binding.controlRevision ||
       value[craftReward.gain] !== craftReward.value || Object.hasOwn(value, craftReward.otherGain)) {
-    throw new Error('The permissioned-dismantling proposal reply was malformed.');
+    return undefined;
   }
   return value as unknown as DismantlingProposalReply;
 }
 
-export async function proposePermissionedDismantling(
+/** Accept a reply only while the same authority still holds; otherwise its outcome is unknown. */
+function whileAuthorityHolds<Reply>(reply: Reply | undefined, check: () => void): Reply | undefined {
+  if (reply === undefined) return undefined;
+  try {
+    check();
+  } catch {
+    return undefined;
+  }
+  return reply;
+}
+
+/**
+ * A target-ship or proposer decision, sent through the command module. These
+ * callables take no request id: the client-minted proposal and consent ids in
+ * the payload are their idempotency keys, so each reply is bound to them.
+ */
+function decisionAction<Reply>(
+  callable: string,
+  payload: Readonly<Record<string, unknown>>,
+  parseReply: (data: unknown) => Reply | undefined,
+): ActionSpec<Reply> {
+  return { callable, payload, sendsRequestId: false, parseReply };
+}
+
+/** Ask the target-ship player to permit dismantling one exact console. */
+export function permissionedDismantlingProposeAction(
   command: DismantlingProposalCommand,
-): Promise<DismantlingProposalResult> {
+): ActionSpec<DismantlingProposalResult> {
   const binding = currentProposalBinding(command);
-  const { data } = await callable<unknown>('proposePermissionedDismantling', {
-    sessionId: binding.session.id,
+  return decisionAction('proposePermissionedDismantling', {
     proposalId: command.proposalId,
     craftId: command.craftId,
     targetShipId: command.targetShipId,
     targetConsoleId: command.targetConsoleId,
     expectedControlRevision: binding.controlRevision,
-  });
-  const reply = requireProposalReply(data, binding, command);
-  requireSameProposalAuthority(binding);
-  return reply;
+  }, (data) => whileAuthorityHolds(proposalReply(data, binding, command), () => requireSameProposalAuthority(binding)));
 }
 
-export async function consentToPermissionedDismantling(input: Readonly<{
+/** Grant consent to the exact pending request shown in the target ship's inbox. */
+export function permissionedDismantlingConsentAction(input: Readonly<{
   inbox: PermissionedDismantlingInbox;
   consentId: string;
-}>): Promise<DismantlingConsentReply> {
+}>): ActionSpec<DismantlingConsentReply> {
   const binding = requireActor(input.inbox.sessionId);
   if (!ID_PATTERN.test(input.consentId) || input.inbox.targetShipId === '' ||
       input.inbox.status !== 'pending') {
-    throw new Error('Only a current pending dismantling request can receive consent.');
+    throw new ClientGuardError('Only a current pending dismantling request can receive consent.');
   }
-  const { data } = await callable<unknown>('consentToPermissionedDismantling', {
-    sessionId: binding.session.id, proposalId: input.inbox.proposalId,
+  return decisionAction('consentToPermissionedDismantling', {
+    proposalId: input.inbox.proposalId,
     consentId: input.consentId, expectedTargetRevision: input.inbox.targetRevision,
-  });
-  if (!isRecord(data) || (data.status !== 'consented' && data.status !== 'replayed') ||
-      !['granted', 'revoked', 'consumed'].includes(String(data.consentStatus)) ||
-      data.sessionId !== binding.session.id || data.proposalId !== input.inbox.proposalId ||
-      data.consentId !== input.consentId || data.targetRevision !== input.inbox.targetRevision) {
-    throw new Error('The permissioned-dismantling consent reply was malformed.');
-  }
-  requireSameActor({ ...binding, uid: binding.me.uid });
-  return data as unknown as DismantlingConsentReply;
+  }, (data) => whileAuthorityHolds(isRecord(data) && (data.status === 'consented' || data.status === 'replayed') &&
+      ['granted', 'revoked', 'consumed'].includes(String(data.consentStatus)) &&
+      data.sessionId === binding.session.id && data.proposalId === input.inbox.proposalId &&
+      data.consentId === input.consentId && data.targetRevision === input.inbox.targetRevision
+    ? data as unknown as DismantlingConsentReply : undefined,
+  () => requireSameActor({ ...binding, uid: binding.me.uid })));
 }
 
-export async function revokePermissionedDismantlingConsent(input: Readonly<{
+/** Revoke the target ship's current consent before it is applied. */
+export function permissionedDismantlingRevokeAction(input: Readonly<{
   inbox: PermissionedDismantlingInbox;
-}>): Promise<DismantlingRevokeReply> {
+}>): ActionSpec<DismantlingRevokeReply> {
   const binding = requireActor(input.inbox.sessionId);
-  if (input.inbox.status !== 'consented' || !input.inbox.consentId) {
-    throw new Error('Only the current target-ship consent can be revoked.');
+  const consentId = input.inbox.consentId;
+  if (input.inbox.status !== 'consented' || !consentId) {
+    throw new ClientGuardError('Only the current target-ship consent can be revoked.');
   }
-  const { data } = await callable<unknown>('revokePermissionedDismantlingConsent', {
-    sessionId: binding.session.id, proposalId: input.inbox.proposalId,
-    consentId: input.inbox.consentId,
-  });
-  if (!isRecord(data) || (data.status !== 'revoked' && data.status !== 'replayed') ||
-      data.sessionId !== binding.session.id || data.proposalId !== input.inbox.proposalId ||
-      data.consentId !== input.inbox.consentId) {
-    throw new Error('The permissioned-dismantling revocation reply was malformed.');
-  }
-  requireSameActor({ ...binding, uid: binding.me.uid });
-  return data as unknown as DismantlingRevokeReply;
+  return decisionAction('revokePermissionedDismantlingConsent', {
+    proposalId: input.inbox.proposalId, consentId,
+  }, (data) => whileAuthorityHolds(isRecord(data) && (data.status === 'revoked' || data.status === 'replayed') &&
+      data.sessionId === binding.session.id && data.proposalId === input.inbox.proposalId &&
+      data.consentId === consentId
+    ? data as unknown as DismantlingRevokeReply : undefined,
+  () => requireSameActor({ ...binding, uid: binding.me.uid })));
 }
 
-export async function declinePermissionedDismantling(input: Readonly<{
+/** Decline the exact pending request, which closes it. */
+export function permissionedDismantlingDeclineAction(input: Readonly<{
   inbox: PermissionedDismantlingInbox;
-}>): Promise<DismantlingDeclineReply> {
+}>): ActionSpec<DismantlingDeclineReply> {
   const binding = requireActor(input.inbox.sessionId);
   if (input.inbox.status !== 'pending') {
-    throw new Error('Only the current pending target-ship request can be declined.');
+    throw new ClientGuardError('Only the current pending target-ship request can be declined.');
   }
-  const { data } = await callable<unknown>('declinePermissionedDismantling', {
-    sessionId: binding.session.id,
+  return decisionAction('declinePermissionedDismantling', {
     proposalId: input.inbox.proposalId,
-  });
-  if (!isRecord(data) || (data.status !== 'declined' && data.status !== 'replayed') ||
-      data.sessionId !== binding.session.id || data.proposalId !== input.inbox.proposalId) {
-    throw new Error('The permissioned-dismantling decline reply was malformed.');
-  }
-  requireSameActor({ ...binding, uid: binding.me.uid });
-  return data as unknown as DismantlingDeclineReply;
+  }, (data) => whileAuthorityHolds(isRecord(data) && (data.status === 'declined' || data.status === 'replayed') &&
+      data.sessionId === binding.session.id && data.proposalId === input.inbox.proposalId
+    ? data as unknown as DismantlingDeclineReply : undefined,
+  () => requireSameActor({ ...binding, uid: binding.me.uid })));
 }
 
-export async function applyPermissionedDismantling(input: Readonly<{
-  inbox: PermissionedDismantlingInbox;
-  requestId: string;
-}>): Promise<DismantlingApplyReply> {
-  const { session, me } = requireActor(input.inbox.sessionId);
+/**
+ * Apply the exact consented request, sent through the command module. Only the
+ * original craft holder, still docked at the target, can build it, and only a
+ * reply for this request while that holder keeps authority is accepted.
+ */
+export function permissionedDismantlingApplyAction(
+  inbox: PermissionedDismantlingInbox,
+): ActionSpec<DismantlingApplyReply> {
+  const { session, me } = requireActor(inbox.sessionId);
   const proposalBinding = currentProposalBinding({
-    proposalId: input.inbox.proposalId,
-    craftId: input.inbox.craftId,
-    targetShipId: input.inbox.targetShipId,
-    targetConsoleId: input.inbox.targetConsoleId,
+    proposalId: inbox.proposalId,
+    craftId: inbox.craftId,
+    targetShipId: inbox.targetShipId,
+    targetConsoleId: inbox.targetConsoleId,
   });
   if (session.id !== proposalBinding.session.id || me.uid !== proposalBinding.uid ||
-      input.inbox.status !== 'consented' || !input.inbox.consentId ||
-      !ID_PATTERN.test(input.requestId)) {
-    throw new Error('Only the original engineering-craft holder can apply an exact current consent.');
+      inbox.status !== 'consented' || !inbox.consentId) {
+    throw new ClientGuardError('Only the original engineering-craft holder can apply an exact current consent.');
   }
-  const consentId = input.inbox.consentId;
-  const craftReward = reward(input.inbox.craftId);
-  if (!craftReward) throw new Error('This craft cannot perform permissioned dismantling.');
-  const { data } = await callable<unknown>('applyPermissionedDismantling', {
-    sessionId: session.id, requestId: input.requestId, proposalId: input.inbox.proposalId,
-    consentId, expectedTargetRevision: input.inbox.targetRevision,
-  });
-  if (!isRecord(data) || (data.status !== 'applied' && data.status !== 'replayed') ||
-      data.sessionId !== session.id || data.requestId !== input.requestId ||
-      data.proposalId !== input.inbox.proposalId || data.consentId !== consentId ||
-      data.targetShipId !== input.inbox.targetShipId || data.targetConsoleId !== input.inbox.targetConsoleId ||
-      !isCounter(data.targetRevision) ||
-      data[craftReward.gain] !== craftReward.value || !isCounter(data[craftReward.after])) {
-    throw new Error('The permissioned-dismantling apply reply was malformed.');
-  }
-  requireSameProposalAuthority(proposalBinding);
-  return data as unknown as DismantlingApplyReply;
+  const consentId = inbox.consentId;
+  const craftReward = reward(inbox.craftId);
+  if (!craftReward) throw new ClientGuardError('This craft cannot perform permissioned dismantling.');
+  return {
+    callable: 'applyPermissionedDismantling',
+    payload: { proposalId: inbox.proposalId, consentId, expectedTargetRevision: inbox.targetRevision },
+    parseReply: (data, request) => {
+      if (!isRecord(data) || (data.status !== 'applied' && data.status !== 'replayed') ||
+          data.sessionId !== request.sessionId || data.requestId !== request.requestId ||
+          data.proposalId !== inbox.proposalId || data.consentId !== consentId ||
+          data.targetShipId !== inbox.targetShipId || data.targetConsoleId !== inbox.targetConsoleId ||
+          !isCounter(data.targetRevision) ||
+          data[craftReward.gain] !== craftReward.value || !isCounter(data[craftReward.after])) {
+        return undefined;
+      }
+      try {
+        requireSameProposalAuthority(proposalBinding);
+      } catch {
+        return undefined;
+      }
+      return data as unknown as DismantlingApplyReply;
+    },
+  };
 }
 
 export function subscribePermissionedDismantlingInbox(

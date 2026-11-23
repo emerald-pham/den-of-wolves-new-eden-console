@@ -4,6 +4,9 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
 import { restoreSessionRoute } from '@/lib/sessionRoute';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import type { HummingbirdHarvest as HummingbirdHarvestState, Player, WolfAttackMemberView } from '@/types/game';
 import type * as FirebaseModule from '@/lib/firebase';
 import type * as FirestoreModule from '@/lib/firestore';
@@ -87,9 +90,16 @@ vi.mock('@/lib/scoutResultService', () => ({
   readPrivateScoutResult: scoutService.read,
   readMyScoutDiscoveryNote: scoutService.note,
 }));
-vi.mock('@/lib/hummingbirdHarvestService', () => ({
-  rollHummingbirdHarvest: harvestService.roll,
-  allocateHummingbirdHarvest: harvestService.allocate,
+// The in-memory server runs the harvest fake, then answers with the private harvest it committed.
+const harvestCommands = createCommandClient(createInMemoryCommandTransport(async (callable, payload) => {
+  await (callable === 'rollHummingbirdHarvest' ? harvestService.roll : harvestService.allocate)(payload);
+  const harvest = harvestFeed.stored;
+  return harvest && {
+    status: 'committed', sessionId: 's1', requestId: payload.requestId, harvest,
+    actorUid: 'u1', actorRoleId: 'quellon-explorer', vesselId: 'hummingbird', hostShipId: 'quellon',
+    turn: 2, phase: 'active', revision: harvest.revision,
+    idempotencyKey: payload.requestId, auditId: `hummingbird-harvest-${String(payload.requestId)}`,
+  };
 }));
 
 const { selectConsoleRole } = await import('@/lib/sessionService');
@@ -100,8 +110,9 @@ const pending: HummingbirdHarvestState = {
   status: 'pending', rolls: [2, 5], requestId: 'roll-1', createdAt: '2026-09-12T00:00:00.000Z',
 };
 const resolved: HummingbirdHarvestState = {
-  ...pending, revision: 2, status: 'resolved', selectedFoodDieIndex: 0, food: 2, water: 5,
-} as HummingbirdHarvestState;
+  ...pending, revision: 2, status: 'resolved', foodDieIndex: 0, food: 2, water: 5,
+  resolvedAt: '2026-09-12T00:01:00.000Z',
+};
 
 const explorer: Player = {
   uid: 'u1', sessionId: 's1', displayName: 'Explorer', role: 'player', seatId: 'quellon-explorer',
@@ -140,15 +151,17 @@ function seedExplorerSession(): void {
 
 function ExplorerRoutes({ initial }: { readonly initial: string }) {
   return (
-    <MemoryRouter initialEntries={[initial]}>
-      <Routes>
-        <Route path="/console" element={<SessionMode mode="console" />} />
-        <Route path="/ships/:shipId/roles" element={<ShipRoleSelect />} />
-        <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
-        <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
-        <Route path="/brief" element={<RoleBrief />} />
-      </Routes>
-    </MemoryRouter>
+    <CommandClientContext.Provider value={harvestCommands}>
+      <MemoryRouter initialEntries={[initial]}>
+        <Routes>
+          <Route path="/console" element={<SessionMode mode="console" />} />
+          <Route path="/ships/:shipId/roles" element={<ShipRoleSelect />} />
+          <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
+          <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+          <Route path="/brief" element={<RoleBrief />} />
+        </Routes>
+      </MemoryRouter>
+    </CommandClientContext.Provider>
   );
 }
 
@@ -352,9 +365,10 @@ it('lets the Explorer scout with Hummingbird from the workspace and shows its pr
 
   await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
   await user.click(within(controls).getByRole('button', { name: 'Record request' }));
+  // The panel records and reads through its command client's transport.
   await waitFor(() => expect(scoutService.request).toHaveBeenCalledWith({
     entitlementId: 'hummingbird', targetCoordinate: '5143', requestId: expect.any(String),
-  }));
+  }, harvestCommands.transport));
   const reportPanel = await within(controls).findByRole('region', { name: 'Hummingbird scout report' });
   expect(await within(reportPanel).findByText('Awaiting automatic scout result.')).toBeVisible();
   expect(scoutService.read).not.toHaveBeenCalled();
@@ -363,7 +377,7 @@ it('lets the Explorer scout with Hummingbird from the workspace and shows its pr
   expect(await within(controls).findByText('Ancient Space Station', {}, { timeout: 3_000 })).toBeVisible();
   expect(within(controls).getByText('Site P')).toBeVisible();
   expect(await within(controls).findByText('Discovery note saved for this station.')).toBeVisible();
-  expect(scoutService.read).toHaveBeenCalledWith('hb-1');
+  expect(scoutService.read).toHaveBeenCalledWith('hb-1', harvestCommands.transport);
   expect(scoutService.request).toHaveBeenCalledTimes(1);
 
   await user.click(screen.getByRole('link', { name: /back to quellon explorer console/i }));

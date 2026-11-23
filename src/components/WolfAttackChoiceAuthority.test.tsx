@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
+import { ClientGuardError } from '@/lib/clientGuardError';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -236,7 +237,7 @@ it('ignores a Force Field mutation reply after its Captain authority is replaced
 it('withdraws an already displayed Force Field choice when a current server refresh is denied', async () => {
   connectPlayer();
   mocks.getForceField.mockResolvedValueOnce(forceFieldView)
-    .mockRejectedValueOnce(new Error('The current Captain authority expired.'));
+    .mockRejectedValueOnce(new ClientGuardError('The current Captain authority expired.'));
   render(<WolfForceFieldChoicePanel />);
   publish(targeting);
   await screen.findByRole('button', { name: /pass force field/i });

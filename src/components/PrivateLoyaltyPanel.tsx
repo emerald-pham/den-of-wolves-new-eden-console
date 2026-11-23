@@ -3,16 +3,17 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { IntelligenceInvestigation, Player, PrivateLoyalty } from '@/types/game';
 import FocusDialog from './FocusDialog';
 import { findConsoleRole } from '@/data/roles';
-import { revealAndroidProof } from '@/lib/androidProofService';
-import { submitWolfHomingBeacon, submitWolfIntelligence } from '@/lib/wolfActionService';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { androidProofAction } from '@/lib/androidProofService';
+import { wolfHomingBeaconAction, wolfIntelligenceAction } from '@/lib/wolfActionService';
+import { commandFailureMessage, expectReply } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { captureSessionAuthority, isCurrentSessionAuthority } from '@/lib/sessionMutationAuthority';
 import { replacementRoleFor } from '@/data/replacementRoles';
 import {
   subscribeConnectedPlayers,
   subscribeIntelligenceInvestigation,
 } from '@/lib/firestore';
-import { investigatePlayer } from '@/lib/intelligenceInvestigationService';
+import { intelligenceInvestigationAction } from '@/lib/intelligenceInvestigationService';
 
 const LOYALTY_LABELS: Readonly<Record<string, string>> = {
   'fleet-loyalist': 'Fleet Loyalist',
@@ -53,6 +54,7 @@ function isEndgameEvaluationPhase(phase: unknown): boolean {
 /** The current browser's private setup card; never accepts another player's id. */
 export default function PrivateLoyaltyPanel() {
   const loyalty = useSessionStore((state) => state.privateLoyalty);
+  const commands = useCommandClient();
   const wolfCultIntelligence = useSessionStore((state) => state.wolfCultIntelligence);
   const setPrivateLoyalty = useSessionStore((state) => state.setPrivateLoyalty);
   const sessionId = useSessionStore((state) => state.session?.id);
@@ -146,9 +148,9 @@ export default function PrivateLoyaltyPanel() {
     if (!checkpoint || !isCurrentSessionAuthority(checkpoint)) return;
     setFeedback({ identity, card: dispatchedCard, pending: true, error: '' });
     try {
-      const result = await revealAndroidProof();
+      const result = await expectReply(commands.send(androidProofAction()));
       const current = useSessionStore.getState();
-      if (result.disclosed && isCurrentSessionAuthority(checkpoint) &&
+      if (result?.disclosed && isCurrentSessionAuthority(checkpoint) &&
           isCurrentAndroidCard(current.privateLoyalty, dispatchedCard)) {
         setPrivateLoyalty({ ...dispatchedCard, proofRevealed: true });
       }
@@ -158,7 +160,7 @@ export default function PrivateLoyaltyPanel() {
           isCurrentAndroidCard(current.privateLoyalty, dispatchedCard)) {
         setFeedback((currentFeedback) => currentFeedback?.identity === identity &&
           currentFeedback.card === dispatchedCard
-          ? { ...currentFeedback, error: normalizeCommandError(cause).message }
+          ? { ...currentFeedback, error: commandFailureMessage(cause) }
           : currentFeedback);
       }
     } finally {
@@ -180,9 +182,9 @@ export default function PrivateLoyaltyPanel() {
     setWolfResult(null);
     setWolfError('');
     try {
-      const result = await submitWolfIntelligence(wolfMessage);
+      const result = await expectReply(commands.send(wolfIntelligenceAction(wolfMessage)));
       const current = useSessionStore.getState();
-      if (isCurrentSessionAuthority(checkpoint) && current.privateLoyalty === dispatchedCard &&
+      if (result && isCurrentSessionAuthority(checkpoint) && current.privateLoyalty === dispatchedCard &&
           (dispatchedCard.kind === 'wolf-agent' || dispatchedCard.kind === 'wolf-cult')) {
         setPrivateLoyalty({ ...dispatchedCard, suspicion: result.suspicion });
         setWolfMessage('');
@@ -196,7 +198,7 @@ export default function PrivateLoyaltyPanel() {
     } catch (cause) {
       const current = useSessionStore.getState();
       if (isCurrentSessionAuthority(checkpoint) && current.privateLoyalty === dispatchedCard) {
-        setWolfError(normalizeCommandError(cause).message);
+        setWolfError(commandFailureMessage(cause));
       }
     } finally {
       if (isCurrentSessionAuthority(checkpoint)) setWolfPending(false);
@@ -214,9 +216,9 @@ export default function PrivateLoyaltyPanel() {
     setWolfResult(null);
     setWolfError('');
     try {
-      const result = await submitWolfHomingBeacon();
+      const result = await expectReply(commands.send(wolfHomingBeaconAction()));
       const current = useSessionStore.getState();
-      if (isCurrentSessionAuthority(checkpoint) && current.privateLoyalty === dispatchedCard &&
+      if (result && isCurrentSessionAuthority(checkpoint) && current.privateLoyalty === dispatchedCard &&
           (dispatchedCard.kind === 'wolf-agent' || dispatchedCard.kind === 'wolf-cult')) {
         setPrivateLoyalty({ ...dispatchedCard, suspicion: result.suspicion });
         setWolfResult({
@@ -230,7 +232,7 @@ export default function PrivateLoyaltyPanel() {
     } catch (cause) {
       const current = useSessionStore.getState();
       if (isCurrentSessionAuthority(checkpoint) && current.privateLoyalty === dispatchedCard) {
-        setWolfError(normalizeCommandError(cause).message);
+        setWolfError(commandFailureMessage(cause));
       }
     } finally {
       if (isCurrentSessionAuthority(checkpoint)) setWolfPending(false);
@@ -247,9 +249,9 @@ export default function PrivateLoyaltyPanel() {
     setInvestigationPending(true);
     setInvestigationError('');
     try {
-      const result = await investigatePlayer(investigationTargetUid);
+      const result = await expectReply(commands.send(intelligenceInvestigationAction(investigationTargetUid)));
       const current = useSessionStore.getState();
-      if (isCurrentSessionAuthority(checkpoint) && current.privateLoyalty === dispatchedCard &&
+      if (result && isCurrentSessionAuthority(checkpoint) && current.privateLoyalty === dispatchedCard &&
           dispatchedCard.kind === 'intelligence-agent') {
         setInvestigation(result);
         if (typeof result.suspicion === 'number') {
@@ -259,7 +261,7 @@ export default function PrivateLoyaltyPanel() {
     } catch (cause) {
       const current = useSessionStore.getState();
       if (isCurrentSessionAuthority(checkpoint) && current.privateLoyalty === dispatchedCard) {
-        setInvestigationError(normalizeCommandError(cause).message);
+        setInvestigationError(commandFailureMessage(cause));
       }
     } finally {
       if (isCurrentSessionAuthority(checkpoint)) setInvestigationPending(false);

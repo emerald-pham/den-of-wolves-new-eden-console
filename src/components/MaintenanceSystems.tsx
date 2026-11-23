@@ -1,8 +1,10 @@
 import OperationsReference from './OperationsReference';
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
-import { runMaintenance, rollbackMaintenance, type MaintenanceChoices } from '@/lib/maintenanceService';
-import { assignShipDamage, repairAllShipDamage } from '@/lib/shipDamageService';
+import { maintenanceAction, maintenanceRollbackAction, type MaintenanceChoices } from '@/lib/maintenanceService';
+import { useCommandClient } from '@/lib/commandClientContext';
+import type { CommandResult } from '@/lib/commandClient';
+import { assignShipDamageAction, repairAllShipDamageAction } from '@/lib/shipDamageService';
 import { useConsoleAccess } from '@/lib/consoleAccess';
 import { SHIPS } from '@/data/ships';
 import { AEGIS_ROLE_CONSOLES } from '@/data/aegisConsoles';
@@ -39,6 +41,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
   const connection = useSessionStore((state) => state.connection);
   const gmInstanceId = useSessionStore((state) => state.gmInstance?.id);
   const access = useConsoleAccess();
+  const commands = useCommandClient();
   const cycle = shipState ? shipState.maintenanceCycle : session?.maintenanceCycles?.[shipId];
   const step = cycle?.step ?? 0;
   const revision = cycle?.revision ?? 0;
@@ -77,9 +80,10 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
   const execute = async (action: string, choices: MaintenanceChoices = {}) => {
     if (blocked || busy.current) return;
     busy.current = true; setPending(true); setError('');
-    try { await runMaintenance(shipId, action, revision, choices, access.roleId); }
-    catch (cause) { setError(normalizeCommandError(cause).message); }
-    finally { busy.current = false; setPending(false); }
+    try {
+      const outcome = await commands.send(maintenanceAction(shipId, action, revision, choices, access.roleId));
+      if (outcome.kind === 'error') setError(outcome.error.message);
+    } finally { busy.current = false; setPending(false); }
   };
   const ship = SHIPS.find(candidate => candidate.id === shipId);
   const printedSchedule = ship?.maintenance ?? { ...AEGIS_ROLE_CONSOLES.admiral.rations, reactor: AEGIS_ROLE_CONSOLES.admiral.reactorCapacity };
@@ -357,15 +361,21 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
             if (busy.current) return;
             busy.current = true; setPending(true); setError('');
             const command = label === 'Assign damage'
-              ? assignShipDamage(shipId).then(result => {
+              ? Promise.resolve().then(() => commands.send(assignShipDamageAction(shipId))).then(outcome => {
+                if (outcome.kind === 'error') { setError(outcome.error.message); return; }
+                if (outcome.kind === 'dropped') return;
+                const result = outcome.reply;
+                // A stale draw changed nothing; its structured reply normalises to refresh guidance.
+                if ('status' in result) { setError(normalizeCommandError(result).message); return; }
                 const notice = result.destroyed
                   ? 'Damage applied // no card remained // ship destroyed.'
                   : `Damage applied // card ${result.card.card} // ${result.card.systemName}${result.recycled ? ' absorbed damage // card recycled' : ' damaged'}.`;
                 setDamageNotices(current => [...current, notice]);
               })
-              : label === 'Repair all damage'
-                ? repairAllShipDamage(shipId)
-                : rollbackMaintenance(shipId, revision);
+              : Promise.resolve().then((): Promise<CommandResult<unknown>> => label === 'Repair all damage'
+                ? commands.send(repairAllShipDamageAction(shipId))
+                : commands.send(maintenanceRollbackAction(shipId, revision)))
+                .then(outcome => { if (outcome.kind === 'error') setError(outcome.error.message); });
             void command
               .catch(cause => setError(normalizeCommandError(cause).message))
               .finally(() => { busy.current = false; setPending(false); });

@@ -1,9 +1,9 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { SmallShipId } from '@/types/game';
+import { callableCommandTransport, type ActionSpec, type CommandTransport, type ReadSpec } from './commandClient';
 import {
   captureSessionAuthority,
+  hasFreshSessionAuthority,
   isCurrentSessionAuthority,
   requireFreshSessionAuthority,
 } from './sessionMutationAuthority';
@@ -45,8 +45,10 @@ export interface SmallShipJumpCommand {
   readonly expectedMovementRevision: number;
   readonly expectedDockingRevision: number;
   readonly expectedCycleRevision: number;
-  readonly requestId: string;
 }
+
+/** The jump reply bound to this request; its status is read by the workspace. */
+export type SmallShipJumpReply = Readonly<Record<string, unknown>> & Readonly<{ status?: unknown }>;
 
 export interface SmallShipJumpChargeCommand {
   readonly expectedCycleRevision: number;
@@ -102,9 +104,14 @@ function requireCraftState(
   return state;
 }
 
-export async function getSmallShipJumpWorkspace(
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Load the server movement projection for the current Captain or facilitator, through the command module. */
+export function smallShipJumpWorkspaceRead(
   smallShipId: SmallCraftJumpId,
-): Promise<SmallShipJumpWorkspaceProjection> {
+): ReadSpec<SmallShipJumpWorkspaceProjection> {
   const { session, me, gmInstance } = useSessionStore.getState();
   if (!session || !me) throw new Error('Reconnect before loading the small-craft Jump Drive workspace.');
   requireFreshSessionAuthority();
@@ -117,28 +124,23 @@ export async function getSmallShipJumpWorkspace(
     requireCaptain(smallShipId);
     requireCraftState(session, smallShipId, false);
   }
-  const payload = {
-    sessionId: session.id,
-    smallShipId,
-    ...(instanceId ? { instanceId } : {}),
-  };
   const checkpoint = captureSessionAuthority(session.id, me.uid);
-  const projection = (await httpsCallable<typeof payload, SmallShipJumpWorkspaceProjection>(
-    functions(), 'getSmallShipJumpWorkspace',
-  )(payload)).data;
-  if (!isCurrentSessionAuthority(checkpoint)) {
-    throw new Error('Captain or facilitator authority changed while movement diagnostics were loading. Refresh.');
-  }
-  if (actorContextChanged(me, instanceId)) {
-    throw new Error('Captain or facilitator authority changed while movement diagnostics were loading. Refresh.');
-  }
-  return projection;
+  return {
+    callable: 'getSmallShipJumpWorkspace',
+    payload: { smallShipId, ...(instanceId ? { instanceId } : {}) },
+    // A projection that returns after the Captain or facilitator authority changed is not shown.
+    parseReply: (data, request) => isRecord(data) && data.sessionId === request.sessionId &&
+      data.smallShipId === smallShipId && isCurrentSessionAuthority(checkpoint) &&
+      !actorContextChanged(me, instanceId)
+      ? data as unknown as SmallShipJumpWorkspaceProjection : undefined,
+  };
 }
 
-export async function jumpSmallShip(
+/** One small-craft jump to a known destination, sent through the command module. Resending it retries exactly. */
+export function smallShipJumpAction(
   command: SmallShipJumpCommand,
   retryExactRequest = false,
-): Promise<Record<string, unknown>> {
+): ActionSpec<SmallShipJumpReply> {
   const { session, me } = requireCaptain(command.smallShipId);
   const state = retryExactRequest ? undefined : requireCraftState(session, command.smallShipId);
   if ((!retryExactRequest && state?.hostShipId !== command.hostShipId) ||
@@ -147,12 +149,10 @@ export async function jumpSmallShip(
       (!retryExactRequest && command.expectedDockingRevision !== state?.dockingRevision) ||
       (!retryExactRequest && command.expectedCycleRevision !== state?.cycle.revision) ||
       typeof command.expectedOrigin !== 'string' || !/^\d{4}$/.test(command.expectedOrigin) ||
-      typeof command.destination !== 'string' || !/^\d{4}$/.test(command.destination) ||
-      !/^[A-Za-z0-9_-]{1,128}$/.test(command.requestId)) {
+      typeof command.destination !== 'string' || !/^\d{4}$/.test(command.destination)) {
     throw new Error('The small-craft Jump Drive projection changed. Refresh before departing.');
   }
   const payload = {
-    sessionId: session.id,
     smallShipId: command.smallShipId,
     hostShipId: command.hostShipId,
     destination: command.destination,
@@ -160,29 +160,34 @@ export async function jumpSmallShip(
     expectedMovementRevision: command.expectedMovementRevision,
     expectedDockingRevision: command.expectedDockingRevision,
     expectedCycleRevision: command.expectedCycleRevision,
-    requestId: command.requestId,
   };
   const checkpoint = captureSessionAuthority(session.id, me.uid);
-  const result = (await httpsCallable<typeof payload, Record<string, unknown>>(
-    functions(), 'jumpSmallShip',
-  )(payload)).data;
-  // Do not apply a delayed result after the player, connection, or accepted
-  // server snapshot changed while the callable was in flight.
-  if (!isCurrentSessionAuthority(checkpoint) || actorContextChanged(me) ||
-      useSessionStore.getState().me?.replacementRoleId !== CAPTAIN_ROLE[command.smallShipId] ||
-      useSessionStore.getState().me?.replacementStatus != null ||
-      useSessionStore.getState().me?.activeConsoleRoleId != null) {
-    throw new Error('Captain authority changed while the jump result was returning. Reconnect and refresh.');
-  }
-  requireFreshSessionAuthority();
-  return result;
+  return {
+    callable: 'jumpSmallShip',
+    payload,
+    // Do not apply a delayed result after the player, connection, or accepted
+    // server snapshot changed while the callable was in flight.
+    parseReply: (data, request) => {
+      const current = useSessionStore.getState().me;
+      return isRecord(data) && data.sessionId === request.sessionId && data.requestId === request.requestId &&
+        data.smallShipId === command.smallShipId &&
+        isCurrentSessionAuthority(checkpoint) && !actorContextChanged(me) &&
+        current?.replacementRoleId === CAPTAIN_ROLE[command.smallShipId] &&
+        current.replacementStatus == null && current.activeConsoleRoleId == null && hasFreshSessionAuthority()
+        ? data : undefined;
+    },
+  };
 }
 
-/** Charge Jump Drive alongside the other chosen consoles during Team Phase. */
+/**
+ * Charge Jump Drive alongside the other chosen consoles during Team Phase. The
+ * charge keeps its caller's request id, so it is sent on the given transport.
+ */
 export async function chargeSmallShipJumpDrive(
   smallShipId: SmallCraftJumpId,
   command: SmallShipJumpChargeCommand,
   retryExactRequest = false,
+  transport: CommandTransport = callableCommandTransport,
 ): Promise<unknown> {
   const { session, me } = requireCaptain(smallShipId);
   if (!Number.isSafeInteger(command.expectedCycleRevision) ||
@@ -196,7 +201,7 @@ export async function chargeSmallShipJumpDrive(
   if (retryExactRequest) {
     const result = await runSmallShipMaintenance(
       smallShipId, 'reactor', command.expectedCycleRevision,
-      { consoles: [...command.consoles] }, command.requestId,
+      { consoles: [...command.consoles] }, command.requestId, transport,
     );
     if (!isCurrentSessionAuthority(checkpoint)) {
       throw new Error('Captain authority changed while the charge result was returning. Reconnect and refresh.');
@@ -220,7 +225,7 @@ export async function chargeSmallShipJumpDrive(
   }
   const result = await runSmallShipMaintenance(
     smallShipId, 'reactor', command.expectedCycleRevision,
-    { consoles: [...command.consoles] }, command.requestId,
+    { consoles: [...command.consoles] }, command.requestId, transport,
   );
   if (!isCurrentSessionAuthority(checkpoint)) {
     throw new Error('Captain authority changed while the charge result was returning. Reconnect and refresh.');

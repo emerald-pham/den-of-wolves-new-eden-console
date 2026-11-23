@@ -1,10 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { commandOutcomeUnknown, expectReply } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
-  advanceEndeavourResearchTrack,
   createEndeavourResearchAttempt,
-  readEndeavourResearchWorkspace,
-  retryEndeavourResearchAttempt,
+  endeavourResearchAction,
+  endeavourResearchRetryAction,
+  endeavourResearchWorkspaceRead,
   type EndeavourResearchAttempt,
   type EndeavourResearchFunding,
   type EndeavourResearchStaleReply,
@@ -12,7 +14,7 @@ import {
 } from '@/lib/endeavourResearchService';
 import type { ShuttleControlEntry } from '@/types/game';
 import type { Player, WolfAgentDetectorReport, WolfAgentDetectorState } from '@/types/game';
-import { runWolfAgentDetectorTest } from '@/lib/wolfAgentDetectorService';
+import { wolfAgentDetectorTestAction } from '@/lib/wolfAgentDetectorService';
 import {
   subscribeConnectedPlayers,
   subscribeMyWolfAgentDetectorReport,
@@ -50,15 +52,7 @@ function staleReplyMatchesCurrentSession(reply: EndeavourResearchStaleReply): bo
     state.session.shuttleControl?.endeavour?.revision === reply.current.controlRevision;
 }
 
-function mayRetryExactRequest(cause: unknown): boolean {
-  const code = typeof cause === 'object' && cause !== null && 'code' in cause &&
-    typeof cause.code === 'string' ? cause.code : '';
-  return !new Set([
-    'functions/unauthenticated', 'functions/permission-denied', 'functions/invalid-argument',
-    'functions/not-found', 'functions/failed-precondition', 'functions/already-exists',
-  ]).has(code);
-}
-
+/** Rejections that prove the server did not commit; after any other failure the exact request may be retried. */
 function hasLiveTeamPhase(session: ReturnType<typeof useSessionStore.getState>['session'], workspace: EndeavourResearchWorkspace): boolean {
   if (!session || session.phase !== 'active' || session.currentTurn !== workspace.cycle) return false;
   const phase = session.turnPhase;
@@ -69,10 +63,10 @@ function hasLiveTeamPhase(session: ReturnType<typeof useSessionStore.getState>['
   );
 }
 
-function errorMessage(cause: unknown): string {
-  if (typeof cause === 'object' && cause !== null && 'message' in cause &&
-      typeof cause.message === 'string' && cause.message.length > 0) return cause.message;
-  return 'The research choice could not be confirmed. Refresh and try again.';
+/** Client-authored guard copy from a spec builder that refused to send. */
+function guardMessage(guard: unknown): string {
+  return guard instanceof Error && guard.message ? guard.message
+    : 'The research choice could not be confirmed. Refresh and try again.';
 }
 
 export default function EndeavourResearchPanel({ control }: { readonly control: ShuttleControlEntry }) {
@@ -114,6 +108,7 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
     identityKey: string; value: WolfAgentDetectorReport | null;
   }> | null>(null);
   const requestGeneration = useRef(0);
+  const commands = useCommandClient();
   const sessionId = session?.id;
   const uid = me?.uid;
   const identityKey = sessionId && uid ? JSON.stringify([sessionId, uid]) : null;
@@ -140,8 +135,20 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
     const generation = ++requestGeneration.current;
     setLoading(true);
     try {
-      const next = await readEndeavourResearchWorkspace();
+      let spec;
+      try {
+        spec = endeavourResearchWorkspaceRead();
+      } catch (guard) {
+        setFeedback({ identityKey, notice: '', error: guardMessage(guard) });
+        return null;
+      }
+      const outcome = await commands.read(spec);
       if (generation !== requestGeneration.current || !isCurrentScientistHolder(sessionId, uid)) return null;
+      if (outcome.kind === 'error') {
+        setFeedback({ identityKey, notice: '', error: outcome.error.message });
+        return null;
+      }
+      const next = outcome.reply;
       setLoadedWorkspace({ identityKey, value: next });
       setFeedback((current) => ({
         identityKey,
@@ -155,14 +162,10 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
           : next.tracks.find((track) => !track.complete && !choices.has(track.trackId))?.trackId ?? '';
       });
       return next;
-    } catch (cause) {
-      if (generation !== requestGeneration.current || !isCurrentScientistHolder(sessionId, uid)) return null;
-      setFeedback({ identityKey, notice: '', error: errorMessage(cause) });
-      return null;
     } finally {
       if (generation === requestGeneration.current && isCurrentScientistHolder(sessionId, uid)) setLoading(false);
     }
-  }, [entitled, identityKey, sessionId, uid]);
+  }, [commands, entitled, identityKey, sessionId, uid]);
 
   useEffect(() => {
     if (!entitled) {
@@ -267,25 +270,32 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
     exactRetry = false,
   ): Promise<void> {
     if (!identityKey || !sessionId || !uid || busyFunding !== null) return;
+    let spec;
+    try {
+      spec = exactRetry ? endeavourResearchRetryAction(attempt) : endeavourResearchAction(attempt);
+    } catch (guard) {
+      setFeedback({ identityKey, notice: '', error: guardMessage(guard) });
+      return;
+    }
     setBusyAction({ identityKey, funding: attempt.funding });
     setFeedback({ identityKey, notice: '', error: '' });
     try {
-      const result = await (exactRetry
-        ? retryEndeavourResearchAttempt(attempt)
-        : advanceEndeavourResearchTrack(attempt));
-      if (!isCurrentScientistHolder(sessionId, uid)) return;
-      if (!exactRetry && result.status !== 'stale' && !isCurrentScientistHolder(
-        sessionId, uid, attempt.expectedControlRevision, attempt.expectedCycle,
-      )) {
-        setPendingAttempt({ identityKey, attempt });
-        setFeedback({
-          identityKey,
-          notice: '',
-          error: 'The response arrived after research authority changed. Retry the same request to confirm its outcome.',
-        });
+      const outcome = await commands.send(spec);
+      if (outcome.kind === 'dropped' || !isCurrentScientistHolder(sessionId, uid)) return;
+      if (outcome.kind === 'error') {
+        const mayRetryExactRequest = commandOutcomeUnknown(outcome.error);
+        setPendingAttempt(mayRetryExactRequest ? { identityKey, attempt } : null);
+        setFeedback({ identityKey, notice: '', error: outcome.error.message });
         await reload();
+        if (mayRetryExactRequest && isCurrentScientistHolder(sessionId, uid)) {
+          setFeedback({
+            identityKey, notice: '',
+            error: `${outcome.error.message} This request may have committed; retry the same request to confirm it.`,
+          });
+        }
         return;
       }
+      const result = outcome.reply;
       setPendingAttempt(null);
       if (result.status === 'stale') {
         if (!staleReplyMatchesCurrentSession(result)) {
@@ -311,19 +321,6 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
         });
         await reload();
       }
-    } catch (cause) {
-      if (isCurrentScientistHolder(sessionId, uid)) {
-        if (mayRetryExactRequest(cause)) setPendingAttempt({ identityKey, attempt });
-        else setPendingAttempt(null);
-        setFeedback({ identityKey, notice: '', error: errorMessage(cause) });
-        await reload();
-        if (mayRetryExactRequest(cause) && isCurrentScientistHolder(sessionId, uid)) {
-          setFeedback({
-            identityKey, notice: '',
-            error: `${errorMessage(cause)} This request may have committed; retry the same request to confirm it.`,
-          });
-        }
-      }
     } finally {
       setBusyAction((current) => current?.identityKey === identityKey ? null : current);
     }
@@ -336,8 +333,8 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       await submitAttempt(createEndeavourResearchAttempt({
         workspace, trackId: selectedTrack.trackId, funding,
       }), selectedTrack.name);
-    } catch (cause) {
-      setFeedback({ identityKey, notice: '', error: errorMessage(cause) });
+    } catch (guard) {
+      setFeedback({ identityKey, notice: '', error: guardMessage(guard) });
     }
   }
 
@@ -357,8 +354,8 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       });
       setStaleRecovery(null);
       await submitAttempt(attempt, staleTrack.name);
-    } catch (cause) {
-      if (identityKey) setFeedback({ identityKey, notice: '', error: errorMessage(cause) });
+    } catch (guard) {
+      if (identityKey) setFeedback({ identityKey, notice: '', error: guardMessage(guard) });
     }
   }
 
@@ -424,7 +421,10 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
         reportedLoyalty: currentDetectorReport.reportedWolf ? 'wolf' : 'loyal',
         cycle: currentDetectorReport.cycle,
       } : null}
-      onTest={(targetUid) => runWolfAgentDetectorTest(targetUid, currentDetectorState.revision)}
+      onTest={async (targetUid) => {
+        // The presenter shows its own static copy for any failure, never the server text.
+        await expectReply(commands.send(wolfAgentDetectorTestAction(targetUid, currentDetectorState.revision)));
+      }}
     />}
     {workspace && <Suspense fallback={<p className="console-workspace__status" role="status">
       Loading Endeavour field-upgrade controls…

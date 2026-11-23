@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import boa from '@/data/vessels/boa';
+import { currentBoaReclamationStation } from '@/lib/boaReclamationStation';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -7,14 +9,17 @@ import {
   type SessionAuthorityCheckpoint,
 } from '@/lib/sessionMutationAuthority';
 import {
-  chooseBoaMissionReclamationOpportunity,
-  readBoaMissionReclamationWorkspace,
+  boaMissionReclamationChoiceAction,
+  boaMissionReclamationWorkspaceRead,
   type BoaMissionReclamationChoiceCommand,
 } from '@/lib/boaMissionReclamationService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
   halvedBoaReclamationDifficulty,
   type BoaMissionReclamationLapseReason,
   type BoaMissionReclamationWorkspaceOpportunity,
+  type BoaMissionReclamationWorkspaceReply,
 } from '../../functions/src/boaMissionReclamationContract';
 
 const LAPSE_EXPLANATIONS: Readonly<Record<BoaMissionReclamationLapseReason, string>> = {
@@ -30,30 +35,16 @@ interface Props {
   readonly docking?: ShuttleDocking | undefined;
 }
 
-interface PendingChoice {
-  readonly command: BoaMissionReclamationChoiceCommand;
-  readonly identity: string;
-}
-
 function isCurrentBoaStation(
   session: NonNullable<ReturnType<typeof useSessionStore.getState>['session']>,
   me: NonNullable<ReturnType<typeof useSessionStore.getState>['me']>,
   control: ShuttleControlEntry,
   docking?: ShuttleDocking,
 ): boolean {
-  const currentControl = session.shuttleControl?.boa;
-  const currentDockings = session.shuttleDockings?.filter(({ shuttleId }) => shuttleId === 'boa') ?? [];
-  return me.role === 'player' && me.assignedRoleId === 'capybara-recycler' &&
-    me.sessionId === session.id && typeof me.fleetGroupId === 'string' && /^fleet-[1-9]\d*$/.test(me.fleetGroupId) &&
-    session.phase === 'active' && session.expansion === 'capybara' && session.capybaraEnabled === true &&
-    session.activeRoleIds?.includes('capybara-captain') === true &&
-    session.activeRoleIds.includes('capybara-recycler') && session.activeVesselIds?.includes('capybara') === true &&
-    currentControl?.shuttleId === 'boa' && currentControl.ownerRoleId === 'capybara-recycler' &&
-    currentControl.holderUid === me.uid && currentControl.revision === control.revision &&
-    control.shuttleId === 'boa' && control.ownerRoleId === 'capybara-recycler' && control.holderUid === me.uid &&
-    Number.isSafeInteger(control.revision) && control.revision >= 0 &&
-    currentDockings.length === 1 && currentDockings[0]?.shipId === docking?.shipId &&
-    typeof docking?.shipId === 'string' && session.activeVesselIds.includes(docking.shipId);
+  const station = currentBoaReclamationStation(session, me);
+  return station !== null && station.controlRevision === control.revision &&
+    station.hostShipId === docking?.shipId && control.shuttleId === boa.id &&
+    control.ownerRoleId === boa.captainRoleId && control.holderUid === me.uid;
 }
 
 function labelFor(opportunity: BoaMissionReclamationWorkspaceOpportunity): string {
@@ -70,16 +61,18 @@ export default function BoaMissionReclamationPanel({ control, docking }: Props) 
   const identity = [session?.id, me?.uid, me?.role, me?.assignedRoleId, me?.fleetGroupId,
     control.holderUid, control.revision, docking?.shipId, session?.currentTurn, connection, freshness].join(':');
   const [loading, setLoading] = useState(false);
-  const [workspace, setWorkspace] = useState<Awaited<ReturnType<typeof readBoaMissionReclamationWorkspace>> | null>(null);
+  const [workspace, setWorkspace] = useState<BoaMissionReclamationWorkspaceReply | null>(null);
   const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
   const [draftTaskId, setDraftTaskId] = useState('');
   const [pending, setPending] = useState(false);
-  const [pendingChoice, setPendingChoice] = useState<PendingChoice | null>(null);
+  /** The unconfirmed choice; the command module reuses its request id while its outcome is unknown. */
+  const [pendingChoice, setPendingChoice] = useState<BoaMissionReclamationChoiceCommand | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [refreshVersion, setRefreshVersion] = useState(0);
   const requestCheckpoint = useRef<SessionAuthorityCheckpoint | null>(null);
   const sequence = useRef(0);
+  const commands = useCommandClient();
 
   useEffect(() => {
     const attempt = ++sequence.current;
@@ -101,17 +94,20 @@ export default function BoaMissionReclamationPanel({ control, docking }: Props) 
     }
     let active = true;
     setLoading(true);
-    void readBoaMissionReclamationWorkspace(session.id).then((reply) => {
-      if (active && attempt === sequence.current && isCurrentSessionAuthority(checkpoint)) setWorkspace(reply);
-    }).catch((cause: unknown) => {
+    void Promise.resolve().then(() => commands.read(boaMissionReclamationWorkspaceRead())).then((outcome) => {
+      if (!active || attempt !== sequence.current || !isCurrentSessionAuthority(checkpoint)) return;
+      if (outcome.kind === 'reply') setWorkspace(outcome.reply);
+      else setError(outcome.error.message);
+    }).catch(() => {
+      // Only the client-side read builder throws: the Boa station moved before reading.
       if (active && attempt === sequence.current && isCurrentSessionAuthority(checkpoint)) {
-        setError(cause instanceof Error ? cause.message : 'Boa mission opportunities could not be refreshed.');
+        setError('Boa mission opportunities could not be refreshed.');
       }
     }).finally(() => {
       if (active && attempt === sequence.current) setLoading(false);
     });
     return () => { active = false; };
-  }, [identity, refreshVersion]);
+  }, [commands, identity, refreshVersion]);
 
   const stationReady = !!session && !!me && stationIsCurrent && live;
   const authorityReady = stationReady &&
@@ -127,26 +123,31 @@ export default function BoaMissionReclamationPanel({ control, docking }: Props) 
     const checkpoint = captureSessionAuthority(session.id, me.uid);
     if (!checkpoint || !isCurrentSessionAuthority(checkpoint)) return;
     if (requestCheckpoint.current && isCurrentSessionAuthority(requestCheckpoint.current)) return;
-    const command = pendingChoice?.identity === identity
-      ? pendingChoice.command
-      : {
-        requestId: window.crypto.randomUUID(),
-        missionOpportunityId: selectedOpportunity.missionOpportunityId,
-        taskOpportunityId: selectedTask.id,
-        expectedControlRevision: workspace.controlRevision,
-        expectedChoiceRevision: selectedOpportunity.choiceRevision,
-        expectedCycle: workspace.cycle,
-      };
-    if (pendingChoice && pendingChoice.identity === identity &&
-        (pendingChoice.command.missionOpportunityId !== selectedOpportunity.missionOpportunityId ||
-          pendingChoice.command.taskOpportunityId !== selectedTask.id)) return;
+    const command: BoaMissionReclamationChoiceCommand = pendingChoice ?? {
+      missionOpportunityId: selectedOpportunity.missionOpportunityId,
+      taskOpportunityId: selectedTask.id,
+      expectedControlRevision: workspace.controlRevision,
+      expectedChoiceRevision: selectedOpportunity.choiceRevision,
+      expectedCycle: workspace.cycle,
+    };
+    if (pendingChoice && (pendingChoice.missionOpportunityId !== selectedOpportunity.missionOpportunityId ||
+      pendingChoice.taskOpportunityId !== selectedTask.id)) return;
     requestCheckpoint.current = checkpoint;
     setPending(true);
     setError('');
     setStatus('');
-    setPendingChoice({ command, identity });
+    setPendingChoice(command);
     try {
-      const result = await chooseBoaMissionReclamationOpportunity(command);
+      const outcome = await commands.send(boaMissionReclamationChoiceAction(command));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        if (isCurrentSessionAuthority(checkpoint)) {
+          if (!commandOutcomeUnknown(outcome.error)) setPendingChoice(null);
+          setError(outcome.error.message);
+        }
+        return;
+      }
+      const result = outcome.reply;
       if (!isCurrentSessionAuthority(checkpoint) || identity !== [
         useSessionStore.getState().session?.id,
         useSessionStore.getState().me?.uid,
@@ -168,9 +169,11 @@ export default function BoaMissionReclamationPanel({ control, docking }: Props) 
         ? `Boa’s ${result.taskOpportunityId} choice was already recorded before the initial deal.`
         : `Boa selected ${result.taskOpportunityId} for ${selectedOpportunity.siteName} before the initial deal.`);
       setPendingChoice(null);
-    } catch (cause) {
+    } catch {
+      // Only the client-side action builder throws: the Boa station or cycle moved before sending.
       if (isCurrentSessionAuthority(checkpoint)) {
-        setError(cause instanceof Error ? cause.message : 'The Boa mission choice was not confirmed.');
+        setPendingChoice(null);
+        setError('Boa changed stations or cycles. Refresh before choosing a mission task.');
       }
     } finally {
       if (requestCheckpoint.current === checkpoint) {
@@ -226,7 +229,7 @@ export default function BoaMissionReclamationPanel({ control, docking }: Props) 
           </label>)}
         </fieldset>
         <button type="button" onClick={() => void submitChoice()} disabled={!authorityReady || !selectedTask || pending}>
-          {pending ? 'Recording Boa mission choice…' : pendingChoice?.identity === identity
+          {pending ? 'Recording Boa mission choice…' : pendingChoice
             ? 'Retry exact Boa mission choice' : `Apply Boa reclamation to ${draftTaskId || 'selected task'}`}
         </button>
         <button type="button" onClick={() => {

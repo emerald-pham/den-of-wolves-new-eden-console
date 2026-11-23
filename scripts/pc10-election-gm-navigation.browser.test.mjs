@@ -65,7 +65,7 @@ async function fixtureScript() {
     builder.onResolve({ filter: /^@\/(store\/useSessionStore|lib\/presidentialElectionService)$/ }, args =>
       ({ path: args.path, namespace: 'election-port' }));
     builder.onLoad({ filter: /.*/, namespace: 'election-port' }, args => ({ contents:
-      args.path.includes('useSessionStore') ? 'export const useSessionStore=()=>{throw Error("Unused container port");};' :
+      args.path.includes('useSessionStore') ? 'export const useSessionStore=()=>{throw Error("Unused container port");},selectHasLiveServerSnapshot=()=>{throw Error("Unused container port");};' :
         'export const castPresidentialBallot=()=>{},configurePresidentialElection=()=>{},resolvePresidentialElection=()=>{};' }));
   } }] });
   return compiled.outputFiles[0].text;
@@ -196,7 +196,7 @@ test('secret ballots wait for each original voter’s normal Election route and 
     builder.onResolve({ filter: /^@\/(store\/useSessionStore|lib\/presidentialElectionService)$/ }, args =>
       ({ path: args.path, namespace: 'ballot-port' }));
     builder.onLoad({ filter: /.*/, namespace: 'ballot-port' }, args => ({ contents:
-      args.path.includes('useSessionStore') ? 'export const useSessionStore=()=>{throw Error("Unused container port");};' :
+      args.path.includes('useSessionStore') ? 'export const useSessionStore=()=>{throw Error("Unused container port");},selectHasLiveServerSnapshot=()=>{throw Error("Unused container port");};' :
         'export const castPresidentialBallot=()=>{},configurePresidentialElection=()=>{},resolvePresidentialElection=()=>{};' }));
   } }] });
   const source = await readFile(new URL('./pc10-politics-press-proof.mjs', import.meta.url), 'utf8');

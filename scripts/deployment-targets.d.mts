@@ -37,6 +37,10 @@ export function classifyDeploymentRange(options: {
   readonly verificationVersionMetadataOnly?: boolean;
   readonly cwd?: string;
   readonly isAncestor?: (before: string, after: string) => boolean;
+  /** Source of a file at a revision for the Functions reach analysis; git by default. */
+  readonly sourceAtRevision?: (revision: string, filePath: string) => string | null | undefined;
+  /** Receives each selected Function with one reason it was selected. */
+  readonly explain?: (functionName: string, reason: string) => void;
 }): DeploymentRangeClassification;
 
 export function deploymentSelector(options: {
@@ -46,9 +50,14 @@ export function deploymentSelector(options: {
   readonly targets?: readonly string[];
   readonly cwd?: string;
   readonly manual?: boolean;
-  readonly sourceAtRevision?: (revision: string, filePath: string) => string;
+  /** Source of a file at a revision; null, undefined or '' when it is absent. */
+  readonly sourceAtRevision?: (revision: string, filePath: string) => string | null | undefined;
   readonly isAncestor?: (ancestor: string, descendant: string) => boolean;
   readonly filesSinceBaseline?: readonly string[];
+  /** Both revisions of firebase.json when it changed; when absent the selector reads them itself. */
+  readonly firebaseJsonChange?: { readonly beforeFirebase: unknown; readonly afterFirebase: unknown };
+  /** Receives each selected Function with one reason it was selected. */
+  readonly explain?: (functionName: string, reason: string) => void;
 }): string;
 
 export function formatGitHubOutputs(result: DeploymentTargetClassification): string;

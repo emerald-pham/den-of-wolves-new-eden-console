@@ -27,6 +27,22 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
+      'When a Wolf attack aftermath choice cannot be recorded (Doctor Medical Aid, Warrior Salvage Drones, or Macaw or Boa Scrap collection), the panel now says what to do next in plain language instead of showing an internal server message.',
+      'Most ship and shuttle console actions now do the same when they cannot be completed: shuttle handoffs, departures, cargo, evacuation and recharges; shuttle repairs, recycling, mining, harvests and couriers; Endeavour research and devices; ship maintenance; and escort and Fighter Ace choices. A tap that timed out is retried as the same request, so it happens only once.',
+      'The same plain-language guidance now replaces internal server messages when a fleet alert, Admiral directive, fleet group note, P.D.F. news relay, loyalty card action, Wolf action, escort range choice, President or election action, Press dispatch, scouting request, away mission step, or facilitator VIP Host, arrest posse or Approaching Vessel ruling cannot be recorded.',
+      'Wolf Commander targeting, dials and amnesty, Dione Maliades and P.D.F. escort wing launches, Fighter Ace choices, AEGIS Command and Control, Philia, Warrior, Gorgoneion and Blacksmith repairs, service-shuttle recharges, Union starting hosts, Voyage 33-0 movement and boarding-security locations now also give plain-language guidance instead of an internal server message when they cannot be completed.',
+      'GM damage and repairs, VIP cards, permissioned dismantling, shuttle transit and arrival, the small-craft Jump Drive charge, the Press airspace exception, clearing the cycle briefing and prisoner rulings now do the same.',
+      'A second tap while an action is still being sent now says so instead of reporting success. A panel offers to retry the exact same request only while the first result is unknown; once the server has refused it, the panel shows why and the next try starts fresh.',
+      '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    ],
+  },
+  {
+    version: '0.5.84',
+    implementationProgress: {
+      completed: 703, total: 751, percentage: '93.61%',
+      done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
+    },
+    changes: [
       'The single-player demo no longer stops on the last Cycle 1 transmission screen: the transmission now finishes on its own and Cycle 1 begins. A demo already stuck there needs a new session.',
       '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
     ],

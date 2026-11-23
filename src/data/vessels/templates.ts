@@ -113,6 +113,19 @@ export function defineShip(
   };
 }
 
+/**
+ * Opt-in printed Repair Drones ability for a small ship. The shared
+ * `repairDronesAbility` module reads it; the server callable stays the
+ * authority for cost, charge and damage.
+ */
+export interface RepairDronesAbility {
+  readonly callable: 'repairWarriorWithDrones' | 'repairGorgoneionWithDrones';
+  /** Printed host materials spent by one use. */
+  readonly materialsSpent: number;
+  /** Printed console limit; one console travels on the `systemId` wire field, more on `systemIds`. */
+  readonly maxConsoles: 1 | 2;
+}
+
 export type SupplementalVesselKind = 'small-ship' | 'voyage';
 export type SupplementalVesselAvailability = 'base-small' | 'approaching-vessel';
 
@@ -144,6 +157,7 @@ export interface SupplementalVessel extends ShipIdentity {
   readonly availability: SupplementalVesselAvailability;
   readonly printedStatistics: PrintedVesselStatistics;
   readonly systems?: readonly SupplementalVesselSystem[];
+  readonly repairDrones?: RepairDronesAbility;
 }
 
 export type RegisteredVessel = Ship | SupplementalVessel;
@@ -182,6 +196,29 @@ export type ShuttleDismantlingReward =
   | { readonly resource: 'materials'; readonly amount: 3; readonly recipient: 'target-ship' }
   | { readonly resource: 'scrap'; readonly amount: 1; readonly recipient: 'capybara' };
 
+/**
+ * Opt-in printed console Repair ability for an engineering shuttle. The shared
+ * `consoleRepairAbility` module reads it; the owner role and home ship come
+ * from `captainRoleId`, and the server callable stays the authority.
+ */
+export interface ConsoleRepairAbility {
+  readonly callable: 'repairConsolesFromPhilia' | 'repairConsolesFromBlacksmith';
+  /** Session ledger that records this craft's repairs in the current cycle. */
+  readonly ledger: 'philiaRepairs' | 'blacksmithRepairs';
+  readonly maxConsolesPerShip: 2;
+  /** A second host ship needs the craft to be fuelled. */
+  readonly maxHostShipsPerCycle: 2;
+  /**
+   * Who may repair: only a player on the owner's console, or any current
+   * holder. Mirrors the callable's actor check.
+   */
+  readonly operator: 'owner-console' | 'current-holder';
+  /** Treat a ledger stamped beyond the current cycle as unavailable. */
+  readonly rejectsFutureLedgerCycle: boolean;
+  /** Player-facing refusal when the current holder, dock or Coordination window no longer authorize repair. */
+  readonly authorityRefusal: string;
+}
+
 /** Printed operational rule shown in the shared shuttle role workspace. */
 export interface ShuttleOperation {
   readonly name: string;
@@ -219,6 +256,8 @@ export interface Shuttlecraft {
   readonly cargoTransfer?: string;
   /** Present only on craft whose printed sheet allows permissioned dismantling. */
   readonly dismantlingReward?: ShuttleDismantlingReward;
+  /** Present only on craft whose printed sheet has the console Repair operation. */
+  readonly consoleRepair?: ConsoleRepairAbility;
   readonly dockingEntrance?: 'press';
   readonly dockingPort?: string;
   readonly initialDocking?: Omit<ShuttleDocking, 'shuttleId'>;

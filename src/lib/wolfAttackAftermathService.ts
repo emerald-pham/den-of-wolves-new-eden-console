@@ -1,7 +1,4 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { useSessionStore } from '@/store/useSessionStore';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec } from './commandClient';
 
 export type WolfAttackAftermathChoice =
   | Readonly<{ action: 'doctor'; selectedShipIds: readonly string[] }>
@@ -29,21 +26,21 @@ export interface WolfAttackAftermathReply {
   readonly scrapGained?: number;
 }
 
-export async function commitWolfAttackAftermath(
+/** One Doctor, Warrior or shuttle aftermath choice for a resolved Wolf attack, sent through the command module. */
+export function wolfAttackAftermathAction(
   attackId: string,
   choice: WolfAttackAftermathChoice,
-  requestId: string = window.crypto.randomUUID(),
-): Promise<WolfAttackAftermathReply> {
-  const sessionId = useSessionStore.getState().session?.id;
-  if (!sessionId) throw new Error('Reconnect before recording attack aftermath.');
-  requireFreshSessionAuthority();
-  const reply = await httpsCallable<Record<string, unknown>, WolfAttackAftermathReply>(
-    functions(), 'resolveWolfAttackAftermath',
-  )({ sessionId, attackId, requestId, ...choice });
-  if (reply.data.status !== 'committed' && reply.data.status !== 'replayed' ||
-      reply.data.sessionId !== sessionId || reply.data.attackId !== attackId || reply.data.requestId !== requestId ||
-      reply.data.action !== choice.action) {
-    throw new Error('The aftermath result does not match this session, attack, and request.');
-  }
-  return reply.data;
+): ActionSpec<WolfAttackAftermathReply> {
+  return {
+    callable: 'resolveWolfAttackAftermath',
+    payload: { attackId, ...choice },
+    retryIdentity: JSON.stringify([attackId, choice]),
+    parseReply: (data, request) => {
+      if (typeof data !== 'object' || data === null) return undefined;
+      const reply = data as WolfAttackAftermathReply;
+      return (reply.status === 'committed' || reply.status === 'replayed') &&
+        reply.sessionId === request.sessionId && reply.attackId === attackId &&
+        reply.requestId === request.requestId && reply.action === choice.action ? reply : undefined;
+    },
+  };
 }

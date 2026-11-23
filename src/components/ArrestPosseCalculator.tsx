@@ -6,7 +6,11 @@ import type {
   ArrestPosseOutcome,
   ArrestPrisonerDisposition,
 } from '@/types/game';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { caughtErrorMessage } from '@/lib/commandClient';
+import { commandErrorGuidance } from '@/lib/commandErrors';
+
+/** Copy for a failure that carries no message of its own. */
+const ARREST_COMMAND_FAILED = commandErrorGuidance('unknown');
 import '../styles/arrest-posse.css';
 
 export interface ArrestPosseTargetOption {
@@ -133,7 +137,7 @@ export default function ArrestPosseCalculator({
       const next = await onCalculate(targetUid, defenderCount, adjustment, expectedRevision);
       if (next) setReply({ calculation: next, generation: calculationGeneration });
     } catch (cause) {
-      setErrorMessage(normalizeCommandError(cause).message);
+      setErrorMessage(caughtErrorMessage(cause, ARREST_COMMAND_FAILED));
     } finally {
       setBusy(false);
     }
@@ -147,7 +151,7 @@ export default function ArrestPosseCalculator({
       const result = await onResolve(targetUid, selectedPresent, expectedCycle, latest.revision);
       setResolvedOutcome(result);
     } catch (cause) {
-      setErrorMessage(normalizeCommandError(cause).message);
+      setErrorMessage(caughtErrorMessage(cause, ARREST_COMMAND_FAILED));
     } finally {
       setResolving(false);
     }
@@ -165,7 +169,7 @@ export default function ArrestPosseCalculator({
         disposition === 'facilitator-resolution' ? ruling.trim() : undefined);
       setDispositionReply(result);
     } catch (cause) {
-      setErrorMessage(normalizeCommandError(cause).message);
+      setErrorMessage(caughtErrorMessage(cause, ARREST_COMMAND_FAILED));
     } finally {
       setResolving(false);
     }

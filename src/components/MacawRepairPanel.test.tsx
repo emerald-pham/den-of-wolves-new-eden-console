@@ -1,16 +1,39 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
 import { SHUTTLECRAFT } from '@/data/shuttles';
-import type { MacawRepairResult } from '@/lib/macawRepairService';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 
-const mocks = vi.hoisted(() => ({ repair: vi.fn() }));
-vi.mock('@/lib/macawRepairService', () => ({ repairConsolesFromMacaw: mocks.repair }));
 vi.mock('./ShuttleControl', () => ({ default: () => <div aria-label="Shuttle control" /> }));
 
 import ShuttleConsoleTemplate from './ShuttleConsoleTemplate';
+
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider>;
+}
+
+/** The canonical committed wire reply the Macaw callable returns for a request. */
+function committed(payload: Readonly<Record<string, unknown>>, reply: Readonly<{
+  systemIds: readonly string[]; scrapRemaining: number; repairRevision: number;
+}>) {
+  return { status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId,
+    shuttleId: 'macaw', hostShipId: payload.expectedHostShipId, cycle: payload.expectedCycle, ...reply };
+}
+
+/** Answer each later command with the next of these replies. */
+function answerInOrder(...replies: ((payload: Readonly<Record<string, unknown>>) => unknown)[]) {
+  transport.handle((_callable, payload) => replies.shift()!(payload));
+}
+
+const lastSent = () => transport.calls.at(-1)?.payload;
 
 const macaw = SHUTTLECRAFT.find((craft) => craft.id === 'macaw')!;
 const control = {
@@ -65,7 +88,7 @@ function renderMacaw(
   currentDocking: ShuttleDocking | undefined = docking,
   fuelled = true,
 ) {
-  return render(macawTree(currentControl, currentDocking, fuelled));
+  return render(macawTree(currentControl, currentDocking, fuelled), { wrapper: Commands });
 }
 
 function updateSession(patch: Partial<GameSession>): void {
@@ -92,7 +115,8 @@ function catchUpSnapshot(): Partial<GameSession> {
 }
 
 beforeEach(() => {
-  mocks.repair.mockReset();
+  transport = createInMemoryCommandTransport();
+  commands = createCommandClient(transport);
   vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'macaw-repair-stable-id') });
   installSession();
 });
@@ -107,21 +131,19 @@ it('retains the two-host limit when prior hosts are redacted after a split', () 
 });
 
 it('renders a Scrap repair control and submits up to two selected consoles', async () => {
-  const result: MacawRepairResult = {
-    status: 'committed', hostShipId: 'capybara', systemIds: ['reactor', 'storage'],
-    scrapRemaining: 1, cycle: 3, repairRevision: 1,
-  };
-  mocks.repair.mockResolvedValue(result);
+  answerInOrder((payload) => committed(payload, {
+    systemIds: ['reactor', 'storage'], scrapRemaining: 1, repairRevision: 1,
+  }));
   renderMacaw();
   const repair = screen.getByRole('region', { name: 'Macaw console repair' });
   expect(within(repair).getByText(/spend 1 Scrap.*up to 2 consoles.*fuelled Macaw.*second ship/i)).toBeInTheDocument();
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith({
-    requestId: 'macaw-repair-stable-id', systemIds: ['reactor', 'storage'],
+  await waitFor(() => expect(transport.calls).toEqual([{ callable: 'repairConsolesFromMacaw', payload: {
+    sessionId: 's1', requestId: 'macaw-repair-stable-id', systemIds: ['reactor', 'storage'],
     expectedControlRevision: 2, expectedRepairRevision: 0, expectedCycle: 3, expectedHostShipId: 'capybara',
-  }));
+  } }]));
   expect(await within(repair).findByRole('status')).toHaveTextContent('Repaired 2 consoles // 1 Scrap remain.');
 });
 
@@ -167,10 +189,7 @@ it('fails closed when the current damage or Scrap projection is malformed', () =
 });
 
 it('uses Capybara Scrap for an eligible fuelled second host', async () => {
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'aegis', systemIds: ['reactor'],
-    scrapRemaining: 2, cycle: 3, repairRevision: 2,
-  } satisfies MacawRepairResult);
+  answerInOrder((payload) => committed(payload, { systemIds: ['reactor'], scrapRemaining: 2, repairRevision: 2 }));
   installSession({
     shuttleDockings: [{ shuttleId: 'macaw', shipId: 'aegis', dockedAt: 'later' }],
     macawRepairs: {
@@ -183,16 +202,13 @@ it('uses Capybara Scrap for an eligible fuelled second host', async () => {
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   expect(within(repair).getByRole('button', { name: 'Repair selected consoles' })).toBeEnabled();
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith(expect.objectContaining({
+  await waitFor(() => expect(lastSent()).toEqual(expect.objectContaining({
     expectedRepairRevision: 1, expectedHostShipId: 'aegis', systemIds: ['reactor'],
   })));
 });
 
 it('uses Capybara Scrap for a first repair on an Aegis host without host Scrap', async () => {
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'aegis', systemIds: ['reactor'],
-    scrapRemaining: 2, cycle: 3, repairRevision: 1,
-  } satisfies MacawRepairResult);
+  answerInOrder((payload) => committed(payload, { systemIds: ['reactor'], scrapRemaining: 2, repairRevision: 1 }));
   installSession();
   useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
@@ -204,7 +220,7 @@ it('uses Capybara Scrap for a first repair on an Aegis host without host Scrap',
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   expect(within(repair).getByRole('button', { name: 'Repair selected consoles' })).toBeEnabled();
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith(expect.objectContaining({
+  await waitFor(() => expect(lastSent()).toEqual(expect.objectContaining({
     expectedRepairRevision: 0, expectedHostShipId: 'aegis', systemIds: ['reactor'],
   })));
 });
@@ -212,11 +228,8 @@ it('uses Capybara Scrap for a first repair on an Aegis host without host Scrap',
 it.each(['reply arrives before snapshot', 'snapshot arrives before reply'])(
   'keeps selected consoles and sends a fresh CAS retry when the %s', async (arrivalOrder) => {
     let finishStale!: (value: unknown) => void;
-    mocks.repair.mockReturnValueOnce(new Promise((resolve) => { finishStale = resolve; }));
-    mocks.repair.mockResolvedValueOnce({
-      status: 'committed', hostShipId: 'capybara', systemIds: ['reactor', 'storage'],
-      scrapRemaining: 1, cycle: 3, repairRevision: 2,
-    });
+    answerInOrder(() => new Promise((resolve) => { finishStale = resolve; }),
+      (payload) => committed(payload, { systemIds: ['reactor', 'storage'], scrapRemaining: 1, repairRevision: 2 }));
     vi.stubGlobal('crypto', { randomUUID: vi.fn().mockReturnValueOnce('macaw-repair-request-1')
       .mockReturnValueOnce('macaw-repair-request-2') });
     const view = renderMacaw();
@@ -224,7 +237,7 @@ it.each(['reply arrives before snapshot', 'snapshot arrives before reply'])(
     fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
     fireEvent.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
     fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-    await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
 
     if (arrivalOrder === 'snapshot arrives before reply') {
       updateSession(catchUpSnapshot());
@@ -243,9 +256,9 @@ it.each(['reply arrives before snapshot', 'snapshot arrives before reply'])(
     const retry = await within(repair).findByRole('button', { name: /using current state/i });
     expect(retry).toBeEnabled();
     fireEvent.click(retry);
-    await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-    expect(mocks.repair).toHaveBeenLastCalledWith({
-      requestId: 'macaw-repair-request-2', systemIds: ['reactor', 'storage'],
+    await waitFor(() => expect(transport.calls).toHaveLength(2));
+    expect(lastSent()).toEqual({
+      sessionId: 's1', requestId: 'macaw-repair-request-2', systemIds: ['reactor', 'storage'],
       expectedControlRevision: 3, expectedRepairRevision: 1, expectedCycle: 3, expectedHostShipId: 'capybara',
     });
   },
@@ -254,13 +267,9 @@ it.each(['reply arrives before snapshot', 'snapshot arrives before reply'])(
 it('allows explicit stale retry on the first host when Macaw is unfuelled', async () => {
   vi.stubGlobal('crypto', { randomUUID: vi.fn().mockReturnValueOnce('macaw-repair-request-1')
     .mockReturnValueOnce('macaw-repair-request-2') });
-  mocks.repair.mockResolvedValueOnce(staleReply({
+  answerInOrder(() => staleReply({
     systemIds: ['reactor'], currentControlRevision: 3, currentRepairRevision: 0,
-  }));
-  mocks.repair.mockResolvedValueOnce({
-    status: 'committed', hostShipId: 'capybara', systemIds: ['reactor'],
-    scrapRemaining: 2, cycle: 3, repairRevision: 1,
-  } satisfies MacawRepairResult);
+  }), (payload) => committed(payload, { systemIds: ['reactor'], scrapRemaining: 2, repairRevision: 1 }));
   installSession({ shuttleFuelled: { macaw: false } });
   const view = renderMacaw(control, docking, false);
   const repair = screen.getByRole('region', { name: 'Macaw console repair' });
@@ -275,9 +284,9 @@ it('allows explicit stale retry on the first host when Macaw is unfuelled', asyn
   const retry = await within(repair).findByRole('button', { name: /using current state/i });
   expect(retry).toBeEnabled();
   fireEvent.click(retry);
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-  expect(mocks.repair).toHaveBeenLastCalledWith({
-    requestId: 'macaw-repair-request-2', systemIds: ['reactor'],
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(lastSent()).toEqual({
+    sessionId: 's1', requestId: 'macaw-repair-request-2', systemIds: ['reactor'],
     expectedControlRevision: 3, expectedRepairRevision: 0, expectedCycle: 3, expectedHostShipId: 'capybara',
   });
 });
@@ -285,11 +294,8 @@ it('allows explicit stale retry on the first host when Macaw is unfuelled', asyn
 it('checkbox edits discard an obsolete uncertain request and use a fresh request for the edited selection', async () => {
   vi.stubGlobal('crypto', { randomUUID: vi.fn().mockReturnValueOnce('macaw-uncertain-id')
     .mockReturnValueOnce('macaw-edited-id') });
-  mocks.repair.mockRejectedValueOnce(new Error('temporary network failure'));
-  mocks.repair.mockResolvedValueOnce({
-    status: 'committed', hostShipId: 'capybara', systemIds: ['reactor'],
-    scrapRemaining: 2, cycle: 3, repairRevision: 1,
-  });
+  answerInOrder(() => { throw new Error('temporary network failure'); },
+    (payload) => committed(payload, { systemIds: ['reactor'], scrapRemaining: 2, repairRevision: 1 }));
   renderMacaw();
   const repair = screen.getByRole('region', { name: 'Macaw console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -300,9 +306,9 @@ it('checkbox edits discard an obsolete uncertain request and use a fresh request
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   expect(within(repair).getByRole('button', { name: 'Repair selected consoles' })).toBeEnabled();
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-  expect(mocks.repair).toHaveBeenLastCalledWith({
-    requestId: 'macaw-edited-id', systemIds: ['reactor'],
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(lastSent()).toEqual({
+    sessionId: 's1', requestId: 'macaw-edited-id', systemIds: ['reactor'],
     expectedControlRevision: 2, expectedRepairRevision: 0, expectedCycle: 3, expectedHostShipId: 'capybara',
   });
 });
@@ -311,13 +317,13 @@ it.each(['role', 'holder', 'group', 'host', 'dock', 'phase'])(
   'drops stale recovery if %s authority changes while the callable is pending', async (change) => {
     vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'macaw-repair-request-1') });
     let finishStale!: (value: unknown) => void;
-    mocks.repair.mockReturnValueOnce(new Promise((resolve) => { finishStale = resolve; }));
+    answerInOrder(() => new Promise((resolve) => { finishStale = resolve; }));
     const view = renderMacaw();
     const repair = screen.getByRole('region', { name: 'Macaw console repair' });
     fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
     fireEvent.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
     fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-    await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
 
     const current = useSessionStore.getState();
     if (change === 'role' || change === 'group') {
@@ -346,7 +352,7 @@ it.each(['role', 'holder', 'group', 'host', 'dock', 'phase'])(
 it.each(['role', 'holder', 'group', 'host', 'dock', 'phase'])(
   'discards an uncertain exact retry if %s authority changes before the retry', async (change) => {
     vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'macaw-uncertain-authority-id') });
-    mocks.repair.mockRejectedValueOnce(new Error('temporary network failure'));
+    answerInOrder(() => { throw new Error('temporary network failure'); });
     renderMacaw();
     const repair = screen.getByRole('region', { name: 'Macaw console repair' });
     fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -375,6 +381,34 @@ it.each(['role', 'holder', 'group', 'host', 'dock', 'phase'])(
     const button = within(repair).getByRole('button', { name: 'Repair selected consoles' });
     expect(button).toBeDisabled();
     fireEvent.click(button);
-    expect(mocks.repair).toHaveBeenCalledTimes(1);
+    expect(transport.calls).toHaveLength(1);
   },
 );
+
+it('shows normalised copy instead of the server text when the Macaw repair is rejected', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: ledger revision 4 != 5'), { code: 'functions/permission-denied' });
+  });
+  renderMacaw();
+  const repair = screen.getByRole('region', { name: 'Macaw console repair' });
+  fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+
+  expect(await within(repair).findByRole('alert'))
+    .toHaveTextContent('This command is not available to the current station.');
+  expect(within(repair).queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+it('offers no exact retry after the server clearly refuses the Macaw repair, so the next choice starts fresh', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' });
+  });
+  renderMacaw();
+  const panel = screen.getByRole('region', { name: 'Macaw console repair' });
+  fireEvent.click(within(panel).getByRole('checkbox', { name: 'Reactor' }));
+  fireEvent.click(within(panel).getByRole('button', { name: 'Repair selected consoles' }));
+
+  expect(await within(panel).findByRole('alert')).toBeInTheDocument();
+  expect(within(panel).queryByRole('button', { name: /Retry exact repair request/ })).not.toBeInTheDocument();
+  expect(within(panel).queryByText(/Retry it safely with the same request id/)).not.toBeInTheDocument();
+});

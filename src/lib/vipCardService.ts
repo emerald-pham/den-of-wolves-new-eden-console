@@ -1,64 +1,58 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
+import type { ActionSpec } from './commandClient';
 
-function commandId(): string {
-  return window.crypto.randomUUID();
+/**
+ * A committed, replayed or stale VIP card reply. The panels wait for the
+ * private hand and maintenance projections, so only the binding matters here.
+ */
+export type VipCardReply = Readonly<{ status: 'committed' | 'replayed' | 'stale'; sessionId: string }>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export async function drawVipCard(
-  expectedRevision: number,
-  consoleRoleId?: string,
-): Promise<unknown> {
-  const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before drawing a VIP card.');
-  requireFreshSessionAuthority();
-  const payload = {
-    sessionId: session.id,
-    shipId: 'dione' as const,
-    requestId: commandId(),
-    expectedRevision,
-    ...(gmInstance ? { instanceId: gmInstance.id } : {}),
-    ...(consoleRoleId ? { consoleRoleId } : {}),
+/**
+ * A stale VIP reply carries no `requestId`, so every reply is bound through its
+ * vessel envelope's idempotency key, which the server sets to the request id.
+ */
+function vipCardAction(callable: string, vesselId: string, payload: Readonly<Record<string, unknown>>): ActionSpec<VipCardReply> {
+  return {
+    callable,
+    payload,
+    replyEchoesRequest: false,
+    parseReply: (data, request) => isRecord(data) &&
+      (data.status === 'committed' || data.status === 'replayed' || data.status === 'stale') &&
+      data.sessionId === request.sessionId && data.idempotencyKey === request.requestId && data.vesselId === vesselId
+      ? data as VipCardReply : undefined,
   };
-  return (await httpsCallable<typeof payload, unknown>(functions(), 'drawVipCard')(payload)).data;
 }
 
-export async function transferVipCard(
-  cardId: string,
-  targetUid: string,
-  expectedRevision: number,
-): Promise<unknown> {
-  const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before transferring a VIP card.');
-  requireFreshSessionAuthority();
-  const payload = {
-    sessionId: session.id,
-    requestId: commandId(),
-    cardId,
-    targetUid,
-    expectedRevision,
-    ...(gmInstance ? { instanceId: gmInstance.id } : {}),
-  };
-  return (await httpsCallable<typeof payload, unknown>(functions(), 'transferVipCard')(payload)).data;
+function instance(): Readonly<{ instanceId?: string }> {
+  const gmInstance = useSessionStore.getState().gmInstance;
+  return gmInstance ? { instanceId: gmInstance.id } : {};
 }
 
-export async function rerollVipUnrest(
+/** Draw one private Dione VIP card during maintenance step 5. */
+export function drawVipCardAction(expectedRevision: number, consoleRoleId?: string): ActionSpec<VipCardReply> {
+  return vipCardAction('drawVipCard', 'dione', {
+    shipId: 'dione', expectedRevision, ...instance(), ...(consoleRoleId ? { consoleRoleId } : {}),
+  });
+}
+
+/** Transfer an owned VIP card to another player during Coordination. */
+export function transferVipCardAction(cardId: string, targetUid: string, expectedRevision: number): ActionSpec<VipCardReply> {
+  return vipCardAction('transferVipCard', 'dione', { cardId, targetUid, expectedRevision, ...instance() });
+}
+
+/** Discard an owned VIP card to reroll one die of the open unrest check. */
+export function rerollVipUnrestAction(
   shipId: string,
   cardId: string,
   dieIndex: 0 | 1,
   expectedRevision: number,
   consoleRoleId?: string,
-): Promise<unknown> {
-  const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before rerolling unrest.');
-  requireFreshSessionAuthority();
-  const payload = {
-    sessionId: session.id, shipId, cardId, dieIndex,
-    requestId: commandId(), expectedRevision,
-    ...(gmInstance ? { instanceId: gmInstance.id } : {}),
-    ...(consoleRoleId ? { consoleRoleId } : {}),
-  };
-  return (await httpsCallable<typeof payload, unknown>(functions(), 'rerollVipUnrest')(payload)).data;
+): ActionSpec<VipCardReply> {
+  return vipCardAction('rerollVipUnrest', shipId, {
+    shipId, cardId, dieIndex, expectedRevision, ...instance(), ...(consoleRoleId ? { consoleRoleId } : {}),
+  });
 }

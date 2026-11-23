@@ -79,8 +79,8 @@ function selectedMap(value: unknown, ids: ReadonlySet<string>): Record<string, u
   return Object.fromEntries(Object.entries(record(value)).filter(([id]) => ids.has(id)));
 }
 
-/** The member receipt keeps the usage count while omitting other-group host details. */
-export function memberPhiliaRepairLedger(value: unknown): {
+/** The member console-repair receipt (Philia, Blacksmith, Macaw) keeps the usage count while omitting other-group host details. */
+export function memberConsoleRepairLedger(value: unknown): {
   cycle: number; revision: number; hosts: { shipId: string; systemIds: string[] }[]; totalHostsUsed?: number;
 } | undefined {
   const raw = record(value);
@@ -200,7 +200,7 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
     } else result[key] = root[key];
   }
   for (const [key, id] of Object.entries(REPAIR_DETAIL_FIELDS)) {
-    const ledger = memberPhiliaRepairLedger(root[key]);
+    const ledger = memberConsoleRepairLedger(root[key]);
     if (craft.has(id) && ledger) result[key] = { ...ledger,
       totalHostsUsed: ledger.totalHostsUsed ?? ledger.hosts.length,
       hosts: scope.groupId === 'gm' ? ledger.hosts : ledger.hosts.filter(host => ships.has(host.shipId)) };
@@ -385,7 +385,7 @@ export function parsedMemberSessionDetails(value: unknown, activeVesselIds: read
     if (parsed !== undefined && parsed !== null) result[key] = parsed;
   }
   for (const key of Object.keys(REPAIR_DETAIL_FIELDS)) {
-    const parsed = memberPhiliaRepairLedger(root[key]);
+    const parsed = memberConsoleRepairLedger(root[key]);
     if (parsed) result[key] = parsed;
   }
   const alert = record(root.fleetRedAlert);

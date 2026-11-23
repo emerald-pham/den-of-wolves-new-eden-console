@@ -1,0 +1,625 @@
+import { Timestamp } from 'firebase-admin/firestore';
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  ACTION_ADMISSION,
+  type ActionAdmissionDeclaration,
+  type AdmissionPath,
+  type DeclaredActionName,
+  type RevisionRule,
+} from '../actionAdmission';
+import type { ActorRecord, ActorSnapshots } from '../actor';
+import type { CommandFingerprint } from '../commandIdempotency';
+import {
+  runCommandReceipt,
+  type CommandReceiptDatabase,
+  type CommandReceiptOutcome,
+  type CommandReceiptTransaction,
+  type CommandReplayAudit,
+  type CommandStepResult,
+} from '../commandReceipt';
+
+/**
+ * The command-receipt module's one case table (#467). It drives the module
+ * through its interface with a request and a small domain step, then asserts
+ * on the reply and on the documents the transaction committed. The same table
+ * runs against the shared in-memory transaction fake and against the Firestore
+ * emulator.
+ *
+ * Admission cases (#479) pick real rows from the declaration table by their
+ * shape, so they follow whatever action currently declares that shape.
+ */
+export interface CommandReceiptHarness {
+  /** A session id no other case uses. */
+  readonly sessionId: string;
+  readonly db: CommandReceiptDatabase;
+  run<T>(work: (tx: CommandReceiptTransaction) => Promise<T>): Promise<T>;
+  seed(path: string, fields: Record<string, unknown>): Promise<void>;
+  read(path: string): Promise<Record<string, unknown> | undefined>;
+  remove(path: string): Promise<void>;
+  serverTimestamp(): unknown;
+}
+
+type CounterReply = Readonly<{
+  status: 'committed' | 'stale' | 'unchanged';
+  requestId: string;
+  counter: number;
+  revision: number;
+  actorRoleId: string | null;
+  phase: string;
+}>;
+
+const LIMIT = 3;
+const REQUEST = 'advance-1';
+
+function isCounterReply(value: unknown): value is CounterReply {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const reply = value as Record<string, unknown>;
+  return ['committed', 'stale', 'unchanged'].includes(String(reply.status)) &&
+    typeof reply.requestId === 'string' && Number.isSafeInteger(reply.counter) &&
+    Number.isSafeInteger(reply.revision);
+}
+
+/** The toy action's own replay rule: only a committed advance is audited. */
+function classifyCounterReplay(reply: CounterReply): CommandReplayAudit {
+  if (reply.requestId !== REQUEST) return { kind: 'mismatch' };
+  if (reply.status === 'committed') {
+    return { kind: 'committed', revision: reply.revision, actorRoleId: reply.actorRoleId, phase: reply.phase };
+  }
+  return { kind: 'unaudited' };
+}
+
+/** The first declared action whose row says its handler authorizes more than its actor paths express. */
+function actionWithHandlerAuthorization(): DeclaredActionName {
+  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
+  const found = names.find((name) => 'handlerAuthorization' in ACTION_ADMISSION[name]);
+  if (!found) throw new Error('No declared action records authorization its actor paths cannot express.');
+  return found;
+}
+
+/**
+ * A row whose handler authorizes more than its actor paths express needs the
+ * action's own authorize, which the generic cases below do not model; only
+ * the case that covers that rule picks one.
+ */
+function modelledByGenericCases(name: DeclaredActionName): boolean {
+  return !('handlerAuthorization' in ACTION_ADMISSION[name]);
+}
+
+/** The first declared action whose actor paths are exactly these. */
+function actionWithPaths(paths: readonly AdmissionPath[]): DeclaredActionName {
+  const names = (Object.keys(ACTION_ADMISSION) as DeclaredActionName[]).filter(modelledByGenericCases);
+  const found = names.find((name) => JSON.stringify(ACTION_ADMISSION[name].actor) === JSON.stringify(paths));
+  if (!found) throw new Error(`No declared action admits exactly ${JSON.stringify(paths)}.`);
+  return found;
+}
+
+const CONSOLE_OR_FACILITATOR: readonly AdmissionPath[] = [
+  ['active-player', 'not-escaping', 'console-holder'],
+  ['active-player', 'verified-facilitator'],
+];
+
+function record(fields: Record<string, unknown> | null, id = 'u1'): ActorRecord {
+  return fields === null
+    ? { exists: false, id, get: () => undefined }
+    : { exists: true, id, get: (field) => fields[field] };
+}
+
+type Caller = Readonly<{
+  uid?: string | null;
+  player?: Record<string, unknown> | null;
+  consoleHolderUid?: string;
+  instance?: Record<string, unknown> | null;
+}>;
+
+/** A caller who holds the action's console, as a player or as a live facilitator. */
+function caller(options: Caller = {}): ActorSnapshots {
+  const uid = options.uid === null ? undefined : options.uid ?? 'u1';
+  const now = new Date();
+  return {
+    uid,
+    player: record(options.player === undefined ? { role: 'player', connected: true } : options.player, uid),
+    consoleHolderUid: options.consoleHolderUid ?? uid,
+    facilitatorInstance: record(options.instance === undefined
+      ? { uid, connected: true, lastSeenAt: now } : options.instance, 'gm-1'),
+    now,
+  };
+}
+
+const facilitator = { role: 'gm', connected: true };
+
+type HoldKind = 'holds' | 'allowed' | 'exception';
+
+function holdKind(row: ActionAdmissionDeclaration): HoldKind {
+  return typeof row.wolfAttack === 'string' ? row.wolfAttack : 'exception';
+}
+
+/** The first declared action with this hold and revision rule that a seated player can take. */
+function actionWith(hold: HoldKind, revision: RevisionRule): DeclaredActionName {
+  const names = (Object.keys(ACTION_ADMISSION) as DeclaredActionName[]).filter(modelledByGenericCases);
+  const found = names.find((name) => {
+    const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
+    return holdKind(row) === hold && row.revision === revision &&
+      row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
+  });
+  if (!found) throw new Error(`No declared player action has hold ${hold} and revision ${revision}.`);
+  return found;
+}
+
+/** Every hold and revision combination the declaration table uses. */
+function declaredCombinations(): ReadonlyArray<readonly [HoldKind, RevisionRule]> {
+  const seen = new Map<string, readonly [HoldKind, RevisionRule]>();
+  for (const row of Object.values(ACTION_ADMISSION) as ActionAdmissionDeclaration[]) {
+    seen.set(`${holdKind(row)}/${row.revision}`, [holdKind(row), row.revision]);
+  }
+  return [...seen.values()];
+}
+
+/** An attack the existing predicate says blocks normal movement, and one it has released. */
+const ACTIVE_ATTACK = { status: 'declared', airspaceLocked: true, turn: 1, attackId: 'attack-1' };
+const RELEASED_ATTACK = {
+  status: 'resolved', airspaceLocked: false, parkingReleaseCondition: 'normal-movement-reopened',
+  turn: 1, attackId: 'attack-1',
+};
+
+const HOLD_DENIAL = {
+  code: 'failed-precondition', message: 'Counter advance is unavailable while a Wolf attack is active.',
+  details: { commandError: 'invalid-phase', admissionDenial: 'wolf-attack-hold' },
+};
+const MISSING_REVISION_DENIAL = {
+  code: 'invalid-argument', message: 'expectedRevision must be a non-negative integer.',
+  details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+};
+
+type Advance = Readonly<{
+  action?: DeclaredActionName;
+  actor?: ActorSnapshots;
+  actorUid?: string;
+  step?: number;
+  expectedRevision?: number | null;
+  legacyAllowedPaths?: readonly string[];
+  refuse?: boolean;
+  /** The action's own attack predicate for a named-exception row. */
+  attackException?: (attack: unknown) => void;
+  /** Call-site checks that run before the declared hold and revision. */
+  preconditions?: () => void;
+  /** Authorization the action's row cannot express, run before the receipt. */
+  authorize?: () => void;
+}>;
+
+export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
+  describe(`command-receipt module (${name})`, () => {
+    let h: CommandReceiptHarness;
+    let stepRuns = 0;
+    const paths = () => ({
+      session: `sessions/${h.sessionId}`,
+      receipt: `sessions/${h.sessionId}/commandReceipts/${REQUEST}`,
+      audit: `sessions/${h.sessionId}/actionAudits/${REQUEST}`,
+      detail: `sessions/${h.sessionId}/actionAuditDetails/${REQUEST}`,
+      legacy: `sessions/${h.sessionId}/seatMutationRequests/${REQUEST}`,
+      attack: `sessions/${h.sessionId}/wolfAttackState/current`,
+    });
+
+    function fingerprint(options: Advance): CommandFingerprint {
+      return {
+        action: 'counter-advance', sessionId: h.sessionId, requestId: REQUEST,
+        actorUid: options.actorUid ?? 'u1', instanceId: null,
+        expectedRevision: options.expectedRevision === undefined ? 0 : options.expectedRevision,
+        payload: { step: options.step ?? 1 },
+      };
+    }
+
+    function advance(options: Advance = {}): Promise<CommandReceiptOutcome<CounterReply>> {
+      const command = fingerprint(options);
+      const base = { requestId: REQUEST, actorRoleId: 'wing-commander', phase: 'active' } as const;
+      return h.run(async (tx) => {
+        const current = await tx.get(h.db.doc(paths().session));
+        return runCommandReceipt(tx, h.db, {
+        fingerprint: command,
+        label: 'counter advance',
+        admission: {
+          action: options.action ?? actionWithPaths(CONSOLE_OR_FACILITATOR),
+          actor: options.actor ?? caller({ uid: command.actorUid }),
+          revision: {
+            current: current.get('revision') as number,
+            stale: () => ({
+              ...base, status: 'stale', counter: current.get('counter') as number,
+              revision: current.get('revision') as number,
+            }),
+          },
+          ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
+          ...(options.preconditions ? { preconditions: options.preconditions } : {}),
+          ...(options.authorize ? { authorize: options.authorize } : {}),
+        },
+        createdAt: h.serverTimestamp(),
+        isReply: isCounterReply,
+        audit: { action: 'fighter-construction', classifyReplay: classifyCounterReplay },
+        ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
+        step: async (): Promise<CommandStepResult<CounterReply>> => {
+          stepRuns += 1;
+          const sessionRef = h.db.doc(paths().session);
+          const session = await tx.get(sessionRef);
+          const counter = session.get('counter') as number;
+          const revision = session.get('revision') as number;
+          if (options.refuse) throw new Error('The domain step refused this advance.');
+          // The module owns the declared revision rule; the step never compares it.
+          if (counter >= LIMIT) return { kind: 'no-op', reply: { ...base, status: 'unchanged', counter, revision } };
+          const reply: CounterReply = { ...base, status: 'committed', counter: counter + 1, revision: revision + 1 };
+          return {
+            kind: 'commit',
+            reply,
+            writes: [{ kind: 'update', reference: sessionRef, fields: { counter: counter + 1, revision: revision + 1 } }],
+            audit: {
+              revision: revision + 1, actorRoleId: 'wing-commander', phase: 'active',
+              detail: { choice: command.payload, result: reply },
+            },
+          };
+        },
+        });
+      });
+    }
+
+    beforeEach(async () => {
+      h = await harness();
+      stepRuns = 0;
+      await h.seed(paths().session, { counter: 0, revision: 0 });
+    });
+
+    const committed = {
+      status: 'committed', requestId: REQUEST, counter: 1, revision: 1, actorRoleId: 'wing-commander', phase: 'active',
+    };
+
+    it('first commit writes the domain change, its audit, its facilitator detail and its receipt together', async () => {
+      await expect(advance()).resolves.toEqual({ outcome: 'committed', reply: committed });
+
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+      expect(await h.read(paths().audit)).toEqual({
+        schemaVersion: 1, sessionId: h.sessionId, actorUid: 'u1', actorRoleId: 'wing-commander',
+        action: 'fighter-construction', phase: 'active', requestId: REQUEST, revision: 1,
+        outcome: 'committed', resolutionSource: 'server-rules',
+        redactionPolicy: 'action-audit-metadata-only-v1', createdAt: expect.anything(),
+      });
+      expect(await h.read(paths().detail)).toEqual({
+        schemaVersion: 1, sessionId: h.sessionId, actorUid: 'u1', action: 'fighter-construction',
+        requestId: REQUEST, revision: 1, resolutionSource: 'server-rules', audience: 'facilitator',
+        choice: { step: 1 }, result: committed,
+        redactionPolicy: 'action-audit-gm-detail-v1', createdAt: expect.anything(),
+      });
+      expect(await h.read(paths().receipt)).toEqual({
+        fingerprint: {
+          action: 'counter-advance', sessionId: h.sessionId, requestId: REQUEST, actorUid: 'u1',
+          instanceId: null, expectedRevision: 0, payload: { step: 1 },
+        },
+        result: committed,
+        createdAt: expect.anything(),
+      });
+    });
+
+    it('exact replay returns the stored reply without running the step again or writing', async () => {
+      await advance();
+      stepRuns = 0;
+      const audit = await h.read(paths().audit);
+
+      await expect(advance()).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+      expect(await h.read(paths().audit)).toEqual(audit);
+    });
+
+    it('a retry that reuses the request id with a changed payload is a collision', async () => {
+      await advance();
+      stepRuns = 0;
+
+      await expect(advance({ step: 2 })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+    });
+
+    it('a different actor reusing the request id is refused with the shared unauthorized slug', async () => {
+      await advance();
+      stepRuns = 0;
+
+      await expect(advance({ actorUid: 'u2' })).rejects.toMatchObject({
+        code: 'permission-denied', details: { commandError: 'unauthorized' },
+      });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+    });
+
+    it('a stale revision stores a stale receipt with no audit, and its retry replays the stale reply', async () => {
+      const stale = { ...committed, status: 'stale', counter: 0, revision: 0 };
+      await expect(advance({ expectedRevision: 4 })).resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: stale });
+      expect(await h.read(paths().audit)).toBeUndefined();
+      expect(await h.read(paths().detail)).toBeUndefined();
+
+      await expect(advance({ expectedRevision: 4 })).resolves.toEqual({ outcome: 'replayed', reply: stale });
+      expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    it('an audit without its bound receipt is orphaned and fails closed before the step runs', async () => {
+      await h.seed(paths().audit, { action: 'fighter-construction', requestId: REQUEST });
+
+      await expect(advance()).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    it('a replay whose stored audit does not match its receipt fails closed', async () => {
+      await advance();
+      const audit = await h.read(paths().audit);
+      await h.seed(paths().audit, { ...audit, revision: 7 });
+
+      await expect(advance()).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+      expect(await h.read(paths().audit)).toMatchObject({ revision: 7 });
+    });
+
+    it('a committed receipt from before standardized audits backfills its audit once on replay', async () => {
+      await advance();
+      await h.remove(paths().audit);
+      await h.remove(paths().detail);
+
+      await expect(advance()).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().audit)).toMatchObject({
+        action: 'fighter-construction', revision: 1, actorRoleId: 'wing-commander', phase: 'active',
+      });
+      // A replay never writes the facilitator detail.
+      expect(await h.read(paths().detail)).toBeUndefined();
+    });
+
+    it('a request id already bound to a foreign legacy command fails closed unless the action allows it', async () => {
+      await h.seed(paths().legacy, { requestId: REQUEST });
+
+      await expect(advance({ legacyAllowedPaths: [] })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+
+      await expect(advance({ legacyAllowedPaths: [paths().legacy] }))
+        .resolves.toMatchObject({ outcome: 'committed' });
+    });
+
+    it('a terminal no-op stores its receipt without an audit; an audit beside it later fails closed', async () => {
+      await h.seed(paths().session, { counter: LIMIT, revision: 0 });
+      const unchanged = { ...committed, status: 'unchanged', counter: LIMIT, revision: 0 };
+
+      await expect(advance()).resolves.toEqual({ outcome: 'no-op', reply: unchanged });
+      expect(await h.read(paths().session)).toEqual({ counter: LIMIT, revision: 0 });
+      expect(await h.read(paths().audit)).toBeUndefined();
+      await expect(advance()).resolves.toEqual({ outcome: 'replayed', reply: unchanged });
+      expect(await h.read(paths().audit)).toBeUndefined();
+
+      await h.seed(paths().audit, { action: 'fighter-construction', requestId: REQUEST });
+      await expect(advance()).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+    });
+
+    it('a step that refuses leaves no receipt, audit or domain change', async () => {
+      await expect(advance({ refuse: true })).rejects.toThrow('The domain step refused this advance.');
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    // #479: the declared actor paths are enforced before the receipt is read.
+    const refusals: ReadonlyArray<readonly [string, readonly AdmissionPath[], ActorSnapshots, Record<string, unknown>]> = [
+      ['a signed-out caller', CONSOLE_OR_FACILITATOR, caller({ uid: null }),
+        { code: 'unauthenticated', message: 'Sign in before taking this action.',
+          details: { commandError: 'unauthenticated', admissionDenial: 'unauthenticated' } }],
+      ['a caller with no player record', CONSOLE_OR_FACILITATOR, caller({ player: null }),
+        { code: 'permission-denied', message: 'Join the session first.',
+          details: { commandError: 'unauthorized', admissionDenial: 'missing-player' } }],
+      ['a kicked player', CONSOLE_OR_FACILITATOR, caller({ player: { role: 'player', connected: true, kickedAt: 1 } }),
+        { code: 'permission-denied', message: 'This browser was kicked from this session.',
+          details: { commandError: 'unauthorized', admissionDenial: 'kicked' } }],
+      ['a disconnected player', CONSOLE_OR_FACILITATOR, caller({ player: { role: 'player', connected: false } }),
+        { code: 'permission-denied', message: 'Reconnect to the session first.',
+          details: { commandError: 'unauthorized', admissionDenial: 'disconnected' } }],
+      ['a player whose presence lease expired', CONSOLE_OR_FACILITATOR,
+        caller({ player: { role: 'player', connected: true, lastSeenAt: Timestamp.fromMillis(0) } }),
+        { code: 'permission-denied', message: 'Reconnect to the session first.',
+          details: { commandError: 'unauthorized', admissionDenial: 'stale-presence' } }],
+      ['an escaping player', CONSOLE_OR_FACILITATOR,
+        caller({ player: { role: 'player', connected: true, escapeState: { status: 'pending' } } }),
+        { code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
+          details: { commandError: 'conflict', admissionDenial: 'escaping' } }],
+      ['a player who does not hold the console', CONSOLE_OR_FACILITATOR, caller({ consoleHolderUid: 'u9' }),
+        { code: 'permission-denied', message: 'Only the player holding this console may take this action.',
+          details: { commandError: 'unauthorized', admissionDenial: 'not-console-holder' } }],
+      ['a facilitator without a live GM instance', CONSOLE_OR_FACILITATOR,
+        caller({ player: facilitator, consoleHolderUid: 'u9', instance: null }),
+        { code: 'permission-denied', message: 'Active GM instance required.',
+          details: { commandError: 'unauthorized', admissionDenial: 'not-verified-facilitator' } }],
+      ['a facilitator on a player-only action', [['active-player', 'player-role']], caller({ player: facilitator }),
+        { code: 'permission-denied', message: 'Only a player may take this action.',
+          details: { commandError: 'unauthorized', admissionDenial: 'not-player-role' } }],
+      ['a player on a facilitator-only action', [['active-player', 'verified-facilitator']], caller(),
+        { code: 'permission-denied', message: 'Active GM instance required.',
+          details: { commandError: 'unauthorized', admissionDenial: 'not-verified-facilitator' } }],
+    ];
+
+    it.each(refusals)('%s is refused with its shared denial before the receipt or step', async (_name, declared, actor, denial) => {
+      await expect(advance({ action: actionWithPaths(declared), actor })).rejects.toMatchObject(denial);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    const admissions: ReadonlyArray<readonly [string, readonly AdmissionPath[], ActorSnapshots]> = [
+      ['the console holder', CONSOLE_OR_FACILITATOR, caller()],
+      ['a live facilitator through the alternative path', CONSOLE_OR_FACILITATOR,
+        caller({ player: facilitator, consoleHolderUid: 'u9' })],
+      ['a connected player with an expired lease where presence is not checked',
+        [['connected-player', 'player-role'], ['connected-player', 'gm-role']],
+        caller({ player: { role: 'player', connected: true, lastSeenAt: Timestamp.fromMillis(0) } })],
+      ['any signed-in caller where nothing more is declared', [[]], caller({ player: null })],
+    ];
+
+    it.each(admissions)('%s is admitted and the command commits', async (_name, declared, actor) => {
+      await expect(advance({ action: actionWithPaths(declared), actor })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(stepRuns).toBe(1);
+    });
+
+    it('a retry from a caller who has since lost admission is refused instead of replayed', async () => {
+      await advance();
+      stepRuns = 0;
+
+      await expect(advance({ actor: caller({ player: { role: 'player', connected: false } }) }))
+        .rejects.toMatchObject({ details: { admissionDenial: 'disconnected' } });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('fails closed when the admitted caller is not the command\'s actor', async () => {
+      await expect(advance({ actor: caller({ uid: 'u2' }) })).rejects.toThrow();
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    // #479: the declared Wolf-attack hold, through the existing attack-state predicate.
+    it('a holding action is refused with the shared hold denial while an attack blocks movement', async () => {
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+
+      await expect(advance({ action: actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    it('a malformed attack document holds the action too', async () => {
+      await h.seed(paths().attack, { attackId: 'attack-1' });
+
+      await expect(advance({ action: actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a holding action commits once the attack has released normal movement', async () => {
+      await h.seed(paths().attack, RELEASED_ATTACK);
+
+      await expect(advance({ action: actionWith('holds', 'required') }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+    });
+
+    it('a holding action still replays a command committed before the attack', async () => {
+      await advance({ action: actionWith('holds', 'required') });
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+      stepRuns = 0;
+
+      await expect(advance({ action: actionWith('holds', 'required') }))
+        .resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('an action the attack allows commits while an attack blocks movement', async () => {
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+
+      await expect(advance({ action: actionWith('allowed', 'required') }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+    });
+
+    it('a named-exception action is decided by its own attack predicate, which sees the attack', async () => {
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+      const seen: unknown[] = [];
+      const refuseDuringAttack = (attack: unknown) => {
+        seen.push(attack);
+        throw new Error('This action waits for its attack step.');
+      };
+
+      await expect(advance({ action: actionWith('exception', 'required'), attackException: refuseDuringAttack }))
+        .rejects.toThrow('This action waits for its attack step.');
+      expect(seen).toEqual([ACTIVE_ATTACK]);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+
+      await expect(advance({ action: actionWith('exception', 'required'), attackException: () => undefined }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+    });
+
+    it('a named-exception action without its own attack predicate fails closed', async () => {
+      await expect(advance({ action: actionWith('exception', 'required') })).rejects.toThrow();
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    // #479: the declared revision rule, compared against the command's expected revision.
+    const stale = { ...committed, status: 'stale', counter: 0, revision: 0 };
+    const revisionCases: ReadonlyArray<readonly [RevisionRule, string, number | null, Record<string, unknown> | 'refused']> = [
+      ['required', 'current', 0, { outcome: 'committed', reply: committed }],
+      ['required', 'stale', 4, { outcome: 'stale', reply: stale }],
+      ['required', 'missing', null, 'refused'],
+      ['legacy-optional', 'current', 0, { outcome: 'committed', reply: committed }],
+      ['legacy-optional', 'stale', 4, { outcome: 'stale', reply: stale }],
+      ['legacy-optional', 'missing', null, { outcome: 'committed', reply: committed }],
+      ['not-applicable', 'current', 0, { outcome: 'committed', reply: committed }],
+      ['not-applicable', 'stale', 4, { outcome: 'committed', reply: committed }],
+      ['not-applicable', 'missing', null, { outcome: 'committed', reply: committed }],
+    ];
+
+    it.each(revisionCases)('a %s revision rule with a %s expected revision', async (rule, _label, expectedRevision, result) => {
+      const attempt = advance({ action: actionWith('allowed', rule), expectedRevision });
+      if (result === 'refused') {
+        await expect(attempt).rejects.toMatchObject(MISSING_REVISION_DENIAL);
+        expect(stepRuns).toBe(0);
+        expect(await h.read(paths().receipt)).toBeUndefined();
+        return;
+      }
+      await expect(attempt).resolves.toEqual(result);
+      if (result.outcome === 'stale') {
+        expect(stepRuns).toBe(0);
+        expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+        expect(await h.read(paths().receipt)).toMatchObject({ result: stale });
+        expect(await h.read(paths().audit)).toBeUndefined();
+      }
+    });
+
+    it.each(declaredCombinations())('hold %s with revision %s: the hold is decided before the revision during an attack',
+      async (hold, rule) => {
+        await h.seed(paths().attack, ACTIVE_ATTACK);
+        const attempt = advance({
+          action: actionWith(hold, rule), expectedRevision: 4,
+          ...(hold === 'exception' ? { attackException: () => undefined } : {}),
+        });
+        if (hold === 'holds') await expect(attempt).rejects.toMatchObject(HOLD_DENIAL);
+        else if (rule === 'not-applicable') await expect(attempt).resolves.toMatchObject({ outcome: 'committed' });
+        else await expect(attempt).resolves.toEqual({ outcome: 'stale', reply: stale });
+      });
+
+    it('call-site preconditions refuse a new command before the declared hold, and a replay skips them', async () => {
+      const closed = () => { throw new Error('Not this phase.'); };
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+      await expect(advance({ action: actionWith('holds', 'required'), preconditions: closed }))
+        .rejects.toThrow('Not this phase.');
+
+      await h.remove(paths().attack);
+      await advance();
+      stepRuns = 0;
+      await expect(advance({ preconditions: closed })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+    });
+
+    it('an action whose row cannot express all its authorization must authorize before the receipt, even on replay', async () => {
+      const action = actionWithHandlerAuthorization();
+      await expect(advance({ action })).rejects.toThrow(/authorize/);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+
+      const refused = () => { throw new Error('Only the session owner may do this.'); };
+      await expect(advance({ action, authorize: refused })).rejects.toThrow('Only the session owner may do this.');
+      expect(stepRuns).toBe(0);
+
+      await expect(advance({ action, authorize: () => undefined })).resolves.toMatchObject({ outcome: 'committed' });
+      stepRuns = 0;
+      await expect(advance({ action, authorize: refused })).rejects.toThrow('Only the session owner may do this.');
+      expect(stepRuns).toBe(0);
+    });
+  });
+}

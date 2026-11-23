@@ -1,0 +1,421 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { classifyChangedFiles, classifyDeploymentRange, deploymentSelector } from '../scripts/deployment-targets.mjs';
+
+// The selector reads every source through its source-at-revision seam. These
+// tests feed it small synthetic Functions trees, so no case depends on a
+// repository SHA except the recorded historical ranges at the end.
+type SourceTree = Readonly<Record<string, string>>;
+
+const WRAPPER = `import { onCall as firebaseOnCall } from 'firebase-functions/v2/https';
+export function onCall(handler: () => unknown) {
+  return firebaseOnCall(handler);
+}
+`;
+
+const BASE_TREE: SourceTree = {
+  'functions/src/index.ts': `import { initializeApp } from 'firebase-admin/app';
+import { setGlobalOptions } from 'firebase-functions/v2';
+import { onCall } from './securityDenialTelemetry';
+import { formatCargo } from './cargo';
+import { rollDie } from './dice';
+import { RUNTIME_OPTIONS } from './runtimeOptions';
+export { repairHull } from './repairCallable';
+
+initializeApp();
+setGlobalOptions(RUNTIME_OPTIONS);
+
+function cargoLabel(): string {
+  return \`cargo \${formatCargo()}\`;
+}
+
+export const loadCargo = onCall(async () => cargoLabel());
+export const rollDice = onCall(async () => rollDie());
+`,
+  'functions/src/securityDenialTelemetry.ts': WRAPPER,
+  'functions/src/runtimeOptions.ts': "export const RUNTIME_OPTIONS = { region: 'us-central1' };\n",
+  'functions/src/repairCallable.ts': `import { onCall } from './securityDenialTelemetry';
+import { formatCargo } from './cargo';
+export const repairHull = onCall(async () => formatCargo());
+`,
+  'functions/src/cargo.ts': `import { clamp } from './math';
+export function formatCargo(): number {
+  return clamp(1);
+}
+`,
+  'functions/src/math.ts': 'export function clamp(value: number): number {\n  return value;\n}\n',
+  'functions/src/dice.ts': 'export function rollDie(): number {\n  return 4;\n}\n',
+};
+
+function changedFiles(before: SourceTree, after: SourceTree): string[] {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])]
+    .filter((file) => before[file] !== after[file])
+    .sort();
+}
+
+function withChanges(changes: Readonly<Record<string, string | null>>): SourceTree {
+  const tree: Record<string, string> = { ...BASE_TREE };
+  for (const [file, source] of Object.entries(changes)) {
+    if (source === null) delete tree[file];
+    else tree[file] = source;
+  }
+  return tree;
+}
+
+function select(after: SourceTree, before: SourceTree = BASE_TREE) {
+  const reasons = new Map<string, string[]>();
+  const deployOnly = deploymentSelector({
+    before: 'base',
+    after: 'candidate',
+    targets: ['hosting', 'functions'],
+    files: changedFiles(before, after),
+    sourceAtRevision: (revision, file) => (revision === 'base' ? before : after)[file] ?? '',
+    isAncestor: () => false,
+    explain: (name, reason) => reasons.set(name, [...(reasons.get(name) ?? []), reason]),
+  });
+  const functions = deployOnly.split(',').filter((target) => target.startsWith('functions:'))
+    .map((target) => target.slice('functions:'.length)).sort();
+  return { deployOnly, functions, reasons };
+}
+
+describe('Functions deployment selection from the import graph', () => {
+  it('selects every callable that imports a changed shared helper, and says which module it reaches', () => {
+    const { functions, reasons } = select(withChanges({
+      'functions/src/math.ts': 'export function clamp(value: number): number {\n  return Math.max(0, value);\n}\n',
+    }));
+
+    expect(functions).toEqual(['loadCargo', 'repairHull']);
+    expect(reasons.get('loadCargo')).toEqual(['reaches functions/src/math.ts']);
+    expect(reasons.get('repairHull')).toEqual(['reaches functions/src/math.ts']);
+  });
+
+  it('selects every wrapped callable when the security-denial wrapper changes', () => {
+    const { functions } = select(withChanges({
+      'functions/src/securityDenialTelemetry.ts': WRAPPER.replace('return firebaseOnCall(handler);',
+        'return firebaseOnCall(async () => handler());'),
+    }));
+
+    expect(functions).toEqual(['loadCargo', 'repairHull', 'rollDice']);
+  });
+
+  it('selects every function when an entrypoint statement that runs at load changes', () => {
+    const { functions, reasons } = select(withChanges({
+      'functions/src/runtimeOptions.ts': "export const RUNTIME_OPTIONS = { region: 'europe-west1' };\n",
+    }));
+
+    expect(functions).toEqual(['loadCargo', 'repairHull', 'rollDice']);
+    expect(reasons.get('rollDice')).toEqual(['reaches functions/src/runtimeOptions.ts']);
+  });
+
+  it('selects only the callables that reach a changed entrypoint helper', () => {
+    const index = BASE_TREE['functions/src/index.ts'] ?? '';
+    const { functions, reasons } = select(withChanges({
+      'functions/src/index.ts': index.replace('`cargo ${formatCargo()}`', '`hold ${formatCargo()}`'),
+    }));
+
+    expect(functions).toEqual(['loadCargo']);
+    expect(reasons.get('loadCargo')).toEqual(['reaches entrypoint declaration cargoLabel']);
+  });
+
+  it('selects a callable added to the entrypoint and nothing it does not change', () => {
+    const index = BASE_TREE['functions/src/index.ts'] ?? '';
+    const { functions, reasons } = select(withChanges({
+      'functions/src/index.ts': `${index}export const stowCargo = onCall(async () => formatCargo());\n`,
+    }));
+
+    expect(functions).toEqual(['stowCargo']);
+    expect(reasons.get('stowCargo')).toEqual(['added to the entrypoint']);
+  });
+
+  it('selects a callable deleted from the entrypoint so the deploy removes it', () => {
+    const index = BASE_TREE['functions/src/index.ts'] ?? '';
+    const { functions, reasons } = select(withChanges({
+      'functions/src/index.ts': index
+        .replace("import { rollDie } from './dice';\n", '')
+        .replace('export const rollDice = onCall(async () => rollDie());\n', ''),
+      'functions/src/dice.ts': null,
+    }));
+
+    expect(functions).toEqual(['rollDice']);
+    expect(reasons.get('rollDice')).toEqual(['removed from the entrypoint']);
+  });
+
+  it('selects no Functions for a rules-only or a Hosting-only range', () => {
+    for (const [file, deployOnly] of [['firestore.rules', 'firestore'], ['src/routes/Landing.tsx', 'hosting']] as const) {
+      const result = classifyDeploymentRange({
+        before: 'deployed-sha',
+        after: 'main-tip',
+        currentMainTip: 'main-tip',
+        changedFiles: [file],
+        verificationChangedFiles: [file],
+        versionMetadataOnly: false,
+        verificationVersionMetadataOnly: false,
+        isAncestor: () => true,
+      });
+      expect(result.deployOnly).toBe(deployOnly);
+    }
+  });
+
+  it('fails closed with an explanation when a changed module has a shape it cannot attribute', () => {
+    const lazyImport = withChanges({
+      'functions/src/cargo.ts': `import { clamp } from './math';
+export async function formatCargo(): Promise<number> {
+  const dice = await import('./dice');
+  return clamp(dice.rollDie());
+}
+`,
+    });
+    expect(() => select(lazyImport)).toThrow(/Cannot safely attribute Functions source functions\/src\/cargo\.ts: .*dynamic import/);
+
+    const index = BASE_TREE['functions/src/index.ts'] ?? '';
+    const unknownExport = withChanges({
+      'functions/src/index.ts': `${index}export const crewLimit = 6;\n`,
+    });
+    expect(() => select(unknownExport)).toThrow(/Cannot safely attribute Functions source functions\/src\/index\.ts: .*crewLimit/);
+
+    const barrel = withChanges({
+      'functions/src/index.ts': index.replace("export { repairHull } from './repairCallable';", "export * from './repairCallable';"),
+    });
+    expect(() => select(barrel)).toThrow(/Cannot safely attribute Functions source functions\/src\/index\.ts: .*export \*/);
+  });
+
+  it('selects the consumers of a comment-only module edit without any audit or re-pin', () => {
+    const cargo = BASE_TREE['functions/src/cargo.ts'] ?? '';
+    const { functions } = select(withChanges({
+      'functions/src/cargo.ts': cargo.replace('export function', '// Cargo totals are whole units.\nexport function'),
+    }));
+
+    expect(functions).toEqual(['loadCargo', 'repairHull']);
+  });
+
+  it('selects the casting callable when a source of the bundle it requires changes', () => {
+    const index = BASE_TREE['functions/src/index.ts'] ?? '';
+    const castingTree = withChanges({
+      'functions/src/index.ts': `import { createCastingCommands } from './castingCompanionCallable';
+import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
+${index}
+const castingCompanionCommands = createCastingCommands();
+export const castingCompanionCommand = auditedOnCall((request) => castingCompanionCommands.handle(request));
+`,
+      'functions/src/castingCompanionCallable.ts': `type Core = { handle(request: unknown): unknown };
+const castingCore = (): Core => require('../lib/casting-companion-core.cjs') as Core;
+export function createCastingCommands() {
+  return { handle: (request: unknown) => castingCore().handle(request) };
+}
+`,
+      'functions/src/castingCallableTransport.ts': `import { onCall } from 'firebase-functions/v2/https';
+export function castingCallableTransport(handler: (request: unknown) => unknown) {
+  return onCall(handler);
+}
+`,
+      'functions/casting-companion-entry.mjs': "export { CastingService } from '../companion/casting.mjs';\n",
+      'companion/casting.mjs': `import { parseCsv } from './csv.mjs';
+export class CastingService {
+  load(text) { return parseCsv(text); }
+}
+`,
+      'companion/csv.mjs': "export function parseCsv(text) {\n  return text.split(',');\n}\n",
+      'scripts/build-casting-companion-core.mjs': "await build({ entryPoints: ['functions/casting-companion-entry.mjs'] });\n",
+    });
+    const changed = (file: string, source: string) => select({ ...castingTree, [file]: source }, castingTree);
+
+    const csv = changed('companion/csv.mjs', "export function parseCsv(text) {\n  return text.split(';');\n}\n");
+    expect(csv.functions).toEqual(['castingCompanionCommand']);
+    expect(csv.reasons.get('castingCompanionCommand')).toEqual(['reaches companion/csv.mjs']);
+    expect(changed('scripts/build-casting-companion-core.mjs',
+      "await build({ entryPoints: ['functions/casting-companion-entry.mjs'], minify: true });\n").functions)
+      .toEqual(['castingCompanionCommand']);
+  });
+});
+
+const DICE_CHANGE = { 'functions/src/dice.ts': 'export function rollDie(): number {\n  return 5;\n}\n' } as const;
+
+describe('Functions inputs outside the import graph', () => {
+  // Every Function is built from these files, so a change to one redeploys
+  // every Function by name, which the deploy then batches ten at a time.
+  const EVERY_FUNCTION = 'hosting,functions:loadCargo,functions:repairHull,functions:rollDice';
+
+  it('selects every Function by name when an input every Function is built from changes, even beside a source change', () => {
+    for (const file of ['functions/package.json', 'functions/package-lock.json', 'functions/tsconfig.json',
+      'functions/.npmrc', 'functions/.gitignore']) {
+      expect(select(withChanges({ ...DICE_CHANGE, [file]: '{ "changed": true }\n' })).deployOnly, file).toBe(EVERY_FUNCTION);
+      expect(select(withChanges({ [file]: '{ "changed": true }\n' })).deployOnly, file).toBe(EVERY_FUNCTION);
+    }
+  });
+
+  it('still refuses a changed Functions file whose role it does not know', () => {
+    expect(() => select(withChanges({ ...DICE_CHANGE, 'functions/schema.bin': 'binary\n' })))
+      .toThrow(/Cannot safely attribute.*functions\/schema\.bin/);
+  });
+
+  it('selects every Function for a firebase.json Functions section change, but only the source\'s for a Hosting one', () => {
+    const files = ['firebase.json', 'functions/src/dice.ts'];
+    const tree = withChanges(DICE_CHANGE);
+    const selectWith = (firebaseJsonChange?: { beforeFirebase: unknown; afterFirebase: unknown }) => deploymentSelector({
+      before: 'base', after: 'candidate', targets: ['hosting', 'functions'], files,
+      ...(firebaseJsonChange ? { firebaseJsonChange } : {}),
+      sourceAtRevision: (revision, file) => (revision === 'base' ? BASE_TREE : tree)[file] ?? '',
+      isAncestor: () => false,
+    });
+    const before = { hosting: { public: 'dist' }, functions: { source: 'functions' } };
+
+    expect(selectWith({ beforeFirebase: before, afterFirebase: { ...before, functions: { source: 'other' } } }))
+      .toBe(EVERY_FUNCTION);
+    expect(selectWith()).toBe(EVERY_FUNCTION);
+    expect(selectWith({ beforeFirebase: before, afterFirebase: { ...before, hosting: { public: 'site' } } }))
+      .toBe('hosting,functions:rollDice');
+  });
+});
+
+// Each recorded range must still select at least the callables its verified
+// deployment needed. These are the only cases tied to repository history.
+const HISTORY = JSON.parse(readFileSync('scripts/deployment-selection-history.json', 'utf8')) as {
+  ranges: ReadonlyArray<{
+    label: string; before: string; after: string; callables: readonly string[];
+    notReached?: Readonly<Record<string, string>>;
+  }>;
+};
+
+// Each case blocks its worker for seconds (git plus a whole-tree analysis). Under
+// full-suite load the cases together outlast vitest's 60-second worker RPC
+// timeout, so each one first yields a macrotask turn for pending RPC replies.
+describe('recorded deployment ranges', () => {
+  for (const range of HISTORY.ranges) {
+    it(`the ${range.label} range still selects every callable its deployment needed`, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const files = execFileSync('git', ['diff', '--name-only', range.before, range.after], { encoding: 'utf8' })
+        .split('\n').filter(Boolean);
+      const selected = deploymentSelector({
+        before: range.before, after: range.after, files, targets: ['hosting', 'functions'], isAncestor: () => false,
+      }).split(',');
+
+      const needed = range.callables.filter((name) => !Object.hasOwn(range.notReached ?? {}, name));
+      expect(selected).toEqual(expect.arrayContaining(needed.map((name) => `functions:${name}`)));
+      expect(selected).not.toContain('functions');
+    }, 120_000);
+  }
+});
+
+// The casting callable requires a bundle at call time, so its modules load
+// only when that callable runs, never at start-up.
+const CASTING_TREE: SourceTree = withChanges({
+  'functions/src/index.ts': `import { createCastingCommands } from './castingCompanionCallable';
+${BASE_TREE['functions/src/index.ts'] ?? ''}
+const castingCompanionCommands = createCastingCommands();
+export const castingCompanionCommand = onCall(async () => castingCompanionCommands.handle());
+`,
+  'functions/src/castingCompanionCallable.ts': `type Core = { handle(): unknown };
+const castingCore = (): Core => require('../lib/casting-companion-core.cjs') as Core;
+export function createCastingCommands() {
+  return { handle: () => castingCore().handle() };
+}
+`,
+  'functions/casting-companion-entry.mjs': "export { CastingService } from '../companion/casting.mjs';\n",
+  'companion/casting.mjs': `import { parseCsv } from './csv.mjs';
+export class CastingService {
+  load(text) { return parseCsv(text); }
+}
+`,
+  'companion/csv.mjs': "export const SEPARATORS = [','];\nexport function parseCsv(text) {\n  return text.split(SEPARATORS[0]);\n}\n",
+  'scripts/build-casting-companion-core.mjs': "await build({ entryPoints: ['functions/casting-companion-entry.mjs'] });\n",
+});
+
+describe('load-time statements outside start-up', () => {
+  it('selects the casting callable when a statement that runs as its bundle loads changes', () => {
+    const csv = `${CASTING_TREE['companion/csv.mjs'] ?? ''}SEPARATORS.push(';');\n`;
+    const alone = select({ ...CASTING_TREE, 'companion/csv.mjs': csv }, CASTING_TREE);
+    expect(alone.functions).toEqual(['castingCompanionCommand']);
+    expect(alone.reasons.get('castingCompanionCommand')).toEqual(['reaches companion/csv.mjs']);
+
+    const beside = select({ ...CASTING_TREE, ...DICE_CHANGE, 'companion/csv.mjs': csv }, CASTING_TREE);
+    expect(beside.functions).toEqual(['castingCompanionCommand', 'rollDice']);
+  });
+});
+
+// A start-up module whose declarations run side effects as they initialize.
+const REGISTRY_TREE: SourceTree = withChanges({
+  'functions/src/index.ts': `import { readRegistry } from './registry';
+import { registerDefaults } from './defaults';
+${BASE_TREE['functions/src/index.ts'] ?? ''}
+const seeded = registerDefaults('alpha');
+export const registryRead = onCall(async () => readRegistry('a'));
+`,
+  'functions/src/registry.ts': `const registry = new Map<string, number>();
+export function readRegistry(key: string): number | undefined {
+  return registry.get(key);
+}
+export const registered = registry.set('a', 1);
+`,
+  'functions/src/defaults.ts': `const defaults = new Set<string>();
+export function registerDefaults(name: string): number {
+  return defaults.add(name).size;
+}
+`,
+});
+
+describe('side-effecting declarations', () => {
+  it('selects the users of a binding that a declaration initializer mutates', () => {
+    const registry = REGISTRY_TREE['functions/src/registry.ts'] ?? '';
+    const { functions } = select({
+      ...REGISTRY_TREE, 'functions/src/registry.ts': registry.replace("registry.set('a', 1)", "registry.set('a', 2)"),
+    }, REGISTRY_TREE);
+    expect(functions).toEqual(['registryRead']);
+  });
+
+  it('selects every function when a start-up declaration that nothing uses runs a changed call', () => {
+    const index = REGISTRY_TREE['functions/src/index.ts'] ?? '';
+    const { functions } = select({
+      ...REGISTRY_TREE, 'functions/src/index.ts': index.replace("registerDefaults('alpha')", "registerDefaults('beta')"),
+    }, REGISTRY_TREE);
+    expect(functions).toEqual(['loadCargo', 'registryRead', 'repairHull', 'rollDice']);
+  });
+});
+
+describe('requires the analysis cannot read', () => {
+  it('refuses a module.require, an optional-chained require and a createRequire instead of skipping them', () => {
+    const cargo = BASE_TREE['functions/src/cargo.ts'] ?? '';
+    for (const call of ["module.require('./dice')", "module?.require('./dice')", "createRequire(__filename)('./dice')"]) {
+      const tree = withChanges({ 'functions/src/cargo.ts': `${cargo}export const loaded = ${call};\n` });
+      expect(() => select(tree), call).toThrow(/Cannot safely attribute Functions source functions\/src\/cargo\.ts: .*require/);
+    }
+  });
+});
+
+describe('Functions sources no Function reaches', () => {
+  const unreached = withChanges({ 'functions/src/clientShared.ts': 'export const CLIENT_LIMIT = 3;\n' });
+
+  it('treats the shared Functions test helpers as test-only files', () => {
+    const result = classifyChangedFiles(['functions/src/testing/memoryFirestore.ts']);
+    expect(result.targets).toEqual([]);
+    expect(result.ignoredFiles).toEqual(['functions/src/testing/memoryFirestore.ts']);
+  });
+
+  it('refuses a runtime module that imports a test-only helper', () => {
+    const cargo = BASE_TREE['functions/src/cargo.ts'] ?? '';
+    const tree = withChanges({
+      'functions/src/cargo.ts': `import { fakeClock } from './testing/clock';\n${cargo}export const NOW = fakeClock;\n`,
+      'functions/src/testing/clock.ts': 'export const fakeClock = 0;\n',
+    });
+    expect(() => select(tree)).toThrow(/Cannot safely attribute Functions source functions\/src\/cargo\.ts: .*testing/);
+  });
+
+  it('keeps Hosting and drops the Functions deploy when both graphs prove a changed source reaches no Function', () => {
+    const changed: SourceTree = { ...unreached, 'functions/src/clientShared.ts': 'export const CLIENT_LIMIT = 4;\n' };
+    expect(select(changed, unreached).deployOnly).toBe('hosting');
+
+    const result = classifyDeploymentRange({
+      before: 'base', after: 'candidate', currentMainTip: 'candidate',
+      changedFiles: ['functions/src/clientShared.ts'], verificationChangedFiles: ['functions/src/clientShared.ts'],
+      versionMetadataOnly: false, verificationVersionMetadataOnly: false, isAncestor: () => true,
+      sourceAtRevision: (revision, file) => (revision === 'base' ? unreached : changed)[file] ?? '',
+    });
+    expect(result.targets).toEqual(['hosting']);
+    expect(result.deployOnly).toBe('hosting');
+  });
+
+  it('still deploys the reached Functions when an unreached source changes beside them', () => {
+    const changed = { ...unreached, ...DICE_CHANGE, 'functions/src/clientShared.ts': 'export const CLIENT_LIMIT = 4;\n' };
+    expect(select(changed, unreached).deployOnly).toBe('hosting,functions:rollDice');
+  });
+});

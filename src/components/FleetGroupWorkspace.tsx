@@ -4,6 +4,8 @@ import { subscribeConnectedPlayers } from '@/lib/firestore';
 import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, type FleetGroupNote, type FleetTaxiShuttleId } from '@/lib/fleetGroupService';
 import type { Player } from '@/types/game';
 import FleetGroupPanel from './FleetGroupPanel';
+import { useCommandClient } from '@/lib/commandClientContext';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 const TAXI_SHUTTLES = {
   starlight: { ownerRoleId: 'wing-commander', anchorShipId: 'aegis' },
@@ -25,7 +27,8 @@ export default function FleetGroupWorkspace() {
   const audience = `${session?.id}/${me?.uid}/${me?.fleetGroupId}/${gm?.id}`;
   const key = `${audience}/${ready}`;
   const activeKey = useRef(key); activeKey.current = key;
-  const actions = useMemo(() => createCurrentFleetGroupActions(), [key]);
+  const { transport } = useCommandClient();
+  const actions = useMemo(() => createCurrentFleetGroupActions(transport), [key, transport]);
   const [loaded, setLoaded] = useState<{ key: string; notes: readonly FleetGroupNote[] } | null>(null);
   const [loadedNavigation, setLoadedNavigation] = useState<{ key: string; projection: FleetGroupNavigationProjection } | null>(null);
   const [connectedPlayers, setConnectedPlayers] = useState<readonly Player[]>([]);
@@ -36,10 +39,10 @@ export default function FleetGroupWorkspace() {
     let current = true; setLoaded(null); setLoadedNavigation(null); setNotice(''); setBusy(false); setConnectedPlayers([]);
     if (!ready) return () => { current = false; };
     void actions.read().then(reply => { if (current) setLoaded({ key, notes: reply.messages }); })
-      .catch(error => { if (current) setNotice(error instanceof Error ? error.message : 'Group notes could not be loaded.'); });
+      .catch(error => { if (current) setNotice(caughtErrorMessage(error, 'Group notes could not be loaded.')); });
     if (me!.role === 'player') void actions.readNavigation().then(projection => {
       if (current) setLoadedNavigation({ key, projection });
-    }).catch(error => { if (current) setNotice(error instanceof Error ? error.message : 'Current group navigation is unavailable.'); });
+    }).catch(error => { if (current) setNotice(caughtErrorMessage(error, 'Current group navigation is unavailable.')); });
     if (me!.role === 'player') {
       const unsubscribe = subscribeConnectedPlayers(session!.id, players => {
         if (current && activeKey.current === key) setConnectedPlayers(players.filter(player =>
@@ -77,7 +80,7 @@ export default function FleetGroupWorkspace() {
       } else {
         const reply = await actions.read(); if (activeKey.current !== key) return; setLoaded({ key, notes: reply.messages });
       }
-    } catch (error) { if (activeKey.current !== key) return; setNotice(error instanceof Error ? error.message : 'Group action failed.'); }
+    } catch (error) { if (activeKey.current !== key) return; setNotice(caughtErrorMessage(error, 'Group action failed.')); }
     finally { if (activeKey.current === key) setBusy(false); }
   };
   const canConfirm = me.role === 'gm' && gm?.uid === me.uid && gm.sessionId === session.id && session.playerDiscovery?.groupId === me.fleetGroupId;

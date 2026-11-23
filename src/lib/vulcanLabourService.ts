@@ -1,27 +1,48 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec } from './commandClient';
 import { useSessionStore } from '@/store/useSessionStore';
 
-export async function runVulcanAdditionalLabour(
-  sourceConsoleId: string,
-  targetShipId: string,
-  targetConsoleId: string,
-  expectedRevision: number,
-  targetExpectedRevision: number,
-  productionScrap?: boolean,
-  productionOreAmount?: number,
-  requestId = window.crypto.randomUUID(),
-): Promise<unknown> {
-  const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before using Additional Labour.');
-  requireFreshSessionAuthority();
+export interface VulcanLabourChoice {
+  readonly sourceConsoleId: string;
+  readonly targetShipId: string;
+  readonly targetConsoleId: string;
+  readonly expectedRevision: number;
+  readonly targetExpectedRevision: number;
+  readonly productionScrap?: boolean;
+  readonly productionOreAmount?: number;
+}
+
+export interface VulcanLabourReply {
+  readonly status: 'committed' | 'replayed' | 'stale';
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly targetShipId: string;
+  readonly targetConsoleId: string;
+  readonly message?: string;
+}
+
+/** One Vulcan Additional Labour charge on another ship's console, sent through the command module. */
+export function vulcanLabourAction(choice: VulcanLabourChoice): ActionSpec<VulcanLabourReply> {
+  const { gmInstance } = useSessionStore.getState();
   const payload = {
-    sessionId: session.id, requestId, sourceConsoleId, targetShipId, targetConsoleId,
-    expectedRevision, targetExpectedRevision,
-    ...(productionScrap === undefined ? {} : { productionScrap }),
-    ...(productionOreAmount === undefined ? {} : { productionOreAmount }),
+    sourceConsoleId: choice.sourceConsoleId,
+    targetShipId: choice.targetShipId,
+    targetConsoleId: choice.targetConsoleId,
+    expectedRevision: choice.expectedRevision,
+    targetExpectedRevision: choice.targetExpectedRevision,
+    ...(choice.productionScrap === undefined ? {} : { productionScrap: choice.productionScrap }),
+    ...(choice.productionOreAmount === undefined ? {} : { productionOreAmount: choice.productionOreAmount }),
     ...(gmInstance ? { instanceId: gmInstance.id } : {}),
   };
-  return (await httpsCallable<typeof payload, unknown>(functions(), 'runVulcanAdditionalLabour')(payload)).data;
+  return {
+    callable: 'runVulcanAdditionalLabour',
+    payload,
+    parseReply: (data, request) => {
+      if (typeof data !== 'object' || data === null) return undefined;
+      const reply = data as VulcanLabourReply;
+      return (reply.status === 'committed' || reply.status === 'replayed' || reply.status === 'stale') &&
+        reply.sessionId === request.sessionId && reply.requestId === request.requestId &&
+        reply.targetShipId === choice.targetShipId && reply.targetConsoleId === choice.targetConsoleId &&
+        (reply.message === undefined || typeof reply.message === 'string') ? reply : undefined;
+    },
+  };
 }

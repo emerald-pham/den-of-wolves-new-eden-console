@@ -1,18 +1,16 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
+import { createCommandClient, type CommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 import { unlockPressAirspace } from './airspaceService';
 const { acceptCallableSessionAuthority } = await import('./firestore');
 
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
+
 beforeEach(() => {
-  mocks.call.mockReset();
-  mocks.callable.mockReset();
-  mocks.call.mockResolvedValue({ data: {} });
-  mocks.callable.mockReturnValue(mocks.call);
+  transport = createInMemoryCommandTransport(() => ({}));
+  client = createCommandClient(transport);
   useSessionStore.getState().reset();
   useSessionStore.setState({
     connection: 'live',
@@ -24,10 +22,18 @@ beforeEach(() => {
   });
 });
 
-it('allows a Press airspace command backed by a live server snapshot', async () => {
-  await unlockPressAirspace();
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'unlockPressAirspace');
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1' });
+it('allows a Press airspace command backed by a live server snapshot, without a request id', async () => {
+  await expect(unlockPressAirspace(client)).resolves.toMatchObject({ kind: 'reply' });
+  expect(transport.calls).toEqual([{ callable: 'unlockPressAirspace', payload: { sessionId: 's1' } }]);
+});
+
+it('returns normalised copy, not the server text, when the Press exception is refused', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: restriction rev 2'), { code: 'functions/permission-denied' });
+  });
+
+  await expect(unlockPressAirspace(client)).resolves.toMatchObject({ kind: 'error',
+    error: { message: 'This command is not available to the current station.' } });
 });
 
 it('binds a GM Press airspace command to this browser instance', async () => {
@@ -36,9 +42,9 @@ it('binds a GM Press airspace command to this browser instance', async () => {
     claimedAt: '',
   });
 
-  await unlockPressAirspace();
+  await unlockPressAirspace(client);
 
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1', instanceId: 'bridge' });
+  expect(transport.calls).toEqual([{ callable: 'unlockPressAirspace', payload: { sessionId: 's1', instanceId: 'bridge' } }]);
 });
 
 it('clears a prior turn entity when the accepted Press phase reply is malformed', async () => {
@@ -63,23 +69,24 @@ it('clears a prior turn entity when the accepted Press phase reply is malformed'
   });
   useSessionStore.getState().setConnection('live');
   useSessionStore.getState().setSessionSnapshotFreshness('server');
-  mocks.call.mockResolvedValue({ data: {
+  transport.handle(() => ({
     turnPhase: {
       ...phase,
       airspace: { ...phase.airspace, state: 'restricted', pressAccess: true },
     },
     turnState: { currentTurn: 1, maxTurn: 7, phase: 'team' },
-  } });
+  }));
 
-  await unlockPressAirspace();
+  await unlockPressAirspace(client);
 
   expect(useSessionStore.getState().session?.turnState).toBeUndefined();
 });
 
 it('rejects a Press airspace command backed only by cached session state', async () => {
   useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(unlockPressAirspace()).rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
+  await expect(unlockPressAirspace(client)).resolves.toMatchObject({ kind: 'error',
+    error: { message: expect.stringMatching(/live session state/i) } });
+  expect(transport.calls).toEqual([]);
 });
 
 it('rejects a Press airspace command from a persisted snapshot even when transport is live', async () => {
@@ -89,8 +96,9 @@ it('rejects a Press airspace command from a persisted snapshot even when transpo
     persistedSessionSnapshot: true,
   });
 
-  await expect(unlockPressAirspace()).rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
+  await expect(unlockPressAirspace(client)).resolves.toMatchObject({ kind: 'error',
+    error: { message: expect.stringMatching(/live session state/i) } });
+  expect(transport.calls).toEqual([]);
 });
 
 it('does not patch a delayed airspace reply over newer session authority', async () => {
@@ -116,21 +124,21 @@ it('does not patch a delayed airspace reply over newer session authority', async
   useSessionStore.getState().setConnection('live');
   useSessionStore.getState().setSessionSnapshotFreshness('server');
 
-  let finish!: (value: { data: { turnPhase: unknown } }) => void;
-  mocks.call.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-  const pending = unlockPressAirspace();
+  let finish!: (value: { turnPhase: unknown }) => void;
+  transport.handle(() => new Promise((resolve) => { finish = resolve; }));
+  const pending = unlockPressAirspace(client);
   await vi.waitFor(() => expect(finish).toBeDefined());
 
   expect(acceptCallableSessionAuthority(newerSession, 'u1')).toBe(true);
   useSessionStore.getState().setSession(newerSession);
-  finish({ data: {
+  finish({
     turnPhase: {
       turn: 1,
       teamPhaseEndsAt: '2026-09-11T12:05:00.000Z',
       openAirspaceEndsAt: '2026-09-11T12:20:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
     },
-  } });
+  });
   await pending;
 
   expect(useSessionStore.getState().session).toEqual(newerSession);

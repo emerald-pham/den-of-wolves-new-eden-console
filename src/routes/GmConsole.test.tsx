@@ -15,7 +15,9 @@ import {
   SESSION_WAIVER_RESET_EVENT,
   SESSION_WAIVER_STORAGE_KEY,
 } from '@/lib/sessionWaiver';
-import { getBoardingSecurityTeamLocations } from '@/lib/boardingSecurityTeamService';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import type { FacilitatorFeedListeners } from '@/lib/facilitatorFeed';
 import GmConsole from './GmConsole';
 
@@ -95,10 +97,6 @@ vi.mock('@/lib/smallShipService', () => ({
   setSmallShipDocking: vi.fn(),
 }));
 
-vi.mock('@/lib/boardingSecurityTeamService', () => ({
-  getBoardingSecurityTeamLocations: vi.fn(),
-}));
-
 vi.mock('@/lib/sameTableTradeService', () => ({
   attestPlayerHeldTokenBaseline: vi.fn(),
 }));
@@ -170,13 +168,16 @@ it('mounts security-team locations only for a live, fresh GM in an active sessio
   useSessionStore.getState().setConnection('live');
   useSessionStore.getState().setSessionSnapshotFreshness('server');
   streamInstances([local]);
-  vi.mocked(getBoardingSecurityTeamLocations).mockResolvedValue({
-    status: 'ready', sessionId: 's1', actorUid: 'u1', gmInstanceId: 'local-1', cycle: 1,
-    ships: [], shuttles: [], totals: {
-      shipStoredSecurityTeams: 0, aboardDockedShuttleSecurityTeams: 0,
-      boardingEligibleTotal: 0, shuttleCount: 0,
-    },
-  } as never);
+  commandTransport.handle((callable) => {
+    if (callable !== 'getBoardingSecurityTeamLocations') throw new Error(`No in-memory reply for ${callable}.`);
+    return {
+      status: 'ready', sessionId: 's1', actorUid: 'u1', gmInstanceId: 'local-1', cycle: 1,
+      ships: [], shuttles: [], totals: {
+        shipStoredSecurityTeams: 0, aboardDockedShuttleSecurityTeams: 0,
+        boardingEligibleTotal: 0, shuttleCount: 0,
+      },
+    };
+  });
 
   await act(async () => {
     renderConsole();
@@ -191,7 +192,7 @@ it('mounts security-team locations only for a live, fresh GM in an active sessio
     ]);
   });
   expect(screen.getByRole('region', { name: 'Security team locations' })).toBeInTheDocument();
-  expect(getBoardingSecurityTeamLocations).toHaveBeenCalledTimes(1);
+  expect(securityLocationReads()).toHaveLength(1);
 });
 
 it('does not mount security-team locations from a cached GM session', () => {
@@ -205,24 +206,31 @@ it('does not mount security-team locations from a cached GM session', () => {
 
   renderConsole();
   expect(screen.queryByRole('region', { name: 'Security team locations' })).not.toBeInTheDocument();
-  expect(getBoardingSecurityTeamLocations).not.toHaveBeenCalled();
+  expect(securityLocationReads()).toEqual([]);
 });
+
+let commandTransport: InMemoryCommandTransport;
+const securityLocationReads = () =>
+  commandTransport.calls.filter((call) => call.callable === 'getBoardingSecurityTeamLocations');
 
 function renderConsole() {
   return render(
-    <MemoryRouter initialEntries={['/gm']}>
-      <Routes>
-        <Route
-          path="/console"
-          element={<><p>Role selection route</p><Link to="/gm">Return to GM console</Link></>}
-        />
-        <Route path="/gm" element={<GmConsole loadFacilitatorFeedListeners={loadFakeFacilitatorFeedListeners} />} />
-      </Routes>
-    </MemoryRouter>,
+    <CommandClientContext.Provider value={createCommandClient(commandTransport)}>
+      <MemoryRouter initialEntries={['/gm']}>
+        <Routes>
+          <Route
+            path="/console"
+            element={<><p>Role selection route</p><Link to="/gm">Return to GM console</Link></>}
+          />
+          <Route path="/gm" element={<GmConsole loadFacilitatorFeedListeners={loadFakeFacilitatorFeedListeners} />} />
+        </Routes>
+      </MemoryRouter>
+    </CommandClientContext.Provider>,
   );
 }
 
 beforeEach(() => {
+  commandTransport = createInMemoryCommandTransport();
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity(
     {
@@ -4969,3 +4977,62 @@ it.each(['offline', 'cache'] as const)(
     expect(screen.getByRole('button', { name: /zoom into dradis panel/i })).toHaveFocus();
   },
 );
+
+it('shows the GM console guard copy when an Approaching Vessel ruling is recorded before live GM authority is verified (review R2)', async () => {
+  const user = userEvent.setup();
+  const debatedApproach: CrisisStateProjection = {
+    sessionId: 's1', crisisId: 'approach-1', state: 'debated', revision: 3,
+    title: 'Approaching vessel', details: 'A pilot beacon is broadcasting.', crisisKind: 'approaching-vessel',
+  };
+  vi.mocked(subscribeGmCrisisState).mockImplementation((_sessionId, onState) => {
+    onState(debatedApproach);
+    return vi.fn();
+  });
+  // The instance stream has not delivered yet, so the console has not verified live GM authority.
+  vi.mocked(subscribeGmInstances).mockImplementation(() => vi.fn());
+  useSessionStore.getState().setGmInstance(local);
+  renderConsole();
+  await screen.findByRole('region', { name: 'Crisis state machine' });
+  act(() => useSessionStore.getState().setGmCrisisState(debatedApproach));
+  const panel = await screen.findByRole('region', { name: 'Approaching Vessel adjudication' });
+  await user.click(within(panel).getAllByRole('checkbox')[0]!);
+  await user.type(within(panel).getByRole('textbox', { name: 'Fleet response instructions' }), 'Wait briefly, then leave.');
+  await user.click(within(panel).getByRole('button', { name: 'Commit adjudication and response' }));
+
+  expect(await within(panel).findByText(
+    'Record the response only for the current debated Approaching Vessel crisis with live GM authority.')).toBeVisible();
+});
+
+it('shows the GM console guard copy when a prisoner ruling is recorded before the setup revision loads (review R2)', async () => {
+  const user = userEvent.setup();
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!, phase: 'active', currentTurn: 2,
+    turnPhase: {
+      turn: 2,
+      teamPhaseEndsAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      openAirspaceEndsAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+    },
+  } as never);
+  vi.mocked(subscribeGmArrestPosseCalculation).mockImplementation((_sessionId, onCalculation) => {
+    onCalculation({ type: 'arrest-posse-calculation', sessionId: 's1', revision: 1, requestId: 'arrest-calc',
+      targetUid: 'u2', defenders: 0, requiredPlayers: 7, censusRevision: 9 } as never);
+    return vi.fn();
+  });
+  vi.mocked(subscribeGmArrestCase).mockImplementation((_sessionId, _targetUid, onCase) => {
+    onCase({ type: 'arrest-case', sessionId: 's1', targetUid: 'u2', status: 'pending-resolution', outcome: 'arrested',
+      turn: 1, revision: 2, requiredPlayers: 7, presentPlayers: 7, deadlineCycle: 2, requestId: 'arrest-1' } as never);
+    return vi.fn();
+  });
+  useSessionStore.getState().setGmInstance(local);
+  useSessionStore.getState().setGmLoyaltyCensus({
+    revision: 9, entries: [{ uid: 'u2', kind: 'wolf-agent', suspicion: 14 }],
+  });
+  streamInstances([local]);
+  renderConsole();
+
+  const prisoner = await screen.findByRole('region', { name: 'Arrested prisoner case' });
+  await user.click(within(prisoner).getByRole('button', { name: 'Release prisoner' }));
+
+  expect(await screen.findByText('Reconnect to load the current setup revision before ruling on this case.')).toBeVisible();
+});

@@ -1,3 +1,4 @@
+import { ClientGuardError } from '@/lib/clientGuardError';
 import { useEffect, useMemo, useState } from 'react';
 import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import {
@@ -11,6 +12,7 @@ import type {
   WolfCommanderTargetingView,
 } from '@/types/game';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 function displayName(value: string): string {
   return value.split('-').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
@@ -174,7 +176,7 @@ export default function WolfCommanderTargetingPanel({
       async () => {
         try { await finishWolfCommanderTargetingRerolls(turn, revision); }
         catch (cause) {
-          throw new Error(`Finish rejected: ${cause instanceof Error ? cause.message : 'request unavailable'}. Refresh targeting before retrying.`);
+          throw new ClientGuardError(caughtErrorMessage(cause, 'Finish rejected. Refresh targeting before retrying.'));
         }
       },
       'Reroll window is closed. AEGIS Command and Control may now act.',
@@ -195,6 +197,6 @@ function commanderReadMatches(value: WolfCommanderTargetingReadResult, member: W
 async function readCurrentTargeting(): Promise<WolfCommanderTargetingReadResult> {
   try { return await getWolfCommanderTargeting(); }
   catch (cause) {
-    throw new Error(`Targeting view unavailable: ${cause instanceof Error ? cause.message : 'server read rejected'}`);
+    throw new ClientGuardError(caughtErrorMessage(cause, 'Targeting view unavailable. Refresh targeting and try again.'));
   }
 }

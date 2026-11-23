@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { MaintenanceCycle } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
-import { subscribeVipHostMaintenanceBenefit, rerollHostedShipMaintenance,
+import { subscribeVipHostMaintenanceBenefit, hostedShipMaintenanceRerollAction,
   type VipHostMaintenanceBenefitView } from '@/lib/vipHostService';
+import { expectReply } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { VipHostMaintenanceRerollPanel } from './Pc09SpecialistPresenters';
 
 export default function VipHostMaintenanceRerollControl({
@@ -23,6 +25,7 @@ export default function VipHostMaintenanceRerollControl({
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
   const connection = useSessionStore((state) => state.connection);
+  const commands = useCommandClient();
   const [benefit, setBenefit] = useState<VipHostMaintenanceBenefitView | null>(null);
   const [checked, setChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,9 +42,10 @@ export default function VipHostMaintenanceRerollControl({
       setBenefit(next);
       setChecked(true);
       setError(null);
-    }, (cause) => {
+    }, () => {
       if (!active) return;
-      setError(cause.message);
+      // A listener error's text is never shown to players.
+      setError('The hosted maintenance benefit is unavailable. Refresh the ship console and try again.');
       setChecked(true);
     });
     return () => { active = false; unsubscribe(); };
@@ -57,10 +61,11 @@ export default function VipHostMaintenanceRerollControl({
     shipLabel={shipLabel} unrestRolls={maintenanceCycle.unrestRolls}
     grantStatus={benefit.status} canUseGrant={canUseGrant}
     onReroll={async (dieIndex) => {
-      await rerollHostedShipMaintenance({
+      await expectReply(commands.send(hostedShipMaintenanceRerollAction({
         shipId, expectedCycle: cycle, expectedGrantRevision: benefit.revision,
         expectedMaintenanceRevision: maintenanceCycle.revision, dieIndex,
         ...(consoleRoleId ? { consoleRoleId } : {}),
-      });
+      })));
+      // The presenter shows its own static copy for a rejected or duplicate reroll.
     }} />;
 }

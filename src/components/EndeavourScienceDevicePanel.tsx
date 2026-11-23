@@ -1,21 +1,21 @@
 import { useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
-  buildEndeavourScienceDevice,
   createEndeavourScienceDeviceAttempt,
-  retryUncertainEndeavourScienceDevice,
+  endeavourScienceDeviceAction,
+  endeavourScienceDeviceRetryAction,
   type EndeavourResearchWorkspace,
   type EndeavourScienceDeviceAttempt,
   type EndeavourScienceDeviceId,
 } from '@/lib/endeavourResearchService';
 import EndeavourScienceDeviceChoices, { ENDEAVOUR_SCIENCE_DEVICE_NAMES } from './EndeavourScienceDeviceChoices';
 
-function isDefinitiveRejection(cause: unknown): boolean {
-  const code = typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : '';
-  return typeof code === 'string' && [
-    'functions/unauthenticated', 'functions/permission-denied', 'functions/invalid-argument',
-    'functions/not-found', 'functions/failed-precondition',
-  ].includes(code);
+/** Rejections that prove the server did not commit; any other failure leaves the purchase uncertain. */
+/** Client-authored guard copy from a spec builder that refused to send. */
+function guardMessage(guard: unknown): string {
+  return guard instanceof Error && guard.message ? guard.message : 'The science device purchase could not be confirmed.';
 }
 
 export default function EndeavourScienceDevicePanel({ workspace, liveTeamPhase, onRefresh }: Readonly<{
@@ -33,6 +33,7 @@ export default function EndeavourScienceDevicePanel({ workspace, liveTeamPhase, 
     attempt: EndeavourScienceDeviceAttempt;
   }> | null>(null);
   const [busy, setBusy] = useState(false);
+  const commands = useCommandClient();
   const [feedback, setFeedback] = useState<Readonly<{
     identityKey: string;
     notice: string;
@@ -56,31 +57,34 @@ export default function EndeavourScienceDevicePanel({ workspace, liveTeamPhase, 
   async function submit(deviceId?: EndeavourScienceDeviceId): Promise<void> {
     if (busy || !online || (!attempt && (!liveTeamPhase || !deviceId || !devices))) return;
     let command = attempt;
+    let spec;
     try {
       command ??= createEndeavourScienceDeviceAttempt({ workspace, deviceId: deviceId! });
-      setPending({ identityKey, attempt: command });
-      setBusy(true);
-      setFeedback({ identityKey, notice: '', error: '' });
-      const result = attempt
-        ? await retryUncertainEndeavourScienceDevice(command)
-        : await buildEndeavourScienceDevice(command);
-      if (!current()) return;
+      spec = attempt ? endeavourScienceDeviceRetryAction(command) : endeavourScienceDeviceAction(command);
+    } catch (guard) {
+      if (current()) setFeedback({ identityKey, notice: '', error: guardMessage(guard) });
+      return;
+    }
+    setPending({ identityKey, attempt: command });
+    setBusy(true);
+    setFeedback({ identityKey, notice: '', error: '' });
+    try {
+      const outcome = await commands.send(spec);
+      if (outcome.kind === 'dropped' || !current()) return;
+      if (outcome.kind === 'error') {
+        const definitive = !commandOutcomeUnknown(outcome.error);
+        if (definitive) setPending(null);
+        setFeedback({ identityKey, notice: '', error: outcome.error.message });
+        if (definitive) await onRefresh();
+        return;
+      }
       setPending(null);
       setFeedback({
         identityKey,
-        notice: `${ENDEAVOUR_SCIENCE_DEVICE_NAMES[result.deviceId]} built for ${result.materialCost} materials.`,
+        notice: `${ENDEAVOUR_SCIENCE_DEVICE_NAMES[outcome.reply.deviceId]} built for ${outcome.reply.materialCost} materials.`,
         error: '',
       });
       await onRefresh();
-    } catch (cause) {
-      if (!current()) return;
-      if (isDefinitiveRejection(cause) || !command) setPending(null);
-      setFeedback({
-        identityKey,
-        notice: '',
-        error: cause instanceof Error ? cause.message : 'The science device purchase could not be confirmed.',
-      });
-      if (isDefinitiveRejection(cause)) await onRefresh();
     } finally {
       if (current()) setBusy(false);
     }

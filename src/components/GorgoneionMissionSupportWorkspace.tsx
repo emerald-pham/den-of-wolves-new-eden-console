@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import GorgoneionMissionSupportPanel from './GorgoneionMissionSupportPanel';
+import type { ReadResult } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
+import type { NormalizedCommandError } from '@/lib/commandErrors';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
-  applyGorgoneionMissionSupport,
-  getGorgoneionMissionSupportProjection,
+  confirmGorgoneionMissionSupportProjection,
+  gorgoneionMissionSupportAction,
+  gorgoneionMissionSupportRead,
   hasCurrentGorgoneionMissionSupportAuthority,
   subscribeGorgoneionMissionSupportProjection,
   type GorgoneionMissionSupportProjection,
@@ -20,7 +25,10 @@ function sameProjection(
     left.cardIds.every((cardId, index) => cardId === right.cardIds[index]);
 }
 
+const READ_UNAVAILABLE = 'Mission support is unavailable. Confirm the current docking and reconnect before trying again.';
+
 export default function GorgoneionMissionSupportWorkspace() {
+  const commands = useCommandClient();
   const sessionId = useSessionStore((state) => state.session?.id ?? null);
   const phase = useSessionStore((state) => state.session?.phase ?? null);
   const hostShipId = useSessionStore((state) => state.session?.smallShipStates?.gorgoneion?.hostShipId ?? null);
@@ -94,8 +102,37 @@ export default function GorgoneionMissionSupportWorkspace() {
         currentSession.activeVesselIds?.includes(expectedHost) === true;
     };
 
+    const clearWith = (message: string) => {
+      if (!active) return;
+      setProjection(null);
+      setTopCardIds([]);
+      setBottomCardIds([]);
+      setStatusMessage(message);
+    };
+
     setStatusMessage('Loading the current private top-five projection…');
-    void getGorgoneionMissionSupportProjection().then((loaded) => {
+    void (async () => {
+      let outcome: ReadResult<GorgoneionMissionSupportProjection>;
+      try {
+        outcome = await commands.read(gorgoneionMissionSupportRead());
+      } catch {
+        clearWith(READ_UNAVAILABLE);
+        return;
+      }
+      if (outcome.kind === 'error') {
+        // The server refuses a second use as a failed precondition; its text is never shown.
+        clearWith(outcome.error.code === 'failed-precondition'
+          ? 'Mission support has already been used or is not available for the current docking. It cannot be repeated.'
+          : READ_UNAVAILABLE);
+        return;
+      }
+      let loaded: GorgoneionMissionSupportProjection;
+      try {
+        loaded = await confirmGorgoneionMissionSupportProjection(outcome.reply);
+      } catch {
+        clearWith(READ_UNAVAILABLE);
+        return;
+      }
       if (!stillAuthorized() || loaded.sessionId !== expectedSessionId ||
           loaded.actorUid !== expectedUid || loaded.hostShipId !== expectedHost ||
           loaded.dockingRevision !== expectedRevision) return;
@@ -134,24 +171,13 @@ export default function GorgoneionMissionSupportWorkspace() {
           setStatusMessage(null);
         },
       );
-    }).catch((error: unknown) => {
-      if (!active) return;
-      setProjection(null);
-      setTopCardIds([]);
-      setBottomCardIds([]);
-      const alreadyUsed = error instanceof Error && 'code' in error &&
-        error.code === 'functions/failed-precondition' &&
-        error.message === 'Gorgoneion mission support has already been used.';
-      setStatusMessage(alreadyUsed
-        ? 'Mission support has already been used. It cannot be repeated.'
-        : 'Mission support is unavailable. Confirm the current docking and reconnect before trying again.');
-    });
+    })();
 
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [authorityReady, sessionId, uid, hostShipId, dockingRevision]);
+  }, [authorityReady, commands, sessionId, uid, hostShipId, dockingRevision]);
 
   const visibleProjection = authorityReady && projection?.sessionId === sessionId &&
     projection.actorUid === uid && projection.hostShipId === hostShipId &&
@@ -167,30 +193,40 @@ export default function GorgoneionMissionSupportWorkspace() {
     setSubmitting(true);
     setStatusMessage('Applying the one-use pre-deal deck support…');
     try {
-      await applyGorgoneionMissionSupport({
-        projection: visibleProjection,
-        topCardIds: nextTop,
-        bottomCardIds: nextBottom,
-      });
-      setProjection(null);
-      setTopCardIds([]);
-      setBottomCardIds([]);
-      setStatusMessage('This one-use pre-deal support is committed and cannot be repeated.');
-    } catch (error) {
-      if (!hasCurrentGorgoneionMissionSupportAuthority() ||
-          (typeof error === 'object' && error !== null && 'code' in error &&
-            (error as { code?: unknown }).code === 'permission-denied')) {
+      let refused: NormalizedCommandError | undefined;
+      try {
+        const outcome = await commands.send(gorgoneionMissionSupportAction({
+          projection: visibleProjection,
+          topCardIds: nextTop,
+          bottomCardIds: nextBottom,
+        }));
+        if (outcome.kind === 'dropped') return;
+        if (outcome.kind === 'error') refused = outcome.error;
+      } catch (cause) {
+        // The client refused to build the apply, so nothing was sent and there is no receipt to reuse.
+        setStatusMessage(caughtErrorMessage(cause, 'Refresh the exact inspected partition before applying mission support.'));
+        return;
+      }
+      const refusedCode = refused?.code;
+      if (refused === undefined) {
+        setProjection(null);
+        setTopCardIds([]);
+        setBottomCardIds([]);
+        setStatusMessage('This one-use pre-deal support is committed and cannot be repeated.');
+      } else if (!hasCurrentGorgoneionMissionSupportAuthority() || refusedCode === 'permission-denied') {
         setProjection(null);
         setTopCardIds([]);
         setBottomCardIds([]);
         setStatusMessage('The server no longer authorizes this projection. The inspected cards were cleared.');
-      } else {
+      } else if (commandOutcomeUnknown(refused)) {
         setStatusMessage('No confirmation was received. Retry the unchanged inspected partition to reuse its request receipt.');
+      } else {
+        setStatusMessage(refused.message);
       }
     } finally {
       setSubmitting(false);
     }
-  }, [visibleProjection, submitting]);
+  }, [commands, visibleProjection, submitting]);
 
   return (
     <GorgoneionMissionSupportPanel

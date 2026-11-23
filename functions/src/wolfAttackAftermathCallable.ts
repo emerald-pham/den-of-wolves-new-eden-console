@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import {
-  FieldValue, Timestamp, getFirestore, type DocumentSnapshot, type Firestore, type Transaction,
+  FieldValue, getFirestore, type DocumentSnapshot, type Firestore, type Transaction,
 } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
@@ -19,7 +19,7 @@ import { shuttleDockingsAreParked, shuttleHostIsAllowed } from './craftOwnership
 import { parseSmallShipState, isSmallShipInMutiny } from './smallShip';
 import { SHUTTLE_CARGO_TYPES } from './shuttleCargoTransfer';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { isPresenceStale } from './sessionLifecycle';
+import { admitActor, requireSignedInUid } from './actor';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
 import { parseRetainedShuttles } from './retainedShuttles';
 import {
@@ -90,20 +90,14 @@ export function parseWolfAttackAftermathCommand(value: unknown): WolfAttackAfter
   return null;
 }
 
-function requireUid(auth: { uid?: string } | undefined): string {
-  if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in before recording attack aftermath.');
-  return auth.uid;
-}
-
-function connectedPlayer(actor: DocumentSnapshot): boolean {
-  if (!actor.exists || actor.get('role') !== 'player' || actor.get('connected') !== true ||
-      actor.get('kickedAt') != null || actor.get('escapeState') != null || actor.get('replacementStatus') != null) return false;
-  const lastSeenAt = actor.get('lastSeenAt');
-  return lastSeenAt === undefined || lastSeenAt instanceof Timestamp && !isPresenceStale(lastSeenAt.toDate(), new Date());
+/** A connected player aboard a ship with no pending replacement. */
+function activeAftermathPlayer(actor: DocumentSnapshot, uid: string): boolean {
+  return admitActor(['active-player', 'player-role', 'not-escaping'], { uid, player: actor, now: new Date() }).admitted &&
+    actor.get('replacementStatus') == null;
 }
 
 function currentRole(actor: DocumentSnapshot, uid: string, roleId: string): void {
-  if (actor.id !== uid || !connectedPlayer(actor) || actor.get('replacementRoleId') !== roleId ||
+  if (actor.id !== uid || !activeAftermathPlayer(actor, uid) || actor.get('replacementRoleId') !== roleId ||
       actor.get('activeConsoleRoleId') !== null || actor.get('seatId') !== null) {
     throw new HttpsError('permission-denied', `Only the current ${roleId} may record this aftermath action.`);
   }
@@ -119,7 +113,7 @@ function currentAftermathActor(actor: DocumentSnapshot, uid: string, command: Wo
     currentRole(actor, uid, 'warrior-captain');
     return;
   }
-  if (!connectedPlayer(actor)) {
+  if (!activeAftermathPlayer(actor, uid)) {
     throw new HttpsError('permission-denied', 'A connected shuttle operator is required.');
   }
   const shuttleId = command.shuttleId!;
@@ -312,7 +306,7 @@ export const resolveWolfAttackAftermath = onCall<{
   sessionId?: unknown; attackId?: unknown; requestId?: unknown; action?: unknown;
   selectedShipIds?: unknown; shuttleId?: unknown; targetShipId?: unknown;
 }>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth, 'Sign in before recording attack aftermath.');
   const command = parseWolfAttackAftermathCommand(request.data);
   if (!command) throw new HttpsError('invalid-argument', 'Invalid Wolf attack aftermath choice.');
 

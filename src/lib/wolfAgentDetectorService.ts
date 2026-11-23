@@ -1,29 +1,11 @@
-import { httpsCallable } from 'firebase/functions';
 import type { WolfAgentDetectorReport } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
-import { functions } from './firebase';
+import type { ActionSpec } from './commandClient';
 import { parseWolfAgentDetectorReport } from './firestore';
-import {
-  captureSessionAuthority,
-  isCurrentSessionAuthority,
-  requireFreshSessionAuthority,
-} from './sessionMutationAuthority';
+import { captureSessionAuthority, isCurrentSessionAuthority } from './sessionMutationAuthority';
 
-interface WolfAgentDetectorAttempt {
-  readonly sessionId: string;
-  readonly requestId: string;
-  readonly expectedCycle: number;
-  readonly expectedRevision: number;
-  readonly targetUid: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function currentScientist(): Readonly<{
-  sessionId: string; uid: string; cycle: number; checkpoint: NonNullable<ReturnType<typeof captureSessionAuthority>>;
-}> {
+/** The current Shepherd Scientist holding Endeavour in an active cycle, or null. */
+function currentScientistOrNull(): Readonly<{ sessionId: string; uid: string; cycle: number }> | null {
   const { session, me } = useSessionStore.getState();
   const control = session?.shuttleControl?.endeavour;
   const cycle = session?.currentTurn;
@@ -31,51 +13,34 @@ function currentScientist(): Readonly<{
       me.assignedRoleId !== 'shepherd-scientist' || me.activeConsoleRoleId !== 'shepherd-scientist' ||
       !session.activeRoleIds?.includes('shepherd-scientist') || session.phase !== 'active' ||
       control?.ownerRoleId !== 'shepherd-scientist' || control.holderUid !== me.uid ||
-      typeof cycle !== 'number' || !Number.isSafeInteger(cycle) || cycle < 1) {
-    throw new Error('Reconnect as the current Shepherd Scientist holding Endeavour.');
-  }
-  requireFreshSessionAuthority('Reconnect before testing the Wolf Agent Detector.');
-  const checkpoint = captureSessionAuthority(session.id, me.uid);
-  if (!checkpoint) throw new Error('Reconnect before testing the Wolf Agent Detector.');
-  return { sessionId: session.id, uid: me.uid, cycle, checkpoint };
-}
-
-function validateAttempt(value: unknown, attempt: WolfAgentDetectorAttempt, uid: string): WolfAgentDetectorReport {
-  const report = parseWolfAgentDetectorReport(value, attempt.sessionId, uid);
-  if (!report || report.requestId !== attempt.requestId || report.cycle !== attempt.expectedCycle ||
-      report.revision !== attempt.expectedRevision + 1 || report.targetUid !== attempt.targetUid) {
-    throw new Error('The server returned an invalid Wolf Agent Detector report.');
-  }
-  return report;
+      typeof cycle !== 'number' || !Number.isSafeInteger(cycle) || cycle < 1) return null;
+  return { sessionId: session.id, uid: me.uid, cycle };
 }
 
 /** Run a single server-randomized test from the Scientist's current authority snapshot. */
-export async function runWolfAgentDetectorTest(
+export function wolfAgentDetectorTestAction(
   targetUid: string,
   expectedRevision: number,
-): Promise<WolfAgentDetectorReport> {
-  const authority = currentScientist();
+): ActionSpec<WolfAgentDetectorReport> {
+  const authority = currentScientistOrNull();
+  if (!authority) throw new Error('Reconnect as the current Shepherd Scientist holding Endeavour.');
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid) || targetUid === authority.uid ||
       !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
     throw new Error('Choose another current player and refresh the detector allowance.');
   }
-  const attempt: WolfAgentDetectorAttempt = {
-    sessionId: authority.sessionId,
-    requestId: window.crypto.randomUUID(),
-    expectedCycle: authority.cycle,
-    expectedRevision,
-    targetUid,
+  const checkpoint = captureSessionAuthority(authority.sessionId, authority.uid);
+  const payload = { expectedCycle: authority.cycle, expectedRevision, targetUid };
+  return {
+    callable: 'runWolfAgentDetectorTest',
+    payload,
+    parseReply: (data, request) => {
+      const current = currentScientistOrNull();
+      if (request.sessionId !== authority.sessionId || !isCurrentSessionAuthority(checkpoint) ||
+          current?.sessionId !== authority.sessionId || current.uid !== authority.uid ||
+          current.cycle !== authority.cycle) return undefined;
+      const report = parseWolfAgentDetectorReport(data, authority.sessionId, authority.uid);
+      return report && report.requestId === request.requestId && report.cycle === authority.cycle &&
+        report.revision === expectedRevision + 1 && report.targetUid === targetUid ? report : undefined;
+    },
   };
-  const call = httpsCallable<WolfAgentDetectorAttempt, unknown>(functions(), 'runWolfAgentDetectorTest');
-  const response = await call(attempt);
-  requireFreshSessionAuthority('Reconnect before accepting the detector result.');
-  if (!isCurrentSessionAuthority(authority.checkpoint)) {
-    throw new Error('The Scientist authority changed before the detector result arrived.');
-  }
-  const current = currentScientist();
-  if (current.sessionId !== authority.sessionId || current.uid !== authority.uid ||
-      current.cycle !== attempt.expectedCycle || !isRecord(response) || !Object.hasOwn(response, 'data')) {
-    throw new Error('The session changed before the detector result arrived.');
-  }
-  return validateAttempt(response.data, attempt, authority.uid);
 }

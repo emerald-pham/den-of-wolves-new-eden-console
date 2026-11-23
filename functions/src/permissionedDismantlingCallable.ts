@@ -12,7 +12,7 @@ import {
   shuttleDockingsAreKnownAndUnique,
   shuttleHostIsAllowed,
 } from './craftOwnership';
-import { isPresenceStale } from './sessionLifecycle';
+import { playerRecordMeets, requireSignedInUid } from './actor';
 import { isResourceShipId, type ShipResourceInventory } from './resources';
 import { ROLE_IDS } from './roleConfiguration';
 import { parseShuttleControl } from './shuttleControl';
@@ -340,12 +340,7 @@ function precondition(message: string): never {
   throw new HttpsError('failed-precondition', message);
 }
 
-function requireUid(auth: PermissionedDismantlingCallableRequest['auth']): string {
-  if (!auth || typeof auth.uid !== 'string' || auth.uid.length === 0) {
-    throw new HttpsError('unauthenticated', 'Sign in before requesting permissioned dismantling.');
-  }
-  return auth.uid;
-}
+const UNAUTHENTICATED_MESSAGE = 'Sign in before requesting permissioned dismantling.';
 
 function requireRequest(value: unknown, keys: readonly string[]): Data {
   if (!isRecord(value) || !exactKeys(value, keys)) {
@@ -444,13 +439,9 @@ function requireApplyCommand(value: unknown): ApplyCommand {
   };
 }
 
-function activePlayer(player: DocumentSnapshot, now: Date): boolean {
-  if (!player.exists || player.get('role') !== 'player' || player.get('connected') !== true ||
-      player.get('kickedAt') !== undefined && player.get('kickedAt') !== null ||
-      player.get('escapeState') !== undefined && player.get('escapeState') !== null) return false;
-  const lastSeenAt = player.get('lastSeenAt');
-  if (lastSeenAt === undefined) return true;
-  return lastSeenAt instanceof Timestamp && !isPresenceStale(lastSeenAt.toDate(), now);
+/** A connected crew member aboard a ship: the caller, the proposer or the target crew. */
+function activeShipPlayer(player: DocumentSnapshot, now: Date): boolean {
+  return playerRecordMeets(['active-player', 'player-role', 'not-escaping'], player, now);
 }
 
 function currentTargetShipId(
@@ -484,7 +475,7 @@ function currentTargetPlayer(
   activeRoleIds: readonly string[],
   now: Date,
 ): boolean {
-  if (!activePlayer(player, now)) return false;
+  if (!activeShipPlayer(player, now)) return false;
   return currentTargetShipId(player, activeRoleIds) === targetShipId;
 }
 
@@ -521,7 +512,7 @@ function currentCraftControlRevision(input: Readonly<{
   now: Date;
 }>): number {
   const { session, actor, actorUid, craftId, targetShipId, activeRoleIds, now } = input;
-  if (!activePlayer(actor, now)) denied('A connected active player is required to operate this engineering craft.');
+  if (!activeShipPlayer(actor, now)) denied('A connected active player is required to operate this engineering craft.');
   const craft = ROLE_OWNED_CRAFT_CATALOG.find((entry) =>
     entry.id === craftId && entry.kind === 'shuttle');
   if (!craft || !isPermissionedDismantlingCraftId(craftId) ||
@@ -991,7 +982,7 @@ export function createPermissionedDismantlingCallables(
   const proposePermissionedDismantling = async (
     request: PermissionedDismantlingCallableRequest,
   ): Promise<PermissionedDismantlingProposalReply | PermissionedDismantlingStaleProposalReply> => {
-    const actorUid = requireUid(request.auth);
+    const actorUid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const command = requireProposalCommand(request.data);
     const sessionRef = doc(db, 'sessions/' + command.sessionId);
     const actorRef = doc(db, 'sessions/' + command.sessionId + '/players/' + actorUid);
@@ -1115,7 +1106,7 @@ export function createPermissionedDismantlingCallables(
   const consentToPermissionedDismantling = async (
     request: PermissionedDismantlingCallableRequest,
   ): Promise<PermissionedDismantlingConsentReply> => {
-    const actorUid = requireUid(request.auth);
+    const actorUid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const command = requireConsentCommand(request.data);
     const sessionRef = doc(db, 'sessions/' + command.sessionId);
     const actorRef = doc(db, 'sessions/' + command.sessionId + '/players/' + actorUid);
@@ -1246,7 +1237,7 @@ export function createPermissionedDismantlingCallables(
   const declinePermissionedDismantling = async (
     request: PermissionedDismantlingCallableRequest,
   ): Promise<PermissionedDismantlingDeclineReply> => {
-    const actorUid = requireUid(request.auth);
+    const actorUid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const command = requireDeclineCommand(request.data);
     const sessionRef = doc(db, 'sessions/' + command.sessionId);
     const actorRef = doc(db, 'sessions/' + command.sessionId + '/players/' + actorUid);
@@ -1312,7 +1303,7 @@ export function createPermissionedDismantlingCallables(
   const revokePermissionedDismantlingConsent = async (
     request: PermissionedDismantlingCallableRequest,
   ): Promise<PermissionedDismantlingRevokeReply> => {
-    const actorUid = requireUid(request.auth);
+    const actorUid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const command = requireRevokeCommand(request.data);
     const sessionRef = doc(db, 'sessions/' + command.sessionId);
     const proposalRef = doc(db, proposalPath(command.sessionId, command.proposalId));
@@ -1368,7 +1359,7 @@ export function createPermissionedDismantlingCallables(
   const applyPermissionedDismantling = async (
     request: PermissionedDismantlingCallableRequest,
   ): Promise<PermissionedDismantlingApplyReply | PermissionedDismantlingStaleApplyReply> => {
-    const actorUid = requireUid(request.auth);
+    const actorUid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const command = requireApplyCommand(request.data);
     const sessionRef = doc(db, 'sessions/' + command.sessionId);
     const proposerRef = doc(db, 'sessions/' + command.sessionId + '/players/' + actorUid);

@@ -1,8 +1,10 @@
+import { ClientGuardError } from './clientGuardError';
 import type { AegisEnrichedWarheadView, AegisEnrichedWarheadResult } from '@/types/game';
 import { commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
 import { signInAnonymously } from 'firebase/auth';
-import { httpsCallable } from 'firebase/functions';
-import { auth, functions } from './firebase';
+import { auth } from './firebase';
+import { causeOutcomeUnknown, CommandFailure } from './commandClient';
+import { callableCommandTransport, transportCallable, type CommandTransport } from './callableCommandTransport';
 import {
   isCleanupCommand, selectGmAccessAuthenticated, selectHasLiveServerSnapshot, useSessionStore,
 } from '@/store/useSessionStore';
@@ -167,13 +169,6 @@ const TRANSIENT_COMMAND_ERRORS = new Set([
   'functions/resource-exhausted',
   'functions/internal',
   'functions/unknown',
-]);
-const CONFIRMED_JUMP_REJECTION_ERRORS = new Set([
-  'unauthenticated',
-  'permission-denied',
-  'invalid-argument',
-  'failed-precondition',
-  'not-found',
 ]);
 export const CONNECT_RETRY_INTERVAL_MS = 2_000;
 
@@ -341,21 +336,34 @@ function deviceLabel(): string {
   return `${platform} / ${agent}`.slice(0, 160);
 }
 
-function commandId(): string {
-  return window.crypto.randomUUID();
-}
+/**
+ * The session module sends every callable, including outbox replays, through
+ * the client command module's transport port: the lazy callable adapter in the
+ * app, the in-memory adapter in tests.
+ */
+let sessionCommandTransport: CommandTransport = callableCommandTransport;
 
 /**
- * Whether a failed callable may still have committed on the server. Only a
- * confirmed rejection (or a rate limit, which runs before any mutation) proves
- * nothing happened; every transport loss, timeout, or unreadable reply is an
- * unknown outcome whose request identity must be kept for an exact retry.
+ * Test-only seam: send the session module's callables through another transport
+ * adapter. Returns a restore function. Outside the test build it refuses, so no
+ * production code can redirect gameplay commands.
  */
-export function isCommandOutcomeUnknown(cause: unknown): boolean {
-  const code = commandErrorCode(cause);
-  const confirmedRejection = CONFIRMED_JUMP_REJECTION_ERRORS.has(code) ||
-    (code === 'resource-exhausted' && isRateLimitedCommandError(cause));
-  return !confirmedRejection;
+export function setSessionCommandTransport(transport: CommandTransport): () => void {
+  if (import.meta.env.MODE !== 'test') throw new Error('setSessionCommandTransport is a test-only seam.');
+  const previous = sessionCommandTransport;
+  sessionCommandTransport = transport;
+  return () => { sessionCommandTransport = previous; };
+}
+
+/** A named callable on the session transport, read when the call is made. */
+function commandCallable<Payload, Reply = unknown>(
+  callable: string,
+): (payload: Payload) => Promise<{ readonly data: Reply }> {
+  return transportCallable<Payload, Reply>(callable, sessionCommandTransport);
+}
+
+function commandId(): string {
+  return window.crypto.randomUUID();
 }
 
 interface CommandAttempt<P> {
@@ -390,7 +398,7 @@ export class CommandAttempts<P> {
 
   /** Clear this exact attempt after a reply, or after a failure known not to have committed. */
   settle(key: string, payload: P, cause?: unknown): void {
-    if (cause !== undefined && isCommandOutcomeUnknown(cause)) return;
+    if (cause !== undefined && causeOutcomeUnknown(cause)) return;
     if (this.#entries.get(key)?.payload === payload) this.#entries.delete(key);
   }
 
@@ -702,12 +710,11 @@ function recordAmbiguousCommand(): void {
   });
 }
 
+/** Send one outbox command through the command transport and return its reply. */
 async function executeCommand(command: PendingCommand): Promise<unknown> {
-  const call = httpsCallable<typeof command.payload, unknown>(functions(), command.kind);
-  const reply = await call(command.kind === 'popShipConfetti'
+  return sessionCommandTransport.call(command.kind, command.kind === 'popShipConfetti'
     ? { ...command.payload, requestId: command.id }
     : command.payload);
-  return reply.data;
 }
 
 function applyCommandResult(
@@ -1210,7 +1217,7 @@ async function sendOrQueue(
         // renewed browser or apply the action twice.
         recordAmbiguousCommand();
         store.setConnection('offline');
-        throw new Error(SAFE_AMBIGUOUS_COMMAND_MESSAGE);
+        throw new ClientGuardError(SAFE_AMBIGUOUS_COMMAND_MESSAGE);
       }
       store.setConnection('offline');
       return 'queued';
@@ -1431,7 +1438,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
   let resumeAccepted = false;
   try {
     if (!window.navigator.onLine) {
-      throw new Error('Browser is offline.');
+      throw new ClientGuardError('Browser is offline.');
     }
     await ensureSignedIn();
     const store = useSessionStore.getState();
@@ -1462,7 +1469,7 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
       try {
         const resumed = await resumeRememberedSession(rememberedSession.id);
         if (!resumed && useSessionStore.getState().session?.id === rememberedSession.id) {
-          throw new Error('The server returned a mismatched session identity.');
+          throw new ClientGuardError('The server returned a mismatched session identity.');
         }
         resumeAccepted = resumed === 'accepted';
         if (resumed && attemptedUid) {
@@ -1519,16 +1526,14 @@ async function connectWithRetryPolicy(respectRateLimitWait: boolean): Promise<bo
 export async function createSession(name?: string, options: CreateSessionOptions = {}): Promise<void> {
   const expectedDisplayedSessionId = useSessionStore.getState().session?.id ?? null;
   if (expectedDisplayedSessionId !== null) {
-    throw new Error('Disconnect from the current session first.');
+    throw new ClientGuardError('Disconnect from the current session first.');
   }
   await ensureSignedIn();
-  const call = httpsCallable<{
+  const call = commandCallable<{
     name?: string;
     joinCodeVersion: 2;
     requestId: string;
-  } & CreateSessionOptions, SessionReply>(
-    functions(),
-    'createSession',
+  } & CreateSessionOptions, SessionReply>('createSession',
   );
   const reply = await call({
     ...(name === undefined ? {} : { name }),
@@ -1555,7 +1560,7 @@ async function sendCounterChange(
         : {}),
     };
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), name);
+    const call = commandCallable<typeof payload, unknown>(name);
     await call(stablePayload);
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -1658,7 +1663,7 @@ export async function applyShipCounterSteps(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'gm' || !store.gmInstance ||
       store.gmInstance.sessionId !== store.session.id || store.gmInstance.uid !== store.me.uid) {
-    throw new Error('An active GM instance is required.');
+    throw new ClientGuardError('An active GM instance is required.');
   }
   requireFreshSessionAuthority();
   const sessionId = store.session.id;
@@ -1670,7 +1675,7 @@ export async function applyShipCounterSteps(
   );
   const expectedRevision = store.session.vesselActionRevisions?.[shipId] ?? 0;
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
-    throw new Error('The current ship counter revision is invalid.');
+    throw new ClientGuardError('The current ship counter revision is invalid.');
   }
   const payload = {
     sessionId,
@@ -1693,9 +1698,9 @@ export async function applyShipCounterSteps(
   };
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'applyShipCounterSteps');
+    const call = commandCallable<typeof payload, unknown>('applyShipCounterSteps');
     const reply = counterBatchReply((await call(payload)).data, expected);
-    if (!reply) throw new Error('The server returned an invalid counter amount.');
+    if (!reply) throw new ClientGuardError('The server returned an invalid counter amount.');
 
     const currentStore = useSessionStore.getState();
     const current = currentStore.session;
@@ -1758,7 +1763,7 @@ export async function resolveShipMutiny(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'gm' || !store.gmInstance ||
       store.gmInstance.sessionId !== store.session.id || store.gmInstance.uid !== store.me.uid) {
-    throw new Error('An active GM instance is required.');
+    throw new ClientGuardError('An active GM instance is required.');
   }
   requireFreshSessionAuthority();
   const payload = {
@@ -1768,10 +1773,10 @@ export async function resolveShipMutiny(
     ...(expectedEligibilityRevision === undefined ? {} : { expectedEligibilityRevision }),
   };
   await ensureSignedIn();
-  const result = (await httpsCallable<typeof payload, unknown>(functions(), 'resolveShipMutiny')(payload)).data;
+  const result = (await commandCallable<typeof payload, unknown>('resolveShipMutiny')(payload)).data;
   if (!result || typeof result !== 'object' || Array.isArray(result) ||
       !['committed', 'replayed', 'stale'].includes(String((result as Record<string, unknown>).status))) {
-    throw new Error('The server returned an invalid mutiny recovery result.');
+    throw new ClientGuardError('The server returned an invalid mutiny recovery result.');
   }
   const reply = result as Record<string, unknown>;
   return {
@@ -1837,7 +1842,7 @@ export async function setFighterWingCount(
   count: number,
 ): Promise<FighterWingCountResult | null> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.gmInstance) throw new Error('An active GM instance is required.');
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('An active GM instance is required.');
   requireFreshSessionAuthority();
   const sessionId = store.session.id;
   const instanceId = store.gmInstance.id;
@@ -1854,11 +1859,11 @@ export async function setFighterWingCount(
   };
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'setFighterWingCount');
+    const call = commandCallable<typeof payload, unknown>('setFighterWingCount');
     const reply = fighterWingCountReply((await call(payload)).data, {
       sessionId, requestId: payload.requestId, wingId, actorUid,
     });
-    if (!reply) throw new Error('The server returned an invalid fighter-wing count.');
+    if (!reply) throw new ClientGuardError('The server returned an invalid fighter-wing count.');
     const latest = useSessionStore.getState();
     const current = latest.session;
     const gm = latest.gmInstance;
@@ -1963,7 +1968,7 @@ const fighterBuildAttempts = new CommandAttempts<FighterBuildPayload>();
 /** Build one fighter through the server-owned, charged AEGIS Construction Bay. */
 export async function buildFighter(wingId: string): Promise<FighterBuildResult | null> {
   const store = useSessionStore.getState();
-  if (!store.session) throw new Error('Join a session before building a fighter.');
+  if (!store.session) throw new ClientGuardError('Join a session before building a fighter.');
   requireFreshSessionAuthority();
   const sessionId = store.session.id;
   const uid = sessionAuthorityUid(store);
@@ -1982,9 +1987,9 @@ export async function buildFighter(wingId: string): Promise<FighterBuildResult |
   }));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<FighterBuildPayload, unknown>(functions(), 'buildFighter');
+    const call = commandCallable<FighterBuildPayload, unknown>('buildFighter');
     const parsed = fighterBuildReply((await call(payload)).data);
-    if (!parsed || parsed.wingId !== wingId) throw new Error('The server returned an invalid fighter construction result.');
+    if (!parsed || parsed.wingId !== wingId) throw new ClientGuardError('The server returned an invalid fighter construction result.');
     fighterBuildAttempts.settle(key, payload);
     const reply: FighterBuildResult = resent && parsed.status === 'committed'
       ? { ...parsed, status: 'replayed' } : parsed;
@@ -2089,12 +2094,12 @@ export async function exchangeFighterWings(
   amount: number,
 ): Promise<FighterWingExchangeResult | null> {
   const store = useSessionStore.getState();
-  if (!store.session) throw new Error('Join a session before exchanging fighters.');
+  if (!store.session) throw new ClientGuardError('Join a session before exchanging fighters.');
   requireFreshSessionAuthority();
   const sessionId = store.session.id;
   const alpha = store.session.fighterWingCounts?.['fighter-wing-alpha'];
   const bravo = store.session.fighterWingCounts?.['fighter-wing-bravo'];
-  if (!alpha || !bravo) throw new Error('Wait for the live Fighter Wing strength before exchanging fighters.');
+  if (!alpha || !bravo) throw new ClientGuardError('Wait for the live Fighter Wing strength before exchanging fighters.');
   const uid = sessionAuthorityUid(store);
   const checkpoint = sessionAuthorityCheckpoint(sessionId, uid);
   const key = JSON.stringify([sessionId, uid, store.gmInstance?.id ?? null, sourceWingId, amount]);
@@ -2113,9 +2118,9 @@ export async function exchangeFighterWings(
   }));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<FighterWingExchangePayload, unknown>(functions(), 'exchangeAegisFighterWings');
+    const call = commandCallable<FighterWingExchangePayload, unknown>('exchangeAegisFighterWings');
     const parsed = fighterWingExchangeReply((await call(payload)).data, payload);
-    if (!parsed) throw new Error('The server returned an invalid Fighter Wing exchange result.');
+    if (!parsed) throw new ClientGuardError('The server returned an invalid Fighter Wing exchange result.');
     fighterWingExchangeAttempts.settle(key, payload);
     const reply: FighterWingExchangeResult = resent && parsed.status === 'committed'
       ? { ...parsed, status: 'replayed' } : parsed;
@@ -2144,7 +2149,7 @@ export async function adjustShipResource(
   delta: -1 | 1,
 ): Promise<void> {
   const store = useSessionStore.getState();
-  if (!store.session) throw new Error('Join a session before changing resources.');
+  if (!store.session) throw new ClientGuardError('Join a session before changing resources.');
   await sendCounterChange('adjustShipResource', {
     sessionId: store.session.id,
     shipId,
@@ -2156,7 +2161,7 @@ export async function adjustShipResource(
 
 export async function adjustShipUnrest(shipId: string, delta: -1 | 1): Promise<void> {
   const store = useSessionStore.getState();
-  if (!store.session) throw new Error('Join a session before changing unrest.');
+  if (!store.session) throw new ClientGuardError('Join a session before changing unrest.');
   await sendCounterChange('adjustShipUnrest', {
     sessionId: store.session.id,
     shipId,
@@ -2177,7 +2182,7 @@ export async function dismissUnrestAlert(shipId: string): Promise<void> {
 
 export async function adjustShipPopulation(shipId: string, delta: -1 | 1): Promise<void> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.gmInstance) throw new Error('An active GM instance is required.');
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('An active GM instance is required.');
   await sendCounterChange('adjustShipPopulation', {
     sessionId: store.session.id, shipId, delta, instanceId: store.gmInstance.id,
   });
@@ -2255,9 +2260,9 @@ export async function refreshCommissarPurgeAuthority(): Promise<CommissarPurgeAu
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(before));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getCommissarPurgeAuthority');
+    const call = commandCallable<{ sessionId: string }, unknown>('getCommissarPurgeAuthority');
     const authority = commissarPurgeAuthorityReply((await call({ sessionId })).data, sessionId);
-    if (!authority) throw new Error('The server returned an invalid Commissar authority projection.');
+    if (!authority) throw new ClientGuardError('The server returned an invalid Commissar authority projection.');
     const current = useSessionStore.getState();
     if (current.session?.id !== sessionId || !authorityCheckpointIsCurrent(checkpoint) ||
         !commissarPurgeAuthorityIsCurrent(authority, current.session, current.me)) return null;
@@ -2301,7 +2306,7 @@ async function sendCommissarPurgeCommand(
   shipId: string,
 ): Promise<CommissarPurgeResult> {
   const before = useSessionStore.getState();
-  if (!before.session || !before.me) throw new Error('Join a session before using the Commissar action.');
+  if (!before.session || !before.me) throw new ClientGuardError('Join a session before using the Commissar action.');
   requireFreshSessionAuthority();
   const sessionId = before.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(before));
@@ -2314,9 +2319,9 @@ async function sendCommissarPurgeCommand(
   };
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), name);
+    const call = commandCallable<typeof payload, unknown>(name);
     const reply = commissarPurgeReply((await call(payload)).data);
-    if (!reply) throw new Error('The server returned an invalid Commissar action result.');
+    if (!reply) throw new ClientGuardError('The server returned an invalid Commissar action result.');
     const current = useSessionStore.getState().session;
     if (!current || current.id !== sessionId || !authorityCheckpointIsCurrent(checkpoint) ||
         reply.status === 'stale') return reply;
@@ -2358,12 +2363,10 @@ export async function dismissPopulationAlert(shipId: string): Promise<void> {
 export async function joinSession(joinCode: string): Promise<void> {
   const expectedDisplayedSessionId = useSessionStore.getState().session?.id ?? null;
   if (expectedDisplayedSessionId !== null) {
-    throw new Error('Disconnect from the current session first.');
+    throw new ClientGuardError('Disconnect from the current session first.');
   }
   await ensureSignedIn();
-  const call = httpsCallable<{ joinCode: string }, SessionReply>(
-    functions(),
-    'joinSession',
+  const call = commandCallable<{ joinCode: string }, SessionReply>('joinSession',
   );
   const reply = await call({ joinCode });
   applySession(reply.data, expectedDisplayedSessionId);
@@ -2374,9 +2377,7 @@ export async function resumeSession(sessionId: string): Promise<boolean> {
 }
 
 async function resumeRememberedSession(sessionId: string): Promise<'accepted' | 'stale' | false> {
-  const call = httpsCallable<{ sessionId: string }, SessionReply>(
-    functions(),
-    'resumeSession',
+  const call = commandCallable<{ sessionId: string }, SessionReply>('resumeSession',
   );
   const reply = await call({ sessionId });
   return applySession(reply.data, sessionId);
@@ -2386,7 +2387,7 @@ async function resumeRememberedSession(sessionId: string): Promise<'accepted' | 
 export async function confirmSetup(setup: SetupConfirmationInput): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before confirming setup.');
+    throw new ClientGuardError('Claim GM before confirming setup.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2408,7 +2409,7 @@ export async function setFacilitatorResponsibility(
 ): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before changing facilitator responsibilities.');
+    throw new ClientGuardError('Claim GM before changing facilitator responsibilities.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2433,7 +2434,7 @@ export async function setFacilitatorCensusNote(
 ): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || !store.gmLoyaltyCensus) {
-    throw new Error('An active GM census is required before saving a note.');
+    throw new ClientGuardError('An active GM census is required before saving a note.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2466,13 +2467,13 @@ export async function calculateArrestPosse(
       !initial.gmLoyaltyCensus || !initial.gmLoyaltyCensus.entries.some((entry) =>
         entry.uid === targetUid && Number.isSafeInteger(entry.suspicion) &&
         (entry.suspicion as number) >= 0)) {
-    throw new Error('An active GM census and target are required before calculating the arrest posse.');
+    throw new ClientGuardError('An active GM census and target are required before calculating the arrest posse.');
   }
   if (!parseEntityId('player', targetUid) || !Number.isSafeInteger(defenders) || defenders < 0 ||
       !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
       expectedRevision >= Number.MAX_SAFE_INTEGER ||
       (adjustment !== undefined && adjustment !== -1 && adjustment !== 1)) {
-    throw new Error('The arrest target, defender count, adjustment, or revision is invalid.');
+    throw new ClientGuardError('The arrest target, defender count, adjustment, or revision is invalid.');
   }
 
   requireFreshSessionAuthority('Reconnect before calculating the arrest posse.');
@@ -2489,7 +2490,7 @@ export async function calculateArrestPosse(
   };
   if (!authorityIsCurrent()) {
     pendingArrestPosseAttempt = null;
-    throw new Error('The facilitator authority changed before the calculation could be sent.');
+    throw new ClientGuardError('The facilitator authority changed before the calculation could be sent.');
   }
 
   const matchingAttempt = pendingArrestPosseAttempt &&
@@ -2512,16 +2513,16 @@ export async function calculateArrestPosse(
     targetUid, defenders,
     ...(adjustment === undefined ? {} : { adjustment }),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'calculateArrestPosse');
+  const call = commandCallable<typeof payload, unknown>('calculateArrestPosse');
   const response = parseArrestPosseCalculation((await call(payload)).data, sessionId);
   if (!authorityIsCurrent()) {
     pendingArrestPosseAttempt = null;
-    throw new Error('The facilitator authority changed before the calculation was confirmed.');
+    throw new ClientGuardError('The facilitator authority changed before the calculation was confirmed.');
   }
   if (!response || response.requestId !== attempt.requestId || response.revision !== expectedRevision + 1 ||
       response.targetUid !== targetUid || response.defenders !== defenders ||
       response.adjustment !== adjustment) {
-    throw new Error('The arrest calculation response was malformed or stale. Refresh the facilitator readout.');
+    throw new ClientGuardError('The arrest calculation response was malformed or stale. Refresh the facilitator readout.');
   }
   if (pendingArrestPosseAttempt?.requestId === attempt.requestId) pendingArrestPosseAttempt = null;
   return response;
@@ -2536,7 +2537,7 @@ export async function deliverWolfCultIntelligence(
 ): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || !store.gmLoyaltyCensus) {
-    throw new Error('An active GM census is required before delivering Wolf Cult intelligence.');
+    throw new ClientGuardError('An active GM census is required before delivering Wolf Cult intelligence.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2564,7 +2565,7 @@ export async function authorFacilitatorRuleCall(
   if (!store.session || store.me?.role !== 'gm' ||
       !store.gmInstance || store.gmInstance.sessionId !== store.session.id ||
       store.gmInstance.uid !== store.me.uid) {
-    throw new Error('An active GM instance is required before recording a rule call.');
+    throw new ClientGuardError('An active GM instance is required before recording a rule call.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2591,7 +2592,7 @@ export async function setCandidatePlanCheckpoint(planExists: boolean): Promise<C
   if (!store.session || store.me?.role !== 'gm' ||
       !store.gmInstance || store.gmInstance.sessionId !== store.session.id ||
       store.gmInstance.uid !== store.me.uid) {
-    throw new Error('An active GM instance is required before recording the candidate plan checkpoint.');
+    throw new ClientGuardError('An active GM instance is required before recording the candidate plan checkpoint.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2616,7 +2617,7 @@ export async function transitionCrisis(
 ): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before advancing a crisis.');
+    throw new ClientGuardError('Claim GM before advancing a crisis.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2646,7 +2647,7 @@ export async function setDiseaseQuarantine(
   if (!store.session || !store.gmInstance || !store.gmCrisisState ||
       store.gmCrisisState.crisisKind !== 'disease-outbreak' ||
       store.gmCrisisState.state === 'draft' || store.gmCrisisState.state === 'closed') {
-    throw new Error('A delivered Disease Outbreak is required before changing quarantine.');
+    throw new ClientGuardError('A delivered Disease Outbreak is required before changing quarantine.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2667,12 +2668,12 @@ export async function setDiseaseQuarantine(
 export async function admitVoyage33(crisisId: string): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || !store.gmCrisisState) {
-    throw new Error('An active Approaching Vessel crisis is required before admitting Voyage 33-0.');
+    throw new ClientGuardError('An active Approaching Vessel crisis is required before admitting Voyage 33-0.');
   }
   if (store.gmCrisisState.crisisKind !== 'approaching-vessel' ||
       store.gmCrisisState.crisisId !== crisisId || store.gmCrisisState.state === 'draft' ||
       store.gmCrisisState.state === 'closed') {
-    throw new Error('An active Approaching Vessel crisis is required before admitting Voyage 33-0.');
+    throw new ClientGuardError('An active Approaching Vessel crisis is required before admitting Voyage 33-0.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2696,7 +2697,7 @@ export async function recordZealotryResponse(
 ): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || !store.gmCrisisState) {
-    throw new Error('An active debated Religious Zealotry crisis is required before recording a response.');
+    throw new ClientGuardError('An active debated Religious Zealotry crisis is required before recording a response.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2724,7 +2725,7 @@ export async function recordCivilUnrestResolution(
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || !store.gmCrisisState ||
       store.gmCrisisState.crisisKind !== 'civil-unrest' || store.gmCrisisState.state !== 'debated') {
-    throw new Error('An active debated Civil Unrest crisis is required before recording a resolution.');
+    throw new ClientGuardError('An active debated Civil Unrest crisis is required before recording a resolution.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2753,7 +2754,7 @@ export async function submitCivilUnrestGrievance(input: {
   expectedCrisisRevision: number;
 }): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me) throw new Error('Join a session before submitting a grievance.');
+  if (!store.session || !store.me) throw new ClientGuardError('Join a session before submitting a grievance.');
   return sendOrQueue({
     id: commandId(),
     kind: 'submitCivilUnrestGrievance',
@@ -2774,7 +2775,7 @@ export async function submitCivilUnrestGrievance(input: {
 /** Claim a stable role seat through the server-owned CAS transaction. */
 export async function claimSeat(seatId: string): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me) throw new Error('Join a session before claiming a seat.');
+  if (!store.session || !store.me) throw new ClientGuardError('Join a session before claiming a seat.');
   return sendOrQueue({
     id: commandId(),
     kind: 'claimSeat',
@@ -2791,7 +2792,7 @@ export async function claimSeat(seatId: string): Promise<CommandDisposition> {
 /** Release a held seat, optionally carrying the active GM audit reason. */
 export async function releaseSeat(seatId: string, reason?: string): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me) throw new Error('Join a session before releasing a seat.');
+  if (!store.session || !store.me) throw new ClientGuardError('Join a session before releasing a seat.');
   return sendOrQueue({
     id: commandId(),
     kind: 'releaseSeat',
@@ -2830,7 +2831,7 @@ function isEscapeMutationResult(value: unknown): value is EscapeMutationResult {
 export async function fleeDestroyedShip(): Promise<EscapeMutationResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || !store.me.escapeState) {
-    throw new Error('Join a session before fleeing a destroyed ship.');
+    throw new ClientGuardError('Join a session before fleeing a destroyed ship.');
   }
   requireFreshSessionAuthority();
   const sessionId = store.session.id;
@@ -2854,7 +2855,7 @@ export async function fleeDestroyedShip(): Promise<EscapeMutationResult> {
       setupRevision: expectedSetupRevisionValue,
     };
   }
-  if (!reply) throw new Error('The escape transition returned no usable server receipt.');
+  if (!reply) throw new ClientGuardError('The escape transition returned no usable server receipt.');
   return reply;
 }
 
@@ -2862,7 +2863,7 @@ export async function fleeDestroyedShip(): Promise<EscapeMutationResult> {
 export async function assignRole(targetUid: string, roleId: string): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before assigning a role.');
+    throw new ClientGuardError('Claim GM before assigning a role.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2882,7 +2883,7 @@ export async function assignRole(targetUid: string, roleId: string): Promise<Com
 export async function releaseRole(targetUid: string): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before releasing a role.');
+    throw new ClientGuardError('Claim GM before releasing a role.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -2924,7 +2925,7 @@ export async function setReplacementEligibility(
   setupRevisionCursor?: number,
 ): Promise<ReplacementMutationResult> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.gmInstance) throw new Error('Claim GM before adjudicating a replacement.');
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before adjudicating a replacement.');
   requireFreshSessionAuthority();
   await ensureSignedIn();
   const expectedSetupRevisionCursor = setupRevisionCursor ?? expectedSetupRevision(store.session);
@@ -2933,7 +2934,7 @@ export async function setReplacementEligibility(
     requestId: commandId(), targetUid, reason, expectedRevision,
     expectedSetupRevision: expectedSetupRevisionCursor,
   } as const;
-  const call = httpsCallable<typeof payload, ReplacementMutationResult>(functions(), 'setReplacementEligibility');
+  const call = commandCallable<typeof payload, ReplacementMutationResult>('setReplacementEligibility');
   return (await call(payload)).data;
 }
 
@@ -2945,7 +2946,7 @@ export async function assignReplacementRole(
   setupRevisionCursor?: number,
 ): Promise<ReplacementMutationResult> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.gmInstance) throw new Error('Claim GM before assigning a replacement.');
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before assigning a replacement.');
   requireFreshSessionAuthority();
   await ensureSignedIn();
   const expectedSetupRevisionCursor = setupRevisionCursor ?? expectedSetupRevision(store.session);
@@ -2954,23 +2955,21 @@ export async function assignReplacementRole(
     requestId: commandId(), targetUid, replacementRoleId, expectedRevision,
     expectedSetupRevision: expectedSetupRevisionCursor,
   } as const;
-  const call = httpsCallable<typeof payload, ReplacementMutationResult>(functions(), 'assignReplacementRole');
+  const call = commandCallable<typeof payload, ReplacementMutationResult>('assignReplacementRole');
   return (await call(payload)).data;
 }
 
 export async function loginGmAccess(password: string): Promise<CommandDisposition> {
   if (!window.navigator.onLine) {
-    throw new Error('Reconnect before logging in to GM access.');
+    throw new ClientGuardError('Reconnect before logging in to GM access.');
   }
   try {
     await ensureSignedIn();
-    const call = httpsCallable<{ password: string }, { authenticated: boolean }>(
-      functions(),
-      'loginGmAccess',
+    const call = commandCallable<{ password: string }, { authenticated: boolean }>('loginGmAccess',
     );
     const reply = await call({ password });
     if (reply.data.authenticated !== true) {
-      throw new Error('The server did not confirm GM access.');
+      throw new ClientGuardError('The server did not confirm GM access.');
     }
     useSessionStore.getState().setGmAccessAuthenticatedAt(Date.now());
     return 'applied';
@@ -3007,7 +3006,7 @@ export async function logoutGmAccess(): Promise<CommandDisposition> {
 
 export async function claimGmInstance(name: string): Promise<CommandDisposition> {
   const session = useSessionStore.getState().session;
-  if (!session) throw new Error('Join a session before claiming GM.');
+  if (!session) throw new ClientGuardError('Join a session before claiming GM.');
   return sendOrQueue({
     id: commandId(),
     kind: 'claimGmInstance',
@@ -3024,10 +3023,8 @@ export async function claimGmInstance(name: string): Promise<CommandDisposition>
 export async function listGmInstances(): Promise<readonly GmInstance[]> {
   await ensureSignedIn();
   const session = useSessionStore.getState().session;
-  if (!session) throw new Error('Join a session before listing GM instances.');
-  const call = httpsCallable<{ sessionId: string }, { instances: GmInstance[] }>(
-    functions(),
-    'listGmInstances',
+  if (!session) throw new ClientGuardError('Join a session before listing GM instances.');
+  const call = commandCallable<{ sessionId: string }, { instances: GmInstance[] }>('listGmInstances',
   );
   return (await call({ sessionId: session.id })).data.instances;
 }
@@ -3050,7 +3047,7 @@ export async function setGmShipConsoleWriteGrant(
   const cleanupAuthority = !enabled;
   if (!cleanupAuthority &&
       (!store.session || !store.me || store.me.role !== 'gm' || !store.gmInstance)) {
-    throw new Error('An active GM instance is required for ship-console write access.');
+    throw new ClientGuardError('An active GM instance is required for ship-console write access.');
   }
   if (!cleanupAuthority) {
     requireFreshSessionAuthority();
@@ -3060,15 +3057,15 @@ export async function setGmShipConsoleWriteGrant(
       store.gmInstance?.id !== authority.instanceId ||
       store.gmInstance?.claimedAt !== authority.claimedAt
     ) {
-      throw new Error('The GM ship-console authority changed before confirmation.');
+      throw new ClientGuardError('The GM ship-console authority changed before confirmation.');
     }
   }
   await ensureSignedIn();
   const sessionId = authority.sessionId;
   const instanceId = authority.instanceId;
-  const call = httpsCallable<{
+  const call = commandCallable<{
     sessionId: string; instanceId: string; shipId: string; enabled: boolean; claimedAt: string;
-  }, { enabled: boolean; shipId?: string }>(functions(), 'setGmShipConsoleWriteGrant');
+  }, { enabled: boolean; shipId?: string }>('setGmShipConsoleWriteGrant');
   const result = (await call({
     sessionId,
     instanceId,
@@ -3097,10 +3094,8 @@ export async function setGmShipConsoleWriteGrant(
 export async function getSessionPresence(): Promise<{ connectedPlayers: number }> {
   await ensureSignedIn();
   const session = useSessionStore.getState().session;
-  if (!session) throw new Error('Join a session before reading presence.');
-  const call = httpsCallable<{ sessionId: string }, { connectedPlayers: number }>(
-    functions(),
-    'getSessionPresence',
+  if (!session) throw new ClientGuardError('Join a session before reading presence.');
+  const call = commandCallable<{ sessionId: string }, { connectedPlayers: number }>('getSessionPresence',
   );
   return (await call({ sessionId: session.id })).data;
 }
@@ -3136,11 +3131,9 @@ export async function refreshPresence(
     requireFreshSessionAuthority();
   }
   await ensureSignedIn();
-  const call = httpsCallable<{
+  const call = commandCallable<{
     sessionId: string; activeConsoleRoleId?: string | null; instanceId?: string;
-  }, { sessionId: string; stationSelectionRequired?: boolean }>(
-    functions(),
-    'refreshPresence',
+  }, { sessionId: string; stationSelectionRequired?: boolean }>('refreshPresence',
   );
   const reply = await call({
     sessionId: session.id,
@@ -3296,10 +3289,10 @@ export async function reconcileGmAuthority(): Promise<void> {
   // The provisional demotion is local. Subsequent SDK callbacks, including
   // an identical role=player, are newer authority and invalidate this attempt.
   memberRevision = useSessionStore.getState().gmRecoveryMemberRevision;
-  const call = httpsCallable<{
+  const call = commandCallable<{
     sessionId: string; instanceId: string; name: string; deviceLabel: string;
     resume: true; expectedClaimedAt: string;
-  }, { instance: GmInstance }>(functions(), 'claimGmInstance');
+  }, { instance: GmInstance }>('claimGmInstance');
   let reply: { instance: GmInstance };
   try {
     reply = (await call({ sessionId: remembered.sessionId, instanceId: remembered.id,
@@ -3325,7 +3318,7 @@ export async function reconcileGmAuthority(): Promise<void> {
       new Date(recovered.claimedAt).toISOString() !== recovered.claimedAt ||
       recovered.shipConsoleWriteGrant !== undefined) {
     clearRemembered();
-    throw new Error('The GM recovery response was malformed or belonged to another actor.');
+    throw new ClientGuardError('The GM recovery response was malformed or belonged to another actor.');
   }
   // The claim can commit before its reply arrives. Re-read the existing live
   // manifest: it requires a current GM member and this exact browser lease.
@@ -3357,7 +3350,7 @@ export async function reconcileGmAuthority(): Promise<void> {
 
 export async function kickGmInstance(targetInstanceId: string): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.gmInstance) throw new Error('Claim GM before kicking an instance.');
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before kicking an instance.');
   return sendOrQueue({
     id: commandId(),
     kind: 'kickGmInstance',
@@ -3373,7 +3366,7 @@ export async function kickGmInstance(targetInstanceId: string): Promise<CommandD
 
 export async function kickPlayer(targetUid: string): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.gmInstance) throw new Error('Claim GM before kicking a player.');
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before kicking a player.');
   return sendOrQueue({
     id: commandId(),
     kind: 'kickPlayer',
@@ -3408,7 +3401,7 @@ export async function setCapybaraEnabled(
 ): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before changing ship availability.');
+    throw new ClientGuardError('Claim GM before changing ship availability.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -3425,7 +3418,7 @@ export async function setCapybaraEnabled(
 export async function setDioneEnabled(dioneEnabled: boolean): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before changing ship availability.');
+    throw new ClientGuardError('Claim GM before changing ship availability.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -3442,7 +3435,7 @@ export async function setDioneEnabled(dioneEnabled: boolean): Promise<CommandDis
 export async function setPressEnabled(pressEnabled: boolean): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before changing Press availability.');
+    throw new ClientGuardError('Claim GM before changing Press availability.');
   }
   const expectedRevision =
     Number.isSafeInteger(store.session.pressAvailabilityRevision) &&
@@ -3536,23 +3529,23 @@ function requireShipStoreScavengeReply(
       !(typeof value.actorRoleId === 'string' || value.actorRoleId === null) ||
       !isSafeLedgerAmount(value.turn) || sessionPhase(value.phase) === undefined ||
       !isSafeLedgerAmount(value.revision)) {
-    throw new Error('The server returned an invalid destroyed-ship store result.');
+    throw new ClientGuardError('The server returned an invalid destroyed-ship store result.');
   }
   if (value.status === 'stale') {
     if (!isSafeLedgerAmount(value.currentRevision) || value.revision !== value.currentRevision) {
-      throw new Error('The server returned an invalid destroyed-ship store result.');
+      throw new ClientGuardError('The server returned an invalid destroyed-ship store result.');
     }
     return value as unknown as ShipStoreScavengeReply;
   }
 
   if (!isPlainRecord(value.inventories) || !isPlainRecord(value.revisions) ||
       !Array.isArray(value.transfers)) {
-    throw new Error('The server returned an invalid destroyed-ship store result.');
+    throw new ClientGuardError('The server returned an invalid destroyed-ship store result.');
   }
   const affectedShipIds = [expected.sourceShipId, ...Object.keys(expected.allocations)].sort();
   if (Object.keys(value.inventories).sort().join('\u0000') !== affectedShipIds.join('\u0000') ||
       Object.keys(value.revisions).sort().join('\u0000') !== affectedShipIds.join('\u0000')) {
-    throw new Error('The server returned an invalid destroyed-ship store result.');
+    throw new ClientGuardError('The server returned an invalid destroyed-ship store result.');
   }
   for (const shipId of affectedShipIds) {
     if (!isSafeLedgerAmount(value.revisions[shipId]) ||
@@ -3560,17 +3553,17 @@ function requireShipStoreScavengeReply(
           value.inventories[shipId],
           resourcesForShip(shipId, expected.session.shipResources),
         )) {
-      throw new Error('The server returned an invalid destroyed-ship store result.');
+      throw new ClientGuardError('The server returned an invalid destroyed-ship store result.');
     }
   }
   if (value.revisions[expected.sourceShipId] !== value.revision) {
-    throw new Error('The server returned an invalid destroyed-ship store result.');
+    throw new ClientGuardError('The server returned an invalid destroyed-ship store result.');
   }
   const transfers = new Map<string, Record<string, unknown>>();
   for (const transfer of value.transfers) {
     if (!isPlainRecord(transfer) || typeof transfer.recipientShipId !== 'string' ||
         !isPlainRecord(transfer.resources) || transfers.has(transfer.recipientShipId)) {
-      throw new Error('The server returned an invalid destroyed-ship store result.');
+      throw new ClientGuardError('The server returned an invalid destroyed-ship store result.');
     }
     transfers.set(transfer.recipientShipId, transfer.resources);
   }
@@ -3581,11 +3574,11 @@ function requireShipStoreScavengeReply(
       ? Object.entries(transfer).sort(([left], [right]) => left.localeCompare(right))
       : [];
     if (JSON.stringify(actualEntries) !== JSON.stringify(expectedEntries)) {
-      throw new Error('The server returned an invalid destroyed-ship store result.');
+      throw new ClientGuardError('The server returned an invalid destroyed-ship store result.');
     }
   }
   if (transfers.size !== Object.keys(expected.allocations).length) {
-    throw new Error('The server returned an invalid destroyed-ship store result.');
+    throw new ClientGuardError('The server returned an invalid destroyed-ship store result.');
   }
   return value as unknown as ShipStoreScavengeReply;
 }
@@ -3597,7 +3590,7 @@ export async function scavengeDestroyedShipStores(
 ): Promise<ShipStoreScavengeReply> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before scavenging a destroyed ship.');
+    throw new ClientGuardError('Claim GM before scavenging a destroyed ship.');
   }
   requireFreshSessionAuthority();
   const payload = {
@@ -3611,9 +3604,7 @@ export async function scavengeDestroyedShipStores(
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(
-      functions(),
-      'scavengeDestroyedShipStores',
+    const call = commandCallable<typeof payload, unknown>('scavengeDestroyedShipStores',
     );
     const reply = requireShipStoreScavengeReply((await call(payload)).data, {
       session: store.session,
@@ -3672,7 +3663,7 @@ export async function moveShipToLocation(
 ): Promise<ShipNavigationMoveReply> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before moving a ship.');
+    throw new ClientGuardError('Claim GM before moving a ship.');
   }
   requireFreshSessionAuthority();
   const payload = {
@@ -3689,9 +3680,7 @@ export async function moveShipToLocation(
   );
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, ShipNavigationMoveReply>(
-      functions(),
-      'moveShipToLocation',
+    const call = commandCallable<typeof payload, ShipNavigationMoveReply>('moveShipToLocation',
     );
     const reply = (await call(payload)).data;
     if (reply.status === 'stale') {
@@ -3737,7 +3726,7 @@ export async function setShipConsoleLock(
 ): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me) {
-    throw new Error('Join a session before changing the ICN console lock.');
+    throw new ClientGuardError('Join a session before changing the ICN console lock.');
   }
   requireFreshSessionAuthority();
   const payload = {
@@ -3751,9 +3740,7 @@ export async function setShipConsoleLock(
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, ShipConsoleLockReply>(
-      functions(),
-      'setShipConsoleLock',
+    const call = commandCallable<typeof payload, ShipConsoleLockReply>('setShipConsoleLock',
     );
     const reply = (await call(payload)).data;
     if (reply.status === 'stale') {
@@ -3773,7 +3760,7 @@ export async function setShipConsoleLock(
       return 'stale';
     }
     if (reply.shipId !== shipId || typeof reply.locked !== 'boolean') {
-      throw new Error('The server returned an invalid console-lock result.');
+      throw new ClientGuardError('The server returned an invalid console-lock result.');
     }
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
@@ -3851,13 +3838,13 @@ export function createJumpShipAttempt(
 ): JumpShipAttempt {
   if (options.blind === true) {
     if (destination !== undefined || options.emergency === true || options.failureRequestId !== undefined) {
-      throw new Error('Blind jumps cannot include a destination or emergency adjudication.');
+      throw new ClientGuardError('Blind jumps cannot include a destination or emergency adjudication.');
     }
   } else if (typeof destination !== 'string' || !/^\d{4}$/.test(destination)) {
-    throw new Error('A printed four-digit destination is required for a standard jump.');
+    throw new ClientGuardError('A printed four-digit destination is required for a standard jump.');
   }
   const store = useSessionStore.getState();
-  if (!store.session || !store.me) throw new Error('Join a session before jumping.');
+  if (!store.session || !store.me) throw new ClientGuardError('Join a session before jumping.');
   requireFreshSessionAuthority();
   return {
     sessionId: store.session.id,
@@ -3873,7 +3860,7 @@ export function createJumpShipAttempt(
 }
 
 export function isJumpShipOutcomeUncertain(cause: unknown): boolean {
-  return isCommandOutcomeUnknown(cause);
+  return causeOutcomeUnknown(cause);
 }
 
 export interface FailedJumpSummary {
@@ -3948,7 +3935,7 @@ function requireFailedJumpSummary(value: unknown): FailedJumpSummary {
       (value.requiredFuel !== undefined && !isSafeLedgerAmount(value.requiredFuel)) ||
       (value.failureRoll !== undefined && (!isSafeLedgerAmount(value.failureRoll) || value.failureRoll < 1 || value.failureRoll > 6)) ||
       (value.failureThreshold !== undefined && (!isSafeLedgerAmount(value.failureThreshold) || value.failureThreshold < 1 || value.failureThreshold > 6))) {
-    throw new Error('The server returned an invalid unresolved jump failure.');
+    throw new ClientGuardError('The server returned an invalid unresolved jump failure.');
   }
   return value as unknown as FailedJumpSummary;
 }
@@ -3957,17 +3944,17 @@ function requireFailedJumpSummary(value: unknown): FailedJumpSummary {
 export async function listUnresolvedJumpFailures(): Promise<UnresolvedJumpFailuresReply> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || store.me?.role !== 'gm') {
-    throw new Error('Claim GM before reviewing failed jumps.');
+    throw new ClientGuardError('Claim GM before reviewing failed jumps.');
   }
   requireFreshSessionAuthority();
   const payload = { sessionId: store.session.id, instanceId: store.gmInstance.id };
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'listUnresolvedJumpFailures');
+    const call = commandCallable<typeof payload, unknown>('listUnresolvedJumpFailures');
     const reply = (await call(payload)).data;
     if (!isPlainRecord(reply) || !Array.isArray(reply.failures)) {
-      throw new Error('The server returned an invalid failed-jump list.');
+      throw new ClientGuardError('The server returned an invalid failed-jump list.');
     }
     const failures = reply.failures.map(requireFailedJumpSummary);
     if (!authorityCheckpointIsCurrent(checkpoint)) return { failures: [], stale: true };
@@ -3985,12 +3972,12 @@ export function createFailedJumpAdjudicationAttempt(
 ): FailedJumpAdjudicationAttempt {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || store.me?.role !== 'gm') {
-    throw new Error('Claim GM before adjudicating a failed jump.');
+    throw new ClientGuardError('Claim GM before adjudicating a failed jump.');
   }
   if (!FAILED_JUMP_CONSEQUENCES.includes(consequence) ||
       (consequence === 'nothing-happens' ? destination !== undefined :
         typeof destination !== 'string' || !/^\d{4}$/.test(destination))) {
-    throw new Error('Choose a documented consequence and any required printed destination before adjudicating.');
+    throw new ClientGuardError('Choose a documented consequence and any required printed destination before adjudicating.');
   }
   requireFreshSessionAuthority();
   return {
@@ -4015,11 +4002,11 @@ export async function adjudicateFailedJump(
 ): Promise<FailedJumpAdjudicationReply> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || store.me?.role !== 'gm') {
-    throw new Error('Claim GM before adjudicating a failed jump.');
+    throw new ClientGuardError('Claim GM before adjudicating a failed jump.');
   }
   requireFreshSessionAuthority();
   if (store.session.id !== attempt.sessionId || store.gmInstance.id !== attempt.instanceId) {
-    throw new Error('Reconnect to the original facilitator session before retrying this adjudication.');
+    throw new ClientGuardError('Reconnect to the original facilitator session before retrying this adjudication.');
   }
   const payload = {
     sessionId: attempt.sessionId,
@@ -4033,7 +4020,7 @@ export async function adjudicateFailedJump(
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, FailedJumpAdjudicationReply>(functions(), 'adjudicateFailedJump');
+    const call = commandCallable<typeof payload, FailedJumpAdjudicationReply>('adjudicateFailedJump');
     const reply = (await call(payload)).data;
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
@@ -4053,7 +4040,7 @@ export async function adjudicateFailedJump(
       }
       if (reply.shipId !== attempt.shipId || reply.consequence !== attempt.consequence ||
           (reply.status === 'jumped' && reply.destination !== attempt.destination)) {
-        throw new Error('The server returned an adjudication for a different jump.');
+        throw new ClientGuardError('The server returned an adjudication for a different jump.');
       }
       const localRevision = current.vesselActionRevisions?.[attempt.shipId] ?? 0;
       if (!Number.isSafeInteger(reply.revision) || (reply.revision as number) < localRevision) {
@@ -4108,9 +4095,9 @@ export async function adjudicateFailedJump(
 /** Submit one captured, powered, coordinate-locked jump request to the authoritative drive. */
 export async function jumpShip(attempt: JumpShipAttempt): Promise<JumpShipReply> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me) throw new Error('Join a session before jumping.');
+  if (!store.session || !store.me) throw new ClientGuardError('Join a session before jumping.');
   requireFreshSessionAuthority();
-  if (store.session.id !== attempt.sessionId) throw new Error('Rejoin the original session before retrying this jump.');
+  if (store.session.id !== attempt.sessionId) throw new ClientGuardError('Rejoin the original session before retrying this jump.');
   const payload = {
     sessionId: attempt.sessionId,
     shipId: attempt.shipId,
@@ -4124,7 +4111,7 @@ export async function jumpShip(attempt: JumpShipAttempt): Promise<JumpShipReply>
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, JumpShipReply>(functions(), 'jumpShip');
+    const call = commandCallable<typeof payload, JumpShipReply>('jumpShip');
     const reply = (await call(payload)).data;
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
@@ -4213,7 +4200,7 @@ export async function jumpShip(attempt: JumpShipAttempt): Promise<JumpShipReply>
 export async function setGmControlsLocked(locked: boolean): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before changing the GM registration lock.');
+    throw new ClientGuardError('Claim GM before changing the GM registration lock.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -4230,7 +4217,7 @@ export async function setGmControlsLocked(locked: boolean): Promise<CommandDispo
 export async function setDebriefMode(active: boolean): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before changing debrief mode.');
+    throw new ClientGuardError('Claim GM before changing debrief mode.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -4325,7 +4312,7 @@ function awayMissionStartReply(
   expected: StartAwayMissionOptions,
 ): AwayMissionStartReply {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('The server returned an invalid away-mission start result.');
+    throw new ClientGuardError('The server returned an invalid away-mission start result.');
   }
   const raw = value as Record<string, unknown>;
   const hasCurrentSetupRevision = raw.currentSetupRevision !== undefined;
@@ -4361,7 +4348,7 @@ function awayMissionStartReply(
       (hasCurrentCycle && (!Number.isSafeInteger(raw.currentCycle) || (raw.currentCycle as number) < 1)) ||
       (raw.status === 'replayed' && hasAnyCurrentState && !currentStateIsComplete) ||
       (raw.status === 'stale' && (!currentStateIsComplete || !currentStateDiffers))) {
-    throw new Error('The server returned an invalid away-mission start result.');
+    throw new ClientGuardError('The server returned an invalid away-mission start result.');
   }
   return {
     status: raw.status, sessionId: raw.sessionId, requestId: raw.requestId,
@@ -4381,16 +4368,16 @@ function awayMissionStartReply(
 export async function startAwayMission(options: StartAwayMissionOptions): Promise<AwayMissionStartReply> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'gm' || !store.gmInstance) {
-    throw new Error('Claim an active facilitator instance before starting an away mission.');
+    throw new ClientGuardError('Claim an active facilitator instance before starting an away mission.');
   }
   requireFreshSessionAuthority('Reconnect before starting an away mission.');
   if (options.sessionId !== store.session.id || options.instanceId !== store.gmInstance.id) {
-    throw new Error('The mission-start request belongs to a different session or facilitator instance. Refresh before retrying.');
+    throw new ClientGuardError('The mission-start request belongs to a different session or facilitator instance. Refresh before retrying.');
   }
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(options.requestId) ||
       !options.participantUids.length || new Set(options.participantUids).size !== options.participantUids.length ||
       !options.participantUids.includes(options.missionLeaderUid)) {
-    throw new Error('Select eligible participants and choose one of them as Mission Leader.');
+    throw new ClientGuardError('Select eligible participants and choose one of them as Mission Leader.');
   }
   const phase = turnPhaseState(store.session.turnPhase);
   const currentTurn = turnStateForPhaseContext(
@@ -4404,16 +4391,16 @@ export async function startAwayMission(options: StartAwayMissionOptions): Promis
     store.session.phase === 'retained-empty';
   const terminalReceiptLookup = options.allowReplay === true && terminalReplayPhase;
   if ((!currentTurn || store.session.phase !== 'active') && !terminalReceiptLookup) {
-    throw new Error('A current server-authorized game phase is required before mission start.');
+    throw new ClientGuardError('A current server-authorized game phase is required before mission start.');
   }
   if (options.allowReplay !== true && (
       options.expectedSetupRevision !== expectedSetupRevision(store.session) ||
       options.expectedPhaseRevision !== currentTurn?.phaseRevision ||
       options.expectedCycle !== currentTurn?.currentTurn)) {
-    throw new Error('The mission-start request is stale. Refresh the facilitator console and retry.');
+    throw new ClientGuardError('The mission-start request is stale. Refresh the facilitator console and retry.');
   }
   if (options.chart !== store.session.chartId) {
-    throw new Error('The mission opportunity no longer matches the locked organiser chart. Refresh and retry.');
+    throw new ClientGuardError('The mission opportunity no longer matches the locked organiser chart. Refresh and retry.');
   }
   const { allowReplay, ...payloadOptions } = options;
   void allowReplay;
@@ -4424,7 +4411,7 @@ export async function startAwayMission(options: StartAwayMissionOptions): Promis
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'dealPrivateInitialCards');
+    const call = commandCallable<typeof payload, unknown>('dealPrivateInitialCards');
     const reply = awayMissionStartReply((await call(payload)).data, payload);
     if (authorityCheckpointIsCurrent(checkpoint)) useSessionStore.getState().setCommunicationError(null);
     return reply;
@@ -4445,14 +4432,14 @@ export interface AwayMissionDiscardReply {
 
 function awayMissionDiscardReply(value: unknown): AwayMissionDiscardReply {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('The server returned an invalid away-mission result.');
+    throw new ClientGuardError('The server returned an invalid away-mission result.');
   }
   const raw = value as Record<string, unknown>;
   if ((raw.status !== 'committed' && raw.status !== 'replayed' && raw.status !== 'stale') ||
       typeof raw.sessionId !== 'string' || typeof raw.requestId !== 'string' ||
       typeof raw.missionId !== 'string' || !Number.isSafeInteger(raw.expectedSetupRevision) ||
       (raw.currentSetupRevision !== undefined && !Number.isSafeInteger(raw.currentSetupRevision))) {
-    throw new Error('The server returned an invalid away-mission result.');
+    throw new ClientGuardError('The server returned an invalid away-mission result.');
   }
   return {
     status: raw.status,
@@ -4467,7 +4454,7 @@ function awayMissionDiscardReply(value: unknown): AwayMissionDiscardReply {
 /** Let the facilitator explicitly open the private discard step after extra-card selection. */
 export async function openPrivateMissionDiscards(missionId: string): Promise<AwayMissionDiscardReply> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.gmInstance) throw new Error('Claim GM before opening mission discards.');
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before opening mission discards.');
   requireFreshSessionAuthority('Reconnect before opening mission discards.');
   const payload = {
     sessionId: store.session.id,
@@ -4479,7 +4466,7 @@ export async function openPrivateMissionDiscards(missionId: string): Promise<Awa
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'openPrivateMissionDiscards');
+    const call = commandCallable<typeof payload, unknown>('openPrivateMissionDiscards');
     const reply = awayMissionDiscardReply((await call(payload)).data);
     if (authorityCheckpointIsCurrent(checkpoint)) {
       // The pointer listeners carry the authoritative phase; do not synthesize
@@ -4499,7 +4486,7 @@ export async function discardPrivateMissionCard(
   cardId: string,
 ): Promise<AwayMissionDiscardReply> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me) throw new Error('Join a session before discarding a mission card.');
+  if (!store.session || !store.me) throw new ClientGuardError('Join a session before discarding a mission card.');
   requireFreshSessionAuthority('Reconnect before discarding a mission card.');
   const payload = {
     sessionId: store.session.id,
@@ -4511,7 +4498,7 @@ export async function discardPrivateMissionCard(
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'discardPrivateMissionCard');
+    const call = commandCallable<typeof payload, unknown>('discardPrivateMissionCard');
     const reply = awayMissionDiscardReply((await call(payload)).data);
     if (authorityCheckpointIsCurrent(checkpoint)) useSessionStore.getState().setCommunicationError(null);
     return reply;
@@ -4529,7 +4516,7 @@ export interface StartGameOptions {
 
 export async function startGame(options: StartGameOptions = {}): Promise<StartGameReply> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.gmInstance) throw new Error('Claim GM before starting the game.');
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before starting the game.');
   requireFreshSessionAuthority('Reconnect before starting the game.');
   await ensureSignedIn();
   const sessionId = store.session.id;
@@ -4554,7 +4541,7 @@ export async function startGame(options: StartGameOptions = {}): Promise<StartGa
     requestId,
     expectedSetupRevision: revision,
   };
-  const call = httpsCallable<typeof payload, StartGameReply>(functions(), 'startGame');
+  const call = commandCallable<typeof payload, StartGameReply>('startGame');
   try {
     const reply = (await call(payload)).data;
     if (sameStartAttempt(
@@ -4710,7 +4697,7 @@ export async function advanceTurn({
   readonly requestId?: string;
 } = {}): Promise<void> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.gmInstance) throw new Error('Claim GM before advancing the cycle.');
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before advancing the cycle.');
   requireFreshSessionAuthority();
   await ensureSignedIn();
   const expectedTurn = expectedTurnOverride ?? store.session.currentTurn ?? 1;
@@ -4718,7 +4705,7 @@ export async function advanceTurn({
     store.session.id,
     sessionAuthorityUid(store),
   );
-  const call = httpsCallable<
+  const call = commandCallable<
     {
       sessionId: string;
       instanceId: string;
@@ -4730,7 +4717,7 @@ export async function advanceTurn({
       expectedPursuitNavigationRevision?: number;
     },
     TurnAdvanceReply
-  >(functions(), 'advanceTurn');
+  >('advanceTurn');
   try {
     const reply = await call({
       sessionId: store.session.id,
@@ -4752,16 +4739,14 @@ export async function advanceTurn({
 /** Start the Cycle 1 demo when this browser is the session's only connected player. */
 export async function startSinglePlayerDemo(): Promise<void> {
   const store = useSessionStore.getState();
-  if (!store.session) throw new Error('Join a session before starting the demo.');
+  if (!store.session) throw new ClientGuardError('Join a session before starting the demo.');
   requireFreshSessionAuthority('Reconnect before starting the demo.');
   if (store.session.currentTurn !== 0) {
-    throw new Error('The single-player demo is only available from Cycle 0.');
+    throw new ClientGuardError('The single-player demo is only available from Cycle 0.');
   }
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, TurnAdvanceReply>(
-    functions(),
-    'startSinglePlayerDemo',
+  const call = commandCallable<{ sessionId: string }, TurnAdvanceReply>('startSinglePlayerDemo',
   );
   try {
     const reply = await call({ sessionId: store.session.id });
@@ -4775,11 +4760,11 @@ export async function startSinglePlayerDemo(): Promise<void> {
 /** Replay the latest cycle transmission locally or across the connected fleet. */
 export async function replayTurnStartAnnouncement(audience: TurnStartReplayAudience): Promise<void> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.gmInstance) throw new Error('Claim GM before replaying a cycle transmission.');
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before replaying a cycle transmission.');
   const currentTurn = store.session.currentTurn ?? 1;
   const current = store.session.turnStartAnnouncement;
   if (!current || current.turn !== currentTurn || currentTurn < 1) {
-    throw new Error('No current cycle transmission is available to replay.');
+    throw new ClientGuardError('No current cycle transmission is available to replay.');
   }
 
   if (audience === 'gm') {
@@ -4795,10 +4780,10 @@ export async function replayTurnStartAnnouncement(audience: TurnStartReplayAudie
   requireFreshSessionAuthority();
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<
+  const call = commandCallable<
     { sessionId: string; instanceId: string },
     { turnStartAnnouncement?: { turn: number; survivorPopulation: number; revision?: number } }
-  >(functions(), 'replayTurnStartAnnouncement');
+  >('replayTurnStartAnnouncement');
   try {
     const reply = await call({
       sessionId: store.session.id,
@@ -4828,10 +4813,10 @@ export async function beginOpenAirspacePhase(expectedTurn: number): Promise<void
   if (store.session.currentTurn !== expectedTurn) return;
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<
+  const call = commandCallable<
     { sessionId: string; expectedTurn: number },
     { turnPhase?: unknown; turnState?: unknown }
-  >(functions(), 'beginOpenAirspacePhase');
+  >('beginOpenAirspacePhase');
   try {
     const reply = await call({ sessionId: store.session.id, expectedTurn });
     const phaseClock = turnPhaseState(reply.data.turnPhase);
@@ -4868,15 +4853,15 @@ export async function beginOpenAirspacePhase(expectedTurn: number): Promise<void
 export async function extendAirspaceWindow(window: AirspaceWindow): Promise<void> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Reconnect and claim GM before extending airspace time.');
+    throw new ClientGuardError('Reconnect and claim GM before extending airspace time.');
   }
   requireFreshSessionAuthority('Reconnect and claim GM before extending airspace time.');
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<
+  const call = commandCallable<
     { sessionId: string; instanceId: string; expectedTurn: number; window: AirspaceWindow },
     { turnPhase?: unknown; turnState?: unknown }
-  >(functions(), 'extendAirspaceWindow');
+  >('extendAirspaceWindow');
   try {
     const reply = await call({
       sessionId: store.session.id,
@@ -4909,17 +4894,17 @@ export async function setEmergencyTimerPaused(
   const reason=typeof attackIntervention?.reason==='string'?attackIntervention.reason.trim():undefined;
   if (attackIntervention) {
     if (!reason || reason.length<8 || reason.length>400) {
-      throw new Error('Enter an attack timer reason between 8 and 400 characters.');
+      throw new ClientGuardError('Enter an attack timer reason between 8 and 400 characters.');
     }
-    if (attackIntervention.dangerConfirmed!==true) throw new Error('Confirm the attack timer intervention.');
+    if (attackIntervention.dangerConfirmed!==true) throw new ClientGuardError('Confirm the attack timer intervention.');
     if (!Number.isSafeInteger(attackIntervention.expectedAttackRevision) ||
         attackIntervention.expectedAttackRevision<1 || attackIntervention.expectedAttackRevision>=Number.MAX_SAFE_INTEGER) {
-      throw new Error('Wait for the current attack revision before changing the timer.');
+      throw new ClientGuardError('Wait for the current attack revision before changing the timer.');
     }
   }
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Reconnect and claim GM before changing the emergency timer.');
+    throw new ClientGuardError('Reconnect and claim GM before changing the emergency timer.');
   }
   requireFreshSessionAuthority('Reconnect and claim GM before changing the emergency timer.');
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
@@ -4932,9 +4917,7 @@ export async function setEmergencyTimerPaused(
     ...(attackIntervention ? { requestId:commandId(),expectedAttackRevision:attackIntervention.expectedAttackRevision,
       reason:reason!,dangerConfirmed:true as const } : {}),
   };
-  const call = httpsCallable<typeof payload, { turnPhase?: unknown; turnState?: unknown }>(
-    functions(),
-    'setEmergencyTimerPaused',
+  const call = commandCallable<typeof payload, { turnPhase?: unknown; turnState?: unknown }>('setEmergencyTimerPaused',
   );
   try {
     const reply = await call(payload);
@@ -4942,7 +4925,7 @@ export async function setEmergencyTimerPaused(
       ...attackIntervention, reason:reason!,sessionId:payload.sessionId,requestId:payload.requestId!,
       turn:payload.expectedTurn,paused,
     }) : turnPhaseState(reply.data.turnPhase);
-    if (attackIntervention && !phaseClock) throw new Error('The server returned an invalid attack timer receipt.');
+    if (attackIntervention && !phaseClock) throw new ClientGuardError('The server returned an invalid attack timer receipt.');
     const activeSession = useSessionStore.getState().session;
     const currentInstance=useSessionStore.getState().gmInstance;
     if (phaseClock && activeSession?.id === payload.sessionId &&
@@ -5950,7 +5933,7 @@ export async function startWolfConsoleVisit(
 ): Promise<WolfConsoleVisitReply> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || store.session.phase !== 'active') {
-    throw new Error('An active GM session is required before observing a console visit.');
+    throw new ClientGuardError('An active GM session is required before observing a console visit.');
   }
   requireFreshSessionAuthority('Reconnect before observing a console visit.');
   await ensureSignedIn();
@@ -5962,7 +5945,7 @@ export async function startWolfConsoleVisit(
     targetUid,
     targetShipId,
   };
-  const call = httpsCallable<typeof payload, WolfConsoleVisitReply>(functions(), 'startWolfConsoleVisit');
+  const call = commandCallable<typeof payload, WolfConsoleVisitReply>('startWolfConsoleVisit');
   return (await call(payload)).data;
 }
 
@@ -5974,7 +5957,7 @@ export async function resolveWolfConsoleSabotage(
 ): Promise<WolfConsoleSabotageReply> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || store.session.phase !== 'active') {
-    throw new Error('An active GM session is required before resolving console sabotage.');
+    throw new ClientGuardError('An active GM session is required before resolving console sabotage.');
   }
   requireFreshSessionAuthority('Reconnect before resolving console sabotage.');
   await ensureSignedIn();
@@ -5987,8 +5970,7 @@ export async function resolveWolfConsoleSabotage(
     mode,
     ...(mode === 'chosen' && chosenSystemId ? { chosenSystemId } : {}),
   };
-  const call = httpsCallable<typeof payload, WolfConsoleSabotageReply>(
-    functions(), 'resolveWolfConsoleSabotage',
+  const call = commandCallable<typeof payload, WolfConsoleSabotageReply>('resolveWolfConsoleSabotage',
   );
   return (await call(payload)).data;
 }
@@ -6001,7 +5983,7 @@ export async function acknowledgeWolfHackingAlert(
   if (!initial.session || !initial.me || initial.me.role !== 'gm' || !initial.gmInstance ||
       initial.session.id !== alert.sessionId || initial.gmInstance.sessionId !== alert.sessionId ||
       initial.gmInstance.uid !== initial.me.uid) {
-    throw new Error('The current facilitator session is required to acknowledge this alert.');
+    throw new ClientGuardError('The current facilitator session is required to acknowledge this alert.');
   }
   requireFreshSessionAuthority('Reconnect before acknowledging a hacking alert.');
   const sessionId = initial.session.id;
@@ -6017,7 +5999,7 @@ export async function acknowledgeWolfHackingAlert(
       authorityCheckpointIsCurrent(checkpoint);
   };
   if (!authorityIsCurrent()) {
-    throw new Error('The facilitator authority changed before the alert could be acknowledged.');
+    throw new ClientGuardError('The facilitator authority changed before the alert could be acknowledged.');
   }
   const payload = {
     sessionId,
@@ -6026,12 +6008,11 @@ export async function acknowledgeWolfHackingAlert(
     alertId: alert.alertId,
     expectedRevision: alert.revision,
   };
-  const call = httpsCallable<typeof payload, AcknowledgeWolfHackingAlertResult>(
-    functions(), 'acknowledgeWolfHackingAlert',
+  const call = commandCallable<typeof payload, AcknowledgeWolfHackingAlertResult>('acknowledgeWolfHackingAlert',
   );
   const result = (await call(payload)).data;
   if (!authorityIsCurrent()) {
-    throw new Error('The facilitator authority changed before the acknowledgement was confirmed.');
+    throw new ClientGuardError('The facilitator authority changed before the acknowledgement was confirmed.');
   }
   if (result.status !== 'acknowledged' || result.type !== 'wolf-hacking-alert-acknowledgement' ||
       result.sessionId !== sessionId || result.requestId !== payload.requestId ||
@@ -6040,7 +6021,7 @@ export async function acknowledgeWolfHackingAlert(
       result.noticeSequence > 10_000 ||
       result.noticeId !== `notice-${String(result.noticeSequence).padStart(12, '0')}` ||
       result.revision !== 2) {
-    throw new Error('The facilitator acknowledgement response was malformed.');
+    throw new ClientGuardError('The facilitator acknowledgement response was malformed.');
   }
   return result;
 }
@@ -6053,7 +6034,7 @@ export async function setWolfAttackWindow(
 ): Promise<WolfAttackWindow> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before marking the Wolf-attack timing window.');
+    throw new ClientGuardError('Claim GM before marking the Wolf-attack timing window.');
   }
   requireFreshSessionAuthority('Reconnect before marking the Wolf-attack timing window.');
   const sessionId = store.session.id;
@@ -6062,7 +6043,7 @@ export async function setWolfAttackWindow(
   if (status === 'due' && threat && (!/^fleet-[1-9][0-9]*$/.test(threat.targetGroupId) ||
       (threat.threatSiteCode === undefined) !== (threat.threatSourceId === undefined) ||
       (threat.threatSourceId !== undefined && !/^arrival-[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(threat.threatSourceId)))) {
-    throw new Error('Select a current fleet group and live source before marking a Wolf threat due.');
+    throw new ClientGuardError('Select a current fleet group and live source before marking a Wolf threat due.');
   }
   const payload = {
     sessionId,
@@ -6076,10 +6057,10 @@ export async function setWolfAttackWindow(
       ...(threat.threatSourceId ? { threatSourceId: threat.threatSourceId } : {}),
     } : {}),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'setWolfAttackWindow');
+  const call = commandCallable<typeof payload, unknown>('setWolfAttackWindow');
   try {
     const reply = wolfAttackWindowReply((await call(payload)).data);
-    if (!reply) throw new Error('The server returned an invalid Wolf-attack timing marker.');
+    if (!reply) throw new ClientGuardError('The server returned an invalid Wolf-attack timing marker.');
     // The private projection listener remains the source of truth for the GM
     // panel. The callable reply is safe to render immediately after commit.
     if (!authorityCheckpointIsCurrent(checkpoint)) return reply;
@@ -6097,27 +6078,26 @@ export async function getWolfAttackThreatWindowOptions(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'gm' || !store.gmInstance ||
       store.gmInstance.sessionId !== store.session.id || store.gmInstance.uid !== store.me.uid) {
-    throw new Error('An active GM instance is required to read Wolf threat choices.');
+    throw new ClientGuardError('An active GM instance is required to read Wolf threat choices.');
   }
   requireFreshSessionAuthority('Reconnect before reading Wolf threat choices.');
   const sessionId = store.session.id;
   const cycle = store.session.currentTurn;
   if (typeof cycle !== 'number' || !Number.isSafeInteger(cycle) || cycle < 1) {
-    throw new Error('A current game cycle is required to read Wolf threat choices.');
+    throw new ClientGuardError('A current game cycle is required to read Wolf threat choices.');
   }
   const checkpoint = sessionAuthorityCheckpoint(sessionId, store.me.uid);
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string; instanceId: string; targetGroupId: string }, unknown>(
-    functions(), 'getWolfAttackThreatWindowOptions',
+  const call = commandCallable<{ sessionId: string; instanceId: string; targetGroupId: string }, unknown>('getWolfAttackThreatWindowOptions',
   );
   try {
     const view = wolfAttackThreatWindowOptionsReply(
       (await call({ sessionId, instanceId: store.gmInstance.id, targetGroupId })).data,
       sessionId, targetGroupId, cycle,
     );
-    if (!view) throw new Error('The server returned invalid Wolf threat source options.');
+    if (!view) throw new ClientGuardError('The server returned invalid Wolf threat source options.');
     if (!authorityCheckpointIsCurrent(checkpoint)) {
-      throw new Error('The facilitator session changed before Wolf threat choices arrived.');
+      throw new ClientGuardError('The facilitator session changed before Wolf threat choices arrived.');
     }
     return view;
   } catch (cause) {
@@ -6133,7 +6113,7 @@ export async function stageWolfAttackPreparation(
 ): Promise<WolfAttackPreparation> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before staging a private Wolf attack preparation.');
+    throw new ClientGuardError('Claim GM before staging a private Wolf attack preparation.');
   }
   requireFreshSessionAuthority('Reconnect before staging a private Wolf attack preparation.');
   const sessionId = store.session.id;
@@ -6154,10 +6134,10 @@ export async function stageWolfAttackPreparation(
     modifiers: [...preparation.modifiers],
     notes: preparation.notes,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'stageWolfAttackPreparation');
+  const call = commandCallable<typeof payload, unknown>('stageWolfAttackPreparation');
   try {
     const reply = wolfAttackPreparationReply((await call(payload)).data);
-    if (!reply) throw new Error('The server returned an invalid Wolf-attack preparation.');
+    if (!reply) throw new ClientGuardError('The server returned an invalid Wolf-attack preparation.');
     if (!authorityCheckpointIsCurrent(checkpoint)) return reply;
     return reply;
   } catch (cause) {
@@ -6170,7 +6150,7 @@ export async function stageWolfAttackPreparation(
 export async function declareWolfAttack(expectedRevision: number): Promise<WolfAttackDeclarationResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before declaring the Wolf attack.');
+    throw new ClientGuardError('Claim GM before declaring the Wolf attack.');
   }
   requireFreshSessionAuthority('Reconnect before declaring the Wolf attack.');
   const sessionId = store.session.id;
@@ -6182,10 +6162,10 @@ export async function declareWolfAttack(expectedRevision: number): Promise<WolfA
     requestId: commandId(),
     expectedRevision,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'declareWolfAttack');
+  const call = commandCallable<typeof payload, unknown>('declareWolfAttack');
   try {
     const reply = wolfAttackDeclarationReply((await call(payload)).data);
-    if (!reply) throw new Error('The server returned an invalid Wolf-attack declaration.');
+    if (!reply) throw new ClientGuardError('The server returned an invalid Wolf-attack declaration.');
     if (!authorityCheckpointIsCurrent(checkpoint)) return reply;
     return reply;
   } catch (cause) {
@@ -6203,12 +6183,12 @@ export async function advanceWolfAttackToLongRange(
 ): Promise<WolfAttackStageAdvanceResult> {
   const cleanReason = typeof reason === 'string' ? reason.trim() : '';
   if (cleanReason.length < 8 || cleanReason.length > 400) {
-    throw new Error('Enter an attack recovery reason between 8 and 400 characters.');
+    throw new ClientGuardError('Enter an attack recovery reason between 8 and 400 characters.');
   }
-  if (dangerConfirmed !== true) throw new Error('Confirm the attack recovery before submitting it.');
+  if (dangerConfirmed !== true) throw new ClientGuardError('Confirm the attack recovery before submitting it.');
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before advancing the Wolf attack.');
+    throw new ClientGuardError('Claim GM before advancing the Wolf attack.');
   }
   requireFreshSessionAuthority('Reconnect before advancing the Wolf attack.');
   const sessionId = store.session.id;
@@ -6223,13 +6203,13 @@ export async function advanceWolfAttackToLongRange(
     reason: cleanReason,
     dangerConfirmed,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'advanceWolfAttackToLongRange');
+  const call = commandCallable<typeof payload, unknown>('advanceWolfAttackToLongRange');
   try {
     const reply = wolfAttackStageAdvanceReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== payload.requestId ||
         reply.turn !== expectedTurn || reply.revision !== expectedRevision + 1 ||
         reply.delta.from.revision !== expectedRevision || reply.reason !== cleanReason) {
-      throw new Error('The server returned an invalid Wolf attack stage receipt.');
+      throw new ClientGuardError('The server returned an invalid Wolf attack stage receipt.');
     }
     if (!authorityCheckpointIsCurrent(checkpoint)) return reply;
     return reply;
@@ -6243,16 +6223,16 @@ export async function advanceWolfAttackToLongRange(
 export async function getDioneMaliadesLaunch(): Promise<DioneMaliadesLaunchView> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.activeConsoleRoleId !== 'dione-engineer') {
-    throw new Error('Only the active Dione Engineer may read Maliades launch authority.');
+    throw new ClientGuardError('Only the active Dione Engineer may read Maliades launch authority.');
   }
   requireFreshSessionAuthority('Reconnect before reading Maliades launch authority.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getDioneMaliadesLaunch');
+  const call = commandCallable<{ sessionId: string }, unknown>('getDioneMaliadesLaunch');
   try {
     const reply = dioneMaliadesLaunchViewReply((await call({ sessionId })).data);
-    if (!reply) throw new Error('The server returned an invalid Maliades launch view.');
+    if (!reply) throw new ClientGuardError('The server returned an invalid Maliades launch view.');
     if (!authorityCheckpointIsCurrent(checkpoint)) return reply;
     return reply;
   } catch (cause) {
@@ -6268,17 +6248,17 @@ export async function launchDioneMaliades(
 ): Promise<DioneMaliadesLaunchResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.activeConsoleRoleId !== 'dione-engineer') {
-    throw new Error('Only the active Dione Engineer may launch Maliades.');
+    throw new ClientGuardError('Only the active Dione Engineer may launch Maliades.');
   }
   requireFreshSessionAuthority('Reconnect before launching Maliades.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedTurn, expectedRevision };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'launchDioneMaliades');
+  const call = commandCallable<typeof payload, unknown>('launchDioneMaliades');
   try {
     const reply = dioneMaliadesLaunchResultReply((await call(payload)).data);
-    if (!reply) throw new Error('The server returned an invalid Maliades launch result.');
+    if (!reply) throw new ClientGuardError('The server returned an invalid Maliades launch result.');
     if (!authorityCheckpointIsCurrent(checkpoint)) return reply;
     return reply;
   } catch (cause) {
@@ -6292,13 +6272,13 @@ export async function getPdfEscortWingLaunch(): Promise<PdfEscortWingLaunchView 
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.sessionId !== store.session.id ||
       store.me.activeConsoleRoleId !== 'refinery-124-pdf-colonel') {
-    throw new Error('Only the active P.D.F. Colonel may read Escort Wing launch authority.');
+    throw new ClientGuardError('Only the active P.D.F. Colonel may read Escort Wing launch authority.');
   }
   requireFreshSessionAuthority('Reconnect before reading Escort Wing launch authority.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getPdfEscortWingLaunch');
+  const call = commandCallable<{ sessionId: string }, unknown>('getPdfEscortWingLaunch');
   try {
     const rawReply = (await call({ sessionId })).data;
     const current = useSessionStore.getState();
@@ -6308,7 +6288,7 @@ export async function getPdfEscortWingLaunch(): Promise<PdfEscortWingLaunchView 
     }
     const reply = pdfEscortWingLaunchViewReply(rawReply);
     if (!reply || reply.sessionId !== sessionId) {
-      throw new Error('The server returned an invalid Escort Wing launch view.');
+      throw new ClientGuardError('The server returned an invalid Escort Wing launch view.');
     }
     return reply;
   } catch (cause) {
@@ -6330,20 +6310,20 @@ export async function launchPdfEscortWing(
 ): Promise<PdfEscortWingLaunchResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.activeConsoleRoleId !== 'refinery-124-pdf-colonel') {
-    throw new Error('Only the active P.D.F. Colonel may launch the Escort Wing.');
+    throw new ClientGuardError('Only the active P.D.F. Colonel may launch the Escort Wing.');
   }
   requireFreshSessionAuthority('Reconnect before launching the Escort Wing.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedTurn, expectedRevision, expectedWingRevision };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'launchPdfEscortWing');
+  const call = commandCallable<typeof payload, unknown>('launchPdfEscortWing');
   try {
     const reply = pdfEscortWingLaunchResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== payload.requestId ||
         reply.turn !== expectedTurn || reply.revision !== expectedRevision + 1 ||
         reply.wingRevision !== expectedWingRevision + 1 || !reply.launched) {
-      throw new Error('The server returned an invalid Escort Wing launch receipt.');
+      throw new ClientGuardError('The server returned an invalid Escort Wing launch receipt.');
     }
     if (!authorityCheckpointIsCurrent(checkpoint)) return reply;
     return reply;
@@ -6360,14 +6340,13 @@ export async function getAegisFighterWingLaunch(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.sessionId !== store.session.id ||
       store.me.activeConsoleRoleId !== 'wing-commander') {
-    throw new Error('Only the active AEGIS Wing Commander may read Fighter Bay launch authority.');
+    throw new ClientGuardError('Only the active AEGIS Wing Commander may read Fighter Bay launch authority.');
   }
   requireFreshSessionAuthority('Reconnect before reading Fighter Wing launch authority.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string; wingId: typeof wingId }, unknown>(
-    functions(), 'getAegisFighterWingLaunch',
+  const call = commandCallable<{ sessionId: string; wingId: typeof wingId }, unknown>('getAegisFighterWingLaunch',
   );
   try {
     const rawReply = (await call({ sessionId, wingId })).data;
@@ -6376,7 +6355,7 @@ export async function getAegisFighterWingLaunch(
         current.me?.sessionId !== sessionId || current.me?.activeConsoleRoleId !== 'wing-commander') return null;
     const reply = aegisFighterWingLaunchViewReply(rawReply);
     if (!reply || reply.sessionId !== sessionId || reply.wingId !== wingId) {
-      throw new Error('The server returned an invalid AEGIS Fighter Wing launch view.');
+      throw new ClientGuardError('The server returned an invalid AEGIS Fighter Wing launch view.');
     }
     return reply;
   } catch (cause) {
@@ -6398,20 +6377,20 @@ export async function launchAegisFighterWing(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.sessionId !== store.session.id ||
       store.me.activeConsoleRoleId !== 'wing-commander') {
-    throw new Error('Only the active AEGIS Wing Commander may launch a Fighter Wing.');
+    throw new ClientGuardError('Only the active AEGIS Wing Commander may launch a Fighter Wing.');
   }
   requireFreshSessionAuthority('Reconnect before launching the Fighter Wing.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedTurn, expectedRevision, expectedWingRevision, wingId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'launchAegisFighterWing');
+  const call = commandCallable<typeof payload, unknown>('launchAegisFighterWing');
   try {
     const reply = aegisFighterWingLaunchResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== payload.requestId ||
         reply.wingId !== wingId || reply.turn !== expectedTurn || reply.revision !== expectedRevision + 1 ||
         reply.wingRevision !== expectedWingRevision + 1 || !reply.launched) {
-      throw new Error('The server returned an invalid AEGIS Fighter Wing launch receipt.');
+      throw new ClientGuardError('The server returned an invalid AEGIS Fighter Wing launch receipt.');
     }
     if (!authorityCheckpointIsCurrent(checkpoint)) return reply;
     return reply;
@@ -6434,10 +6413,10 @@ export async function passWolfFighterLaunchChoice(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.sessionId !== store.session.id ||
       store.me.activeConsoleRoleId !== roleId) {
-    throw new Error(`Only the active ${roleId} console may pass this fighter launch choice.`);
+    throw new ClientGuardError(`Only the active ${roleId} console may pass this fighter launch choice.`);
   }
   if ((sourceId === 'maliades') !== (expectedWingRevision === undefined)) {
-    throw new Error('The fighter launch pass requires the current wing revision when applicable.');
+    throw new ClientGuardError('The fighter launch pass requires the current wing revision when applicable.');
   }
   requireFreshSessionAuthority('Reconnect before passing this fighter launch choice.');
   const sessionId = store.session.id;
@@ -6448,16 +6427,16 @@ export async function passWolfFighterLaunchChoice(
     sessionId, requestId, sourceId, expectedTurn, expectedRevision,
     ...(expectedWingRevision === undefined ? {} : { expectedWingRevision }),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'passWolfFighterLaunchChoice');
+  const call = commandCallable<typeof payload, unknown>('passWolfFighterLaunchChoice');
   try {
     const reply = wolfFighterLaunchChoiceResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId ||
         reply.sourceId !== sourceId || reply.turn !== expectedTurn || reply.revision !== expectedRevision + 1) {
-      throw new Error('The server returned an invalid fighter launch pass receipt.');
+      throw new ClientGuardError('The server returned an invalid fighter launch pass receipt.');
     }
     const current = useSessionStore.getState();
     if (!authorityCheckpointIsCurrent(checkpoint) || current.me?.activeConsoleRoleId !== roleId) {
-      throw new Error('The fighter launch authority changed before the pass committed.');
+      throw new ClientGuardError('The fighter launch authority changed before the pass committed.');
     }
     return reply;
   } catch (cause) {
@@ -6471,7 +6450,7 @@ export async function getWolfCommanderTargeting(): Promise<WolfCommanderTargetin
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.replacementRoleId !== 'wolf-commander' ||
       store.me.replacementStatus != null) {
-    throw new Error('Only the active Wolf Commander may read targeting dice.');
+    throw new ClientGuardError('Only the active Wolf Commander may read targeting dice.');
   }
   requireFreshSessionAuthority('Reconnect before reading Wolf targeting dice.');
   const sessionId = store.session.id;
@@ -6479,16 +6458,16 @@ export async function getWolfCommanderTargeting(): Promise<WolfCommanderTargetin
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfCommanderTargeting');
+  const call = commandCallable<typeof payload, unknown>('getWolfCommanderTargeting');
   try {
     const reply = wolfCommanderTargetingReadReply((await call(payload)).data);
-    if (!reply) throw new Error('The server returned an invalid Wolf Commander targeting view.');
+    if (!reply) throw new ClientGuardError('The server returned an invalid Wolf Commander targeting view.');
     if (reply.sessionId !== sessionId ||
         (reply.type === 'wolf-commander-targeting-view' && reply.turn !== expectedCycle)) {
-      throw new Error('The server returned a Wolf Commander targeting view for another session.');
+      throw new ClientGuardError('The server returned a Wolf Commander targeting view for another session.');
     }
     if (!wolfCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint, expectedCycle)) {
-      throw new Error('The Wolf Commander session or authority changed before this response arrived.');
+      throw new ClientGuardError('The Wolf Commander session or authority changed before this response arrived.');
     }
     return reply;
   } catch (cause) {
@@ -6502,21 +6481,21 @@ export async function getWolfCommanderCycleAttackDial(): Promise<WolfCommanderCy
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.replacementRoleId !== 'wolf-commander' ||
       store.me.replacementStatus != null || store.me.role !== 'player') {
-    throw new Error('Only the active Wolf Commander may read the cycle attack dial.');
+    throw new ClientGuardError('Only the active Wolf Commander may read the cycle attack dial.');
   }
   requireFreshSessionAuthority('Reconnect before reading the Commander attack dial.');
   const sessionId = store.session.id;
   const expectedCycle = store.session.currentTurn;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getWolfCommanderCycleAttackDial');
+  const call = commandCallable<{ sessionId: string }, unknown>('getWolfCommanderCycleAttackDial');
   try {
     const view = wolfCommanderCycleAttackDialViewReply((await call({ sessionId })).data);
     if (!view || view.sessionId !== sessionId || view.cycle !== store.session.currentTurn) {
-      throw new Error('The server returned an invalid Commander pursuit dial.');
+      throw new ClientGuardError('The server returned an invalid Commander pursuit dial.');
     }
     if (!wolfCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint, expectedCycle)) {
-      throw new Error('The Wolf Commander session or authority changed before this response arrived.');
+      throw new ClientGuardError('The Wolf Commander session or authority changed before this response arrived.');
     }
     return view;
   } catch (cause) {
@@ -6534,7 +6513,7 @@ export async function commitWolfCommanderAttackDial(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.replacementRoleId !== 'wolf-commander' ||
       store.me.replacementStatus != null || store.me.role !== 'player') {
-    throw new Error('Only the active Wolf Commander may commit the cycle attack dial.');
+    throw new ClientGuardError('Only the active Wolf Commander may commit the cycle attack dial.');
   }
   requireFreshSessionAuthority('Reconnect before committing the Commander attack dial.');
   const sessionId = store.session.id;
@@ -6543,16 +6522,16 @@ export async function commitWolfCommanderAttackDial(
   const payload = {
     sessionId, requestId: commandId(), expectedCycle, expectedNavigationRevision, targetGroupId,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfCommanderAttackDial');
+  const call = commandCallable<typeof payload, unknown>('commitWolfCommanderAttackDial');
   try {
     const result = wolfCommanderCycleAttackResultReply((await call(payload)).data);
     if (!result || result.sessionId !== sessionId || result.requestId !== payload.requestId ||
         result.cycle !== expectedCycle || result.groupId !== targetGroupId ||
         result.navigationRevision !== expectedNavigationRevision || result.attackNumber < 1) {
-      throw new Error('The server returned an invalid Commander attack dial receipt.');
+      throw new ClientGuardError('The server returned an invalid Commander attack dial receipt.');
     }
     if (!wolfCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint, expectedCycle)) {
-      throw new Error('The Wolf Commander session or authority changed before this dial was confirmed.');
+      throw new ClientGuardError('The Wolf Commander session or authority changed before this dial was confirmed.');
     }
     return result;
   } catch (cause) {
@@ -6566,21 +6545,21 @@ export async function getWolfCommanderRangeTargetDial(): Promise<WolfCommanderRa
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.replacementRoleId !== 'wolf-commander' ||
       store.me.replacementStatus != null || store.me.role !== 'player') {
-    throw new Error('Only the active Wolf Commander may read the range target dial.');
+    throw new ClientGuardError('Only the active Wolf Commander may read the range target dial.');
   }
   requireFreshSessionAuthority('Reconnect before reading the Commander range target dial.');
   const sessionId = store.session.id;
   const expectedCycle = store.session.currentTurn;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getWolfCommanderRangeTargetDial');
+  const call = commandCallable<{ sessionId: string }, unknown>('getWolfCommanderRangeTargetDial');
   try {
     const view = wolfCommanderRangeTargetDialViewReply((await call({ sessionId })).data);
     if (!view || view.sessionId !== sessionId || view.turn !== expectedCycle) {
-      throw new Error('The server returned an invalid Commander range target dial.');
+      throw new ClientGuardError('The server returned an invalid Commander range target dial.');
     }
     if (!wolfCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint, expectedCycle)) {
-      throw new Error('The Wolf Commander session or authority changed before this response arrived.');
+      throw new ClientGuardError('The Wolf Commander session or authority changed before this response arrived.');
     }
     return view;
   } catch (cause) {
@@ -6598,14 +6577,14 @@ export async function applyWolfCommanderRangeTargetAdjustment(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.replacementRoleId !== 'wolf-commander' ||
       store.me.replacementStatus != null || store.me.role !== 'player') {
-    throw new Error('Only the active Wolf Commander may adjust a range target.');
+    throw new ClientGuardError('Only the active Wolf Commander may adjust a range target.');
   }
   requireFreshSessionAuthority('Reconnect before adjusting a Wolf range target.');
   if (view.sessionId !== store.session.id || view.adjustmentUsed || (delta !== -1 && delta !== 1)) {
-    throw new Error('Refresh the live Commander range target dial before making a choice.');
+    throw new ClientGuardError('Refresh the live Commander range target dial before making a choice.');
   }
   const selected = view.ships.find((ship) => ship.rosterIndex === rosterIndex);
-  if (!selected) throw new Error('Select a Wolf ship from the current range target dial.');
+  if (!selected) throw new ClientGuardError('Select a Wolf ship from the current range target dial.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
@@ -6614,7 +6593,7 @@ export async function applyWolfCommanderRangeTargetAdjustment(
     expectedTurn: view.turn, expectedRevision: view.revision,
     range: view.range, rosterIndex, delta,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'applyWolfCommanderRangeTargetAdjustment');
+  const call = commandCallable<typeof payload, unknown>('applyWolfCommanderRangeTargetAdjustment');
   try {
     const result = wolfCommanderRangeTargetAdjustmentResultReply((await call(payload)).data);
     if (!result || result.sessionId !== sessionId || result.requestId !== payload.requestId ||
@@ -6623,10 +6602,10 @@ export async function applyWolfCommanderRangeTargetAdjustment(
         result.instanceId !== `${rosterIndex}:${selected.shipId}` || result.fromTarget !== selected.currentTarget ||
         result.fromTargetNumber !== selected.currentTargetNumber ||
         view.ring[result.toTargetNumber - 1]?.targetId !== result.toTarget || result.delta !== delta) {
-      throw new Error('The server returned an invalid Commander target adjustment receipt.');
+      throw new ClientGuardError('The server returned an invalid Commander target adjustment receipt.');
     }
     if (!wolfCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint, view.turn)) {
-      throw new Error('The Wolf Commander session or authority changed before the target adjustment was confirmed.');
+      throw new ClientGuardError('The Wolf Commander session or authority changed before the target adjustment was confirmed.');
     }
     return result;
   } catch (cause) {
@@ -6643,27 +6622,27 @@ export async function publishWolfCommanderAddress(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       store.me.replacementRoleId !== 'wolf-commander' || store.me.replacementStatus != null) {
-    throw new Error('Only the active Wolf Commander may address the fleet.');
+    throw new ClientGuardError('Only the active Wolf Commander may address the fleet.');
   }
   requireFreshSessionAuthority('Reconnect before addressing the fleet.');
   const text = message.trim();
   if (!Number.isSafeInteger(expectedCycle) || expectedCycle !== store.session.currentTurn ||
       text.length < 1 || text.length > 1000) {
-    throw new Error('Use a short message for the current cycle.');
+    throw new ClientGuardError('Use a short message for the current cycle.');
   }
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedCycle, message: text };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'publishWolfCommanderAddress');
+  const call = commandCallable<typeof payload, unknown>('publishWolfCommanderAddress');
   try {
     const result = wolfCommanderAddressResultReply((await call(payload)).data);
     if (!result || result.sessionId !== sessionId || result.requestId !== payload.requestId ||
         result.cycle !== expectedCycle) {
-      throw new Error('The server returned an invalid Commander address receipt.');
+      throw new ClientGuardError('The server returned an invalid Commander address receipt.');
     }
     if (!wolfCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint, expectedCycle)) {
-      throw new Error('The Wolf Commander session or authority changed before this address was confirmed.');
+      throw new ClientGuardError('The Wolf Commander session or authority changed before this address was confirmed.');
     }
     return result;
   } catch (cause) {
@@ -6681,13 +6660,13 @@ export async function createWolfAmnestyOffer(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       store.me.replacementRoleId !== 'wolf-commander' || store.me.replacementStatus != null) {
-    throw new Error('Only the active Wolf Commander may offer amnesty.');
+    throw new ClientGuardError('Only the active Wolf Commander may offer amnesty.');
   }
   requireFreshSessionAuthority('Reconnect before offering amnesty.');
   if (!Number.isSafeInteger(expectedCycle) || expectedCycle !== store.session.currentTurn ||
       typeof targetShipId !== 'string' || !targetShipId.trim() ||
       !Number.isSafeInteger(responseDeadlineMinutes) || responseDeadlineMinutes < 1 || responseDeadlineMinutes > 1440) {
-    throw new Error('Choose a target ship and response deadline for the current cycle.');
+    throw new ClientGuardError('Choose a target ship and response deadline for the current cycle.');
   }
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
@@ -6695,15 +6674,15 @@ export async function createWolfAmnestyOffer(
   const payload = {
     sessionId, requestId: commandId(), expectedCycle, targetShipId, responseDeadlineMinutes,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'createWolfAmnestyOffer');
+  const call = commandCallable<typeof payload, unknown>('createWolfAmnestyOffer');
   try {
     const result = wolfAmnestyMutationResultReply((await call(payload)).data);
     if (!result || result.sessionId !== sessionId || result.cycle !== expectedCycle ||
         result.targetShipId !== targetShipId || result.status !== 'offered') {
-      throw new Error('The server returned an invalid Commander amnesty offer.');
+      throw new ClientGuardError('The server returned an invalid Commander amnesty offer.');
     }
     if (!wolfCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint, expectedCycle)) {
-      throw new Error('The Wolf Commander session or authority changed before this offer was confirmed.');
+      throw new ClientGuardError('The Wolf Commander session or authority changed before this offer was confirmed.');
     }
     return result;
   } catch (cause) {
@@ -6717,25 +6696,25 @@ export async function getWolfAmnestyView(): Promise<WolfAmnestyView> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.replacementStatus != null ||
       (store.me.role !== 'player' && store.me.role !== 'gm')) {
-    throw new Error('An active player or facilitator session authority is required to read amnesty.');
+    throw new ClientGuardError('An active player or facilitator session authority is required to read amnesty.');
   }
   if (store.me.role === 'gm' && (!store.gmInstance || store.gmInstance.sessionId !== store.session.id ||
       store.gmInstance.uid !== store.me.uid)) {
-    throw new Error('Reconnect through the current facilitator instance before reading amnesty.');
+    throw new ClientGuardError('Reconnect through the current facilitator instance before reading amnesty.');
   }
   requireFreshSessionAuthority('Reconnect before reading the private amnesty record.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfAmnestyView');
+  const call = commandCallable<typeof payload, unknown>('getWolfAmnestyView');
   try {
     const view = wolfAmnestyViewReply((await call(payload)).data);
     if (!view || view.sessionId !== sessionId) {
-      throw new Error('The server returned an invalid private amnesty view.');
+      throw new ClientGuardError('The server returned an invalid private amnesty view.');
     }
     if (!authorityCheckpointIsCurrent(checkpoint)) {
-      throw new Error('The session or player authority changed before this private view arrived.');
+      throw new ClientGuardError('The session or player authority changed before this private view arrived.');
     }
     return view;
   } catch (cause) {
@@ -6751,27 +6730,27 @@ export async function respondToWolfAmnesty(
 ): Promise<WolfAmnestyMutationResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' || store.me.replacementStatus != null) {
-    throw new Error('An active ship captain is required to respond to amnesty.');
+    throw new ClientGuardError('An active ship captain is required to respond to amnesty.');
   }
   requireFreshSessionAuthority('Reconnect before responding to amnesty.');
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (answer !== 'accept' && answer !== 'decline')) {
-    throw new Error('Refresh the current amnesty offer before responding.');
+    throw new ClientGuardError('Refresh the current amnesty offer before responding.');
   }
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedRevision, answer };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'respondToWolfAmnesty');
+  const call = commandCallable<typeof payload, unknown>('respondToWolfAmnesty');
   try {
     const result = wolfAmnestyMutationResultReply((await call(payload)).data);
     const expectedStatus = answer === 'accept' ? 'accepted-pending-facilitator' : 'declined';
     if (!result || result.sessionId !== sessionId || result.revision !== expectedRevision + 1 ||
         result.response !== answer || result.status !== expectedStatus) {
-      throw new Error('The server returned an invalid amnesty response receipt.');
+      throw new ClientGuardError('The server returned an invalid amnesty response receipt.');
     }
     if (!authorityCheckpointIsCurrent(checkpoint)) {
-      throw new Error('The session or captain authority changed before this response was confirmed.');
+      throw new ClientGuardError('The session or captain authority changed before this response was confirmed.');
     }
     return result;
   } catch (cause) {
@@ -6789,27 +6768,27 @@ export async function recordWolfAmnestyConsequence(
   const instance = store.gmInstance;
   if (!store.session || !store.me || store.me.role !== 'gm' || !instance ||
       instance.sessionId !== store.session.id || instance.uid !== store.me.uid) {
-    throw new Error('A current facilitator instance is required to rule on amnesty.');
+    throw new ClientGuardError('A current facilitator instance is required to rule on amnesty.');
   }
   requireFreshSessionAuthority('Reconnect before recording the facilitator consequence.');
   const ruling = text.trim();
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1 || ruling.length < 1 || ruling.length > 2000) {
-    throw new Error('Write an explicit facilitator consequence for the current amnesty record.');
+    throw new ClientGuardError('Write an explicit facilitator consequence for the current amnesty record.');
   }
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   const instanceId = instance.id;
   await ensureSignedIn();
   const payload = { sessionId, instanceId, requestId: commandId(), expectedRevision, text: ruling };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'recordWolfAmnestyConsequence');
+  const call = commandCallable<typeof payload, unknown>('recordWolfAmnestyConsequence');
   try {
     const result = wolfAmnestyMutationResultReply((await call(payload)).data);
     if (!result || result.sessionId !== sessionId || result.revision !== expectedRevision + 1 ||
         result.status !== 'facilitator-ruled' || result.ruling !== ruling) {
-      throw new Error('The server returned an invalid facilitator consequence receipt.');
+      throw new ClientGuardError('The server returned an invalid facilitator consequence receipt.');
     }
     if (!facilitatorRuleCallAuthorityCheckpointIsCurrent(sessionId, instanceId, checkpoint)) {
-      throw new Error('The session or facilitator authority changed before this consequence was confirmed.');
+      throw new ClientGuardError('The session or facilitator authority changed before this consequence was confirmed.');
     }
     return result;
   } catch (cause) {
@@ -6827,7 +6806,7 @@ export async function applyWolfCommanderTargetRerolls(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.replacementRoleId !== 'wolf-commander' ||
       store.me.replacementStatus != null) {
-    throw new Error('Only the active Wolf Commander may reroll targeting dice.');
+    throw new ClientGuardError('Only the active Wolf Commander may reroll targeting dice.');
   }
   requireFreshSessionAuthority('Reconnect before rerolling Wolf targeting dice.');
   const sessionId = store.session.id;
@@ -6840,15 +6819,15 @@ export async function applyWolfCommanderTargetRerolls(
     expectedRevision,
     rosterIndexes: [...rosterIndexes],
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'applyWolfCommanderTargetRerolls');
+  const call = commandCallable<typeof payload, unknown>('applyWolfCommanderTargetRerolls');
   try {
     const reply = wolfCommanderTargetRerollReply((await call(payload)).data);
-    if (!reply) throw new Error('The server returned an invalid Wolf Commander reroll receipt.');
+    if (!reply) throw new ClientGuardError('The server returned an invalid Wolf Commander reroll receipt.');
     if (reply.sessionId !== sessionId) {
-      throw new Error('The server returned a Wolf Commander reroll receipt for another session.');
+      throw new ClientGuardError('The server returned a Wolf Commander reroll receipt for another session.');
     }
     if (!wolfCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint, expectedTurn)) {
-      throw new Error('The Wolf Commander session or authority changed before this response arrived.');
+      throw new ClientGuardError('The Wolf Commander session or authority changed before this response arrived.');
     }
     return reply;
   } catch (cause) {
@@ -6865,21 +6844,21 @@ export async function finishWolfCommanderTargetingRerolls(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.replacementRoleId !== 'wolf-commander' ||
       store.me.replacementStatus != null) {
-    throw new Error('Only the active Wolf Commander may finish targeting rerolls.');
+    throw new ClientGuardError('Only the active Wolf Commander may finish targeting rerolls.');
   }
   requireFreshSessionAuthority('Reconnect before finishing Wolf targeting rerolls.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedTurn, expectedRevision };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'finishWolfCommanderTargetingRerolls');
+  const call = commandCallable<typeof payload, unknown>('finishWolfCommanderTargetingRerolls');
   try {
     const reply = wolfCommanderTargetingFinishReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId) {
-      throw new Error('The server returned an invalid Wolf Commander finish receipt.');
+      throw new ClientGuardError('The server returned an invalid Wolf Commander finish receipt.');
     }
     if (!wolfCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint, expectedTurn)) {
-      throw new Error('The Wolf Commander session or authority changed before this response arrived.');
+      throw new ClientGuardError('The Wolf Commander session or authority changed before this response arrived.');
     }
     return reply;
   } catch (cause) {
@@ -6893,21 +6872,21 @@ export async function getAegisCommandAndControl(): Promise<AegisCommandAndContro
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new Error('Only the active AEGIS Executive Officer may read Command and Control.');
+    throw new ClientGuardError('Only the active AEGIS Executive Officer may read Command and Control.');
   }
   requireFreshSessionAuthority('Reconnect before reading AEGIS Command and Control.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getAegisCommandAndControl');
+  const call = commandCallable<typeof payload, unknown>('getAegisCommandAndControl');
   try {
     const reply = aegisCommandAndControlViewReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId) {
-      throw new Error('The server returned an invalid AEGIS Command and Control view.');
+      throw new ClientGuardError('The server returned an invalid AEGIS Command and Control view.');
     }
     if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The AEGIS Executive Officer session or authority changed before this response arrived.');
+      throw new ClientGuardError('The AEGIS Executive Officer session or authority changed before this response arrived.');
     }
     return reply;
   } catch (cause) {
@@ -6925,7 +6904,7 @@ export async function applyAegisCommandAndControl(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new Error('Only the active AEGIS Executive Officer may use Command and Control.');
+    throw new ClientGuardError('Only the active AEGIS Executive Officer may use Command and Control.');
   }
   requireFreshSessionAuthority('Reconnect before redirecting a Wolf ship.');
   const sessionId = store.session.id;
@@ -6934,15 +6913,15 @@ export async function applyAegisCommandAndControl(
   const payload = {
     sessionId, requestId: commandId(), expectedTurn, expectedRevision, rosterIndex,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'applyAegisCommandAndControl');
+  const call = commandCallable<typeof payload, unknown>('applyAegisCommandAndControl');
   try {
     const reply = aegisCommandAndControlResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== payload.requestId ||
         reply.turn !== expectedTurn || reply.revision !== expectedRevision + 1 || reply.rosterIndex !== rosterIndex) {
-      throw new Error('The server returned an invalid AEGIS Command and Control receipt.');
+      throw new ClientGuardError('The server returned an invalid AEGIS Command and Control receipt.');
     }
     if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The AEGIS Executive Officer session or authority changed before this response arrived.');
+      throw new ClientGuardError('The AEGIS Executive Officer session or authority changed before this response arrived.');
     }
     return reply;
   } catch (cause) {
@@ -6959,7 +6938,7 @@ export async function passAegisCommandAndControl(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new Error('Only the active AEGIS Executive Officer may pass Command and Control.');
+    throw new ClientGuardError('Only the active AEGIS Executive Officer may pass Command and Control.');
   }
   requireFreshSessionAuthority('Reconnect before passing AEGIS Command and Control.');
   const sessionId = store.session.id;
@@ -6968,15 +6947,15 @@ export async function passAegisCommandAndControl(
   const payload = {
     sessionId, requestId: commandId(), expectedTurn, expectedRevision,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'passAegisCommandAndControl');
+  const call = commandCallable<typeof payload, unknown>('passAegisCommandAndControl');
   try {
     const reply = aegisCommandAndControlPassResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== payload.requestId ||
         reply.turn !== expectedTurn || reply.revision !== expectedRevision + 1) {
-      throw new Error('The server returned an invalid AEGIS Command and Control pass receipt.');
+      throw new ClientGuardError('The server returned an invalid AEGIS Command and Control pass receipt.');
     }
     if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The AEGIS Executive Officer session or authority changed before this response arrived.');
+      throw new ClientGuardError('The AEGIS Executive Officer session or authority changed before this response arrived.');
     }
     return reply;
   } catch (cause) {
@@ -7433,20 +7412,20 @@ function currentBoardingCrewAuthorityIsCurrent(
 export async function getWolfBoardingDefenceChoice(): Promise<WolfBoardingDefenceChoiceReadResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' || store.me.replacementStatus != null) {
-    throw new Error('Only a current ship crew member may read boarding defence.');
+    throw new ClientGuardError('Only a current ship crew member may read boarding defence.');
   }
   requireFreshSessionAuthority('Reconnect before reading boarding defence.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getWolfBoardingDefenceChoice');
+  const call = commandCallable<{ sessionId: string }, unknown>('getWolfBoardingDefenceChoice');
   try {
     const reply = wolfBoardingDefenceChoiceReadReply((await call({ sessionId })).data);
     if (!reply || reply.sessionId !== sessionId) {
-      throw new Error('The server returned an invalid boarding defence view.');
+      throw new ClientGuardError('The server returned an invalid boarding defence view.');
     }
     if (!currentBoardingCrewAuthorityIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The current ship crew authority changed before this boarding view arrived.');
+      throw new ClientGuardError('The current ship crew authority changed before this boarding view arrived.');
     }
     return reply;
   } catch (cause) {
@@ -7461,10 +7440,10 @@ export async function commitWolfBoardingDefenceChoice(
 ): Promise<WolfBoardingDefenceChoiceResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' || store.me.replacementStatus != null) {
-    throw new Error('Only a current ship crew member may choose boarding defence.');
+    throw new ClientGuardError('Only a current ship crew member may choose boarding defence.');
   }
   if (!Number.isSafeInteger(securityTeams) || securityTeams < 0) {
-    throw new Error('Choose a whole number of Security Teams from zero through the current ship inventory.');
+    throw new ClientGuardError('Choose a whole number of Security Teams from zero through the current ship inventory.');
   }
   requireFreshSessionAuthority('Reconnect before choosing boarding defence.');
   const sessionId = store.session.id;
@@ -7472,15 +7451,15 @@ export async function commitWolfBoardingDefenceChoice(
   await ensureSignedIn();
   const requestId = commandId();
   const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision, targetShipId, securityTeams };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfBoardingDefenceChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfBoardingDefenceChoice');
   try {
     const reply = wolfBoardingDefenceChoiceResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
         reply.revision !== revision + 1 || reply.targetShipId !== targetShipId || reply.securityTeams !== securityTeams) {
-      throw new Error('The server returned an invalid boarding defence receipt.');
+      throw new ClientGuardError('The server returned an invalid boarding defence receipt.');
     }
     if (!currentBoardingCrewAuthorityIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The current ship crew authority changed before boarding defence committed.');
+      throw new ClientGuardError('The current ship crew authority changed before boarding defence committed.');
     }
     return reply;
   } catch (cause) {
@@ -7640,26 +7619,26 @@ function currentBoardingFacilitatorAuthorityIsCurrent(
 /** Read the next boarding decision exposed to this connected player or facilitator. */
 export async function getWolfBoardingSpecialChoice(): Promise<WolfBoardingSpecialChoiceReadResult> {
   const store = useSessionStore.getState();
-  if (!store.session || !store.me) throw new Error('Join the current session before reading boarding choices.');
+  if (!store.session || !store.me) throw new ClientGuardError('Join the current session before reading boarding choices.');
   const sessionId = store.session.id;
   const uid = sessionAuthorityUid(store);
   const playerActor = store.me.role === 'player' && store.me.replacementStatus == null;
   const gmActor = store.me.role === 'gm' && Boolean(store.gmInstance && store.gmInstance.sessionId === sessionId &&
     store.gmInstance.uid === store.me.uid);
-  if (!playerActor && !gmActor) throw new Error('A current player or facilitator session is required.');
+  if (!playerActor && !gmActor) throw new ClientGuardError('A current player or facilitator session is required.');
   requireFreshSessionAuthority('Reconnect before reading boarding choices.');
   const instanceId = gmActor ? store.gmInstance?.id : undefined;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, uid);
   await ensureSignedIn();
   const payload = { sessionId, ...(instanceId ? { instanceId } : {}) };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfBoardingSpecialChoice');
+  const call = commandCallable<typeof payload, unknown>('getWolfBoardingSpecialChoice');
   try {
     const reply = wolfBoardingSpecialChoiceReadReply((await call(payload)).data);
-    if (!reply || reply.sessionId !== sessionId) throw new Error('The server returned an invalid boarding choice view.');
+    if (!reply || reply.sessionId !== sessionId) throw new ClientGuardError('The server returned an invalid boarding choice view.');
     const current = gmActor && instanceId && uid
       ? currentBoardingFacilitatorAuthorityIsCurrent(sessionId, instanceId, uid, checkpoint)
       : currentBoardingCrewAuthorityIsCurrent(sessionId, checkpoint);
-    if (!current) throw new Error('The current boarding authority changed before this choice view arrived.');
+    if (!current) throw new ClientGuardError('The current boarding authority changed before this choice view arrived.');
     return reply;
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -7693,7 +7672,7 @@ export async function commitWolfBoardingSpecialChoice(
 ): Promise<WolfBoardingSpecialChoiceResult> {
   const initial = useSessionStore.getState();
   if (!initial.session || !initial.me || !Number.isSafeInteger(turn) || turn < 1 ||
-      !Number.isSafeInteger(revision) || revision < 1) throw new Error('A current boarding choice revision is required.');
+      !Number.isSafeInteger(revision) || revision < 1) throw new ClientGuardError('A current boarding choice revision is required.');
   const ruling = choice.kind === 'commander-ruling';
   const sessionId = initial.session.id;
   const uid = sessionAuthorityUid(initial);
@@ -7701,7 +7680,7 @@ export async function commitWolfBoardingSpecialChoice(
   if (ruling
       ? initial.me.role !== 'gm' || !instance || instance.sessionId !== sessionId || instance.uid !== initial.me.uid
       : initial.me.role !== 'player' || initial.me.replacementStatus != null) {
-    throw new Error(ruling ? 'An active facilitator instance is required to record the ruling.'
+    throw new ClientGuardError(ruling ? 'An active facilitator instance is required to record the ruling.'
       : 'A current player with boarding authority is required.');
   }
   requireFreshSessionAuthority('Reconnect before committing the boarding choice.');
@@ -7713,15 +7692,16 @@ export async function commitWolfBoardingSpecialChoice(
     () => ({ payload: commandId(), expected: { attack: revision } }));
   const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision,
     ...(instance ? { instanceId: instance.id } : {}), choice };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfBoardingSpecialChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfBoardingSpecialChoice');
   let response: unknown;
   try {
     response = (await call(payload)).data;
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
     boardingSpecialChoiceAttempts.settle(attemptKey, requestId, cause);
-    if (isCommandOutcomeUnknown(cause)) {
-      throw Object.assign(new Error(UNCERTAIN_BOARDING_CHOICE_MESSAGE), { code: commandErrorCode(cause) });
+    if (causeOutcomeUnknown(cause)) {
+      throw new CommandFailure({ kind: 'unavailable-service', code: commandErrorCode(cause),
+        message: UNCERTAIN_BOARDING_CHOICE_MESSAGE }, { cause });
     }
     throw cause;
   }
@@ -7730,12 +7710,12 @@ export async function commitWolfBoardingSpecialChoice(
     const reply = wolfBoardingSpecialChoiceResultReply(response);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
         reply.revision !== revision + 1 || reply.choiceKind !== choice.kind) {
-      throw new Error('The server returned an invalid boarding choice receipt.');
+      throw new ClientGuardError('The server returned an invalid boarding choice receipt.');
     }
     const current = instance && uid
       ? currentBoardingFacilitatorAuthorityIsCurrent(sessionId, instance.id, uid, checkpoint)
       : currentBoardingCrewAuthorityIsCurrent(sessionId, checkpoint);
-    if (!current) throw new Error('The current boarding authority changed before the choice committed.');
+    if (!current) throw new ClientGuardError('The current boarding authority changed before the choice committed.');
     return reply;
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -7748,18 +7728,18 @@ export async function getWolfForceFieldChoice(): Promise<WolfForceFieldChoiceRea
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       store.me.replacementRoleId !== 'gorgoneion-captain' || store.me.replacementStatus != null) {
-    throw new Error('Only the current Gorgoneion Captain may read the Force Field choice.');
+    throw new ClientGuardError('Only the current Gorgoneion Captain may read the Force Field choice.');
   }
   requireFreshSessionAuthority('Reconnect before reading the Force Field choice.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getWolfForceFieldChoice');
+  const call = commandCallable<{ sessionId: string }, unknown>('getWolfForceFieldChoice');
   try {
     const reply = wolfForceFieldChoiceReadReply((await call({ sessionId })).data);
-    if (!reply || reply.sessionId !== sessionId) throw new Error('The server returned an invalid Force Field choice view.');
+    if (!reply || reply.sessionId !== sessionId) throw new ClientGuardError('The server returned an invalid Force Field choice view.');
     if (!gorgoneionCaptainAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The Gorgoneion Captain authority changed before this Force Field view arrived.');
+      throw new ClientGuardError('The Gorgoneion Captain authority changed before this Force Field view arrived.');
     }
     return reply;
   } catch (cause) {
@@ -7775,7 +7755,7 @@ export async function commitWolfForceFieldChoice(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       store.me.replacementRoleId !== 'gorgoneion-captain' || store.me.replacementStatus != null) {
-    throw new Error('Only the current Gorgoneion Captain may choose the Force Field target.');
+    throw new ClientGuardError('Only the current Gorgoneion Captain may choose the Force Field target.');
   }
   requireFreshSessionAuthority('Reconnect before choosing the Force Field target.');
   const sessionId = store.session.id;
@@ -7783,16 +7763,16 @@ export async function commitWolfForceFieldChoice(
   await ensureSignedIn();
   const requestId = commandId();
   const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision, targetShipId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfForceFieldChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfForceFieldChoice');
   try {
     const reply = wolfForceFieldChoiceResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
         reply.revision !== revision + 1 || reply.targetShipId !== targetShipId ||
         reply.choiceStatus !== (targetShipId === null ? 'passed' : 'selected')) {
-      throw new Error('The server returned an invalid Force Field choice receipt.');
+      throw new ClientGuardError('The server returned an invalid Force Field choice receipt.');
     }
     if (!gorgoneionCaptainAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The Gorgoneion Captain authority changed before the Force Field choice committed.');
+      throw new ClientGuardError('The Gorgoneion Captain authority changed before the Force Field choice committed.');
     }
     return reply;
   } catch (cause) {
@@ -7805,18 +7785,18 @@ export async function commitWolfForceFieldChoice(
 export async function getWolfRangeActionChoice(): Promise<WolfRangeActionChoiceReadResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' || store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new Error('Only the active AEGIS Executive Officer may read Wolf range choices.');
+    throw new ClientGuardError('Only the active AEGIS Executive Officer may read Wolf range choices.');
   }
   requireFreshSessionAuthority('Reconnect before reading Wolf range choices.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getWolfRangeActionChoice');
+  const call = commandCallable<{ sessionId: string }, unknown>('getWolfRangeActionChoice');
   try {
     const reply = wolfRangeActionChoiceReadReply((await call({ sessionId })).data);
-    if (!reply || reply.sessionId !== sessionId) throw new Error('The server returned an invalid Wolf range choice view.');
+    if (!reply || reply.sessionId !== sessionId) throw new ClientGuardError('The server returned an invalid Wolf range choice view.');
     if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The Executive Officer session or authority changed before this range view arrived.');
+      throw new ClientGuardError('The Executive Officer session or authority changed before this range view arrived.');
     }
     return reply;
   } catch (cause) {
@@ -7846,21 +7826,21 @@ export async function getWolfRangeSupportActionChoice(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       (sourceId === 'gorgoneion-missile-array' && store.me.replacementRoleId !== 'gorgoneion-captain')) {
-    throw new Error('The assigned current support actor may read this Wolf range choice.');
+    throw new ClientGuardError('The assigned current support actor may read this Wolf range choice.');
   }
   requireFreshSessionAuthority('Reconnect before reading Wolf range support choices.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, sourceId, range };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfRangeSupportActionChoice');
+  const call = commandCallable<typeof payload, unknown>('getWolfRangeSupportActionChoice');
   try {
     const reply = wolfRangeSupportChoiceViewReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.range !== range || reply.sourceId !== sourceId) {
-      throw new Error('The server returned an invalid Wolf range support view.');
+      throw new ClientGuardError('The server returned an invalid Wolf range support view.');
     }
     if (!wolfRangeSupportActorAuthorityCheckpointIsCurrent(sessionId, sourceId, checkpoint)) {
-      throw new Error('The support actor session or authority changed before this range view arrived.');
+      throw new ClientGuardError('The support actor session or authority changed before this range view arrived.');
     }
     return reply;
   } catch (cause) {
@@ -7881,12 +7861,12 @@ export async function commitWolfRangeSupportActionChoice(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       (sourceId === 'gorgoneion-missile-array' && store.me.replacementRoleId !== 'gorgoneion-captain')) {
-    throw new Error('The assigned current support actor may commit this Wolf range choice.');
+    throw new ClientGuardError('The assigned current support actor may commit this Wolf range choice.');
   }
   requireFreshSessionAuthority('Reconnect before choosing a Wolf range support action.');
   if ((sourceId === 'boa' && use && (typeof targetContactId !== 'string' || !/^contact-[1-9]\d*$/.test(targetContactId))) ||
       ((sourceId !== 'boa' || !use) && targetContactId !== undefined)) {
-    throw new Error('Choose one available Boa contact only when using Scrap.');
+    throw new ClientGuardError('Choose one available Boa contact only when using Scrap.');
   }
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
@@ -7896,16 +7876,16 @@ export async function commitWolfRangeSupportActionChoice(
     sessionId, requestId, expectedTurn: turn, expectedRevision: revision, range, sourceId, use,
     ...(targetContactId === undefined ? {} : { targetContactId }),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfRangeSupportActionChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfRangeSupportActionChoice');
   try {
     const reply = wolfRangeSupportChoiceResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId ||
         reply.turn !== turn || reply.revision !== revision + 1 || reply.range !== range || reply.sourceId !== sourceId ||
         reply.choiceStatus !== (use ? 'used' : 'passed') || reply.actionCount !== (use ? 1 : 0)) {
-      throw new Error('The server returned an invalid Wolf range support receipt.');
+      throw new ClientGuardError('The server returned an invalid Wolf range support receipt.');
     }
     if (!wolfRangeSupportActorAuthorityCheckpointIsCurrent(sessionId, sourceId, checkpoint)) {
-      throw new Error('The support actor session or authority changed before this range choice committed.');
+      throw new ClientGuardError('The support actor session or authority changed before this range choice committed.');
     }
     return reply;
   } catch (cause) {
@@ -7922,21 +7902,21 @@ export async function getWolfFighterRangeActionChoice(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       store.me.activeConsoleRoleId !== 'wing-commander') {
-    throw new Error('Only the active AEGIS Wing Commander may read fighter range choices.');
+    throw new ClientGuardError('Only the active AEGIS Wing Commander may read fighter range choices.');
   }
   requireFreshSessionAuthority('Reconnect before reading fighter range choices.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, range, sourceId: wingId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfFighterRangeActionChoice');
+  const call = commandCallable<typeof payload, unknown>('getWolfFighterRangeActionChoice');
   try {
     const reply = wolfFighterRangeActionViewReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.range !== range || reply.wingId !== wingId) {
-      throw new Error('The server returned an invalid fighter range choice view.');
+      throw new ClientGuardError('The server returned an invalid fighter range choice view.');
     }
     if (!aegisWingCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The AEGIS Wing Commander session or authority changed before this range view arrived.');
+      throw new ClientGuardError('The AEGIS Wing Commander session or authority changed before this range view arrived.');
     }
     return reply;
   } catch (cause) {
@@ -7956,7 +7936,7 @@ export async function commitWolfFighterRangeActionChoice(
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' ||
       store.me.activeConsoleRoleId !== 'wing-commander') {
-    throw new Error('Only the active AEGIS Wing Commander may commit fighter range choices.');
+    throw new ClientGuardError('Only the active AEGIS Wing Commander may commit fighter range choices.');
   }
   requireFreshSessionAuthority('Reconnect before committing fighter range choices.');
   let payloadChoice: Readonly<{ fighterIndexes: readonly number[] }> |
@@ -7965,7 +7945,7 @@ export async function commitWolfFighterRangeActionChoice(
   if (range === 'short-range') {
     const indexes = [...choices as readonly number[]];
     if (indexes.some((index) => !Number.isSafeInteger(index) || index < 0) ||
-        new Set(indexes).size !== indexes.length) throw new Error('Choose each available Short Range fighter at most once.');
+        new Set(indexes).size !== indexes.length) throw new ClientGuardError('Choose each available Short Range fighter at most once.');
     expectedIndexes = [...indexes].sort((left, right) => left - right);
     payloadChoice = { fighterIndexes: expectedIndexes };
   } else {
@@ -7975,7 +7955,7 @@ export async function commitWolfFighterRangeActionChoice(
         (action.kind !== 'attack' && action.kind !== 'target-shift') ||
         (action.kind === 'target-shift' && action.shift !== -1 && action.shift !== 1)) ||
         new Set(actions.map(({ fighterIndex }) => fighterIndex)).size !== actions.length) {
-      throw new Error('A fighter can make only one valid Medium Range choice.');
+      throw new ClientGuardError('A fighter can make only one valid Medium Range choice.');
     }
     actions.sort((left, right) => left.fighterIndex - right.fighterIndex);
     expectedIndexes = actions.map(({ fighterIndex }) => fighterIndex);
@@ -7991,17 +7971,17 @@ export async function commitWolfFighterRangeActionChoice(
   const requestId = commandId();
   const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision, range, sourceId: wingId,
     ...payloadChoice };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfFighterRangeActionChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfFighterRangeActionChoice');
   try {
     const reply = wolfFighterRangeActionResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
         reply.revision !== revision + 1 || reply.range !== range || reply.wingId !== wingId ||
         reply.actionCount !== expectedIndexes.length ||
         JSON.stringify(reply.selectedFighterIndexes) !== JSON.stringify(expectedIndexes)) {
-      throw new Error('The server returned an invalid fighter range choice receipt.');
+      throw new ClientGuardError('The server returned an invalid fighter range choice receipt.');
     }
     if (!aegisWingCommanderAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The AEGIS Wing Commander session or authority changed before the range choice committed.');
+      throw new ClientGuardError('The AEGIS Wing Commander session or authority changed before the range choice committed.');
     }
     return reply;
   } catch (cause) {
@@ -8016,7 +7996,7 @@ export async function commitWolfRangeActionChoice(
 ): Promise<WolfRangeActionChoiceResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' || store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new Error('Only the active AEGIS Executive Officer may choose a Wolf range action.');
+    throw new ClientGuardError('Only the active AEGIS Executive Officer may choose a Wolf range action.');
   }
   requireFreshSessionAuthority('Reconnect before choosing Wolf range actions.');
   const sessionId = store.session.id;
@@ -8024,7 +8004,7 @@ export async function commitWolfRangeActionChoice(
   await ensureSignedIn();
   const requestId = commandId();
   const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision, range, actionIds: [...actionIds] };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfRangeActionChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfRangeActionChoice');
   try {
     const reply = wolfRangeActionChoiceResultReply((await call(payload)).data);
     const validChoiceStatus = reply && (actionIds.length === 0
@@ -8032,10 +8012,10 @@ export async function commitWolfRangeActionChoice(
       : reply.choiceStatus === 'targets-required');
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
         reply.revision !== revision + 1 || reply.range !== range || !validChoiceStatus) {
-      throw new Error('The server returned an invalid Wolf range choice receipt.');
+      throw new ClientGuardError('The server returned an invalid Wolf range choice receipt.');
     }
     if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The Executive Officer session or authority changed before the range choice committed.');
+      throw new ClientGuardError('The Executive Officer session or authority changed before the range choice committed.');
     }
     return reply;
   } catch (cause) {
@@ -8051,7 +8031,7 @@ export async function assignWolfRangeTargets(
 ): Promise<WolfRangeTargetAssignmentResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' || store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new Error('Only the active AEGIS Executive Officer may assign Wolf range targets.');
+    throw new ClientGuardError('Only the active AEGIS Executive Officer may assign Wolf range targets.');
   }
   requireFreshSessionAuthority('Reconnect before assigning Wolf range targets.');
   const sessionId = store.session.id;
@@ -8062,16 +8042,16 @@ export async function assignWolfRangeTargets(
     sessionId, requestId, expectedTurn: turn, expectedRevision: revision, range,
     assignments: assignments.map(({ actionId, contactIds }) => ({ actionId, contactIds: [...contactIds] })),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'assignWolfRangeTargets');
+  const call = commandCallable<typeof payload, unknown>('assignWolfRangeTargets');
   try {
     const reply = wolfRangeTargetAssignmentResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
         reply.revision !== revision + 1 || reply.fromStep !== range ||
         reply.committedContacts < assignments.reduce((count, assignment) => count + assignment.contactIds.length, 0)) {
-      throw new Error('The server returned an invalid Wolf target assignment receipt.');
+      throw new ClientGuardError('The server returned an invalid Wolf target assignment receipt.');
     }
     if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-      throw new Error('The Executive Officer session or authority changed before targets committed.');
+      throw new ClientGuardError('The Executive Officer session or authority changed before targets committed.');
     }
     return reply;
   } catch (cause) {
@@ -8083,15 +8063,15 @@ export async function assignWolfRangeTargets(
 export async function triggerDradisContact(): Promise<void> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before triggering a DRADIS contact.');
+    throw new ClientGuardError('Claim GM before triggering a DRADIS contact.');
   }
   requireFreshSessionAuthority();
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<
+  const call = commandCallable<
     { sessionId: string; instanceId: string },
     { triggeredAt: string }
-  >(functions(), 'triggerDradisContact');
+  >('triggerDradisContact');
   try {
     const reply = await call({
       sessionId: store.session.id,
@@ -8115,7 +8095,7 @@ export async function setActiveRoleEnabled(
 ): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before changing role availability.');
+    throw new ClientGuardError('Claim GM before changing role availability.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -8133,7 +8113,7 @@ export async function setActiveRoleEnabled(
 export async function applyRolePreset(playerCount: number): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before applying a role preset.');
+    throw new ClientGuardError('Claim GM before applying a role preset.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -8153,7 +8133,7 @@ export async function setActiveRoleConfiguration(
 ): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance) {
-    throw new Error('Claim GM before confirming a role configuration.');
+    throw new ClientGuardError('Claim GM before confirming a role configuration.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -8169,7 +8149,7 @@ export async function setActiveRoleConfiguration(
 
 export async function popShipConfetti(shipId: string, roleId: string): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
-  if (!store.session) throw new Error('Join a session before using the dispenser.');
+  if (!store.session) throw new ClientGuardError('Join a session before using the dispenser.');
   return sendOrQueue({
     id: commandId(),
     kind: 'popShipConfetti',
@@ -8218,7 +8198,7 @@ export async function authorUniversalArbourVision(
 ): Promise<CommandDisposition> {
   const store = useSessionStore.getState();
   if (!store.session || !store.gmInstance || !store.gmLoyaltyCensus) {
-    throw new Error('An active GM census is required before authoring a call.');
+    throw new ClientGuardError('An active GM census is required before authoring a call.');
   }
   return sendOrQueue({
     id: commandId(),
@@ -8255,17 +8235,17 @@ function aegisEnrichedWarheadViewReply(value: unknown): AegisEnrichedWarheadView
 export async function getAegisEnrichedWarheadChoice(): Promise<AegisEnrichedWarheadView> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' || store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new Error('Only the active AEGIS Executive Officer may read enriched warheads.');
+    throw new ClientGuardError('Only the active AEGIS Executive Officer may read enriched warheads.');
   }
   requireFreshSessionAuthority('Reconnect before reading enriched warheads.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getAegisEnrichedWarheadChoice');
+  const call = commandCallable<{ sessionId: string }, unknown>('getAegisEnrichedWarheadChoice');
   const view = aegisEnrichedWarheadViewReply((await call({ sessionId })).data);
-  if (!view || view.sessionId !== sessionId) throw new Error('The server returned an invalid enriched warhead view.');
+  if (!view || view.sessionId !== sessionId) throw new ClientGuardError('The server returned an invalid enriched warhead view.');
   if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-    throw new Error('The Executive Officer authority changed before this response arrived.');
+    throw new ClientGuardError('The Executive Officer authority changed before this response arrived.');
   }
   return view;
 }
@@ -8275,14 +8255,14 @@ export async function commitAegisEnrichedWarheadChoice(
 ): Promise<AegisEnrichedWarheadResult> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'player' || store.me.activeConsoleRoleId !== 'executive-officer') {
-    throw new Error('Only the active AEGIS Executive Officer may choose enriched warheads.');
+    throw new ClientGuardError('Only the active AEGIS Executive Officer may choose enriched warheads.');
   }
   requireFreshSessionAuthority('Reconnect before choosing enriched warheads.');
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedTurn, expectedRevision, choice };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitAegisEnrichedWarheadChoice');
+  const call = commandCallable<typeof payload, unknown>('commitAegisEnrichedWarheadChoice');
   const value = (await call(payload)).data;
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   const view = aegisEnrichedWarheadViewReply(raw?.view);
@@ -8291,10 +8271,10 @@ export async function commitAegisEnrichedWarheadChoice(
     raw.sessionId !== sessionId || raw.requestId !== payload.requestId || raw.turn !== expectedTurn ||
     raw.revision !== expectedRevision + 1 || !view || view.sessionId !== sessionId || view.turn !== expectedTurn ||
     view.revision !== expectedRevision + 1 || view.choiceStatus !== (choice === 'enrich' ? 'enriched' : 'passed')) {
-    throw new Error('The server returned an invalid enriched warhead receipt.');
+    throw new ClientGuardError('The server returned an invalid enriched warhead receipt.');
   }
   if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
-    throw new Error('The Executive Officer authority changed before this response arrived.');
+    throw new ClientGuardError('The Executive Officer authority changed before this response arrived.');
   }
   return { type: 'aegis-enriched-warhead-result', status: 'committed', sessionId, requestId: payload.requestId,
     turn: expectedTurn, revision: expectedRevision + 1, view };

@@ -1,12 +1,12 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import type { GameSession, HummingbirdHarvest } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
-import { allocateHummingbirdHarvest, rollHummingbirdHarvest } from './hummingbirdHarvestService';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { allocateHummingbirdHarvestAction, rollHummingbirdHarvestAction } from './hummingbirdHarvestService';
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
-
-vi.mock('firebase/functions', () => ({ httpsCallable: vi.fn(() => mocks.invoke) }));
-vi.mock('./firebase', () => ({ functions: vi.fn(() => ({})) }));
+let transport: InMemoryCommandTransport;
+const client = (requestId: string) => createCommandClient(transport, () => requestId);
 
 const timestamp = '2026-09-27T15:00:00.000Z';
 const pendingHarvest: HummingbirdHarvest = {
@@ -55,16 +55,16 @@ function staleReply(overrides: Record<string, unknown> = {}): Record<string, unk
 
 beforeEach(() => {
   setLiveExplorer();
-  mocks.invoke.mockReset();
+  transport = createInMemoryCommandTransport(() => staleReply());
 });
 
 it('returns only a request-bound stale reply for the current private Explorer and host', async () => {
-  mocks.invoke.mockResolvedValueOnce({ data: staleReply() });
+  const result = await client('roll-2').send(rollHummingbirdHarvestAction(0));
 
-  const result = await rollHummingbirdHarvest(0, 'roll-2');
-
-  expect(result).toMatchObject({ status: 'stale', requestId: 'roll-2', harvest: pendingHarvest });
-  expect(mocks.invoke).toHaveBeenCalledWith({ sessionId: 's1', expectedRevision: 0, requestId: 'roll-2' });
+  expect(result).toMatchObject({ kind: 'reply',
+    reply: { status: 'stale', requestId: 'roll-2', harvest: pendingHarvest } });
+  expect(transport.calls).toEqual([{ callable: 'rollHummingbirdHarvest',
+    payload: { sessionId: 's1', expectedRevision: 0, requestId: 'roll-2' } }]);
 });
 
 it.each([
@@ -79,9 +79,9 @@ it.each([
   ['a revision that is not newer', { revision: 0 }],
   ['another player’s private harvest', { harvest: { ...pendingHarvest, ownerUid: 'u2' } }],
 ] as const)('fails closed on a stale reply bound to %s', async (_label, override) => {
-  mocks.invoke.mockResolvedValueOnce({ data: staleReply(override) });
+  transport.handle(() => staleReply(override));
 
-  await expect(rollHummingbirdHarvest(0, 'roll-2')).rejects.toThrow(/could not be verified/i);
+  await expect(client('roll-2').send(rollHummingbirdHarvestAction(0))).resolves.toMatchObject({ kind: 'error' });
 });
 
 it.each([
@@ -97,8 +97,8 @@ it.each([
       : { ...useSessionStore.getState().session!, turnPhase }),
   });
 
-  expect(() => rollHummingbirdHarvest(0, 'roll-2')).toThrow(/unavailable/i);
-  expect(mocks.invoke).not.toHaveBeenCalled();
+  expect(() => rollHummingbirdHarvestAction(0)).toThrow(/unavailable/i);
+  expect(transport.calls).toEqual([]);
 });
 
 it.each([
@@ -124,31 +124,33 @@ it.each([
     ...withoutTurnPhase(useSessionStore.getState().session!),
   })],
 ] as const)('discards a delayed private stale reply after %s', async (_label, changeAuthority) => {
-  let resolveReply!: (value: { data: Record<string, unknown> }) => void;
-  mocks.invoke.mockReturnValueOnce(new Promise(resolve => { resolveReply = resolve; }));
-  const pending = rollHummingbirdHarvest(0, 'roll-2');
+  let resolveReply!: (value: Record<string, unknown>) => void;
+  transport.handle(() => new Promise(resolve => { resolveReply = resolve; }));
+  const pending = client('roll-2').send(rollHummingbirdHarvestAction(0));
+  await Promise.resolve();
 
   changeAuthority();
-  resolveReply({ data: staleReply() });
+  resolveReply(staleReply());
 
-  await expect(pending).resolves.toBeUndefined();
+  await expect(pending).resolves.toMatchObject({ kind: 'error' });
 });
 
-it('keeps the exact request id when a caller retries an allocation', async () => {
+it('sends the exact allocation choice and accepts the replayed receipt for that request', async () => {
   const resolvedHarvest: HummingbirdHarvest = {
     ...pendingHarvest, revision: 2, status: 'resolved', foodDieIndex: 1,
     food: 5, water: 2, requestId: 'allocation-1', resolvedAt: timestamp,
   };
-  mocks.invoke.mockResolvedValueOnce({ data: {
+  transport.handle(() => ({
     status: 'replayed', sessionId: 's1', requestId: 'allocation-1', harvest: resolvedHarvest,
     actorUid: 'u1', actorRoleId: 'quellon-explorer', vesselId: 'hummingbird',
     hostShipId: 'quellon', turn: 2, phase: 'active', revision: 2,
     idempotencyKey: 'allocation-1', auditId: 'hummingbird-harvest-allocation-1',
-  } });
+  }));
 
-  await allocateHummingbirdHarvest(1, 1, 'allocation-1');
+  await expect(client('allocation-1').send(allocateHummingbirdHarvestAction(1, 1)))
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'replayed', harvest: resolvedHarvest } });
 
-  expect(mocks.invoke).toHaveBeenCalledWith({
+  expect(transport.calls).toEqual([{ callable: 'allocateHummingbirdHarvest', payload: {
     sessionId: 's1', expectedRevision: 1, foodDieIndex: 1, requestId: 'allocation-1',
-  });
+  } }]);
 });

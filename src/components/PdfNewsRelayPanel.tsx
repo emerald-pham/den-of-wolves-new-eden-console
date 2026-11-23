@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createCurrentFleetGroupActions } from '@/lib/fleetGroupService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
   clearSessionDraft,
   readSessionDraft,
@@ -9,6 +10,7 @@ import {
 import { useSessionStore } from '@/store/useSessionStore';
 import { PDF_ROLE_CONSOLE } from '@/data/pdfConsoles';
 import './PdfNewsRelayPanel.css';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 const PDF_COLONEL_ROLE_ID = PDF_ROLE_CONSOLE.roleId;
 const MAX_RELAY_LENGTH = 240;
@@ -51,9 +53,10 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
   const draftScope = draftSessionId && draftUid ? relayDraftScope(draftSessionId, draftUid, groupId) : null;
   const draftKey = draftScope ? JSON.stringify(draftScope) : null;
   // A new audience gets fresh actions, so an uncertain attempt never retries into another group.
+  const { transport } = useCommandClient();
   const actionsFor = useRef<{ key: string | null; actions: ReturnType<typeof createCurrentFleetGroupActions> } | null>(null);
   if (actionsFor.current?.key !== draftKey) {
-    actionsFor.current = { key: draftKey, actions: createCurrentFleetGroupActions() };
+    actionsFor.current = { key: draftKey, actions: createCurrentFleetGroupActions(transport) };
   }
   const actions = actionsFor.current.actions;
   const activeKey = useRef(draftKey);
@@ -95,7 +98,7 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
         : `Relayed to ${reply.groupId}. Not handed to the Press.`);
     } catch (cause) {
       if (activeKey.current !== key) return;
-      setError(cause instanceof Error ? cause.message : 'The P.D.F. news relay failed. Your draft is kept.');
+      setError(caughtErrorMessage(cause, 'The P.D.F. news relay failed. Your draft is kept.'));
     } finally {
       if (activeKey.current === key) setBusy(false);
     }

@@ -3,6 +3,8 @@ import { SHIPS } from '@/data/ships';
 import { useSessionStore, selectIsGm } from '@/store/useSessionStore';
 import { attestVipHostVisit, subscribeGmVipHostVisit, type VipHostVisitView } from '@/lib/vipHostService';
 import { VipHostPanel } from './Pc09SpecialistPresenters';
+import { commandFailureMessage } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 export default function GmVipHostVisitControl() {
   const session = useSessionStore((state) => state.session);
@@ -10,6 +12,7 @@ export default function GmVipHostVisitControl() {
   const gmInstance = useSessionStore((state) => state.gmInstance);
   const connection = useSessionStore((state) => state.connection);
   const isGm = useSessionStore(selectIsGm);
+  const commands = useCommandClient();
   const [visit, setVisit] = useState<VipHostVisitView | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,7 +32,7 @@ export default function GmVipHostVisitControl() {
       setError(null);
     }, (cause) => {
       setLoaded(true);
-      setError(cause.message);
+      setError(commandFailureMessage(cause));
     });
   }, [cycle, ready, refreshKey, session]);
 
@@ -55,10 +58,10 @@ export default function GmVipHostVisitControl() {
     onAttestVisit={async (shipId) => {
       setError(null);
       try {
-        await attestVipHostVisit(shipId);
+        await attestVipHostVisit(shipId, commands);
         setRefreshKey((key) => key + 1);
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : 'The visit attestation could not be recorded.');
+        setError(commandFailureMessage(cause));
         throw cause;
       }
     }}

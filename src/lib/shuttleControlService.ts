@@ -1,29 +1,40 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec } from './commandClient';
 import { useSessionStore } from '@/store/useSessionStore';
 
-function requestId(): string {
-  return window.crypto.randomUUID();
+export interface ShuttleControlTransferReply {
+  readonly status: 'committed' | 'replayed';
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly action: 'handoff' | 'reclaim';
+  readonly shuttleId: string;
+  readonly holderUid?: string;
+  readonly revision?: number;
 }
 
-export async function transferShuttleControl(
+/** One printed-owner or facilitator handoff or reclaim, sent through the command module. */
+export function transferShuttleControlAction(
   shuttleId: string,
   action: 'handoff' | 'reclaim',
   expectedRevision: number,
   targetUid?: string,
-): Promise<void> {
-  const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before transferring shuttle control.');
-  requireFreshSessionAuthority();
-  const payload = {
-    sessionId: session.id,
-    requestId: requestId(),
-    shuttleId,
-    action,
-    expectedRevision,
-    ...(targetUid ? { targetUid } : {}),
-    ...(gmInstance ? { instanceId: gmInstance.id } : {}),
+): ActionSpec<ShuttleControlTransferReply> {
+  const { gmInstance } = useSessionStore.getState();
+  return {
+    callable: 'transferShuttleControlCommand',
+    payload: {
+      shuttleId,
+      action,
+      expectedRevision,
+      ...(targetUid ? { targetUid } : {}),
+      ...(gmInstance ? { instanceId: gmInstance.id } : {}),
+    },
+    retryIdentity: JSON.stringify([shuttleId, action, expectedRevision, targetUid ?? null, gmInstance?.id ?? null]),
+    parseReply: (data, request) => {
+      if (typeof data !== 'object' || data === null) return undefined;
+      const reply = data as ShuttleControlTransferReply;
+      return (reply.status === 'committed' || reply.status === 'replayed') &&
+        reply.sessionId === request.sessionId && reply.requestId === request.requestId &&
+        reply.shuttleId === shuttleId && reply.action === action ? reply : undefined;
+    },
   };
-  await httpsCallable<typeof payload, unknown>(functions(), 'transferShuttleControlCommand')(payload);
 }

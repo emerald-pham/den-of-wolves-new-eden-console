@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
 import { deploymentBatches, deployFirebaseSurfaces } from './deploy-firebase-surfaces.mjs';
 
 const namedTargets = count => Array.from({ length: count }, (_, index) => 'functions:callable' + index);
@@ -84,4 +89,93 @@ test('the existing explicit manual full-deployment path remains available withou
   assert.match(workflow, /^ {2}MANUAL_DEPLOY: \$\{\{ github\.event_name == 'workflow_dispatch' /m);
   assert.ok(workflow.includes('if [[ "$MANUAL_DEPLOY" == "true" && ",$DEPLOY_ONLY," == *,functions,* ]]; then'));
   assert.match(workflow, /npx --yes firebase-tools@15\.29\.0 deploy/);
+});
+
+// Builds the real Casting entry the way `npm run build` does, for the project
+// the release deploys to, with only the casting flag (and, when asked, the
+// project or the emulators) varied, so each check reads genuine built output.
+async function castingDist(directory, castingFlag, { projectId = project, emulators } = {}) {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const names = ['VITE_CASTING_ENABLED', 'VITE_USE_EMULATORS', 'VITE_FIREBASE_PROJECT_ID'];
+  const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  process.env.VITE_CASTING_ENABLED = castingFlag;
+  process.env.VITE_FIREBASE_PROJECT_ID = projectId;
+  if (emulators === undefined) delete process.env.VITE_USE_EMULATORS; else process.env.VITE_USE_EMULATORS = emulators;
+  try {
+    await build({ root, envDir: directory, logLevel: 'silent', build: { outDir: join(directory, 'dist'),
+      emptyOutDir: true, rollupOptions: { input: join(root, 'casting/index.html') } } });
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
+  return join(directory, 'dist');
+}
+
+test('a Hosting release refuses a dist built with Casting unpublished, before any deployment', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dow-casting-off-'));
+  try {
+    const distDirectory = await castingDist(directory, '0');
+    let calls = 0;
+    await assert.rejects(deployFirebaseSurfaces({ project, deployOnly: 'functions:callable0,hosting',
+      distDirectory, run: async () => { calls += 1; }, log: () => {} }), /VITE_CASTING_ENABLED=1/);
+    assert.equal(calls, 0);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('CI\'s dist, built with the casting flag, deploys Hosting', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dow-casting-on-'));
+  try {
+    const distDirectory = await castingDist(directory, '1');
+    const calls = [];
+    await deployFirebaseSurfaces({ project, deployOnly: 'hosting', distDirectory,
+      run: async (...args) => { calls.push(args[1][args[1].indexOf('--only') + 1]); }, log: () => {} });
+    assert.deepEqual(calls, ['hosting']);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('a release without Hosting needs no built dist', async () => {
+  const calls = [];
+  await deployFirebaseSurfaces({ project, deployOnly: 'firestore', distDirectory: join(tmpdir(), 'dow-no-dist-here'),
+    run: async (...args) => { calls.push(args); }, log: () => {} });
+  assert.equal(calls.length, 1);
+});
+
+test('the deploy command checks the Hosting directory it publishes', () => {
+  assert.match(readFileSync('scripts/deploy-firebase-surfaces.mjs', 'utf8'),
+    /deployFirebaseSurfaces\(\{[^}]*distDirectory: 'dist'/);
+});
+
+test('a Hosting release refuses a dist built for another project, before any deployment', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dow-other-project-'));
+  try {
+    const distDirectory = await castingDist(directory, '1', { projectId: 'demo-other-project' });
+    let calls = 0;
+    await assert.rejects(deployFirebaseSurfaces({ project, deployOnly: 'hosting', distDirectory,
+      run: async () => { calls += 1; }, log: () => {} }), /built for demo-other-project, not demo-deploy-batches/);
+    assert.equal(calls, 0);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('a Hosting release refuses a demo- dist wired to the emulators, before any deployment', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dow-emulator-dist-'));
+  try {
+    const distDirectory = await castingDist(directory, '1', { emulators: '1' });
+    let calls = 0;
+    await assert.rejects(deployFirebaseSurfaces({ project, deployOnly: 'hosting', distDirectory,
+      run: async () => { calls += 1; }, log: () => {} }), /VITE_USE_EMULATORS=1/);
+    assert.equal(calls, 0);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('a Hosting release refuses a dist with no build target record', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dow-unrecorded-dist-'));
+  try {
+    const distDirectory = await castingDist(directory, '1');
+    await rm(join(distDirectory, 'build-target.json'), { force: true });
+    let calls = 0;
+    await assert.rejects(deployFirebaseSurfaces({ project, deployOnly: 'hosting', distDirectory,
+      run: async () => { calls += 1; }, log: () => {} }), /build-target\.json/);
+    assert.equal(calls, 0);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

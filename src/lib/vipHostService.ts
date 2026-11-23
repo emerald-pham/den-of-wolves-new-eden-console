@@ -1,10 +1,10 @@
-import { httpsCallable } from 'firebase/functions';
 import { doc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
 import { SHIPS } from '@/data/ships';
 import { useSessionStore } from '@/store/useSessionStore';
-import { functions } from './firebase';
 import { db } from './firestore';
-import { captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import { CommandFailure, defaultCommandClient, expectReply, type ActionSpec, type CommandClient } from './commandClient';
+import type { CommandErrorKind } from './commandErrors';
+import { captureSessionAuthority, hasFreshSessionAuthority, isCurrentSessionAuthority } from './sessionMutationAuthority';
 
 type RecordValue = Record<string, unknown>;
 
@@ -42,6 +42,11 @@ export interface VipHostMaintenanceRerollResult {
   readonly grantRevision: number;
   readonly maintenanceRevision: number;
   readonly unrest: number;
+}
+
+/** A client refusal in static player copy, never server text. */
+function refuse(kind: CommandErrorKind, message: string): CommandFailure {
+  return new CommandFailure({ kind, code: kind === 'unauthorized' ? 'permission-denied' : 'failed-precondition', message });
 }
 
 function isRecord(value: unknown): value is RecordValue {
@@ -142,77 +147,76 @@ function currentGm(): Readonly<{ sessionId: string; uid: string; instanceId: str
   if (!session || session.phase !== 'active' || !Number.isSafeInteger(session.currentTurn) ||
       (session.currentTurn ?? 0) < 1 || !me?.uid || me.role !== 'gm' || me.sessionId !== session.id ||
       connection !== 'live' || !gmInstance || gmInstance.sessionId !== session.id || gmInstance.uid !== me.uid) {
-    throw new Error('A connected current GM instance is required to attest the VIP Host visit.');
+    throw refuse('unauthorized', 'A connected current GM instance is required to attest the VIP Host visit.');
   }
-  requireFreshSessionAuthority('Reconnect before attesting a VIP Host visit.');
   const checkpoint = captureSessionAuthority(session.id, me.uid);
-  if (!checkpoint) throw new Error('Reconnect before attesting a VIP Host visit.');
+  if (!checkpoint) throw refuse('unavailable-service', 'Reconnect before attesting a VIP Host visit.');
   return { sessionId: session.id, uid: me.uid, instanceId: gmInstance.id,
     cycle: session.currentTurn as number, checkpoint };
 }
 
 /** Record the GM's physical-visit attestation; browsing or a docking record is never sent as proof. */
-export async function attestVipHostVisit(shipId: string): Promise<VipHostVisitResult> {
+export async function attestVipHostVisit(shipId: string,
+  commands: CommandClient = defaultCommandClient): Promise<VipHostVisitResult | undefined> {
   const actor = currentGm();
-  if (!activeShip(shipId)) throw new Error('Choose an active ship other than Dione for the visit.');
-  const requestId = window.crypto.randomUUID();
-  const payload = { sessionId: actor.sessionId, instanceId: actor.instanceId, requestId,
-    expectedCycle: actor.cycle, shipId };
-  const reply = parseVisitResult((await httpsCallable<typeof payload, unknown>(functions(), 'attestVipHostVisit')(payload)).data,
-    { sessionId: actor.sessionId, requestId, shipId, cycle: actor.cycle });
-  requireFreshSessionAuthority('Reconnect before accepting the VIP Host visit result.');
-  if (!isCurrentSessionAuthority(actor.checkpoint) || useSessionStore.getState().me?.uid !== actor.uid) {
-    throw new Error('The current GM authority changed before the visit was recorded.');
+  if (!activeShip(shipId)) throw refuse('malformed-input', 'Choose an active ship other than Dione for the visit.');
+  const reply = await expectReply(commands.send({
+    callable: 'attestVipHostVisit',
+    payload: { instanceId: actor.instanceId, expectedCycle: actor.cycle, shipId },
+    parseReply: (data, request) => parseVisitResult(data,
+      { sessionId: actor.sessionId, requestId: request.requestId, shipId, cycle: actor.cycle }) ?? undefined,
+  }));
+  if (reply && (!isCurrentSessionAuthority(actor.checkpoint) || useSessionStore.getState().me?.uid !== actor.uid)) {
+    throw refuse('stale-revision', 'The current GM authority changed before the visit was recorded.');
   }
-  if (!reply) throw new Error('The server returned an invalid VIP Host visit receipt.');
   return reply;
 }
 
 /** Consume the current ship's member-safe benefit during the open maintenance unrest reroll window. */
-export async function rerollHostedShipMaintenance(input: Readonly<{
+export function hostedShipMaintenanceRerollAction(input: Readonly<{
   shipId: string;
   expectedCycle: number;
   expectedGrantRevision: number;
   expectedMaintenanceRevision: number;
   dieIndex: 0 | 1;
   consoleRoleId?: string;
-}>): Promise<VipHostMaintenanceRerollResult> {
-  const store = useSessionStore.getState();
-  const { session, me, gmInstance, connection } = store;
+}>): ActionSpec<VipHostMaintenanceRerollResult> {
+  const { session, me, gmInstance, connection } = useSessionStore.getState();
   if (!session || session.phase !== 'active' || !me?.uid || me.sessionId !== session.id || connection !== 'live' ||
       session.currentTurn !== input.expectedCycle || !activeShip(input.shipId) ||
       !Number.isSafeInteger(input.expectedGrantRevision) || input.expectedGrantRevision < 1 ||
       !Number.isSafeInteger(input.expectedMaintenanceRevision) || input.expectedMaintenanceRevision < 0 ||
       (input.dieIndex !== 0 && input.dieIndex !== 1)) {
-    throw new Error('Refresh this ship’s current maintenance grant before rerolling.');
+    throw refuse('stale-revision', 'Refresh this ship’s current maintenance grant before rerolling.');
   }
   const cycle = session.maintenanceCycles?.[input.shipId];
   if (!cycle || cycle.turn !== input.expectedCycle || cycle.revision !== input.expectedMaintenanceRevision ||
       cycle.step !== 4 || !cycle.unrestRolls || cycle.results['4'] !== undefined) {
-    throw new Error('The hosted reroll is available only during the open unrest step.');
+    throw refuse('invalid-phase', 'The hosted reroll is available only during the open unrest step.');
   }
   const checkpoint = captureSessionAuthority(session.id, me.uid);
-  if (!checkpoint) throw new Error('Reconnect before consuming the hosted maintenance grant.');
-  requireFreshSessionAuthority('Reconnect before consuming the hosted maintenance grant.');
+  if (!checkpoint) throw refuse('unavailable-service', 'Reconnect before consuming the hosted maintenance grant.');
   if (me.role !== 'gm' && (me.role !== 'player' || !input.consoleRoleId ||
       me.activeConsoleRoleId !== input.consoleRoleId || me.replacementStatus != null)) {
-    throw new Error('Use the active officer console aboard the visited ship to reroll maintenance.');
+    throw refuse('unauthorized', 'Use the active officer console aboard the visited ship to reroll maintenance.');
   }
-  const requestId = window.crypto.randomUUID();
+  const instanceId = gmInstance && me.role === 'gm' ? gmInstance.id : undefined;
   const payload = {
-    sessionId: session.id, shipId: input.shipId, requestId, expectedCycle: input.expectedCycle,
+    shipId: input.shipId, expectedCycle: input.expectedCycle,
     expectedGrantRevision: input.expectedGrantRevision,
     expectedMaintenanceRevision: input.expectedMaintenanceRevision, dieIndex: input.dieIndex,
-    ...(gmInstance && me.role === 'gm' ? { instanceId: gmInstance.id } : {}),
+    ...(instanceId ? { instanceId } : {}),
     ...(input.consoleRoleId ? { consoleRoleId: input.consoleRoleId } : {}),
   };
-  const reply = parseRerollResult((await httpsCallable<typeof payload, unknown>(functions(), 'rerollHostedShipMaintenance')(payload)).data,
-    { sessionId: session.id, requestId, shipId: input.shipId, cycle: input.expectedCycle,
-      grantRevision: input.expectedGrantRevision, maintenanceRevision: input.expectedMaintenanceRevision });
-  requireFreshSessionAuthority('Reconnect before accepting the hosted maintenance result.');
-  if (!isCurrentSessionAuthority(checkpoint) || useSessionStore.getState().me?.uid !== me.uid) {
-    throw new Error('Your console authority changed before the maintenance reroll was recorded.');
-  }
-  if (!reply) throw new Error('The server returned an invalid hosted maintenance receipt.');
-  return reply;
+  return {
+    callable: 'rerollHostedShipMaintenance',
+    payload,
+    // A reply that arrives after this console's authority changed is not accepted.
+    parseReply: (data, request) => hasFreshSessionAuthority() && isCurrentSessionAuthority(checkpoint) &&
+      useSessionStore.getState().me?.uid === me.uid
+      ? parseRerollResult(data, { sessionId: request.sessionId, requestId: request.requestId, shipId: input.shipId,
+        cycle: input.expectedCycle, grantRevision: input.expectedGrantRevision,
+        maintenanceRevision: input.expectedMaintenanceRevision }) ?? undefined
+      : undefined,
+  };
 }

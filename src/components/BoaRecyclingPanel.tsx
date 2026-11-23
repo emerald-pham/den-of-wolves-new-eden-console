@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { recycleWithBoa, type BoaRecyclingCommand } from '@/lib/boaRecyclingService';
+import { boaRecyclingAction, type BoaRecyclingCommand } from '@/lib/boaRecyclingService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -79,6 +81,7 @@ export default function BoaRecyclingPanel({ control, docking, fuelled, hostName 
   const [retry, setRetry] = useState<BoaExactRetry | null>(null);
   const [staleRecovery, setStaleRecovery] = useState<BoaStaleRecovery | null>(null);
   const pendingRef = useRef<SessionAuthorityCheckpoint | null>(null);
+  const commands = useCommandClient();
   const identity = `${session.id}:${me.uid}`;
   const ledger = session.boaRecycling;
   const historyValid = ledger === undefined || (ledger !== null &&
@@ -138,14 +141,14 @@ export default function BoaRecyclingPanel({ control, docking, fuelled, hostName 
     if (retry && !hasCurrentBoaHolderAuthority(retry.binding)) return;
     const freshStaleRetry = staleRecovery !== null;
     if (freshStaleRetry && !canRetryStale) return;
-    const command = retry?.command ?? (freshStaleRetry ? {
-      requestId: window.crypto.randomUUID(), recipeId,
+    const command: BoaRecyclingCommand = retry?.command ?? (freshStaleRetry ? {
+      recipeId,
       expectedControlRevision: session.shuttleControl?.boa?.revision ?? control.revision,
       expectedRecyclingRevision: ledgerRevision,
       expectedCycle: currentCycle,
       expectedHostShipId: docking?.shipId ?? '',
     } : {
-      requestId: window.crypto.randomUUID(), recipeId,
+      recipeId,
       expectedControlRevision: control.revision,
       expectedRecyclingRevision: ledgerRevision,
       expectedCycle: currentCycle,
@@ -162,17 +165,18 @@ export default function BoaRecyclingPanel({ control, docking, fuelled, hostName 
     pendingRef.current = checkpoint;
     setPending(true); setError(''); setMessage(''); setRetry({ command, binding }); setStaleRecovery(null);
     try {
-      const result = await recycleWithBoa(command);
+      const outcome = await commands.send(boaRecyclingAction(command));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        if (!isCurrentSessionAuthority(checkpoint)) return;
+        if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
+        setError(hasCurrentBoaHolderAuthority(binding)
+          ? outcome.error.message
+          : 'Boa recycling authority changed while the request was pending. Refresh before retrying.');
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
-        if (result.sessionId !== checkpoint.sessionId || result.requestId !== command.requestId ||
-            result.recipeId !== command.recipeId || result.expectedHostShipId !== command.expectedHostShipId ||
-            result.expectedControlRevision !== command.expectedControlRevision ||
-            result.expectedRecyclingRevision !== command.expectedRecyclingRevision ||
-            result.expectedCycle !== command.expectedCycle) {
-          setRetry(null);
-          setError('Boa recycling returned an invalid stale request binding. Refresh before retrying.');
-          return;
-        }
         const recovery = { reply: result, binding } satisfies BoaStaleRecovery;
         if (!hasCurrentBoaHolderAuthority(binding)) {
           setRetry(null);
@@ -190,9 +194,11 @@ export default function BoaRecyclingPanel({ control, docking, fuelled, hostName 
         ? `This exchange was already recorded // Boa carries ${result.scrapRemaining} Scrap.`
         : `Recycled ${recipe.label} from ${hostName ?? result.hostShipId} // Boa carries ${result.scrapRemaining} Scrap.`);
       setRetry(null);
-    } catch (cause) {
+    } catch {
+      // Only the client-side action builder throws: the exchange became invalid before sending.
       if (isCurrentSessionAuthority(checkpoint)) {
-        setError(cause instanceof Error ? cause.message : 'Boa recycling failed.');
+        setRetry(null);
+        setError('The Boa recycling request is invalid. Refresh the console and try again.');
       }
     } finally {
       if (pendingRef.current === checkpoint) {

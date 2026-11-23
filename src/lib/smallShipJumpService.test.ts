@@ -1,13 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { httpsCallable } from 'firebase/functions';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Player } from '@/types/game';
-import { runSmallShipMaintenance } from './smallShipService';
-import { chargeSmallShipJumpDrive, getSmallShipJumpWorkspace, jumpSmallShip } from './smallShipJumpService';
+import { createCommandClient, type CommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { chargeSmallShipJumpDrive, smallShipJumpAction, smallShipJumpWorkspaceRead } from './smallShipJumpService';
 
-vi.mock('firebase/functions', () => ({ httpsCallable: vi.fn() }));
-vi.mock('@/lib/firebase', () => ({ functions: vi.fn(() => ({ name: 'test-functions' })) }));
-vi.mock('./smallShipService', () => ({ runSmallShipMaintenance: vi.fn() }));
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
 
 const session = {
   id: 'small-jump-session', name: 'Jump test', joinCode: '4821', phase: 'active', currentTurn: 4,
@@ -33,8 +32,8 @@ function installCaptain(overrides: Partial<Player> = {}) {
 }
 
 beforeEach(() => {
-  vi.mocked(httpsCallable).mockReset();
-  vi.mocked(runSmallShipMaintenance).mockReset();
+  transport = createInMemoryCommandTransport();
+  client = createCommandClient(transport, () => 'jump-stable');
   installCaptain();
   Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
 });
@@ -47,12 +46,12 @@ describe('authenticated small-craft jump service', () => {
       cycleRevision: 8, currentTurn: 4, charged: true, hostFuel: 5,
       knownDestinations: [{ coordinate: '5143', length: 'short', fuelCost: 1 }],
     };
-    const call = vi.fn(async () => ({ data: projection }));
-    vi.mocked(httpsCallable).mockReturnValue(call as never);
+    transport.handle(() => projection);
 
-    await expect(getSmallShipJumpWorkspace('gorgoneion')).resolves.toEqual(projection);
-    expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'getSmallShipJumpWorkspace');
-    expect(call).toHaveBeenCalledWith({ sessionId: session.id, smallShipId: 'gorgoneion' });
+    await expect(client.read(smallShipJumpWorkspaceRead('gorgoneion')))
+      .resolves.toEqual({ kind: 'reply', reply: projection });
+    expect(transport.calls).toEqual([{ callable: 'getSmallShipJumpWorkspace',
+      payload: { sessionId: session.id, smallShipId: 'gorgoneion' } }]);
   });
 
   it('sends server-owned revisions, host, destination, and stable request identity', async () => {
@@ -62,21 +61,18 @@ describe('authenticated small-craft jump service', () => {
       fuelCost: 1, remainingHostFuel: 4, movementRevision: 3, dockingRevision: 4,
       cycleRevision: 9,
     };
-    const call = vi.fn(async () => ({ data: reply }));
-    vi.mocked(httpsCallable).mockReturnValue(call as never);
+    transport.handle(() => reply);
 
-    await expect(jumpSmallShip({
+    await expect(client.send(smallShipJumpAction({
       smallShipId: 'gorgoneion', hostShipId: 'aegis', destination: '5143',
       expectedOrigin: '0000',
       expectedMovementRevision: 2, expectedDockingRevision: 3, expectedCycleRevision: 8,
-      requestId: 'jump-stable',
-    })).resolves.toEqual(reply);
-    expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'jumpSmallShip');
-    expect(call).toHaveBeenCalledWith({
+    }))).resolves.toEqual({ kind: 'reply', reply });
+    expect(transport.calls).toEqual([{ callable: 'jumpSmallShip', payload: {
       sessionId: session.id, smallShipId: 'gorgoneion', hostShipId: 'aegis',
       destination: '5143', expectedOrigin: '0000', expectedMovementRevision: 2, expectedDockingRevision: 3,
       expectedCycleRevision: 8, requestId: 'jump-stable',
-    });
+    } }]);
   });
 
   it('charges Jump Drive only during Team Phase and preserves the other selected reactor console', async () => {
@@ -95,19 +91,20 @@ describe('authenticated small-craft jump service', () => {
         },
       },
     } as GameSession);
-    vi.mocked(runSmallShipMaintenance).mockResolvedValue({ status: 'committed' } as never);
+    transport.handle(() => ({ status: 'committed' }));
 
     const command = {
       expectedCycleRevision: 9, requestId: 'charge-stable', consoles: ['missile-array', 'jump-drive'],
     };
-    await expect(chargeSmallShipJumpDrive('gorgoneion', command)).resolves.toMatchObject({
+    // The charge keeps its caller's request id, so it is sent on the client's transport port.
+    await expect(chargeSmallShipJumpDrive('gorgoneion', command, false, transport)).resolves.toMatchObject({
       status: 'committed',
     });
-    expect(runSmallShipMaintenance).toHaveBeenCalledWith('gorgoneion', 'reactor', 9, {
-      consoles: ['missile-array', 'jump-drive'],
-    }, 'charge-stable');
+    expect(transport.calls).toEqual([{ callable: 'runSmallShipMaintenance', payload: {
+      sessionId: session.id, smallShipId: 'gorgoneion', action: 'reactor', expectedRevision: 9,
+      requestId: 'charge-stable', consoles: ['missile-array', 'jump-drive'],
+    } }]);
 
-    vi.mocked(runSmallShipMaintenance).mockClear();
     useSessionStore.getState().setSession({
       ...useSessionStore.getState().session!,
       turnPhase: {
@@ -119,28 +116,25 @@ describe('authenticated small-craft jump service', () => {
     } as GameSession);
     await expect(chargeSmallShipJumpDrive('gorgoneion', {
       expectedCycleRevision: 9, requestId: 'charge-too-late', consoles: ['missile-array', 'jump-drive'],
-    })).rejects.toThrow(/Team Phase/i);
-    expect(runSmallShipMaintenance).not.toHaveBeenCalled();
+    }, false, transport)).rejects.toThrow(/Team Phase/i);
+    expect(transport.calls).toHaveLength(1);
   });
 
   it('fails before a callable when the Captain role is pending, host projection is absent, or session is cached', async () => {
     installCaptain({ replacementStatus: 'awaiting-re-role' });
-    await expect(getSmallShipJumpWorkspace('gorgoneion')).rejects.toThrow(/current small-craft Captain/i);
-    expect(httpsCallable).not.toHaveBeenCalled();
+    expect(() => smallShipJumpWorkspaceRead('gorgoneion')).toThrow(/current small-craft Captain/i);
 
     installCaptain();
     useSessionStore.getState().setSession({ ...session, smallShipStates: {} });
-    await expect(jumpSmallShip({
+    expect(() => smallShipJumpAction({
       smallShipId: 'gorgoneion', hostShipId: 'aegis', destination: '5143',
       expectedOrigin: '0000',
       expectedMovementRevision: 2, expectedDockingRevision: 3, expectedCycleRevision: 8,
-      requestId: 'jump-no-host',
-    })).rejects.toThrow(/dock/i);
-    expect(httpsCallable).not.toHaveBeenCalled();
+    })).toThrow(/dock/i);
 
     installCaptain();
     useSessionStore.getState().setSessionSnapshotFreshness('cache');
-    await expect(getSmallShipJumpWorkspace('gorgoneion')).rejects.toThrow(/reconnect/i);
-    expect(httpsCallable).not.toHaveBeenCalled();
+    expect(() => smallShipJumpWorkspaceRead('gorgoneion')).toThrow(/reconnect/i);
+    expect(transport.calls).toEqual([]);
   });
 });

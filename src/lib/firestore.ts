@@ -1,4 +1,5 @@
-import { memberPhiliaRepairLedger, memberRedactedCraftUse, memberSessionProjection } from '../../functions/src/memberSession';
+import { ClientGuardError } from './clientGuardError';
+import { memberConsoleRepairLedger, memberRedactedCraftUse, memberSessionProjection } from '../../functions/src/memberSession';
 import { parseAwayMissionLifecyclePublicState } from './awayMissionLifecycleService';
 import {
   collection,
@@ -16,8 +17,8 @@ import {
   type Unsubscribe,
   type Firestore,
 } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
-import { app, functions } from './firebase';
+import { transportCallable } from './callableCommandTransport';
+import { app } from './firebase';
 import { emulatorPorts, useEmulators } from './firebaseConfig';
 import { parsePdfEscortWingMemberView } from './pdfEscortWingProjection';
 import { parsePresidentialElectionProjection, parsePresidentialOfficesProjection } from './presidentialElectionProjection';
@@ -3508,7 +3509,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
   const quarantine = quarantineDocking(data.quarantineDocking);
   const currentHighwallMining = highwallMining(data.highwallMining);
   const currentBlacksmithRepairs = blacksmithRepairs(data.blacksmithRepairs);
-  const currentPhiliaRepairs = memberPhiliaRepairLedger(data.philiaRepairs);
+  const currentPhiliaRepairs = memberConsoleRepairLedger(data.philiaRepairs);
   const currentMacawRepairs = macawRepairs(data.macawRepairs);
   const currentBoaRecycling = boaRecycling(data.boaRecycling, data.shuttleCargo);
   const currentChacauRepairs = chacauRepairs(data.chacauRepairs);
@@ -3644,7 +3645,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     const vesselIds = parseEntityIdArray('vessel', scope.vesselIds);
     const craftIds = parseEntityIdArray('shuttle', scope.craftIds);
     if (typeof scope.groupId !== 'string' || !/^(fleet-[1-9][0-9]*|gm)$/.test(scope.groupId) || !vesselIds || !craftIds) {
-      throw new Error('The current member session scope is malformed.');
+      throw new ClientGuardError('The current member session scope is malformed.');
     }
     const projected = memberSessionProjection(session, { groupId: scope.groupId, vesselIds, craftIds });
     // The server already bound this independent craft to the current Press
@@ -4003,7 +4004,7 @@ export function subscribeSessionState(
     actor.fleetGroupId, actor.connectionGeneration ?? 1, actor.assignedRoleId ?? null, actor.activeConsoleRoleId ?? null,
   ]);
   const startMemberSessionFeed = (): Unsubscribe => {
-    const read = httpsCallable<{ readonly sessionId: string }, unknown>(functions(), 'getCurrentMemberSession');
+    const read = transportCallable<{ readonly sessionId: string }, unknown>('getCurrentMemberSession');
     let stopped = false;
     let pending = false;
     let wanted = false;
@@ -4032,7 +4033,7 @@ export function subscribeSessionState(
             const scope = recordValue(data?.memberSessionScope);
             if (response?.type !== 'current-member-session' || response.sessionId !== sessionId ||
                 response.actorUid !== uid || !data || !scope || response.groupId !== scope.groupId) {
-              throw new Error('The current member read is malformed.');
+              throw new ClientGuardError('The current member read is malformed.');
             }
             const fingerprint = actorFingerprint({ fleetGroupId: response.groupId as string,
               connectionGeneration: response.connectionGeneration as number,
@@ -5443,8 +5444,7 @@ export function subscribeGmInstances(
       refreshQueued = true;
       return refreshInFlight;
     }
-    refreshInFlight = httpsCallable<{ sessionId: string }, { instances: GmInstance[] }>(
-      functions(), 'listGmInstances',
+    refreshInFlight = transportCallable<{ sessionId: string }, { instances: GmInstance[] }>('listGmInstances',
     )({ sessionId }).then((response) => {
       if (!alive()) return;
       onInstances(response.data.instances);

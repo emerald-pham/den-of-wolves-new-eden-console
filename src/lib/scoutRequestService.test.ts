@@ -7,15 +7,17 @@ const mockedSessionService = vi.hoisted(() => ({
   onImportStarted: null as (() => void) | null,
 }));
 
-vi.mock('firebase/functions', () => ({ httpsCallable: vi.fn() }));
-vi.mock('./firebase', () => ({ functions: vi.fn(() => ({ kind: 'functions' })) }));
+// The scouting request module sends through the command transport port, never the Functions SDK.
+vi.mock('firebase/functions', () => ({ httpsCallable: () => {
+  throw new Error('The scouting request module must not call the Functions SDK directly.');
+} }));
 vi.mock('./sessionService', async () => {
   mockedSessionService.onImportStarted?.();
   if (mockedSessionService.importGate) await mockedSessionService.importGate;
   return { requireStationReselectionForCurrentSession: mockedSessionService.requireStationReselectionForCurrentSession };
 });
 
-const { httpsCallable } = await import('firebase/functions');
+const { createInMemoryCommandTransport } = await import('./inMemoryCommandTransport');
 const { requestScout } = await import('./scoutRequestService');
 const { isScoutEntitlementHolder } = await import('./scoutRequestAuthority');
 
@@ -51,8 +53,10 @@ function setEntitlement(entitlementId: string): void {
   current.setSession({ ...session });
 }
 
+let transport: ReturnType<typeof createInMemoryCommandTransport>;
+
 beforeEach(() => {
-  vi.mocked(httpsCallable).mockReset();
+  transport = createInMemoryCommandTransport();
   mockedSessionService.requireStationReselectionForCurrentSession.mockReset();
   mockedSessionService.importGate = null;
   mockedSessionService.onImportStarted = null;
@@ -84,23 +88,21 @@ it.each(entitlements)('sends only the printed %s request identity and coordinate
   entitlementId, ownerRoleId, anchorShipId, source,
 ) => {
   setEntitlement(entitlementId);
-  const call = vi.fn().mockResolvedValue({ data: {
+  transport.handle(() => ({
     status: 'requested', resolution: 'pending', requestId: 'scout-1', sessionId: 's1', cycle: 2,
     entitlementId, source, ownerRoleId, anchorShipId, receivingShipId: anchorShipId, targetCoordinate: '5143',
-  } });
-  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  }));
 
-  await expect(requestScout({ entitlementId, targetCoordinate: '5143', requestId: 'scout-1' }))
+  await expect(requestScout({ entitlementId, targetCoordinate: '5143', requestId: 'scout-1' }, transport))
     .resolves.toEqual({
       status: 'requested', resolution: 'pending', requestId: 'scout-1', sessionId: 's1', cycle: 2,
       entitlementId, source, ownerRoleId, anchorShipId, receivingShipId: anchorShipId, targetCoordinate: '5143',
     });
-  expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'requestScout');
-  expect(call).toHaveBeenCalledWith({
+  expect(transport.calls).toEqual([{ callable: 'requestScout', payload: {
     sessionId: 's1', requestId: 'scout-1', entitlementId, targetCoordinate: '5143',
-  });
-  expect(call.mock.calls[0]?.[0]).not.toHaveProperty('origin');
-  expect(call.mock.calls[0]?.[0]).not.toHaveProperty('chartFact');
+  } }]);
+  expect(transport.calls[0]?.payload).not.toHaveProperty('origin');
+  expect(transport.calls[0]?.payload).not.toHaveProperty('chartFact');
 });
 
 it.each([
@@ -119,20 +121,20 @@ it.each([
 
 it('rejects a delayed scouting receipt after the holder becomes pending re-role', async () => {
   let finish!: (value: unknown) => void;
-  const call = vi.fn().mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  transport.handle(() => new Promise((resolve) => { finish = resolve; }));
   const pending = requestScout({
     entitlementId: 'starlight', targetCoordinate: '5143', requestId: 'scout-pending-role',
-  });
+  }, transport);
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(1));
   useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, replacementStatus: 'awaiting-re-role',
   });
-  finish({ data: {
+  finish({
     status: 'requested', resolution: 'pending', requestId: 'scout-pending-role',
     sessionId: 's1', cycle: 2, entitlementId: 'starlight', source: 'craft',
     ownerRoleId: 'wing-commander', anchorShipId: 'aegis', receivingShipId: 'aegis',
     targetCoordinate: '5143',
-  } });
+  });
   await expect(pending).rejects.toThrow(/authority changed|reconnect|refresh/i);
 });
 
@@ -142,16 +144,16 @@ it.each([
 ] as const)('rejects %s before calling the server', async (_label, patch) => {
   await expect(requestScout({
     entitlementId: 'starlight', targetCoordinate: '5143', requestId: 'scout-1', ...patch,
-  })).rejects.toThrow();
-  expect(httpsCallable).not.toHaveBeenCalled();
+  }, transport)).rejects.toThrow();
+  expect(transport.calls).toEqual([]);
 });
 
 it('requires a fresh live snapshot and the active Coordination phase', async () => {
   useSessionStore.getState().setSessionSnapshotFreshness('cache');
   await expect(requestScout({
     entitlementId: 'starlight', targetCoordinate: '5143', requestId: 'scout-cache',
-  })).rejects.toThrow(/reconnect/i);
-  expect(httpsCallable).not.toHaveBeenCalled();
+  }, transport)).rejects.toThrow(/reconnect/i);
+  expect(transport.calls).toEqual([]);
 
   useSessionStore.getState().setSessionSnapshotFreshness('server');
   useSessionStore.getState().setSession({
@@ -163,34 +165,34 @@ it('requires a fresh live snapshot and the active Coordination phase', async () 
   });
   await expect(requestScout({
     entitlementId: 'starlight', targetCoordinate: '5143', requestId: 'scout-team-phase',
-  })).rejects.toThrow(/coordination/i);
-  expect(httpsCallable).not.toHaveBeenCalled();
+  }, transport)).rejects.toThrow(/coordination/i);
+  expect(transport.calls).toEqual([]);
 });
 
 it('rejects replies that include chart or organiser data', async () => {
-  const call = vi.fn().mockResolvedValue({ data: {
+  transport.handle(() => ({
     status: 'requested', resolution: 'pending', requestId: 'scout-1', sessionId: 's1', cycle: 2,
     entitlementId: 'starlight', source: 'craft', ownerRoleId: 'wing-commander', anchorShipId: 'aegis',
     targetCoordinate: '5143', receivingShipId: 'aegis', chartFact: 'GM-only',
-  } });
-  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  }));
 
   await expect(requestScout({
     entitlementId: 'starlight', targetCoordinate: '5143', requestId: 'scout-1',
-  })).rejects.toThrow(/invalid/i);
+  }, transport)).rejects.toThrow(/invalid/i);
+  expect(transport.calls).toHaveLength(1);
 });
 
 it('rejects replies bound to a different target or session', async () => {
-  const call = vi.fn().mockResolvedValue({ data: {
+  transport.handle(() => ({
     status: 'requested', resolution: 'pending', requestId: 'scout-1', sessionId: 's2', cycle: 2,
     entitlementId: 'starlight', source: 'craft', ownerRoleId: 'wing-commander', anchorShipId: 'aegis',
     targetCoordinate: '8378', receivingShipId: 'aegis',
-  } });
-  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  }));
 
   await expect(requestScout({
     entitlementId: 'starlight', targetCoordinate: '5143', requestId: 'scout-1',
-  })).rejects.toThrow(/invalid/i);
+  }, transport)).rejects.toThrow(/invalid/i);
+  expect(transport.calls).toHaveLength(1);
 });
 
 it('rechecks the original Scout actor after lazy-loading the station reset helper', async () => {
@@ -205,11 +207,10 @@ it('rechecks the original Scout actor after lazy-loading the station reset helpe
     code: 'functions/permission-denied',
     details: { commandError: 'station-selection-required' },
   });
-  const call = vi.fn().mockRejectedValue(stationLoss);
-  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  transport.handle(() => { throw stationLoss; });
   const pending = requestScout({
     entitlementId: 'endeavour', targetCoordinate: '5143', requestId: 'station-import-gap-scout',
-  });
+  }, transport);
 
   await importStarted;
   useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, uid: 'another-account' });
@@ -225,12 +226,12 @@ it('returns a lost Scientist station to the chooser after the server rejects a n
     code: 'functions/permission-denied',
     details: { commandError: 'station-selection-required' },
   });
-  const call = vi.fn().mockRejectedValue(stationLoss);
-  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  transport.handle(() => { throw stationLoss; });
 
   await expect(requestScout({
     entitlementId: 'endeavour', targetCoordinate: '5143', requestId: 'station-loss-scout',
-  })).rejects.toBe(stationLoss);
+  }, transport)).rejects.toBe(stationLoss);
+  expect(transport.calls.map((call) => call.callable)).toEqual(['requestScout']);
 
   expect(mockedSessionService.requireStationReselectionForCurrentSession).toHaveBeenCalledOnce();
 });
@@ -238,11 +239,11 @@ it('returns a lost Scientist station to the chooser after the server rejects a n
 it('does not apply a late station-loss response to a different current account', async () => {
   setEntitlement('endeavour');
   let rejectCall!: (reason: unknown) => void;
-  const call = vi.fn().mockReturnValue(new Promise((_resolve, reject) => { rejectCall = reject; }));
-  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  transport.handle(() => new Promise((_resolve, reject) => { rejectCall = reject; }));
   const pending = requestScout({
     entitlementId: 'endeavour', targetCoordinate: '5143', requestId: 'late-station-loss-scout',
-  });
+  }, transport);
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(1));
   useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, uid: 'another-account' });
   const stationLoss = Object.assign(new Error('Server station authority is no longer current.'), {
     code: 'functions/permission-denied',

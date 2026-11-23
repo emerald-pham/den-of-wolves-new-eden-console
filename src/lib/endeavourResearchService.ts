@@ -1,14 +1,17 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
+import type { ActionSpec, CommandRequest, ReadSpec } from './commandClient';
 import {
   captureSessionAuthority,
+  hasFreshSessionAuthority,
   isCurrentSessionAuthority,
-  requireFreshSessionAuthority,
 } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
+import {
+  isEndeavourScienceDeviceBuildCost,
+  type EndeavourScienceDeviceId,
+} from '../../functions/src/endeavourScienceDeviceCosts';
 
+export type { EndeavourScienceDeviceId };
 export type EndeavourResearchFunding = 'standard' | 'shepherd-ore';
-export type EndeavourScienceDeviceId = 'ecm-device' | 'wolf-agent-detector';
 
 export interface EndeavourResearchTrackView {
   readonly trackId: string;
@@ -54,9 +57,9 @@ export interface EndeavourScienceDevicesView {
   readonly buildCosts: Readonly<Record<EndeavourScienceDeviceId, number | null>>;
 }
 
+/** The observed revisions one device build is bound to; the command module adds the request id. */
 export interface EndeavourScienceDeviceAttempt {
   readonly sessionId: string;
-  readonly requestId: string;
   readonly expectedControlRevision: number;
   readonly expectedResearchRevision: number;
   readonly expectedDeviceRevision: number;
@@ -76,9 +79,9 @@ export interface EndeavourScienceDeviceReply {
   readonly shepherdMaterials: number;
 }
 
+/** The observed revisions one research choice is bound to; the command module adds the request id. */
 export interface EndeavourResearchAttempt {
   readonly sessionId: string;
-  readonly requestId: string;
   readonly expectedControlRevision: number;
   readonly expectedResearchRevision: number;
   readonly expectedCycle: number;
@@ -142,10 +145,10 @@ function parseWorkspace(value: unknown, expectedSessionId: string): EndeavourRes
       typeof rawDevices.ecmUsed !== 'boolean' || (rawDevices.ecmUsed && !rawDevices.ecmBuilt) ||
       !isCounter(rawDevices.shepherdMaterials) || !isRecord(rawDevices.buildCosts) ||
       !hasExactKeys(rawDevices.buildCosts, ['ecm-device', 'wolf-agent-detector'])) return null;
-  const validBuildCost = (cost: unknown): cost is number | null =>
-    cost === null || (isCounter(cost) && [5, 7, 9, 10, 12, 13, 18].includes(cost));
-  if (!validBuildCost(rawDevices.buildCosts['ecm-device']) ||
-      !validBuildCost(rawDevices.buildCosts['wolf-agent-detector'])) return null;
+  const validBuildCost = (deviceId: EndeavourScienceDeviceId, cost: unknown): cost is number | null =>
+    cost === null || isEndeavourScienceDeviceBuildCost(deviceId, cost);
+  if (!validBuildCost('ecm-device', rawDevices.buildCosts['ecm-device']) ||
+      !validBuildCost('wolf-agent-detector', rawDevices.buildCosts['wolf-agent-detector'])) return null;
 
   const progress: Record<string, number> = {};
   for (const [trackId, count] of Object.entries(value.progress)) {
@@ -237,47 +240,39 @@ function currentScientistAuthority() {
       control.holderUid !== me.uid || !Number.isSafeInteger(control.revision) || control.revision < 0) {
     throw new Error('Reconnect as the current Shepherd Scientist holding Endeavour.');
   }
-  requireFreshSessionAuthority();
-  const checkpoint = captureSessionAuthority(session.id, me.uid);
-  if (!checkpoint) throw new Error('Reconnect before viewing Endeavour research.');
-  return { session, me, control, checkpoint };
+  return { session, me, control };
 }
 
-function assertCurrentScientistAuthority(
+/** A reply is kept only while the same Scientist still holds Endeavour (at the expected revisions, if given). */
+function isCurrentScientist(
   sessionId: string,
   uid: string,
   expectedControlRevision?: number,
   expectedCycle?: number,
-): void {
-  requireFreshSessionAuthority();
+): boolean {
   const { session, me } = useSessionStore.getState();
   const control = session?.shuttleControl?.endeavour;
-  if (!session || !me || session.id !== sessionId || me.sessionId !== sessionId || me.uid !== uid ||
-      me.role !== 'player' || me.activeConsoleRoleId !== 'shepherd-scientist' ||
-      !session.activeRoleIds?.includes('shepherd-scientist') || control?.ownerRoleId !== 'shepherd-scientist' ||
-      control.holderUid !== uid ||
-      (expectedControlRevision !== undefined && control.revision !== expectedControlRevision) ||
-      (expectedCycle !== undefined && session.currentTurn !== expectedCycle)) {
-    throw new Error('Endeavour authority changed. Reconnect and refresh the Scientist console.');
-  }
+  return hasFreshSessionAuthority() && Boolean(session && me) && session?.id === sessionId &&
+    me?.sessionId === sessionId && me.uid === uid && me.role === 'player' &&
+    me.activeConsoleRoleId === 'shepherd-scientist' &&
+    session.activeRoleIds?.includes('shepherd-scientist') === true &&
+    control?.ownerRoleId === 'shepherd-scientist' && control.holderUid === uid &&
+    (expectedControlRevision === undefined || control.revision === expectedControlRevision) &&
+    (expectedCycle === undefined || session.currentTurn === expectedCycle);
 }
 
-function requestId(): string {
-  return window.crypto.randomUUID();
-}
-
-export async function readEndeavourResearchWorkspace(): Promise<EndeavourResearchWorkspace> {
-  const { session, me, checkpoint } = currentScientistAuthority();
-  const response = await httpsCallable<{ sessionId: string }, unknown>(
-    functions(), 'readEndeavourResearchWorkspace',
-  )({ sessionId: session.id });
-  if (!isCurrentSessionAuthority(checkpoint)) {
-    throw new Error('Endeavour authority changed. Reconnect and refresh the Scientist console.');
-  }
-  assertCurrentScientistAuthority(session.id, me.uid);
-  const workspace = parseWorkspace(response.data, session.id);
-  if (!workspace) throw new Error('The server returned invalid Endeavour research data.');
-  return workspace;
+/** Load the Scientist's private research workspace through the command module. */
+export function endeavourResearchWorkspaceRead(): ReadSpec<EndeavourResearchWorkspace> {
+  const { session, me } = currentScientistAuthority();
+  const checkpoint = captureSessionAuthority(session.id, me.uid);
+  return {
+    callable: 'readEndeavourResearchWorkspace',
+    parseReply: (data, request) => {
+      if (request.sessionId !== session.id || !isCurrentSessionAuthority(checkpoint) ||
+          !isCurrentScientist(session.id, me.uid)) return undefined;
+      return parseWorkspace(data, session.id) ?? undefined;
+    },
+  };
 }
 
 export function createEndeavourResearchAttempt(input: Readonly<{
@@ -295,7 +290,6 @@ export function createEndeavourResearchAttempt(input: Readonly<{
   }
   return Object.freeze({
     sessionId: session.id,
-    requestId: requestId(),
     expectedControlRevision: control.revision,
     expectedResearchRevision: input.workspace.researchRevision,
     expectedCycle: input.workspace.cycle,
@@ -324,7 +318,6 @@ export function createEndeavourScienceDeviceAttempt(input: Readonly<{
   }
   return Object.freeze({
     sessionId: session.id,
-    requestId: requestId(),
     expectedControlRevision: control.revision,
     expectedResearchRevision: input.workspace.researchRevision,
     expectedDeviceRevision: devices.revision,
@@ -338,7 +331,6 @@ function assertWellFormedScienceDeviceAttempt(
   sessionId: string,
 ): void {
   if (!attempt || attempt.sessionId !== sessionId ||
-      typeof attempt.requestId !== 'string' || !/^[\w-]{1,128}$/.test(attempt.requestId) ||
       !isCounter(attempt.expectedControlRevision) || !isCounter(attempt.expectedResearchRevision) ||
       attempt.expectedResearchRevision >= Number.MAX_SAFE_INTEGER ||
       !isCounter(attempt.expectedDeviceRevision) || attempt.expectedDeviceRevision > 1 ||
@@ -348,21 +340,9 @@ function assertWellFormedScienceDeviceAttempt(
   }
 }
 
-function scienceDevicePayload(attempt: EndeavourScienceDeviceAttempt) {
-  return {
-    sessionId: attempt.sessionId,
-    requestId: attempt.requestId,
-    expectedControlRevision: attempt.expectedControlRevision,
-    expectedResearchRevision: attempt.expectedResearchRevision,
-    expectedDeviceRevision: attempt.expectedDeviceRevision,
-    expectedCycle: attempt.expectedCycle,
-    deviceId: attempt.deviceId,
-  };
-}
-
 function parseScienceDeviceReply(
   value: unknown,
-  attempt: EndeavourScienceDeviceAttempt,
+  attempt: EndeavourScienceDeviceAttempt & CommandRequest,
 ): EndeavourScienceDeviceReply | null {
   const fields = [
     'status', 'sessionId', 'requestId', 'cycle', 'deviceId', 'deviceRevision', 'built', 'materialCost',
@@ -374,8 +354,7 @@ function parseScienceDeviceReply(
       value.cycle !== attempt.expectedCycle || value.deviceId !== attempt.deviceId || value.built !== true ||
       value.deviceRevision !== attempt.expectedDeviceRevision + 1 || !isCounter(value.materialCost) ||
       !isCounter(value.shepherdMaterials)) return null;
-  const validCosts = attempt.deviceId === 'ecm-device' ? [18, 13, 9, 7, 5] : [18, 12, 10];
-  if (!validCosts.includes(value.materialCost)) return null;
+  if (!isEndeavourScienceDeviceBuildCost(attempt.deviceId, value.materialCost)) return null;
   return {
     status: value.status,
     sessionId: attempt.sessionId,
@@ -389,42 +368,55 @@ function parseScienceDeviceReply(
   };
 }
 
-async function submitScienceDeviceAttempt(
+function scienceDeviceSpec(
   attempt: EndeavourScienceDeviceAttempt,
+  uid: string,
   exactRetry: boolean,
-): Promise<EndeavourScienceDeviceReply> {
-  const { session, me } = currentScientistAuthority();
-  assertWellFormedScienceDeviceAttempt(attempt, session.id);
-  if (!exactRetry && (attempt.expectedCycle !== session.currentTurn ||
-      attempt.expectedControlRevision !== session.shuttleControl?.endeavour?.revision)) {
-    throw new Error('Endeavour science device authority changed. Refresh before building.');
-  }
-  const response = await httpsCallable<ReturnType<typeof scienceDevicePayload>, unknown>(
-    functions(), 'buildEndeavourScienceDevice',
-  )(scienceDevicePayload(attempt));
-  assertCurrentScientistAuthority(attempt.sessionId, me.uid,
-    exactRetry ? undefined : attempt.expectedControlRevision,
-    exactRetry ? undefined : attempt.expectedCycle);
-  const result = parseScienceDeviceReply(response.data, attempt);
-  if (!result) throw new Error('The server returned an invalid Endeavour science device result.');
-  return result;
+): ActionSpec<EndeavourScienceDeviceReply> {
+  const payload = {
+    expectedControlRevision: attempt.expectedControlRevision,
+    expectedResearchRevision: attempt.expectedResearchRevision,
+    expectedDeviceRevision: attempt.expectedDeviceRevision,
+    expectedCycle: attempt.expectedCycle,
+    deviceId: attempt.deviceId,
+  };
+  return {
+    callable: 'buildEndeavourScienceDevice',
+    payload,
+    parseReply: (data, request) => request.sessionId === attempt.sessionId && isCurrentScientist(
+      attempt.sessionId, uid,
+      exactRetry ? undefined : attempt.expectedControlRevision,
+      exactRetry ? undefined : attempt.expectedCycle,
+    ) ? parseScienceDeviceReply(data, { ...attempt, ...request }) ?? undefined : undefined,
+  };
 }
 
 /** Build one unlocked device using the exact source quote shown in the private workspace. */
-export function buildEndeavourScienceDevice(
+export function endeavourScienceDeviceAction(
   attempt: EndeavourScienceDeviceAttempt,
-): Promise<EndeavourScienceDeviceReply> {
-  return submitScienceDeviceAttempt(attempt, false);
+): ActionSpec<EndeavourScienceDeviceReply> {
+  const { session, me } = currentScientistAuthority();
+  assertWellFormedScienceDeviceAttempt(attempt, session.id);
+  if (attempt.expectedCycle !== session.currentTurn ||
+      attempt.expectedControlRevision !== session.shuttleControl?.endeavour?.revision) {
+    throw new Error('Endeavour science device authority changed. Refresh before building.');
+  }
+  return scienceDeviceSpec(attempt, me.uid, false);
 }
 
 /** Confirm an uncertain purchase using its immutable request after a same-holder rollover. */
-export function retryUncertainEndeavourScienceDevice(
+export function endeavourScienceDeviceRetryAction(
   attempt: EndeavourScienceDeviceAttempt,
-): Promise<EndeavourScienceDeviceReply> {
-  return submitScienceDeviceAttempt(attempt, true);
+): ActionSpec<EndeavourScienceDeviceReply> {
+  const { session, me } = currentScientistAuthority();
+  assertWellFormedScienceDeviceAttempt(attempt, session.id);
+  return scienceDeviceSpec(attempt, me.uid, true);
 }
 
-function parseStaleReply(value: unknown, attempt: EndeavourResearchAttempt): EndeavourResearchStaleReply | null {
+function parseStaleReply(
+  value: unknown,
+  attempt: EndeavourResearchAttempt & CommandRequest,
+): EndeavourResearchStaleReply | null {
   if (!isRecord(value) || !hasExactKeys(value, [
     'status', 'sessionId', 'requestId', 'trackId', 'funding', 'expected', 'current',
   ]) || value.status !== 'stale' || value.sessionId !== attempt.sessionId ||
@@ -459,7 +451,10 @@ function parseStaleReply(value: unknown, attempt: EndeavourResearchAttempt): End
   };
 }
 
-function parseCommittedReply(value: unknown, attempt: EndeavourResearchAttempt): EndeavourResearchMutationResult | null {
+function parseCommittedReply(
+  value: unknown,
+  attempt: EndeavourResearchAttempt & CommandRequest,
+): EndeavourResearchMutationResult | null {
   const fields = [
     'status', 'sessionId', 'requestId', 'cycle', 'researchRevision', 'trackId', 'funding',
     'oreCost', 'previousMaterialCost', 'currentMaterialCost', 'shepherdOre', 'progress', 'cadence',
@@ -505,7 +500,6 @@ function parseCommittedReply(value: unknown, attempt: EndeavourResearchAttempt):
 
 function assertWellFormedAttempt(attempt: EndeavourResearchAttempt, sessionId: string): void {
   if (!attempt || attempt.sessionId !== sessionId ||
-      typeof attempt.requestId !== 'string' || !/^[\w-]{1,128}$/.test(attempt.requestId) ||
       !isCounter(attempt.expectedResearchRevision) || attempt.expectedResearchRevision >= Number.MAX_SAFE_INTEGER ||
       !isCounter(attempt.expectedControlRevision) || !isCounter(attempt.expectedCycle) ||
       typeof attempt.trackId !== 'string' || !/^[a-z][a-z0-9-]{0,127}$/.test(attempt.trackId) ||
@@ -514,62 +508,56 @@ function assertWellFormedAttempt(attempt: EndeavourResearchAttempt, sessionId: s
   }
 }
 
-function requestPayload(attempt: EndeavourResearchAttempt) {
-  return {
-    sessionId: attempt.sessionId,
-    requestId: attempt.requestId,
+function researchSpec(
+  attempt: EndeavourResearchAttempt,
+  uid: string,
+  exactRetry: boolean,
+): ActionSpec<EndeavourResearchMutationResult> {
+  const payload = {
     expectedControlRevision: attempt.expectedControlRevision,
     expectedResearchRevision: attempt.expectedResearchRevision,
     expectedCycle: attempt.expectedCycle,
     trackId: attempt.trackId,
     funding: attempt.funding,
   };
+  return {
+    callable: 'advanceEndeavourResearchTrack',
+    payload,
+    parseReply: (data, request) => {
+      if (request.sessionId !== attempt.sessionId || !isCurrentScientist(attempt.sessionId, uid)) return undefined;
+      const bound = { ...attempt, ...request };
+      const stale = parseStaleReply(data, bound);
+      if (stale) return stale;
+      // A committed first submit still needs its original CAS context. If authority rolled
+      // while it was in flight, the outcome stays uncertain until the exact retry confirms it.
+      if (!exactRetry && !isCurrentScientist(attempt.sessionId, uid,
+        attempt.expectedControlRevision, attempt.expectedCycle)) return undefined;
+      return parseCommittedReply(data, bound) ?? undefined;
+    },
+  };
 }
 
-export async function advanceEndeavourResearchTrack(
-  input: EndeavourResearchAttempt | Readonly<{
-    workspace: EndeavourResearchWorkspace;
-    trackId: string;
-    funding: EndeavourResearchFunding;
-  }>,
-): Promise<EndeavourResearchMutationResult> {
-  const attempt = 'workspace' in input ? createEndeavourResearchAttempt(input) : input;
+/** Advance one research track for the cycle and control revision the Scientist observed. */
+export function endeavourResearchAction(
+  attempt: EndeavourResearchAttempt,
+): ActionSpec<EndeavourResearchMutationResult> {
   const { session, me } = currentScientistAuthority();
   assertWellFormedAttempt(attempt, session.id);
   if (attempt.expectedCycle !== session.currentTurn ||
       attempt.expectedControlRevision !== session.shuttleControl?.endeavour?.revision) {
     throw new Error('Endeavour research changed. Refresh before choosing.');
   }
-  const payload = requestPayload(attempt);
-  const response = await httpsCallable<typeof payload, unknown>(
-    functions(), 'advanceEndeavourResearchTrack',
-  )(payload);
-  assertCurrentScientistAuthority(attempt.sessionId, me.uid);
-  const stale = parseStaleReply(response.data, attempt);
-  if (stale) return stale;
-  // A committed result still needs its original CAS context. If authority rolled
-  // while it was in flight, the panel must confirm through the exact replay path.
-  assertCurrentScientistAuthority(attempt.sessionId, me.uid, attempt.expectedControlRevision, attempt.expectedCycle);
-  const committed = parseCommittedReply(response.data, attempt);
-  if (committed) return committed;
-  throw new Error('The server returned an invalid Endeavour research result.');
+  return researchSpec(attempt, me.uid, false);
 }
 
-export async function retryEndeavourResearchAttempt(
+/**
+ * Confirm an uncertain research choice with its exact request. Exact replay is safe across cycle
+ * and control changes because the immutable payload reaches the server's receipt check first.
+ */
+export function endeavourResearchRetryAction(
   attempt: EndeavourResearchAttempt,
-): Promise<EndeavourResearchMutationResult> {
+): ActionSpec<EndeavourResearchMutationResult> {
   const { session, me } = currentScientistAuthority();
   assertWellFormedAttempt(attempt, session.id);
-  const payload = requestPayload(attempt);
-  const response = await httpsCallable<typeof payload, unknown>(
-    functions(), 'advanceEndeavourResearchTrack',
-  )(payload);
-  // Exact replay is safe across cycle/control changes because the immutable payload
-  // reaches the server's receipt check first. Still discard any reply after authority loss.
-  assertCurrentScientistAuthority(attempt.sessionId, me.uid);
-  const stale = parseStaleReply(response.data, attempt);
-  if (stale) return stale;
-  const committed = parseCommittedReply(response.data, attempt);
-  if (committed) return committed;
-  throw new Error('The server returned an invalid Endeavour research result.');
+  return researchSpec(attempt, me.uid, true);
 }

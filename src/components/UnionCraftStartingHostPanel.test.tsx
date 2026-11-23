@@ -1,7 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { UnionCraftStartingHostPanelView } from './UnionCraftStartingHostPanel';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
+import { useSessionStore } from '@/store/useSessionStore';
+import UnionCraftStartingHostPanel, { UnionCraftStartingHostPanelView } from './UnionCraftStartingHostPanel';
 
 it('requires an explicit legal starting-host choice and shows the current saved host', async () => {
   const onChoose = vi.fn(), user = userEvent.setup();
@@ -17,4 +21,49 @@ it('retains the saved host while unavailable and never offers an offline mutatio
   expect(screen.getByText(/saved host: shepherd/i)).toBeInTheDocument();
   expect(screen.getByRole('combobox')).toBeDisabled();
   expect(screen.getByRole('button')).toBeDisabled();
+});
+it('saves the chosen starting host through the injected command client and reports the receipt', async () => {
+  const user = userEvent.setup();
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({
+    status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, craftId: payload.craftId,
+    hostShipId: payload.hostShipId, setupRevision: (payload.expectedSetupRevision as number) + 1,
+  }));
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({ id: 's1', name: 'Fleet', joinCode: '1234', phase: 'casting', currentTurn: 0,
+    ownerUid: 'gm', createdAt: '', updatedAt: '', setupRevision: 4, setupConfirmed: true,
+    activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
+    shuttleDockings: [],
+  }, { uid: 'gm', sessionId: 's1', displayName: 'GM', role: 'gm', seatId: null, joinedAt: '' });
+  useSessionStore.getState().setGmInstance({ id: 'bridge', sessionId: 's1', uid: 'gm', name: 'Bridge', deviceLabel: 'Test browser', claimedAt: '' });
+  useSessionStore.getState().setConnection('live'); useSessionStore.getState().setSessionSnapshotFreshness('server');
+  render(<CommandClientContext.Provider value={createCommandClient(transport, () => 'host1')}>
+    <UnionCraftStartingHostPanel />
+  </CommandClientContext.Provider>);
+
+  await user.selectOptions(screen.getByRole('combobox', { name: /wobbly starting host/i }), 'quellon');
+  await user.click(screen.getByRole('button', { name: /save wobbly starting host/i }));
+
+  expect(await screen.findByRole('status')).toHaveTextContent('Starting host saved. Check the live docking list before starting play.');
+  expect(transport.calls).toEqual([{ callable: 'setUnionCraftStartingHost', payload: {
+    sessionId: 's1', instanceId: 'bridge', requestId: 'host1', expectedSetupRevision: 4, craftId: 'wobbly', hostShipId: 'quellon',
+  } }]);
+});
+it('shows the client guard copy when the setup cannot be chosen now, not a generic failure (C4)', async () => {
+  const user = userEvent.setup();
+  const transport = createInMemoryCommandTransport();
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({ id: 's1', name: 'Fleet', joinCode: '1234', phase: 'casting', currentTurn: 0,
+    ownerUid: 'gm', createdAt: '', updatedAt: '', setupConfirmed: true,
+    activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
+    shuttleDockings: [],
+  }, { uid: 'gm', sessionId: 's1', displayName: 'GM', role: 'gm', seatId: null, joinedAt: '' });
+  useSessionStore.getState().setGmInstance({ id: 'bridge', sessionId: 's1', uid: 'gm', name: 'Bridge', deviceLabel: 'Test browser', claimedAt: '' });
+  useSessionStore.getState().setConnection('live'); useSessionStore.getState().setSessionSnapshotFreshness('server');
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <UnionCraftStartingHostPanel />
+  </CommandClientContext.Provider>);
+  await user.selectOptions(screen.getByRole('combobox', { name: /wobbly starting host/i }), 'quellon');
+  await user.click(screen.getByRole('button', { name: /save wobbly starting host/i }));
+  expect(await screen.findByRole('status')).toHaveTextContent('The setup request is invalid.');
+  expect(transport.calls).toEqual([]);
 });

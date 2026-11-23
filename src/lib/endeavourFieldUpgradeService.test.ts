@@ -1,15 +1,11 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const callable = vi.hoisted(() => vi.fn());
-vi.mock('firebase/functions', () => ({ httpsCallable: callable }));
-vi.mock('./firebase', () => ({ functions: () => ({ name: 'functions' }) }));
-
+import { createCommandClient, type CommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 import {
   availableEndeavourFieldUpgradeOptions,
-  EndeavourFieldUpgradeUncertainError,
-  purchaseEndeavourFieldTargets,
-  retryUncertainEndeavourFieldUpgrade,
+  endeavourFieldUpgradeAction,
+  prepareEndeavourFieldUpgrade,
 } from './endeavourFieldUpgradeService';
 import type { EndeavourResearchWorkspace } from './endeavourResearchService';
 import type { GameSession, ShuttleControlEntry } from '@/types/game';
@@ -40,20 +36,37 @@ const purchaseState = {
 
 let requestSequence = 0;
 
+// Replies echo the request id of the request they answer (see `answer`).
 const reply = {
-  status: 'committed', sessionId: 's1', requestId: 'request-1', shuttleId: 'endeavour',
+  status: 'committed', sessionId: 's1', shuttleId: 'endeavour',
   cycle: 3, upgradeRevision: 7,
   appliedTargets: [{ shipId: 'shepherd', systemId: 'reactor' }],
 };
 
-const staleReply = (patch: Record<string, unknown> = {}) => ({ data: {
-  status: 'stale', sessionId: 's1', requestId: 'request-1', shuttleId: 'endeavour',
+const staleReply = (patch: Record<string, unknown> = {}) => ({
+  status: 'stale', sessionId: 's1', shuttleId: 'endeavour',
   targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
   expectedControlRevision: 4, currentControlRevision: 5,
   expectedUpgradeRevision: 6, currentUpgradeRevision: 7,
   expectedCycle: 3, currentCycle: 3,
   ...patch,
-} });
+});
+
+/** The in-memory server answers with `body`, echoing the request id unless the body names another. */
+function answer(body: Record<string, unknown>) {
+  transport.handle((_callable, payload) => ({ requestId: payload.requestId, ...body }));
+}
+
+function deferAnswer(): (body: Record<string, unknown>) => void {
+  let finish!: (body: Record<string, unknown>) => void;
+  transport.handle((_callable, payload) => new Promise((resolve) => {
+    finish = (body) => resolve({ requestId: payload.requestId, ...body });
+  }));
+  return (body) => finish(body);
+}
+
+type PurchaseInput = Parameters<typeof prepareEndeavourFieldUpgrade>[0];
+const purchase = (input: PurchaseInput) => client.send(endeavourFieldUpgradeAction(prepareEndeavourFieldUpgrade(input)));
 
 function makeSession(overrides: Partial<GameSession> = {}): GameSession {
   return {
@@ -88,11 +101,14 @@ function setScientist(session = makeSession()): void {
   useSessionStore.getState().setSessionSnapshotFreshness('server');
 }
 
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
+
 beforeEach(() => {
-  callable.mockReset();
-  callable.mockReturnValue(vi.fn().mockResolvedValue({ data: reply }));
   requestSequence = 0;
-  vi.stubGlobal('crypto', { randomUUID: () => `request-${++requestSequence}` });
+  transport = createInMemoryCommandTransport();
+  client = createCommandClient(transport, () => `request-${++requestSequence}`);
+  answer(reply);
   setScientist();
 });
 
@@ -124,24 +140,21 @@ it('offers only current-group active, canonical, not-yet-upgraded consoles at th
 
 it('submits the current Scientist, cycle, control revision, server purchase revision, and selected targets', async () => {
   const targets = [{ shipId: 'shepherd', systemId: 'reactor' }];
-  await expect(purchaseEndeavourFieldTargets({ workspace, purchaseState, targets })).resolves.toMatchObject({
+  await expect(purchase({ workspace, purchaseState, targets })).resolves.toMatchObject({ kind: 'reply', reply: {
     status: 'committed', cycle: 3, upgradeRevision: 7, appliedTargets: targets,
-  });
+  } });
 
-  expect(callable).toHaveBeenCalledWith({ name: 'functions' }, 'upgradeEndeavourFieldTargets');
-  const invoke = callable.mock.results[0]?.value as ReturnType<typeof vi.fn>;
-  expect(invoke).toHaveBeenCalledWith(expect.objectContaining({
-    sessionId: 's1', expectedHostShipId: 'shepherd',
-    expectedControlRevision: 4, expectedUpgradeRevision: 6,
-    expectedCycle: 3, targets,
-  }));
+  expect(transport.calls).toEqual([{ callable: 'upgradeEndeavourFieldTargets', payload: {
+    sessionId: 's1', requestId: 'request-1', expectedHostShipId: 'shepherd',
+    expectedControlRevision: 4, expectedUpgradeRevision: 6, expectedCycle: 3, targets,
+  } }]);
 });
 
 it('accepts only an exact request-bound stale CAS envelope without private purchase data', async () => {
-  callable.mockReturnValueOnce(vi.fn().mockResolvedValue(staleReply()));
-  await expect(purchaseEndeavourFieldTargets({
+  answer(staleReply());
+  await expect(purchase({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-  })).resolves.toEqual(staleReply().data);
+  })).resolves.toEqual({ kind: 'reply', reply: { ...staleReply(), requestId: 'request-1' } });
 
   const badReplies = [
     staleReply({ requestId: 'another-request' }),
@@ -162,61 +175,60 @@ it('accepts only an exact request-bound stale CAS envelope without private purch
     staleReply({ researchProgress: { reactor: 2 } }),
     staleReply({ ledger: { revision: 7 } }),
   ];
-  for (const response of badReplies) {
-    callable.mockReturnValueOnce(vi.fn().mockResolvedValue(response));
-    await expect(purchaseEndeavourFieldTargets({
+  for (const body of badReplies) {
+    answer(body);
+    // An unreadable reply leaves the outcome uncertain.
+    await expect(purchase({
       workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-    })).rejects.toBeInstanceOf(EndeavourFieldUpgradeUncertainError);
+    })).resolves.toMatchObject({ kind: 'error', error: { code: 'unknown' } });
   }
 });
 
-it('rejects mismatched research snapshots, foreign targets, duplicate targets, and quota overflow before calling', async () => {
-  await expect(purchaseEndeavourFieldTargets({
+it('rejects mismatched research snapshots, foreign targets, duplicate targets, and quota overflow before calling', () => {
+  expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState: { ...purchaseState, researchRevision: 1 },
     targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-  })).rejects.toThrow(/research pricing changed/i);
-  await expect(purchaseEndeavourFieldTargets({
+  })).toThrow(/research pricing changed/i);
+  expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState, targets: [{ shipId: 'dione', systemId: 'reactor' }],
-  })).rejects.toThrow(/current fleet group/i);
-  await expect(purchaseEndeavourFieldTargets({
+  })).toThrow(/current fleet group/i);
+  expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState, targets: [
       { shipId: 'shepherd', systemId: 'reactor' }, { shipId: 'shepherd', systemId: 'reactor' },
     ],
-  })).rejects.toThrow(/distinct/i);
-  await expect(purchaseEndeavourFieldTargets({
+  })).toThrow(/distinct/i);
+  expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState: { ...purchaseState, targetsUsedThisCycle: 1 },
     targets: [
       { shipId: 'shepherd', systemId: 'reactor' },
       { shipId: 'shepherd', systemId: 'water-reclamation' },
     ],
-  })).rejects.toThrow(/remaining Endeavour upgrades/i);
-  expect(callable).not.toHaveBeenCalled();
+  })).toThrow(/remaining Endeavour upgrades/i);
+  expect(transport.calls).toEqual([]);
 });
 
 it('rejects stale session authority before dispatch and after a delayed callable reply', async () => {
   useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(purchaseEndeavourFieldTargets({
+  expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-  })).rejects.toThrow(/Reconnect/i);
-  expect(callable).not.toHaveBeenCalled();
+  })).toThrow(/Reconnect/i);
+  expect(transport.calls).toEqual([]);
 
   setScientist();
-  let finish!: (value: { data: typeof reply }) => void;
-  callable.mockReturnValueOnce(vi.fn(() => new Promise((resolve) => { finish = resolve; })));
-  const result = purchaseEndeavourFieldTargets({
+  const finish = deferAnswer();
+  const result = purchase({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
   });
   useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, activeConsoleRoleId: 'shepherd-engineer',
   });
-  finish({ data: reply });
-  await expect(result).rejects.toThrow(/authority changed/i);
+  finish(reply);
+  await expect(result).resolves.toMatchObject({ kind: 'error' });
 });
 
 it('accepts a stale reply that arrives after the newer server snapshot without rolling the snapshot back', async () => {
-  let finish!: (value: ReturnType<typeof staleReply>) => void;
-  callable.mockReturnValueOnce(vi.fn(() => new Promise((resolve) => { finish = resolve; })));
-  const pending = purchaseEndeavourFieldTargets({
+  const finish = deferAnswer();
+  const pending = purchase({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
   });
   setScientist(makeSession({
@@ -229,17 +241,17 @@ it('accepts a stale reply that arrives after the newer server snapshot without r
     },
   }));
   finish(staleReply({ currentControlRevision: 5, currentCycle: 4 }));
-  await expect(pending).resolves.toMatchObject({ currentControlRevision: 5, currentCycle: 4 });
+  await expect(pending).resolves.toMatchObject({ kind: 'reply', reply: { currentControlRevision: 5, currentCycle: 4 } });
   expect(useSessionStore.getState().session).toMatchObject({
     currentTurn: 4, shuttleControl: { endeavour: { revision: 5 } },
   });
 });
 
 it('uses a fresh request ID and current control and upgrade CAS after an authorized stale reply', async () => {
-  callable.mockReturnValueOnce(vi.fn().mockResolvedValue(staleReply()));
-  await expect(purchaseEndeavourFieldTargets({
+  answer(staleReply());
+  await expect(purchase({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-  })).resolves.toMatchObject({ status: 'stale', requestId: 'request-1' });
+  })).resolves.toMatchObject({ kind: 'reply', reply: { status: 'stale', requestId: 'request-1' } });
 
   const newerWorkspace = {
     ...workspace, fieldUpgradeState: { upgradeRevision: 7, targetsUsedThisCycle: 0 },
@@ -248,15 +260,12 @@ it('uses a fresh request ID and current control and upgrade CAS after an authori
   setScientist(makeSession({
     shuttleControl: { endeavour: { ...control, revision: 5 } },
   }));
-  const retryInvoke = vi.fn().mockResolvedValue({ data: {
-    ...reply, requestId: 'request-2', upgradeRevision: 8,
-  } });
-  callable.mockReturnValueOnce(retryInvoke);
-  await expect(purchaseEndeavourFieldTargets({
+  answer({ ...reply, upgradeRevision: 8 });
+  await expect(purchase({
     workspace: newerWorkspace, purchaseState: newerPurchaseState,
     targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-  })).resolves.toMatchObject({ status: 'committed', requestId: 'request-2', upgradeRevision: 8 });
-  expect(retryInvoke).toHaveBeenCalledWith({
+  })).resolves.toMatchObject({ kind: 'reply', reply: { status: 'committed', requestId: 'request-2', upgradeRevision: 8 } });
+  expect(transport.calls[1]?.payload).toEqual({
     sessionId: 's1', requestId: 'request-2', expectedHostShipId: 'shepherd',
     expectedControlRevision: 5, expectedUpgradeRevision: 7, expectedCycle: 3,
     targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
@@ -264,14 +273,12 @@ it('uses a fresh request ID and current control and upgrade CAS after an authori
 });
 
 it('keeps an uncertain request ID and payload for an explicit exact retry after a newer snapshot', async () => {
-  const firstInvoke = vi.fn().mockRejectedValue({ code: 'functions/deadline-exceeded' });
-  callable.mockReturnValueOnce(firstInvoke);
-  let uncertain: EndeavourFieldUpgradeUncertainError | undefined;
-  await purchaseEndeavourFieldTargets({
+  transport.handle(() => { throw Object.assign(new Error('deadline'), { code: 'functions/deadline-exceeded' }); });
+  const attempt = prepareEndeavourFieldUpgrade({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-  }).catch((cause: unknown) => { uncertain = cause as EndeavourFieldUpgradeUncertainError; });
-  expect(uncertain).toBeInstanceOf(EndeavourFieldUpgradeUncertainError);
-  expect(firstInvoke).toHaveBeenCalledTimes(1);
+  });
+  await expect(client.send(endeavourFieldUpgradeAction(attempt)))
+    .resolves.toMatchObject({ kind: 'error', error: { code: 'deadline-exceeded' } });
 
   setScientist(makeSession({
     currentTurn: 4,
@@ -282,16 +289,23 @@ it('keeps an uncertain request ID and payload for an explicit exact retry after 
       airspace: { state: 'lifted', tickerActive: false, pressAccess: false },
     },
   }));
-  const retryInvoke = vi.fn().mockResolvedValue(staleReply({ currentControlRevision: 5, currentCycle: 4 }));
-  callable.mockReturnValueOnce(retryInvoke);
-  await expect(retryUncertainEndeavourFieldUpgrade(uncertain!.retryToken))
-    .resolves.toMatchObject({ status: 'stale', currentCycle: 4 });
-  expect(retryInvoke).toHaveBeenCalledTimes(1);
-  expect(retryInvoke).toHaveBeenCalledWith({
+  answer(staleReply({ currentControlRevision: 5, currentCycle: 4 }));
+  await expect(client.send(endeavourFieldUpgradeAction(attempt)))
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'stale', currentCycle: 4 } });
+  expect(transport.calls.map((call) => call.payload)).toEqual([0, 1].map(() => ({
     sessionId: 's1', requestId: 'request-1', expectedHostShipId: 'shepherd',
     expectedControlRevision: 4, expectedUpgradeRevision: 6, expectedCycle: 3,
     targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
+  })));
+});
+
+it('refuses the exact retry once a different Scientist holds Endeavour', () => {
+  const attempt = prepareEndeavourFieldUpgrade({
+    workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
   });
+  setScientist(makeSession({ shuttleControl: { endeavour: { ...control, holderUid: 'other' } } }));
+  expect(() => endeavourFieldUpgradeAction(attempt)).toThrow(/authority changed/i);
+  expect(transport.calls).toEqual([]);
 });
 
 it.each([
@@ -319,45 +333,44 @@ it.each([
     airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
   } }))],
 ])('rejects a delayed stale reply after %s authority changes', async (_label, changeAuthority) => {
-  let finish!: (value: ReturnType<typeof staleReply>) => void;
-  callable.mockReturnValueOnce(vi.fn(() => new Promise((resolve) => { finish = resolve; })));
-  const pending = purchaseEndeavourFieldTargets({
+  const finish = deferAnswer();
+  const pending = purchase({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
   });
   changeAuthority();
   finish(staleReply());
-  await expect(pending).rejects.toThrow(/authority changed/i);
+  await expect(pending).resolves.toMatchObject({ kind: 'error' });
 });
 
-it('does not dispatch outside the live Coordination window or to a non-holder', async () => {
+it('does not dispatch outside the live Coordination window or to a non-holder', () => {
   setScientist(makeSession({ turnPhase: {
     turn: 3, teamPhaseEndsAt: '2099-09-24T12:00:00.000Z',
     openAirspaceEndsAt: '2099-09-24T12:15:00.000Z',
     airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
   } }));
-  await expect(purchaseEndeavourFieldTargets({
+  expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-  })).rejects.toThrow(/live Coordination window/i);
+  })).toThrow(/live Coordination window/i);
 
   setScientist();
   useSessionStore.getState().setIdentity(useSessionStore.getState().session!, {
     ...useSessionStore.getState().me!, uid: 'other',
   });
-  await expect(purchaseEndeavourFieldTargets({
+  expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-  })).rejects.toThrow(/current Shepherd Scientist/i);
-  expect(callable).not.toHaveBeenCalled();
+  })).toThrow(/current Shepherd Scientist/i);
+  expect(transport.calls).toEqual([]);
 });
 
 it('fails closed on malformed private purchase state and malformed callable replies', async () => {
-  await expect(purchaseEndeavourFieldTargets({
+  expect(() => prepareEndeavourFieldUpgrade({
     workspace, purchaseState: { ...purchaseState, upgradeRevision: -1 },
     targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-  })).rejects.toThrow(/research pricing changed/i);
-  expect(callable).not.toHaveBeenCalled();
+  })).toThrow(/research pricing changed/i);
+  expect(transport.calls).toEqual([]);
 
-  callable.mockReturnValueOnce(vi.fn().mockResolvedValue({ data: { ...reply, materialCost: 7 } }));
-  await expect(purchaseEndeavourFieldTargets({
+  answer({ ...reply, materialCost: 7 });
+  await expect(purchase({
     workspace, purchaseState, targets: [{ shipId: 'shepherd', systemId: 'reactor' }],
-  })).rejects.toBeInstanceOf(EndeavourFieldUpgradeUncertainError);
+  })).resolves.toMatchObject({ kind: 'error', error: { code: 'unknown' } });
 });

@@ -1,6 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
 import type { HummingbirdHarvest } from '@/types/game';
-import { functions } from './firebase';
+import type { ActionSpec } from './commandClient';
 import {
   captureHummingbirdHarvestAuthority,
   isCurrentHummingbirdHarvestAuthority,
@@ -24,8 +23,6 @@ export interface HummingbirdHarvestCommandReply {
   readonly idempotencyKey: string;
   readonly auditId: string;
 }
-
-export type HummingbirdHarvestCommandResult = HummingbirdHarvestCommandReply | undefined;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -89,8 +86,7 @@ function parseReply(
   authority: HummingbirdHarvestAuthority,
   requestId: string,
   expectedRevision: number,
-): HummingbirdHarvestCommandReply {
-  const invalid = () => new Error('The current Hummingbird harvest state could not be verified. Reconnect and retry.');
+): HummingbirdHarvestCommandReply | undefined {
   if (!isRecord(value) ||
       (value.status !== 'committed' && value.status !== 'replayed' && value.status !== 'stale') ||
       value.sessionId !== authority.sessionId || value.requestId !== requestId ||
@@ -101,10 +97,10 @@ function parseReply(
       value.idempotencyKey !== requestId || value.auditId !== `hummingbird-harvest-${requestId}` ||
       value.revision < expectedRevision ||
       (value.status === 'stale' && value.revision <= expectedRevision)) {
-    throw invalid();
+    return undefined;
   }
   const harvest = parseHarvest(value.harvest, authority);
-  if (!harvest || harvest.revision !== value.revision) throw invalid();
+  if (!harvest || harvest.revision !== value.revision) return undefined;
   return {
     status: value.status,
     sessionId: authority.sessionId,
@@ -122,50 +118,42 @@ function parseReply(
   };
 }
 
-function commandId(): string {
-  return window.crypto.randomUUID();
-}
-
-async function invokeHarvestCommand<Payload extends {
-  readonly sessionId: string;
-  readonly expectedRevision: number;
-  readonly requestId: string;
-}>(
+function harvestAction(
   authority: HummingbirdHarvestAuthority,
-  name: 'rollHummingbirdHarvest' | 'allocateHummingbirdHarvest',
-  payload: Payload,
-): Promise<HummingbirdHarvestCommandResult> {
-  if (payload.sessionId !== authority.sessionId || !isIdentifier(payload.requestId) ||
-      !isCounter(payload.expectedRevision)) {
+  callable: 'rollHummingbirdHarvest' | 'allocateHummingbirdHarvest',
+  payload: Readonly<{ expectedRevision: number; foodDieIndex?: 0 | 1 }>,
+): ActionSpec<HummingbirdHarvestCommandReply> {
+  if (!isCounter(payload.expectedRevision)) {
     throw new Error('The current Hummingbird harvest request could not be verified.');
   }
-  const response = await httpsCallable<Payload, unknown>(functions(), name)(payload);
-  // Public cargo may arrive before this private receipt. Recheck its original
-  // lease and action scope; the consumer keeps private revisions monotonic.
-  if (!isCurrentHummingbirdHarvestAuthority(authority)) return undefined;
-  return parseReply(response.data, authority, payload.requestId, payload.expectedRevision);
+  return {
+    callable,
+    payload,
+    // Public cargo may arrive before this private receipt. Recheck its original
+    // lease and action scope; the consumer keeps private revisions monotonic.
+    parseReply: (data, request) => request.sessionId === authority.sessionId &&
+      isCurrentHummingbirdHarvestAuthority(authority)
+      ? parseReply(data, authority, request.requestId, payload.expectedRevision)
+      : undefined,
+  };
 }
 
-export function rollHummingbirdHarvest(
+/** Roll Hummingbird's private 2d6 harvest for the current Explorer, sent through the command module. */
+export function rollHummingbirdHarvestAction(
   expectedRevision: number,
-  requestId = commandId(),
-): Promise<HummingbirdHarvestCommandResult> {
-  const authority = captureHummingbirdHarvestAuthority();
-  return invokeHarvestCommand(authority, 'rollHummingbirdHarvest', {
-    sessionId: authority.sessionId, expectedRevision, requestId,
-  });
+  authority: HummingbirdHarvestAuthority = captureHummingbirdHarvestAuthority(),
+): ActionSpec<HummingbirdHarvestCommandReply> {
+  return harvestAction(authority, 'rollHummingbirdHarvest', { expectedRevision });
 }
 
-export function allocateHummingbirdHarvest(
+/** Allocate the pending roll's food die, sent through the command module. */
+export function allocateHummingbirdHarvestAction(
   expectedRevision: number,
   foodDieIndex: 0 | 1,
-  requestId = commandId(),
-): Promise<HummingbirdHarvestCommandResult> {
-  const authority = captureHummingbirdHarvestAuthority();
+  authority: HummingbirdHarvestAuthority = captureHummingbirdHarvestAuthority(),
+): ActionSpec<HummingbirdHarvestCommandReply> {
   if (foodDieIndex !== 0 && foodDieIndex !== 1) {
     throw new Error('Choose which Hummingbird die becomes food.');
   }
-  return invokeHarvestCommand(authority, 'allocateHummingbirdHarvest', {
-    sessionId: authority.sessionId, expectedRevision, foodDieIndex, requestId,
-  });
+  return harvestAction(authority, 'allocateHummingbirdHarvest', { expectedRevision, foodDieIndex });
 }

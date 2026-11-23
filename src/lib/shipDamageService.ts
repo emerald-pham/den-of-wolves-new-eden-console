@@ -1,16 +1,8 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec } from './commandClient';
 import type { VesselActionEnvelope } from '@/types/vesselAction';
 
-interface ShipDamageCommand {
-  readonly sessionId: string;
-  readonly shipId: string;
-  readonly instanceId: string;
-  readonly requestId: string;
-  readonly expectedRevision: number;
-}
+type VesselActionClientEnvelope = Partial<VesselActionEnvelope>;
 
 export type AssignShipDamageResult =
   | ({ readonly destroyed: true } & VesselActionClientEnvelope)
@@ -24,31 +16,45 @@ export type AssignShipDamageResult =
     readonly recycled: boolean;
   } & VesselActionClientEnvelope;
 
-type VesselActionClientEnvelope = Partial<VesselActionEnvelope>;
+/** The ship's vessel revision moved before the command committed; nothing changed. */
+export type ShipDamageStaleResult = Readonly<{ status: 'stale'; shipId: string; currentRevision: number }> &
+  VesselActionClientEnvelope;
 
-function commandId(): string {
-  return window.crypto.randomUUID();
+export type AssignShipDamageReply = AssignShipDamageResult | ShipDamageStaleResult;
+export type RepairAllShipDamageReply = (Readonly<{ repaired: true }> & VesselActionClientEnvelope) | ShipDamageStaleResult;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function damageCommand<Result>(shipId: string, callable: string): Promise<Result> {
+/**
+ * A GM damage command for one ship. Its reply carries the request id as the
+ * vessel envelope's idempotency key rather than as `requestId`, so the parser
+ * binds the reply to this request and ship.
+ */
+function damageAction<Reply>(
+  callable: 'addShipDamage' | 'repairAllShipDamage',
+  shipId: string,
+  accept: (reply: Record<string, unknown>) => boolean,
+): ActionSpec<Reply> {
   const { session, me, gmInstance } = useSessionStore.getState();
   if (!session || me?.role !== 'gm' || !gmInstance) {
     throw new Error('A connected GM instance is required to assign damage.');
   }
-  requireFreshSessionAuthority();
-  const response = await httpsCallable<ShipDamageCommand, Result>(functions(), callable)({
-    sessionId: session.id,
-    shipId,
-    instanceId: gmInstance.id,
-    requestId: commandId(),
-    expectedRevision: session.vesselActionRevisions?.[shipId] ?? 0,
-  });
-  return response.data;
+  return {
+    callable,
+    payload: { shipId, instanceId: gmInstance.id, expectedRevision: session.vesselActionRevisions?.[shipId] ?? 0 },
+    replyEchoesRequest: false,
+    parseReply: (data, request) => isRecord(data) && data.idempotencyKey === request.requestId &&
+      data.vesselId === shipId && (data.status === 'stale' || accept(data)) ? data as Reply : undefined,
+  };
 }
 
-export const assignShipDamage = (shipId: string) =>
-  damageCommand<AssignShipDamageResult>(shipId, 'addShipDamage');
+/** Draw and apply one damage card to a ship. */
+export const assignShipDamageAction = (shipId: string): ActionSpec<AssignShipDamageReply> =>
+  damageAction('addShipDamage', shipId, (reply) => reply.destroyed === true ||
+    (reply.destroyed === false && isRecord(reply.card) && typeof reply.recycled === 'boolean'));
 
-export async function repairAllShipDamage(shipId: string): Promise<void> {
-  await damageCommand<{ readonly repaired: true }>(shipId, 'repairAllShipDamage');
-}
+/** Repair every damaged system on a ship. */
+export const repairAllShipDamageAction = (shipId: string): ActionSpec<RepairAllShipDamageReply> =>
+  damageAction('repairAllShipDamage', shipId, (reply) => reply.repaired === true);

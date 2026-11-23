@@ -30,7 +30,6 @@ export type ConsoleMode = 'gm' | 'console' | 'press';
 
 export type PendingCommand = (
   | {
-      readonly id: string;
       readonly kind: 'claimGmInstance';
       readonly payload: {
         readonly sessionId: string;
@@ -38,10 +37,8 @@ export type PendingCommand = (
         readonly name: string;
         readonly deviceLabel: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'kickGmInstance' | 'releaseGmInstance';
       readonly payload: {
         readonly sessionId: string;
@@ -50,10 +47,8 @@ export type PendingCommand = (
         /** Stable server receipt identity for reconnect replay. */
         readonly requestId?: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'kickPlayer';
       readonly payload: {
         readonly sessionId: string;
@@ -62,19 +57,15 @@ export type PendingCommand = (
         /** Stable server receipt identity for reconnect replay. */
         readonly requestId?: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'logoutGmAccess';
       readonly payload: {
         readonly sessionId: string | null;
         readonly instanceId: string | null;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'disconnectFromSession';
       readonly payload: {
         readonly sessionId: string;
@@ -82,40 +73,32 @@ export type PendingCommand = (
         /** Captured server-owned identity; absent only on legacy queued items. */
         readonly connectionGeneration?: number;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'fleeDestroyedShip';
       readonly payload: {
         readonly sessionId: string;
         readonly requestId: string;
         readonly expectedSetupRevision: number;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setCapybaraEnabled';
       readonly payload: {
         readonly sessionId: string;
         readonly instanceId: string;
         readonly capybaraEnabled: boolean;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setDioneEnabled';
       readonly payload: {
         readonly sessionId: string;
         readonly instanceId: string;
         readonly dioneEnabled: boolean;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setPressEnabled';
       readonly payload: {
         readonly sessionId: string;
@@ -124,30 +107,24 @@ export type PendingCommand = (
         readonly pressEnabled: boolean;
         readonly expectedRevision: number;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setGmControlsLocked';
       readonly payload: {
         readonly sessionId: string;
         readonly instanceId: string;
         readonly locked: boolean;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setDebriefMode';
       readonly payload: {
         readonly sessionId: string;
         readonly instanceId: string;
         readonly active: boolean;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setActiveRoleEnabled';
       readonly payload: {
         readonly sessionId: string;
@@ -155,30 +132,24 @@ export type PendingCommand = (
         readonly roleId: string;
         readonly enabled: boolean;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'applyRolePreset';
       readonly payload: {
         readonly sessionId: string;
         readonly instanceId: string;
         readonly playerCount: number;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setActiveRoleConfiguration';
       readonly payload: {
         readonly sessionId: string;
         readonly instanceId: string;
         readonly activeRoleIds: readonly string[];
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'confirmSetup';
       readonly payload: {
         readonly sessionId: string;
@@ -197,10 +168,8 @@ export type PendingCommand = (
           readonly activeRoleIds: readonly string[];
         };
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setFacilitatorResponsibility';
       readonly payload: {
         readonly sessionId: string;
@@ -211,10 +180,8 @@ export type PendingCommand = (
         readonly mode: 'share' | 'handoff' | 'drop';
         readonly targetInstanceId?: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setFacilitatorCensusNote';
       readonly payload: {
         readonly sessionId: string;
@@ -224,10 +191,8 @@ export type PendingCommand = (
         readonly targetUid: string;
         readonly note: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'deliverWolfCultIntelligence';
       readonly payload: {
         readonly sessionId: string;
@@ -239,10 +204,8 @@ export type PendingCommand = (
         readonly agentUid: string;
         readonly codeWord: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'authorArbourVision';
       readonly payload: {
         readonly sessionId: string;
@@ -253,10 +216,8 @@ export type PendingCommand = (
         readonly kind: ArbourVision['kind'];
         readonly text: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'authorFacilitatorRuleCall';
       readonly payload: {
         readonly sessionId: string;
@@ -270,10 +231,8 @@ export type PendingCommand = (
         readonly recipientUid?: string;
         readonly supersedesCallId?: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setCandidatePlanCheckpoint';
       readonly payload: {
         readonly sessionId: string;
@@ -281,10 +240,8 @@ export type PendingCommand = (
         readonly requestId: string;
         readonly planExists: boolean;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'transitionCrisis';
       readonly payload: {
         readonly sessionId: string;
@@ -299,10 +256,8 @@ export type PendingCommand = (
         readonly configurationOverride?: string;
         readonly diseaseOutbreak?: DiseaseOutbreakDetails;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'setDiseaseQuarantine';
       readonly payload: {
         readonly sessionId: string;
@@ -312,10 +267,8 @@ export type PendingCommand = (
         readonly expectedCrisisRevision: number;
         readonly expectedQuarantineRevision: number;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'admitVoyage33';
       readonly payload: {
         readonly sessionId: string;
@@ -324,10 +277,8 @@ export type PendingCommand = (
         readonly expectedRevision: number;
         readonly crisisId: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'recordZealotryResponse';
       readonly payload: {
         readonly sessionId: string;
@@ -339,10 +290,8 @@ export type PendingCommand = (
         readonly customResponse?: string;
         readonly rationale: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'submitCivilUnrestGrievance';
       readonly payload: {
         readonly sessionId: string;
@@ -354,10 +303,8 @@ export type PendingCommand = (
         readonly visibility: 'private' | 'public';
         readonly text: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'recordCivilUnrestResolution';
       readonly payload: {
         readonly sessionId: string;
@@ -369,10 +316,8 @@ export type PendingCommand = (
         readonly consequence: string;
         readonly rationale: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'claimSeat';
       readonly payload: {
         readonly sessionId: string;
@@ -380,10 +325,8 @@ export type PendingCommand = (
         readonly requestId: string;
         readonly expectedSetupRevision: number;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'releaseSeat';
       readonly payload: {
         readonly sessionId: string;
@@ -393,10 +336,8 @@ export type PendingCommand = (
         readonly instanceId?: string;
         readonly reason?: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'assignRole';
       readonly payload: {
         readonly sessionId: string;
@@ -405,10 +346,8 @@ export type PendingCommand = (
         readonly targetUid: string;
         readonly roleId: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'releaseRole';
       readonly payload: {
         readonly sessionId: string;
@@ -416,10 +355,8 @@ export type PendingCommand = (
         readonly requestId: string;
         readonly targetUid: string;
       };
-      readonly createdAt: string;
     }
   | {
-      readonly id: string;
       readonly kind: 'popShipConfetti';
       readonly payload: {
         readonly sessionId: string;
@@ -427,9 +364,11 @@ export type PendingCommand = (
         readonly roleId: string;
         readonly instanceId?: string;
       };
-      readonly createdAt: string;
     }
 ) & {
+  /** The outbox entry id; Ship Confetti also sends it as its request id. */
+  readonly id: string;
+  readonly createdAt: string;
   /** Present only when the original action had accepted server authority. */
   readonly queuedWithServerAuthority?: true;
 };

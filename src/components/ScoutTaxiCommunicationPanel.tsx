@@ -4,6 +4,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { ShuttleControlEntry } from '@/types/game';
 import { isScoutEntitlementHolder, isScoutingRequestPhaseAvailable } from '@/lib/scoutRequestAuthority';
 import { createScoutTaxiCommunicationActions, type ScoutTaxiCommunicationContext } from '@/lib/scoutTaxiCommunicationService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import './ScoutRequestControls.css';
 import './ScoutTaxiCommunicationPanel.css';
 
@@ -13,6 +14,7 @@ export default function ScoutTaxiCommunicationPanel({ shuttleId, control }: Prop
   const me = useSessionStore(s => s.me);
   const connection = useSessionStore(s => s.connection);
   const freshness = useSessionStore(s => s.sessionSnapshotFreshness);
+  const commands = useCommandClient();
   const holder = isScoutEntitlementHolder(shuttleId, session, me) && control.shuttleId === shuttleId &&
     control.holderUid === me?.uid && control.ownerUid === me?.uid;
   const ready = holder && isScoutingRequestPhaseAvailable(session) && connection === 'live' && freshness === 'server' &&
@@ -28,7 +30,7 @@ export default function ScoutTaxiCommunicationPanel({ shuttleId, control }: Prop
     const current = currentContext.current;
     const currentAudience = `${current.sessionId}/${current.actorUid}/${current.groupId}/${current.shuttleId}`;
     return { ...current, ready: current.ready && currentAudience === audience };
-  }), [audience]);
+  }, commands), [audience, commands]);
   const [target, setTarget] = useState('');
   const [text, setText] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -41,11 +43,13 @@ export default function ScoutTaxiCommunicationPanel({ shuttleId, control }: Prop
     event.preventDefault(); if (!ready || busy || !target || !text.trim()) return;
     setBusyKey(key); setNotice(null);
     try {
-      await actions.send(target, text);
-      if (currentKey.current !== key) return;
+      const outcome = await actions.send(target, text);
+      if (currentKey.current !== key || outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setNotice({ key, text: outcome.message });
+        return;
+      }
       setText(''); setNotice({ key, text: 'Courier round trip completed. Your note was delivered; your station and group are unchanged.' });
-    } catch (error) {
-      if (currentKey.current === key) setNotice({ key, text: error instanceof Error ? error.message : 'Courier trip was rejected. Refresh before retrying.' });
     } finally { if (currentKey.current === key) setBusyKey(null); }
   };
   return <section className="scout-request scout-taxi-courier" aria-label={`${label} scout taxi courier`}>

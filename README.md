@@ -120,6 +120,9 @@ npm run build
 npm run build --prefix functions
 ```
 
+A web build refuses to finish with `VITE_USE_EMULATORS=1` unless the project
+ID is an explicit `demo-` project.
+
 [CLAUDE.md](CLAUDE.md#testing-and-review) owns test-first, rendered QA and
 independent-review requirements. Documentation uses `git diff --check` and
 `npm run coordination:docs`; it does not change the product version or player
@@ -172,6 +175,16 @@ a separate successful-verification baseline for risk checks. Documentation
 alone does not require an application release; earlier undeployed changes can
 still affect a later main workflow. Verify its actual result or deployed
 behavior before reporting production success.
+
+Functions deploy by name. `scripts/deployment-targets.mjs` reads the sources
+at both ends of the range and selects each Function that uses, through
+top-level declarations and imports, something the range changes. It also
+selects an added or removed export, so the deploy creates or deletes it, and
+every Function when a statement run at start-up changes. A new callable or
+shared module needs no deployment edit, and a release needs no consumer audit.
+A source shape it cannot attribute, such as a dynamic `import()`, stops the run
+with an explanation. The pull request `deploy-targets` dry run prints why each
+Function was chosen.
 
 The [deployment setup handoff](docs/ci-deploy-setup.md) owns Workload Identity
 Federation and repository variables. GitHub Actions uses short-lived
@@ -247,7 +260,9 @@ in the meantime, and only the surfaces it touches. The owner works from a clean
 checkout of the exact `origin/main` commit, never from a working checkout, whose
 `.env.local` may set `VITE_USE_EMULATORS=1` and point every player at
 `127.0.0.1` without App Check. Exported variables take precedence over `.env`
-files, and CI builds with `VITE_CASTING_ENABLED=1`. The Firebase CLI must be
+files, and CI builds with `VITE_CASTING_ENABLED=1`. The build refuses to
+finish with the emulators on, and `deploy-firebase-surfaces.mjs` refuses a
+Hosting release whose `dist` was built without that flag. The Firebase CLI must be
 signed in to the project, and `gcloud` must be authenticated for it, because the
 Functions capture and the deployment check call `gcloud`.
 

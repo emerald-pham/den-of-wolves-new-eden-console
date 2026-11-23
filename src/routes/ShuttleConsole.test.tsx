@@ -1,20 +1,143 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as renderView, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { useSessionStore } from '@/store/useSessionStore';
-import { SHUTTLECRAFT } from '@/data/shuttles';
+import { dockingForShuttle, SHUTTLECRAFT } from '@/data/shuttles';
 import { findConsoleRole } from '@/data/roles';
 import { consoleRoleRoute } from '@/lib/consoleRole';
 import { recommendedRoleIds } from '@/data/rolePresets';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
-import type * as ShuttleEvacuationServiceModule from '@/lib/shuttleEvacuationService';
-import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairService';
-import type * as ServiceShuttleRechargeServiceModule from '@/lib/serviceShuttleRechargeService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import ShuttleConsole from './ShuttleConsole';
+
+/** The in-memory server for the shuttle-control commands this console sends through the command module. */
+let shuttleCommands: InMemoryCommandTransport;
+
+/**
+ * The shuttle movement callables on the in-memory server. Each test answers them by payload; a
+ * resolved value adds or overrides fields of the movement reply built for that request.
+ */
+const movementServer = vi.hoisted(() => ({
+  beginShuttleTransit: vi.fn(), retargetShuttleTransit: vi.fn(), completeShuttleArrival: vi.fn(),
+}));
+
+/** The wire reply a movement callable returns for this exact request. */
+function movementReply(callable: keyof typeof movementServer, payload: Readonly<Record<string, unknown>>) {
+  const shared = { sessionId: payload.sessionId, shuttleId: payload.shuttleId };
+  switch (callable) {
+    case 'beginShuttleTransit':
+      return { status: 'in-transit', ...shared, requestId: payload.expectedDepartureRequestId, transitRequestId: payload.requestId };
+    case 'retargetShuttleTransit':
+      return { status: 'in-transit', ...shared, requestId: 'departure-1', transitRequestId: payload.transitRequestId,
+        destinationShipId: payload.destinationShipId };
+    case 'completeShuttleArrival':
+      return { status: 'arrived', ...shared, transitRequestId: payload.transitRequestId };
+  }
+}
+
+function committedShuttleReply(callable: string, payload: Readonly<Record<string, unknown>>): unknown {
+  switch (callable) {
+    case 'beginShuttleTransit':
+    case 'retargetShuttleTransit':
+    case 'completeShuttleArrival':
+      return Promise.resolve(movementServer[callable](payload)).then((extra: unknown) =>
+        ({ ...movementReply(callable, payload), ...(extra as object | undefined) }));
+    case 'transferShuttleControlCommand':
+      return { status: 'committed', ...payload, holderUid: payload.targetUid };
+    case 'evacuateShuttleSurvivorsCommand':
+      return { status: 'committed', ...payload };
+    case 'requestShuttleDeparture':
+      return { status: 'requested', ...payload };
+    case 'transferShuttleCargoCommand':
+      return cargoReply(payload);
+    case 'rechargeHostConsoleFromShuttle':
+      return rechargeReply(payload, 'Hydroponics: spent 1 water, generated 3 food.');
+    // The Endeavour research and ECM Device specs answer from the per-test Endeavour replies.
+    case 'readEndeavourResearchWorkspace':
+      return endeavourResearchMocks.read(payload);
+    case 'advanceEndeavourResearchTrack':
+      return endeavourResearchMocks.advance(payload);
+    case 'readEndeavourEcmDeviceWorkspace':
+      return endeavourEcmMocks.read(payload);
+    case 'activateEndeavourEcmDevice':
+      return endeavourEcmMocks.activate(payload);
+    // The scouting-report controller reads its private inbox through the same client; it starts empty.
+    case 'listMyScoutReports':
+      return [];
+    default:
+      throw new Error(`No in-memory reply for ${callable}.`);
+  }
+}
+
+type CommandPayload = Readonly<Record<string, unknown>>;
+
+/** Answer the next commands in order, then fall back to committed replies. */
+function answerShuttleCommands(...answers: ((payload: CommandPayload) => unknown)[]): void {
+  shuttleCommands.handle((callable, payload) => {
+    const answer = answers.shift();
+    return answer ? answer(payload) : committedShuttleReply(callable, payload);
+  });
+}
+
+function cargoHost(shuttleId: unknown): string | undefined {
+  const session = useSessionStore.getState().session;
+  return session && typeof shuttleId === 'string' ? dockingForShuttle(session, shuttleId)?.shipId : undefined;
+}
+
+function cargoReply(payload: CommandPayload, status: 'committed' | 'replayed' = 'committed') {
+  return {
+    status, sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: payload.shuttleId,
+    hostShipId: cargoHost(payload.shuttleId), resourceId: payload.resourceId, direction: payload.direction,
+    amount: payload.amount, shipAmount: 0, shuttleAmount: 0,
+  };
+}
+
+function staleCargoReply(payload: CommandPayload, currentControlRevision: number) {
+  return {
+    status: 'stale', sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: payload.shuttleId,
+    hostShipId: cargoHost(payload.shuttleId), resourceId: payload.resourceId, direction: payload.direction,
+    amount: payload.amount, expectedControlRevision: payload.expectedControlRevision, currentControlRevision,
+  };
+}
+
+function rechargeReply(payload: CommandPayload, message: string, status: 'committed' | 'replayed' = 'committed') {
+  return {
+    status, sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: payload.shuttleId,
+    hostShipId: payload.expectedHostShipId, consoleId: payload.consoleId, cycle: payload.expectedCycle,
+    maintenanceRevision: (payload.expectedMaintenanceRevision as number) + 1, rechargeRevision: 1,
+    immediate: true, message,
+  };
+}
+
+function callableTimeout(): Error {
+  return Object.assign(new Error('The callable timed out.'), { code: 'functions/deadline-exceeded' });
+}
+
+function cargoPayload(transfer: Readonly<{
+  shuttleId: string; resourceId: string; direction: 'load' | 'unload'; amount: number; expectedControlRevision: number;
+}>) {
+  return { callable: 'transferShuttleCargoCommand', payload: { sessionId: 's1', requestId: expect.any(String), ...transfer } };
+}
+
+/** The command client the rendered console sends through, so a test can assert a panel used it. */
+let shuttleClient: CommandClient;
+
+/** The shuttle commands sent, without the scouting-report inbox read that the console's report controller makes. */
+const sentShuttleCommands = () => shuttleCommands.calls.filter(({ callable }) => callable !== 'listMyScoutReports');
+
+function render(ui: ReactElement) {
+  const commands = createCommandClient(shuttleCommands);
+  shuttleClient = commands;
+  return renderView(ui, { wrapper: ({ children }: { children: ReactNode }) =>
+    <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider> });
+}
 
 const endeavourResearchMocks = vi.hoisted(() => ({ read: vi.fn(), advance: vi.fn() }));
 const endeavourEcmMocks = vi.hoisted(() => ({ read: vi.fn(), activate: vi.fn() }));
@@ -29,16 +152,6 @@ vi.mock('@/components/PermissionedDismantlingPanel', () => ({
 vi.mock('@/lib/scoutRequestService', async (importOriginal) => ({
   ...(await importOriginal<typeof ScoutRequestServiceModule>()),
   requestScout: scoutRequestMock.request,
-}));
-vi.mock('@/lib/endeavourResearchService', () => ({
-  readEndeavourResearchWorkspace: endeavourResearchMocks.read,
-  advanceEndeavourResearchTrack: endeavourResearchMocks.advance,
-}));
-vi.mock('@/lib/endeavourEcmDeviceService', () => ({
-  readEndeavourEcmDeviceWorkspace: endeavourEcmMocks.read,
-  createEndeavourEcmDeviceAttempt: vi.fn(),
-  activateEndeavourEcmDevice: endeavourEcmMocks.activate,
-  retryEndeavourEcmDeviceAttempt: endeavourEcmMocks.activate,
 }));
 vi.mock('@/lib/sessionService', () => ({
   getWolfBoardingDefenceChoice: vi.fn(async () => null),
@@ -63,67 +176,10 @@ vi.mock('@/lib/firestore', async (importOriginal) => ({
     return vi.fn();
   }),
 }));
-vi.mock('@/lib/shuttleControlService', () => ({
-  transferShuttleControl: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock('@/lib/shuttleDepartureService', () => ({
-  beginShuttleTransit: vi.fn().mockResolvedValue(undefined),
-  completeShuttleArrival: vi.fn().mockResolvedValue({
-    hostShipId: 'icebreaker', arrivedAt: '2026-09-22T12:00:00.000Z',
-  }),
-  requestShuttleDeparture: vi.fn().mockResolvedValue(undefined),
-  retargetShuttleTransit: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock('@/lib/shuttleCargoService', () => ({
-  canReplayShuttleCargoTransfer: vi.fn(() => true),
-  transferShuttleCargo: vi.fn().mockResolvedValue(undefined),
-  replayShuttleCargoTransfer: vi.fn().mockResolvedValue({ status: 'replayed' }),
-}));
-vi.mock('@/lib/serviceShuttleRechargeService', async (importOriginal) => ({
-  ...(await importOriginal<typeof ServiceShuttleRechargeServiceModule>()),
-  rechargeHostConsoleFromShuttle: vi.fn().mockResolvedValue({
-    status: 'committed', sessionId: 's1', requestId: 'mock-recharge', shuttleId: 'condor',
-    hostShipId: 'quellon', consoleId: 'hydroponics', cycle: 2, maintenanceRevision: 10,
-    rechargeRevision: 1, immediate: true, message: 'Hydroponics: spent 1 water, generated 3 food.',
-  }),
-  replayServiceShuttleRecharge: vi.fn().mockResolvedValue({
-    status: 'replayed', sessionId: 's1', requestId: 'mock-recharge', shuttleId: 'condor',
-    hostShipId: 'quellon', consoleId: 'hydroponics', cycle: 2, maintenanceRevision: 10,
-    rechargeRevision: 1, immediate: true, message: 'Hydroponics: spent 1 water, generated 3 food.',
-  }),
-}));
-vi.mock('@/lib/blacksmithRepairService', async (importOriginal) => ({
-  ...(await importOriginal<typeof BlacksmithRepairServiceModule>()),
-  repairConsolesFromBlacksmith: vi.fn().mockResolvedValue({
-    status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
-    materialsRemaining: 4, cycle: 3, repairRevision: 1,
-  }),
-}));
-vi.mock('@/lib/highwallMiningService', () => ({
-  runHighwallMining: vi.fn().mockResolvedValue({
-    status: 'committed', cycle: 2, revision: 3,
-    operation: { requestId: 'mine-3', resource: 'ore', rolls: [4, 5, 6], amount: 15 },
-    cargo: { ore: 25, materials: 4 },
-  }),
-}));
-vi.mock('@/lib/shuttleEvacuationService', async (importOriginal) => ({
-  ...(await importOriginal<typeof ShuttleEvacuationServiceModule>()),
-  evacuateShuttleSurvivors: vi.fn().mockResolvedValue(undefined),
-}));
 const { dismissPressDispatch, publishPressDispatch } = await import('@/lib/pressDispatchService');
 const { releaseConsoleRole, selectConsoleRole } = await import('@/lib/sessionService');
 const { subscribeConnectedPlayers } = await import('@/lib/firestore');
 const { subscribeShuttleDeparture } = await import('@/lib/firestore');
-const { transferShuttleControl } = await import('@/lib/shuttleControlService');
-const { beginShuttleTransit, completeShuttleArrival, requestShuttleDeparture, retargetShuttleTransit } =
-  await import('@/lib/shuttleDepartureService');
-const { canReplayShuttleCargoTransfer, transferShuttleCargo, replayShuttleCargoTransfer } =
-  await import('@/lib/shuttleCargoService');
-const { rechargeHostConsoleFromShuttle, replayServiceShuttleRecharge } =
-  await import('@/lib/serviceShuttleRechargeService');
-const { repairConsolesFromBlacksmith } = await import('@/lib/blacksmithRepairService');
-const { runHighwallMining } = await import('@/lib/highwallMiningService');
-const { evacuateShuttleSurvivors } = await import('@/lib/shuttleEvacuationService');
 const { requestScout } = await import('@/lib/scoutRequestService');
 
 function deferred<T>() {
@@ -191,14 +247,36 @@ function prepareBlacksmithRepairState() {
   return useSessionStore.getState();
 }
 
-function staleBlacksmithReply(requestId: string) {
+/** The wire stale reply for this exact Blacksmith repair request. */
+function staleBlacksmithReply(payload: CommandPayload) {
   return {
-    status: 'stale' as const, sessionId: 's1', requestId, shuttleId: 'blacksmith' as const,
-    expectedHostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
+    status: 'stale', sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: 'blacksmith',
+    expectedHostShipId: 'icebreaker', systemIds: [...(payload.systemIds as string[])].sort(),
     expectedControlRevision: 2, currentControlRevision: 3,
     expectedRepairRevision: 0, currentRepairRevision: 0,
     expectedCycle: 3, currentCycle: 3,
   };
+}
+
+/** The wire reply for a committed Blacksmith repair of this exact request. */
+const blacksmithRepairReply = (patch: Readonly<Record<string, unknown>> = {}) => (payload: CommandPayload) => ({
+  status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: 'blacksmith',
+  hostShipId: 'icebreaker', systemIds: [...(payload.systemIds as string[])].sort(), materialsRemaining: 4,
+  cycle: payload.expectedCycle, repairRevision: (payload.expectedRepairRevision as number) + 1, ...patch,
+});
+
+/** The Blacksmith repair commands the console sent. */
+const blacksmithRepairCalls = () =>
+  shuttleCommands.calls.filter(({ callable }) => callable === 'repairConsolesFromBlacksmith');
+
+/** Answer the next Blacksmith repairs in order; every other shuttle command keeps its committed reply. */
+function answerBlacksmithRepairs(...answers: ((payload: CommandPayload) => unknown)[]): void {
+  shuttleCommands.handle((callable, payload) => {
+    if (callable !== 'repairConsolesFromBlacksmith') return committedShuttleReply(callable, payload);
+    const answer = answers.shift();
+    if (!answer) throw new Error('No Blacksmith repair reply left.');
+    return answer(payload);
+  });
 }
 
 beforeEach(() => {
@@ -238,43 +316,15 @@ beforeEach(() => {
     onDeparture(null);
     return vi.fn();
   });
-  vi.mocked(transferShuttleControl).mockReset();
-  vi.mocked(transferShuttleControl).mockResolvedValue(undefined);
-  vi.mocked(requestShuttleDeparture).mockReset();
-  vi.mocked(requestShuttleDeparture).mockResolvedValue(undefined);
-  vi.mocked(beginShuttleTransit).mockReset();
-  vi.mocked(beginShuttleTransit).mockResolvedValue(undefined);
-  vi.mocked(retargetShuttleTransit).mockReset();
-  vi.mocked(retargetShuttleTransit).mockResolvedValue(undefined);
-  vi.mocked(completeShuttleArrival).mockReset();
-  vi.mocked(completeShuttleArrival).mockResolvedValue({
+  shuttleCommands = createInMemoryCommandTransport(committedShuttleReply);
+  movementServer.beginShuttleTransit.mockReset();
+  movementServer.beginShuttleTransit.mockResolvedValue(undefined);
+  movementServer.retargetShuttleTransit.mockReset();
+  movementServer.retargetShuttleTransit.mockResolvedValue(undefined);
+  movementServer.completeShuttleArrival.mockReset();
+  movementServer.completeShuttleArrival.mockResolvedValue({
     hostShipId: 'icebreaker', arrivedAt: '2026-09-22T12:00:00.000Z',
   });
-  vi.mocked(transferShuttleCargo).mockReset();
-  vi.mocked(transferShuttleCargo).mockResolvedValue(undefined as never);
-  vi.mocked(canReplayShuttleCargoTransfer).mockReset();
-  vi.mocked(canReplayShuttleCargoTransfer).mockReturnValue(true);
-  vi.mocked(replayShuttleCargoTransfer).mockReset();
-  vi.mocked(replayShuttleCargoTransfer).mockResolvedValue({ status: 'replayed' } as never);
-  vi.mocked(rechargeHostConsoleFromShuttle).mockReset();
-  vi.mocked(rechargeHostConsoleFromShuttle).mockResolvedValue({
-    status: 'committed', sessionId: 's1', requestId: 'mock-recharge', shuttleId: 'condor',
-    hostShipId: 'quellon', consoleId: 'hydroponics', cycle: 2, maintenanceRevision: 10,
-    rechargeRevision: 1, immediate: true, message: 'Hydroponics: spent 1 water, generated 3 food.',
-  });
-  vi.mocked(repairConsolesFromBlacksmith).mockReset();
-  vi.mocked(repairConsolesFromBlacksmith).mockResolvedValue({
-    status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
-    materialsRemaining: 4, cycle: 3, repairRevision: 1,
-  });
-  vi.mocked(runHighwallMining).mockReset();
-  vi.mocked(runHighwallMining).mockResolvedValue({
-    status: 'committed', cycle: 2, revision: 3,
-    operation: { requestId: 'mine-3', resource: 'ore', rolls: [4, 5, 6], amount: 15 },
-    cargo: { ore: 25, materials: 4 },
-  });
-  vi.mocked(evacuateShuttleSurvivors).mockReset();
-  vi.mocked(evacuateShuttleSurvivors).mockResolvedValue(undefined);
   sessionStorage.clear();
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
@@ -533,7 +583,7 @@ it('gives the Press Officer a dispatch desk that publishes to the fleet ticker',
   expect(publish).toBeDisabled();
   await user.type(screen.getByRole('textbox', { name: 'Dispatch' }), 'Convoy arrival confirmed');
   await user.click(publish);
-  expect(publishPressDispatch).toHaveBeenCalledWith('Convoy arrival confirmed');
+  expect(publishPressDispatch).toHaveBeenCalledWith('Convoy arrival confirmed', shuttleClient);
   expect(desk).toHaveTextContent('Dispatch transmitted');
 });
 
@@ -555,7 +605,7 @@ it('keeps the claimed Press Officer dispatch desk actionable during Turn 0', asy
   expect(textbox).toBeEnabled();
   await user.type(textbox, 'Turn Zero press check');
   await user.click(publish);
-  expect(publishPressDispatch).toHaveBeenCalledWith('Turn Zero press check');
+  expect(publishPressDispatch).toHaveBeenCalledWith('Turn Zero press check', shuttleClient);
   expect(desk).toHaveTextContent('Dispatch transmitted');
   expect(screen.queryByText('Turn 0 // Awaiting Iris Authentication')).not.toBeInTheDocument();
 });
@@ -589,7 +639,7 @@ it('shows every current dispatch and dismisses only the selected dispatch', asyn
     name: 'Dismiss dispatch: SNN // Convoy arrival confirmed',
   }));
 
-  expect(dismissPressDispatch).toHaveBeenCalledWith('dispatch-1');
+  expect(dismissPressDispatch).toHaveBeenCalledWith('dispatch-1', shuttleClient);
   expect(desk).toHaveTextContent('Dispatch dismissed');
   expect(desk).toHaveTextContent('SNN // Convoy arrival confirmed');
   expect(desk).toHaveTextContent('SNN // Water rationing lifted');
@@ -752,12 +802,21 @@ it('lets the current Highwall holder run its fuelled third mining operation', as
       ],
     },
   });
-  state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-miner', activeConsoleRoleId: 'icebreaker-miner' });
+  state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-miner', activeConsoleRoleId: 'icebreaker-miner',
+    fleetGroupId: 'fleet-1' });
   state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({
+    status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, cycle: 2, revision: 3,
+    operation: { requestId: payload.requestId, resource: 'ore', rolls: [4, 5, 6], amount: 15 },
+    cargo: { ore: 25, materials: 4 },
+  }));
 
-  render(<MemoryRouter initialEntries={['/shuttles/highwall']}><Routes>
-    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
-  </Routes></MemoryRouter>);
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <MemoryRouter initialEntries={['/shuttles/highwall']}><Routes>
+      <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+    </Routes></MemoryRouter>
+  </CommandClientContext.Provider>);
 
   const panel = screen.getByRole('region', { name: 'Highwall mining operations' });
   expect(within(panel).getByText(/operations remaining.*1 of 3/i)).toBeVisible();
@@ -765,8 +824,9 @@ it('lets the current Highwall holder run its fuelled third mining operation', as
     /operation 2.*2 \+ 3 \+ 5 = 10 ore/i,
   );
   await user.click(within(panel).getByRole('button', { name: 'Roll 3d6 strytium ore' }));
-  expect(runHighwallMining).toHaveBeenCalledWith('ore', 2, 4, 2);
-  expect(within(panel).getByRole('status')).toHaveTextContent(/4 \+ 5 \+ 6 = 15 strytium ore/i);
+  expect(transport.calls).toEqual([{ callable: 'runHighwallMining', payload: { sessionId: 's1',
+    requestId: expect.any(String), resource: 'ore', expectedRevision: 2, expectedControlRevision: 4, expectedCycle: 2 } }]);
+  expect(await within(panel).findByRole('status')).toHaveTextContent(/4 \+ 5 \+ 6 = 15 strytium ore/i);
   act(() => useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
     turnPhase: {
@@ -821,8 +881,42 @@ it('lets the current holder transfer only Hummingbird printed cargo while docked
   await user.clear(screen.getByLabelText('Amount'));
   await user.type(screen.getByLabelText('Amount'), '2');
   await user.click(screen.getByRole('button', { name: 'Load shuttle' }));
-  expect(transferShuttleCargo).toHaveBeenCalledWith('hummingbird', 'food', 'load', 2, 3);
-  expect(screen.getByText('Loaded 2 Food.')).toHaveAttribute('role', 'status');
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 3 })]));
+  expect(await screen.findByText('Loaded 2 Food.')).toHaveAttribute('role', 'status');
+});
+
+it('shows normalised copy, not server text, and no exact retry when the server rejects a cargo transfer', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', ...cargoPhase('lifted'), activeRoleIds: ['quellon-explorer'], activeVesselIds: ['quellon'],
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    shuttleCargo: { hummingbird: { food: 1, water: 2 } },
+    shuttleDockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'SESSION START' }],
+    shuttleControl: { hummingbird: {
+      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1', revision: 3,
+    } },
+  });
+  state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  answerShuttleCommands(() => {
+    throw Object.assign(new Error('raw server detail'), {
+      code: 'functions/unavailable', details: { commandError: 'stale-revision' },
+    });
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  await waitFor(() => expect(within(cargo).getByRole('status')).toHaveTextContent(
+    'The live session changed before this command committed. Refresh the live state and retry.',
+  ));
+  expect(cargo).not.toHaveTextContent('raw server detail');
+  expect(within(cargo).queryByRole('button', { name: 'Retry exact cargo request' })).not.toBeInTheDocument();
 });
 
 it('keeps docked cargo transfers truthful outside the Coordination window for every shuttle', async () => {
@@ -854,7 +948,7 @@ it('keeps docked cargo transfers truthful outside the Coordination window for ev
     'Cargo transfers are closed during Team Phase. They open when the Coordination Phase begins.',
   )).toBeVisible();
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
-  expect(transferShuttleCargo).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
 
   act(() => useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!, ...cargoPhase('lifted'),
@@ -876,7 +970,7 @@ it('keeps docked cargo transfers truthful outside the Coordination window for ev
   expect(within(chepu).getByRole('button', { name: 'Load shuttle' })).toBeDisabled();
   expect(within(chepu).getByText('Cargo transfers open during the Coordination Phase.')).toBeVisible();
   expect(screen.getByRole('link', { name: /back to refinery 124 p.d.f. colonel console/i })).toBeVisible();
-  expect(transferShuttleCargo).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
 });
 
 it('shows cargo transfer pending and retries an uncertain result with the exact receipt identity', async () => {
@@ -895,26 +989,9 @@ it('shows cargo transfer pending and retries an uncertain result with the exact 
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const originalMe = useSessionStore.getState().me!;
-  const response = deferred<unknown>();
-  const exactAttempt = {
-    command: {
-      sessionId: 's1', requestId: 'cargo-request-1', shuttleId: 'hummingbird',
-      resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 3,
-    },
-    authority: {
-      sessionId: 's1', uid: 'u1', role: 'player',
-      assignedRoleId: originalMe.assignedRoleId,
-      activeConsoleRoleId: originalMe.activeConsoleRoleId,
-      replacementRoleId: originalMe.replacementRoleId,
-      seatId: originalMe.seatId,
-      fleetGroupId: 'fleet-1',
-      shuttleId: 'hummingbird', hostShipId: 'quellon', expectedControlRevision: 3,
-      ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1',
-    },
-  };
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(response.promise as never);
-  vi.mocked(replayShuttleCargoTransfer).mockResolvedValueOnce({ status: 'replayed' } as never);
+  const response = deferred<void>();
+  answerShuttleCommands(() => response.promise.then(() => { throw callableTimeout(); }),
+    (payload) => cargoReply(payload, 'replayed'));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -927,16 +1004,16 @@ it('shows cargo transfer pending and retries an uncertain result with the exact 
   expect(await within(cargo).findByRole('status')).toHaveTextContent(/transferring 2 food/i);
   expect(within(cargo).getByRole('button', { name: 'Load shuttle' })).toBeDisabled();
 
-  await act(async () => response.reject(Object.assign(new Error('The callable timed out.'), {
-    name: 'ShuttleCargoTransferUncertainError', attempt: exactAttempt,
-  })));
+  await act(async () => response.resolve());
   expect(await within(cargo).findByRole('button', { name: 'Retry exact cargo request' })).toBeVisible();
   expect(within(cargo).getByRole('status')).toHaveTextContent(/result is uncertain/i);
 
   await user.click(within(cargo).getByRole('button', { name: 'Retry exact cargo request' }));
-  await waitFor(() => expect(replayShuttleCargoTransfer).toHaveBeenCalledWith(exactAttempt));
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(1);
-  expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 2 Food.');
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[0]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 3 }));
+  // The exact retry reuses the original request id, so the server reads that receipt.
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
+  await waitFor(() => expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 2 Food.'));
 });
 
 it('lets an already-sent uncertain cargo transfer replay its receipt after the Coordination window closes', async () => {
@@ -955,27 +1032,7 @@ it('lets an already-sent uncertain cargo transfer replay its receipt after the C
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const originalMe = useSessionStore.getState().me!;
-  const exactAttempt = {
-    command: {
-      sessionId: 's1', requestId: 'cargo-request-late', shuttleId: 'hummingbird',
-      resourceId: 'food', direction: 'load', amount: 1, expectedControlRevision: 3,
-    },
-    authority: {
-      sessionId: 's1', uid: 'u1', role: 'player',
-      assignedRoleId: originalMe.assignedRoleId,
-      activeConsoleRoleId: originalMe.activeConsoleRoleId,
-      replacementRoleId: originalMe.replacementRoleId,
-      seatId: originalMe.seatId,
-      fleetGroupId: 'fleet-1',
-      shuttleId: 'hummingbird', hostShipId: 'quellon', expectedControlRevision: 3,
-      ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1',
-    },
-  };
-  vi.mocked(transferShuttleCargo).mockRejectedValueOnce(Object.assign(new Error('The callable timed out.'), {
-    name: 'ShuttleCargoTransferUncertainError', attempt: exactAttempt,
-  }));
-  vi.mocked(replayShuttleCargoTransfer).mockResolvedValueOnce({ status: 'replayed' } as never);
+  answerShuttleCommands(() => { throw callableTimeout(); }, (payload) => cargoReply(payload, 'replayed'));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
     <Route path="/console" element={<p>Role selection</p>} />
@@ -995,9 +1052,10 @@ it('lets an already-sent uncertain cargo transfer replay its receipt after the C
   const retry = within(cargo).getByRole('button', { name: 'Retry exact cargo request' });
   expect(retry).toBeEnabled();
   await user.click(retry);
-  await waitFor(() => expect(replayShuttleCargoTransfer).toHaveBeenCalledWith(exactAttempt));
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(1);
-  expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 1 Food.');
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[0]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 1, expectedControlRevision: 3 }));
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
+  await waitFor(() => expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 1 Food.'));
   await user.click(screen.getByRole('link', { name: /back to/i }));
   expect(screen.getByText(/owner console|role selection/i)).toBeVisible();
 });
@@ -1021,26 +1079,9 @@ it('scopes uncertain cargo recovery to its holder and reconciles a fresh transfe
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
   const originalMe = useSessionStore.getState().me!;
-  const response = deferred<unknown>();
-  const exactAttempt = {
-    command: {
-      sessionId: 's1', requestId: 'cargo-request-original', shuttleId: 'hummingbird',
-      resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 3,
-    },
-    authority: {
-      sessionId: 's1', uid: 'u1', role: 'player',
-      assignedRoleId: originalMe.assignedRoleId,
-      activeConsoleRoleId: originalMe.activeConsoleRoleId,
-      replacementRoleId: originalMe.replacementRoleId,
-      seatId: originalMe.seatId,
-      fleetGroupId: 'fleet-1', shuttleId: 'hummingbird',
-      ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1',
-      hostShipId: 'quellon', expectedControlRevision: 3,
-    },
-  };
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(response.promise as never);
-  vi.mocked(transferShuttleCargo).mockResolvedValueOnce({ status: 'committed' } as never);
-  vi.mocked(replayShuttleCargoTransfer).mockResolvedValueOnce({ status: 'replayed' } as never);
+  const response = deferred<void>();
+  answerShuttleCommands(() => response.promise.then(() => { throw callableTimeout(); }),
+    (payload) => cargoReply(payload), (payload) => cargoReply(payload, 'replayed'));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1050,9 +1091,7 @@ it('scopes uncertain cargo recovery to its holder and reconciles a fresh transfe
   await user.clear(within(cargo).getByLabelText('Amount'));
   await user.type(within(cargo).getByLabelText('Amount'), '2');
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
-  await act(async () => response.reject(Object.assign(new Error('The callable timed out.'), {
-    name: 'ShuttleCargoTransferUncertainError', attempt: exactAttempt,
-  })));
+  await act(async () => response.resolve());
   expect(within(cargo).getByRole('button', { name: 'Retry exact cargo request' })).toBeVisible();
 
   act(() => {
@@ -1092,11 +1131,10 @@ it('scopes uncertain cargo recovery to its holder and reconciles a fresh transfe
   await user.clear(within(cargo).getByLabelText('Amount'));
   await user.type(within(cargo).getByLabelText('Amount'), '1');
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
-  await waitFor(() => expect(transferShuttleCargo).toHaveBeenLastCalledWith(
-    'hummingbird', 'food', 'load', 1, 4,
-  ));
-  expect(replayShuttleCargoTransfer).not.toHaveBeenCalled();
-  expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 1 Food.');
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 1, expectedControlRevision: 4 }));
+  expect(shuttleCommands.calls[1]?.payload.requestId).not.toBe(shuttleCommands.calls[0]?.payload.requestId);
+  await waitFor(() => expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 1 Food.'));
 
   act(() => {
     state.setSession({
@@ -1114,8 +1152,9 @@ it('scopes uncertain cargo recovery to its holder and reconciles a fresh transfe
   expect(within(cargo).getByRole('button', { name: 'Retry exact cargo request' })).toBeVisible();
   expect(within(cargo).getByRole('status')).toHaveTextContent(/result is uncertain/i);
   await user.click(within(cargo).getByRole('button', { name: 'Retry exact cargo request' }));
-  await waitFor(() => expect(replayShuttleCargoTransfer).toHaveBeenCalledWith(exactAttempt));
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(3));
+  expect(shuttleCommands.calls[0]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 3 }));
+  expect(shuttleCommands.calls[2]).toEqual(shuttleCommands.calls[0]);
 });
 
 it('keeps the cargo draft and waits for the newer control snapshot when stale result arrives first', async () => {
@@ -1134,9 +1173,8 @@ it('keeps the cargo draft and waits for the newer control snapshot when stale re
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const pending = deferred<unknown>();
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(pending.promise as never);
-  vi.mocked(transferShuttleCargo).mockResolvedValueOnce({ status: 'committed' } as never);
+  const pending = deferred<void>();
+  answerShuttleCommands((payload) => pending.promise.then(() => staleCargoReply(payload, 4)));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1146,13 +1184,11 @@ it('keeps the cargo draft and waits for the newer control snapshot when stale re
   await user.clear(within(cargo).getByLabelText('Amount'));
   await user.type(within(cargo).getByLabelText('Amount'), '2');
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
-  await act(async () => pending.resolve({
-    status: 'stale', hostShipId: 'quellon', currentControlRevision: 4,
-  }));
+  await act(async () => pending.resolve());
 
   expect(within(cargo).getByLabelText('Resource')).toHaveValue('food');
   expect(within(cargo).getByLabelText('Amount')).toHaveValue(2);
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(1);
+  expect(shuttleCommands.calls).toHaveLength(1);
   expect(within(cargo).queryByRole('button', { name: /retry cargo transfer/i })).not.toBeInTheDocument();
   expect(within(cargo).getByRole('status')).toHaveTextContent(/waiting for the live shuttle control/i);
 
@@ -1165,9 +1201,8 @@ it('keeps the cargo draft and waits for the newer control snapshot when stale re
   }));
   const retry = await within(cargo).findByRole('button', { name: 'Retry cargo transfer with current revision' });
   await user.click(retry);
-  await waitFor(() => expect(transferShuttleCargo).toHaveBeenLastCalledWith(
-    'hummingbird', 'food', 'load', 2, 4,
-  ));
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 4 }));
 });
 
 it('uses an already-arrived newer control snapshot when stale response arrives later', async () => {
@@ -1186,9 +1221,8 @@ it('uses an already-arrived newer control snapshot when stale response arrives l
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const pending = deferred<unknown>();
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(pending.promise as never);
-  vi.mocked(transferShuttleCargo).mockResolvedValueOnce({ status: 'committed' } as never);
+  const pending = deferred<void>();
+  answerShuttleCommands((payload) => pending.promise.then(() => staleCargoReply(payload, 4)));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1205,19 +1239,16 @@ it('uses an already-arrived newer control snapshot when stale response arrives l
       holderUid: 'u1', revision: 4,
     } },
   }));
-  await act(async () => pending.resolve({
-    status: 'stale', hostShipId: 'quellon', currentControlRevision: 4,
-  }));
+  await act(async () => pending.resolve());
 
   expect(within(cargo).getByLabelText('Resource')).toHaveValue('food');
   expect(within(cargo).getByLabelText('Amount')).toHaveValue(2);
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(1);
+  expect(shuttleCommands.calls).toHaveLength(1);
   await user.click(await within(cargo).findByRole('button', {
     name: 'Retry cargo transfer with current revision',
   }));
-  await waitFor(() => expect(transferShuttleCargo).toHaveBeenLastCalledWith(
-    'hummingbird', 'food', 'load', 2, 4,
-  ));
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 4 }));
 });
 
 it('drops stale cargo recovery when the acting role changes while the request is pending', async () => {
@@ -1236,8 +1267,8 @@ it('drops stale cargo recovery when the acting role changes while the request is
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const pending = deferred<unknown>();
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(pending.promise as never);
+  const pending = deferred<void>();
+  answerShuttleCommands((payload) => pending.promise.then(() => staleCargoReply(payload, 4)));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1250,9 +1281,7 @@ it('drops stale cargo recovery when the acting role changes while the request is
   act(() => useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, activeConsoleRoleId: 'another-role',
   }));
-  await act(async () => pending.resolve({
-    status: 'stale', hostShipId: 'quellon', currentControlRevision: 4,
-  }));
+  await act(async () => pending.resolve());
 
   expect(within(cargo).queryByRole('button', { name: /retry cargo transfer/i })).not.toBeInTheDocument();
   expect(within(cargo).queryByText(/Loaded 2 Food/i)).not.toBeInTheDocument();
@@ -1274,8 +1303,8 @@ it('drops stale cargo recovery when the fleet group changes while the request is
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const pending = deferred<unknown>();
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(pending.promise as never);
+  const pending = deferred<void>();
+  answerShuttleCommands((payload) => pending.promise.then(() => staleCargoReply(payload, 4)));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1297,16 +1326,13 @@ it('drops stale cargo recovery when the fleet group changes while the request is
       } },
     });
   });
-  await act(async () => pending.resolve({
-    status: 'stale', hostShipId: 'quellon', currentControlRevision: 4,
-  }));
+  await act(async () => pending.resolve());
 
   expect(within(cargo).queryByRole('button', { name: /retry cargo transfer/i })).not.toBeInTheDocument();
   expect(within(cargo).queryByText(/Loaded 2 Food/i)).not.toBeInTheDocument();
 });
 
-it('offers only printed-track survivor transfers within the shuttle cycle allowance', async () => {
-  const user = userEvent.setup();
+function prepareEvacuationState() {
   const state = useSessionStore.getState();
   state.setSession({
     ...state.session!, phase: 'active', currentTurn: 3,
@@ -1331,6 +1357,13 @@ it('offers only printed-track survivor transfers within the shuttle cycle allowa
     } },
   });
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+}
+
+it('offers only printed-track survivor transfers within the shuttle cycle allowance', async () => {
+  const user = userEvent.setup();
+  prepareEvacuationState();
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1342,8 +1375,32 @@ it('offers only printed-track survivor transfers within the shuttle cycle allowa
   expect(screen.queryByRole('option', { name: '5,000' })).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText('Survivors'), '2000');
   await user.click(screen.getByRole('button', { name: 'Move survivors' }));
-  expect(evacuateShuttleSurvivors).toHaveBeenCalledWith('hummingbird', 'capybara', 2_000, 3, 4);
-  expect(screen.getByText('Moved 2,000 survivors to Capybara.')).toHaveAttribute('role', 'status');
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'evacuateShuttleSurvivorsCommand', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'hummingbird', destinationShipId: 'capybara',
+    amount: 2_000, expectedControlRevision: 3, expectedCycle: 3, expectedEvacuationRevision: 4,
+  } }]));
+  expect(await screen.findByText('Moved 2,000 survivors to Capybara.')).toHaveAttribute('role', 'status');
+});
+
+it('shows normalised copy, not server text, when a survivor evacuation is rejected', async () => {
+  const user = userEvent.setup();
+  prepareEvacuationState();
+  shuttleCommands.handle(() => {
+    throw Object.assign(new Error('raw server detail'), {
+      code: 'functions/failed-precondition', details: { commandError: 'stale-revision' },
+    });
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  await user.selectOptions(screen.getByLabelText('Receiving ship'), 'capybara');
+  await user.selectOptions(screen.getByLabelText('Survivors'), '2000');
+  await user.click(screen.getByRole('button', { name: 'Move survivors' }));
+  expect(await screen.findByText(
+    'The live session changed before this command committed. Refresh the live state and retry.',
+  )).toBeVisible();
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
 
 it('keeps survivor destinations inside the projected fleet group and closes invalid transfer windows', async () => {
@@ -1384,7 +1441,7 @@ it('keeps survivor destinations inside the projected fleet group and closes inva
   expect(screen.getByLabelText('Receiving ship')).toBeDisabled();
   expect(screen.getByText('Survivor transfers open during Coordination Phase.')).toBeVisible();
   expect(screen.getByText("Resolve this ship's survivor alert before another transfer.")).toBeVisible();
-  expect(evacuateShuttleSurvivors).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
 });
 
 it('opens Endeavour for the Shepherd Scientist with every printed registration fact', async () => {
@@ -1413,6 +1470,9 @@ it('opens Endeavour for the Shepherd Scientist with every printed registration f
   });
   state.setMe({ ...state.me!, assignedRoleId: 'shepherd-scientist',
     activeConsoleRoleId: 'shepherd-scientist', fleetGroupId: 'fleet-1' });
+  // The Endeavour reads go through the command module, which needs the live server snapshot.
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
 
   // The ECM use panel is mounted only once the server reports the ECM Device
   // as built (S1, commit 9b6ce5f0); construction is a separate panel.
@@ -1424,7 +1484,7 @@ it('opens Endeavour for the Shepherd Scientist with every printed registration f
     fieldUpgradeState: { upgradeRevision: 0, targetsUsedThisCycle: 0 },
     scienceDevices: {
       revision: 1, ecmBuilt: true, detectorBuilt: false, ecmUsed: false,
-      shepherdMaterials: 10, buildCosts: { 'ecm-device': null, 'wolf-agent-detector': 9 },
+      shepherdMaterials: 10, buildCosts: { 'ecm-device': null, 'wolf-agent-detector': 10 },
     },
   });
 
@@ -1455,7 +1515,7 @@ it('opens Endeavour for the Shepherd Scientist with every printed registration f
     'Reactor: 0 of 5 boxes crossed; next field-upgrade cost is 8 materials.',
   );
   expect(await screen.findByRole('region', { name: 'Science device construction controls' })).toHaveTextContent(
-    /ECM Device \/\/ Built.*Wolf Agent Detector \/\/ Unbuilt.*9 materials from Shepherd/s,
+    /ECM Device \/\/ Built.*Wolf Agent Detector \/\/ Unbuilt.*10 materials from Shepherd/s,
   );
   expect(endeavourResearchMocks.read).toHaveBeenCalledTimes(1);
 
@@ -1617,6 +1677,7 @@ it('repairs selected Icebreaker consoles through the live Blacksmith control', a
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
 
+  answerBlacksmithRepairs(blacksmithRepairReply());
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}>
     <Routes><Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} /></Routes>
   </MemoryRouter>);
@@ -1626,13 +1687,11 @@ it('repairs selected Icebreaker consoles through the live Blacksmith control', a
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledWith(
-    expect.objectContaining({
-      requestId: expect.any(String), systemIds: ['reactor', 'storage'],
-      expectedControlRevision: 2, expectedRepairRevision: 0, expectedCycle: 3,
-      expectedHostShipId: 'icebreaker',
-    }),
-  ));
+  await waitFor(() => expect(blacksmithRepairCalls()).toEqual([{ callable: 'repairConsolesFromBlacksmith', payload: {
+    sessionId: 's1', requestId: expect.any(String), systemIds: ['reactor', 'storage'],
+    expectedControlRevision: 2, expectedRepairRevision: 0, expectedCycle: 3,
+    expectedHostShipId: 'icebreaker',
+  } }]));
   expect(await screen.findByText(/repaired 2 consoles.*4 materials remain/i)).toHaveAttribute('role', 'status');
 
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -1653,11 +1712,56 @@ it('repairs selected Icebreaker consoles through the live Blacksmith control', a
   })).toBeDisabled());
 });
 
+it('shows normalised copy, not server text, when a Blacksmith repair is rejected', async () => {
+  const user = userEvent.setup();
+  answerBlacksmithRepairs(() => {
+    throw Object.assign(new Error('raw server detail: repair ledger rev 0 != 1'), { code: 'functions/permission-denied' });
+  });
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 3,
+    turnPhase: {
+      turn: 3, teamPhaseEndsAt: '2099-09-21T12:00:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
+    activeRoleIds: ['icebreaker-engineer'], activeVesselIds: ['icebreaker'],
+    playerDiscovery: {
+      groupId: 'fleet-1', fleetGroupVesselIds: ['icebreaker'], shipId: 'icebreaker',
+      currentCoordinate: '0000', knownCoordinates: ['0000'], knownSystems: { 'system-01': '0000' },
+      pursuitDistance: 0, navigationLogs: [], revision: 1,
+    },
+    shuttleDockings: [{ shuttleId: 'blacksmith', shipId: 'icebreaker', dockedAt: 'now' }],
+    shuttleFuelled: { blacksmith: true },
+    shuttleControl: { blacksmith: {
+      shuttleId: 'blacksmith', ownerRoleId: 'icebreaker-engineer', ownerUid: 'u1',
+      holderUid: 'u1', revision: 2,
+    } },
+    shipDamage: { icebreaker: { damagedSystemIds: ['reactor'], destroyed: false } },
+    shipResources: { icebreaker: { ore: 0, fuel: 4, food: 11, water: 9, materials: 12, securityTeams: 2 } },
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-engineer',
+    activeConsoleRoleId: 'icebreaker-engineer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+
+  render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}>
+    <Routes><Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} /></Routes>
+  </MemoryRouter>);
+
+  const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
+  await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+
+  expect(await screen.findByText('This command is not available to the current station.')).toBeVisible();
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
 it('keeps an eligible Blacksmith selection and waits for the newer live projection before explicit retry', async () => {
   const user = userEvent.setup();
   const state = prepareBlacksmithRepairState();
-  const response = deferred<Awaited<ReturnType<typeof repairConsolesFromBlacksmith>>>();
-  vi.mocked(repairConsolesFromBlacksmith).mockReturnValueOnce(response.promise);
+  const response = deferred<unknown>();
+  answerBlacksmithRepairs(() => response.promise, blacksmithRepairReply());
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1666,9 +1770,9 @@ it('keeps an eligible Blacksmith selection and waits for the newer live projecti
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(repairConsolesFromBlacksmith).mock.calls[0]![0];
-  await act(async () => response.resolve(staleBlacksmithReply(original.requestId)));
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(1));
+  const original = blacksmithRepairCalls()[0]!.payload;
+  await act(async () => response.resolve(staleBlacksmithReply(original)));
 
   expect(await within(repair).findByText(/waiting for the current live projection before retrying/i))
     .toBeInTheDocument();
@@ -1676,7 +1780,7 @@ it('keeps an eligible Blacksmith selection and waits for the newer live projecti
   expect(within(repair).getByRole('checkbox', { name: 'Storage' })).toBeChecked();
   expect(within(repair).queryByRole('button', { name: 'Retry repair with current revisions' }))
     .not.toBeInTheDocument();
-  expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1);
+  expect(blacksmithRepairCalls()).toHaveLength(1);
 
   const current = useSessionStore.getState().session!;
   act(() => state.setSession({
@@ -1685,8 +1789,8 @@ it('keeps an eligible Blacksmith selection and waits for the newer live projecti
   }));
   const retry = await within(repair).findByRole('button', { name: 'Retry repair with current revisions' });
   await user.click(retry);
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(2));
-  const retried = vi.mocked(repairConsolesFromBlacksmith).mock.calls[1]![0];
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(2));
+  const retried = blacksmithRepairCalls()[1]!.payload;
   expect(retried).toMatchObject({
     systemIds: ['reactor', 'storage'], expectedControlRevision: 3,
     expectedRepairRevision: 0, expectedCycle: 3, expectedHostShipId: 'icebreaker',
@@ -1699,8 +1803,8 @@ it('keeps an eligible Blacksmith selection and waits for the newer live projecti
 it('does not offer Blacksmith retry from a future-cycle repair ledger', async () => {
   const user = userEvent.setup();
   const state = prepareBlacksmithRepairState();
-  const response = deferred<Awaited<ReturnType<typeof repairConsolesFromBlacksmith>>>();
-  vi.mocked(repairConsolesFromBlacksmith).mockReturnValueOnce(response.promise);
+  const response = deferred<unknown>();
+  answerBlacksmithRepairs(() => response.promise, blacksmithRepairReply());
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1708,8 +1812,8 @@ it('does not offer Blacksmith retry from a future-cycle repair ledger', async ()
   const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(repairConsolesFromBlacksmith).mock.calls[0]![0];
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(1));
+  const original = blacksmithRepairCalls()[0]!.payload;
   const current = state.session!;
   act(() => state.setSession({
     ...current,
@@ -1718,12 +1822,12 @@ it('does not offer Blacksmith retry from a future-cycle repair ledger', async ()
       cycle: 4, revision: 3, hosts: [{ shipId: 'aegis', systemIds: ['reactor'] }],
     },
   }));
-  await act(async () => response.resolve(staleBlacksmithReply(original.requestId)));
+  await act(async () => response.resolve(staleBlacksmithReply(original)));
 
   expect(await screen.findByText(/Blacksmith repair authority changed/i)).toBeInTheDocument();
   expect(within(repair).queryByRole('button', { name: 'Retry repair with current revisions' }))
     .not.toBeInTheDocument();
-  expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1);
+  expect(blacksmithRepairCalls()).toHaveLength(1);
 });
 
 it('allows a connected fleet-group player holding handed-off Blacksmith to repair under their role', async () => {
@@ -1735,10 +1839,7 @@ it('allows a connected fleet-group player holding handed-off Blacksmith to repai
     shuttleControl: { blacksmith: { ...current.shuttleControl!.blacksmith!, ownerUid: 'engineer-owner' } },
   }));
   state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-captain', activeConsoleRoleId: 'icebreaker-captain' });
-  vi.mocked(repairConsolesFromBlacksmith).mockResolvedValueOnce({
-    status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor'],
-    materialsRemaining: 8, cycle: 3, repairRevision: 1,
-  });
+  answerBlacksmithRepairs(blacksmithRepairReply({ materialsRemaining: 8 }));
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1746,20 +1847,18 @@ it('allows a connected fleet-group player holding handed-off Blacksmith to repai
   const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledWith(
-    expect.objectContaining({
-      requestId: expect.any(String), systemIds: ['reactor'], expectedControlRevision: 2,
-      expectedRepairRevision: 0, expectedCycle: 3, expectedHostShipId: 'icebreaker',
-    }),
-  ));
+  await waitFor(() => expect(blacksmithRepairCalls()).toEqual([{ callable: 'repairConsolesFromBlacksmith', payload: {
+    sessionId: 's1', requestId: expect.any(String), systemIds: ['reactor'], expectedControlRevision: 2,
+    expectedRepairRevision: 0, expectedCycle: 3, expectedHostShipId: 'icebreaker',
+  } }]));
   expect(await screen.findByText(/repaired 1 console.*8 materials remain/i)).toHaveAttribute('role', 'status');
 });
 
 it('uses a live Blacksmith projection that arrived before its stale response', async () => {
   const user = userEvent.setup();
   const state = prepareBlacksmithRepairState();
-  const response = deferred<Awaited<ReturnType<typeof repairConsolesFromBlacksmith>>>();
-  vi.mocked(repairConsolesFromBlacksmith).mockReturnValueOnce(response.promise);
+  const response = deferred<unknown>();
+  answerBlacksmithRepairs(() => response.promise, blacksmithRepairReply());
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1768,21 +1867,21 @@ it('uses a live Blacksmith projection that arrived before its stale response', a
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(repairConsolesFromBlacksmith).mock.calls[0]![0];
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(1));
+  const original = blacksmithRepairCalls()[0]!.payload;
   const current = state.session!;
   act(() => state.setSession({
     ...current,
     shuttleControl: { blacksmith: { ...current.shuttleControl!.blacksmith!, revision: 3 } },
   }));
-  await act(async () => response.resolve(staleBlacksmithReply(original.requestId)));
+  await act(async () => response.resolve(staleBlacksmithReply(original)));
 
   const retry = await within(repair).findByRole('button', { name: 'Retry repair with current revisions' });
   expect(retry).toBeEnabled();
   expect(within(repair).getByRole('checkbox', { name: 'Reactor' })).toBeChecked();
   await user.click(retry);
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(2));
-  const retried = vi.mocked(repairConsolesFromBlacksmith).mock.calls[1]![0];
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(2));
+  const retried = blacksmithRepairCalls()[1]!.payload;
   expect(retried.expectedControlRevision).toBe(3);
   expect(retried.requestId).not.toBe(original.requestId);
 });
@@ -1790,8 +1889,8 @@ it('uses a live Blacksmith projection that arrived before its stale response', a
 it('drops Blacksmith stale recovery when holder authority changes while the request is pending', async () => {
   const user = userEvent.setup();
   const state = prepareBlacksmithRepairState();
-  const response = deferred<Awaited<ReturnType<typeof repairConsolesFromBlacksmith>>>();
-  vi.mocked(repairConsolesFromBlacksmith).mockReturnValueOnce(response.promise);
+  const response = deferred<unknown>();
+  answerBlacksmithRepairs(() => response.promise, blacksmithRepairReply());
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1799,19 +1898,19 @@ it('drops Blacksmith stale recovery when holder authority changes while the requ
   const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(repairConsolesFromBlacksmith).mock.calls[0]![0];
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(1));
+  const original = blacksmithRepairCalls()[0]!.payload;
   const current = state.session!;
   act(() => state.setSession({
     ...current,
     shuttleControl: { blacksmith: { ...current.shuttleControl!.blacksmith!, holderUid: 'other', revision: 3 } },
   }));
-  await act(async () => response.resolve(staleBlacksmithReply(original.requestId)));
+  await act(async () => response.resolve(staleBlacksmithReply(original)));
 
   await waitFor(() => expect(within(repair).queryByRole('button', {
     name: 'Retry repair with current revisions',
   })).not.toBeInTheDocument());
-  expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1);
+  expect(blacksmithRepairCalls()).toHaveLength(1);
 });
 
 it('opens Black Sheep on its Shepherd Engineer route with the owned recharge envelope', async () => {
@@ -1908,7 +2007,7 @@ it('opens Chacau on its Refinery 124 Engineer route with its repair and cargo en
   await user.clear(within(cargo).getByLabelText('Amount'));
   await user.type(within(cargo).getByLabelText('Amount'), '1');
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
-  expect(transferShuttleCargo).toHaveBeenCalledWith('chacau', 'ore', 'load', 1, 1);
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([cargoPayload({ shuttleId: 'chacau', resourceId: 'ore', direction: 'load', amount: 1, expectedControlRevision: 1 })]));
   expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Loaded 1 Strytium Ore.');
 
   const back = screen.getByRole('link', { name: /back to refinery 124 engineer console/i });
@@ -1976,9 +2075,10 @@ it.each([
   await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
   await user.click(within(controls).getByRole('button', { name: 'Record request' }));
 
+  // The panel records the request through its command client's transport.
   await waitFor(() => expect(requestScout).toHaveBeenCalledWith(expect.objectContaining({
     entitlementId: shuttleId, targetCoordinate: '5143', requestId: expect.any(String),
-  })));
+  }), shuttleClient.transport));
   expect(await within(controls).findByText(/request recorded\. your private scouting report will arrive automatically/i)).toBeVisible();
 });
 
@@ -2140,7 +2240,7 @@ function renderColonelWorkspaceWithChepu(initialEntry: string) {
 it('lets the Colonel open Chepu from the workspace, move only security teams, and see the committed result', async () => {
   const user = userEvent.setup();
   prepareColonelChepuState();
-  vi.mocked(transferShuttleCargo).mockImplementationOnce(async () => {
+  answerShuttleCommands((payload) => {
     act(() => useSessionStore.getState().setSession({
       ...useSessionStore.getState().session!,
       shipResources: { 'refinery-124': {
@@ -2148,7 +2248,7 @@ it('lets the Colonel open Chepu from the workspace, move only security teams, an
       } },
       shuttleCargo: { chepu: { securityTeams: 3 } },
     }));
-    return { status: 'committed' } as never;
+    return cargoReply(payload);
   });
   renderColonelWorkspaceWithChepu('/ships/refinery-124/roles/refinery-124-pdf-colonel');
 
@@ -2171,7 +2271,7 @@ it('lets the Colonel open Chepu from the workspace, move only security teams, an
   await user.type(within(cargo).getByLabelText('Amount'), '2');
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
 
-  expect(transferShuttleCargo).toHaveBeenCalledExactlyOnceWith('chepu', 'securityTeams', 'load', 2, 5);
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([cargoPayload({ shuttleId: 'chepu', resourceId: 'securityTeams', direction: 'load', amount: 2, expectedControlRevision: 5 })]));
   expect(await within(cargo).findByRole('status')).toHaveTextContent('Loaded 2 Security Teams.');
   expect(cargo).toHaveTextContent('Host // 2 // Shuttle // 3');
 
@@ -2189,7 +2289,7 @@ it('shows the Colonel truthful Chepu authority when another player holds it or i
   expect(within(control).getByRole('button', { name: 'Reclaim control' })).toBeEnabled();
   expect(within(control).queryByRole('region', { name: 'Shuttle cargo transfer' })).not.toBeInTheDocument();
   expect(within(control).queryByRole('region', { name: 'Shuttle departure' })).not.toBeInTheDocument();
-  expect(transferShuttleCargo).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
   view.unmount();
 
   prepareColonelChepuState();
@@ -2206,21 +2306,9 @@ it('shows the Colonel truthful Chepu authority when another player holds it or i
 it('keeps a Chepu security-team transfer pending and replays an uncertain result with its exact receipt', async () => {
   const user = userEvent.setup();
   prepareColonelChepuState();
-  const me = useSessionStore.getState().me!;
-  const response = deferred<unknown>();
-  const exactAttempt = {
-    command: {
-      sessionId: 's1', requestId: 'chepu-cargo-1', shuttleId: 'chepu',
-      resourceId: 'securityTeams', direction: 'unload', amount: 1, expectedControlRevision: 5,
-    },
-    authority: {
-      sessionId: 's1', uid: 'u1', role: 'player', assignedRoleId: me.assignedRoleId,
-      activeConsoleRoleId: me.activeConsoleRoleId, replacementRoleId: me.replacementRoleId,
-      seatId: me.seatId, fleetGroupId: 'fleet-1', shuttleId: 'chepu', hostShipId: 'refinery-124',
-      expectedControlRevision: 5, ownerRoleId: 'refinery-124-pdf-colonel', ownerUid: 'u1', holderUid: 'u1',
-    },
-  };
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(response.promise as never);
+  const response = deferred<void>();
+  answerShuttleCommands(() => response.promise.then(() => { throw callableTimeout(); }),
+    (payload) => cargoReply(payload, 'replayed'));
   renderColonelWorkspaceWithChepu('/shuttles/chepu');
 
   const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
@@ -2229,14 +2317,13 @@ it('keeps a Chepu security-team transfer pending and replays an uncertain result
   expect(await within(cargo).findByRole('status')).toHaveTextContent(/transferring 1 security teams/i);
   expect(within(cargo).getByRole('button', { name: 'Unload shuttle' })).toBeDisabled();
 
-  await act(async () => response.reject(Object.assign(new Error('The callable timed out.'), {
-    name: 'ShuttleCargoTransferUncertainError', attempt: exactAttempt,
-  })));
+  await act(async () => response.resolve());
   expect(within(cargo).getByRole('status')).toHaveTextContent(/result is uncertain/i);
   await user.click(within(cargo).getByRole('button', { name: 'Retry exact cargo request' }));
-  await waitFor(() => expect(replayShuttleCargoTransfer).toHaveBeenCalledWith(exactAttempt));
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(1);
-  expect(within(cargo).getByRole('status')).toHaveTextContent('Unloaded 1 Security Teams.');
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[0]).toEqual(cargoPayload({ shuttleId: 'chepu', resourceId: 'securityTeams', direction: 'unload', amount: 1, expectedControlRevision: 5 }));
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
+  await waitFor(() => expect(within(cargo).getByRole('status')).toHaveTextContent('Unloaded 1 Security Teams.'));
 });
 
 it('keeps the Colonel\'s unsent Chepu cargo choice through Back to the Colonel console without sending it', async () => {
@@ -2257,7 +2344,7 @@ it('keeps the Colonel\'s unsent Chepu cargo choice through Back to the Colonel c
   expect(within(restored).getByLabelText('Amount')).toHaveValue(2);
   expect(within(restored).getByRole('button', { name: 'Load shuttle' })).toBeEnabled();
   expect(within(restored).queryByRole('status')).not.toBeInTheDocument();
-  expect(transferShuttleCargo).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
 });
 
 it('keeps an unsent Chepu cargo choice private to its own player, craft and dock', async () => {
@@ -2290,7 +2377,7 @@ it('keeps an unsent Chepu cargo choice private to its own player, craft and dock
   const moved = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
   expect(within(moved).getByLabelText('Resource')).toHaveValue('');
   expect(within(moved).getByLabelText('Amount')).toHaveValue(1);
-  expect(transferShuttleCargo).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
 });
 
 it('keeps a GM-controlled Union shuttle out of the default roster', () => {
@@ -2413,6 +2500,8 @@ it('lets the printed owner hand shuttle control to a connected fleet-group playe
     },
   });
   state.setMe({ ...state.me!, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
   vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
     onPlayers([
       state.me!,
@@ -2426,8 +2515,42 @@ it('lets the printed owner hand shuttle control to a connected fleet-group playe
 
   await user.selectOptions(screen.getByLabelText('Hand off to'), 'u2');
   await user.click(screen.getByRole('button', { name: 'Hand off control' }));
-  expect(transferShuttleControl).toHaveBeenCalledWith('starlight', 'handoff', 0, 'u2');
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent('Shuttle control handed off.');
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'transferShuttleControlCommand', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'starlight',
+    action: 'handoff', expectedRevision: 0, targetUid: 'u2',
+  } }]));
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Shuttle control handed off.');
+});
+
+it('shows normalised copy, not server text, when a shuttle control handoff is rejected', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', activeRoleIds: ['wing-commander', 'icebreaker-miner'],
+    shuttleControl: { starlight: {
+      shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u1', holderUid: 'u1', revision: 0,
+    } },
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([state.me!, { ...state.me!, uid: 'u2', displayName: 'Miner',
+      assignedRoleId: 'icebreaker-miner', activeConsoleRoleId: 'icebreaker-miner' }]);
+    return vi.fn();
+  });
+  shuttleCommands.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/permission-denied' });
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  await user.selectOptions(screen.getByLabelText('Hand off to'), 'u2');
+  await user.click(screen.getByRole('button', { name: 'Hand off control' }));
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(await within(control).findByText('This command is not available to the current station.')).toBeVisible();
+  expect(control).not.toHaveTextContent('raw server detail');
 });
 
 it('rebinds the connected roster when a same-group GM is demoted on shuttle control', async () => {
@@ -2508,14 +2631,56 @@ it('lets a fuelled service-shuttle holder add one host charge during Coordinatio
   await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
   expect(within(panel).getByText(/effect resolves immediately/i)).toBeVisible();
   await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
-  expect(rechargeHostConsoleFromShuttle).toHaveBeenCalledWith(
-    expect.objectContaining({
-      requestId: expect.any(String), shuttleId: 'condor', consoleId: 'hydroponics',
-      expectedControlRevision: 4, expectedMaintenanceRevision: 9, expectedCycle: 2,
-      expectedHostShipId: 'quellon',
-    }),
-  );
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent(/spent 1 water, generated 3 food/i);
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'rechargeHostConsoleFromShuttle', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'condor', consoleId: 'hydroponics',
+    expectedControlRevision: 4, expectedMaintenanceRevision: 9, expectedCycle: 2,
+    expectedHostShipId: 'quellon',
+  } }]));
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent(/spent 1 water, generated 3 food/i);
+});
+
+it('shows normalised copy, not server text, when a service recharge is rejected', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
+      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
+    shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
+    shuttleFuelled: { condor: true },
+    shuttleControl: { condor: {
+      shuttleId: 'condor', ownerRoleId: 'quellon-engineer', ownerUid: 'u1', holderUid: 'u1', revision: 4,
+    } },
+    maintenanceCycles: { quellon: {
+      step: 0, revision: 9, turn: 2, results: { '7': 'Maintenance cycle complete.' },
+      charges: ['jump-drive'], refuelled: ['condor'], completedAt: '2026-09-21T12:00:00.000Z',
+    } },
+    shipDamage: { quellon: { damagedSystemIds: [], destroyed: false } },
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    serviceShuttleRecharges: {},
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'quellon-engineer',
+    activeConsoleRoleId: 'quellon-engineer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  answerShuttleCommands(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/permission-denied' });
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(await within(control).findByText('This command is not available to the current station.')).toBeVisible();
+  expect(control).not.toHaveTextContent('raw server detail');
+  expect(within(panel).queryByRole('button', { name: 'Retry exact recharge request' })).not.toBeInTheDocument();
 });
 
 it('preserves a service recharge selection and waits for current revisions before explicit retry', async () => {
@@ -2551,25 +2716,16 @@ it('preserves a service recharge selection and waits for current revisions befor
   });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  vi.mocked(rechargeHostConsoleFromShuttle)
-    .mockImplementationOnce(async (command) => ({
-      status: 'stale', sessionId: 's1', requestId: command.requestId, actorUid: 'u1',
-      shuttleId: 'wobbly', expectedHostShipId: 'refinery-124', hostShipId: 'refinery-124',
-      consoleId: command.consoleId,
-      expectedControlRevision: command.expectedControlRevision, currentControlRevision: 5,
-      expectedMaintenanceRevision: command.expectedMaintenanceRevision, currentMaintenanceRevision: 10,
-      expectedCycle: command.expectedCycle, currentCycle: 2,
-      productionScrap: command.productionScrap ?? null,
-      productionOreAmount: command.productionOreAmount ?? null,
-    } as never))
-    .mockImplementationOnce(async (command) => ({
-      status: 'committed', sessionId: 's1', requestId: command.requestId,
-      shuttleId: command.shuttleId, hostShipId: command.expectedHostShipId,
-      consoleId: command.consoleId, cycle: command.expectedCycle,
-      maintenanceRevision: command.expectedMaintenanceRevision + 2,
-      rechargeRevision: 1, immediate: true,
-      message: 'Fuel Refinery: spent 4 ore, generated 4 fuel.',
-    }));
+  answerShuttleCommands((command) => ({
+    status: 'stale', sessionId: 's1', requestId: command.requestId, actorUid: 'u1',
+    shuttleId: 'wobbly', expectedHostShipId: 'refinery-124', hostShipId: 'refinery-124',
+    consoleId: command.consoleId,
+    expectedControlRevision: command.expectedControlRevision, currentControlRevision: 5,
+    expectedMaintenanceRevision: command.expectedMaintenanceRevision, currentMaintenanceRevision: 10,
+    expectedCycle: command.expectedCycle, currentCycle: 2,
+    productionScrap: command.productionScrap ?? null,
+    productionOreAmount: command.productionOreAmount ?? null,
+  }), (command) => rechargeReply(command, 'Fuel Refinery: spent 4 ore, generated 4 fuel.'));
   render(<MemoryRouter initialEntries={['/shuttles/wobbly']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -2579,8 +2735,8 @@ it('preserves a service recharge selection and waits for current revisions befor
   await user.clear(within(panel).getByLabelText('Service recharge ore to refine'));
   await user.type(within(panel).getByLabelText('Service recharge ore to refine'), '4');
   await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
-  await waitFor(() => expect(rechargeHostConsoleFromShuttle).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(rechargeHostConsoleFromShuttle).mock.calls[0]![0];
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(1));
+  const original = shuttleCommands.calls[0]!.payload;
   expect(within(panel).getByLabelText('Host console')).toHaveValue('fuel-refinery');
   expect(within(panel).getByLabelText('Service recharge ore to refine')).toHaveValue(4);
   expect(within(panel).getByText(/waiting for the live service recharge state/i)).toBeInTheDocument();
@@ -2594,15 +2750,15 @@ it('preserves a service recharge selection and waits for current revisions befor
     maintenanceCycles: { 'refinery-124': { ...current.maintenanceCycles!['refinery-124']!, revision: 10 } },
   }));
   await user.click(await within(panel).findByRole('button', { name: 'Retry recharge with current revisions' }));
-  await waitFor(() => expect(rechargeHostConsoleFromShuttle).toHaveBeenCalledTimes(2));
-  const retry = vi.mocked(rechargeHostConsoleFromShuttle).mock.calls[1]![0];
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  const retry = shuttleCommands.calls[1]!.payload;
   expect(retry).toMatchObject({
     shuttleId: 'wobbly', consoleId: 'fuel-refinery', expectedControlRevision: 5,
     expectedMaintenanceRevision: 10, expectedCycle: 2, expectedHostShipId: 'refinery-124',
     productionOreAmount: 4,
   });
   expect(retry.requestId).not.toBe(original.requestId);
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent(/spent 4 ore, generated 4 fuel/i);
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent(/spent 4 ore, generated 4 fuel/i);
 });
 
 it('retains the original request for exact replay after an uncertain result and closed Coordination', async () => {
@@ -2638,17 +2794,9 @@ it('retains the original request for exact replay after an uncertain result and 
   });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  vi.mocked(rechargeHostConsoleFromShuttle).mockRejectedValueOnce(Object.assign(
-    new Error('The recharge call is unavailable.'), { code: 'functions/unavailable' },
-  ));
-  vi.mocked(replayServiceShuttleRecharge).mockImplementationOnce(async (command) => ({
-    status: 'replayed', sessionId: 's1', requestId: command.requestId,
-    shuttleId: command.shuttleId, hostShipId: command.expectedHostShipId,
-    consoleId: command.consoleId, cycle: command.expectedCycle,
-    maintenanceRevision: command.expectedMaintenanceRevision + 1,
-    rechargeRevision: 1, immediate: true,
-    message: 'Fuel Refinery: spent 4 ore, generated 4 fuel.',
-  }));
+  answerShuttleCommands(() => {
+    throw Object.assign(new Error('The recharge call is unavailable.'), { code: 'functions/unavailable' });
+  }, (command) => rechargeReply(command, 'Fuel Refinery: spent 4 ore, generated 4 fuel.', 'replayed'));
   render(<MemoryRouter initialEntries={['/shuttles/wobbly']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -2658,9 +2806,9 @@ it('retains the original request for exact replay after an uncertain result and 
   await user.clear(within(panel).getByLabelText('Service recharge ore to refine'));
   await user.type(within(panel).getByLabelText('Service recharge ore to refine'), '4');
   await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
-  await waitFor(() => expect(rechargeHostConsoleFromShuttle).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(rechargeHostConsoleFromShuttle).mock.calls[0]![0];
-  expect(within(panel).getByRole('button', { name: 'Retry exact recharge request' })).toBeVisible();
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(1));
+  const original = shuttleCommands.calls[0];
+  expect(await within(panel).findByRole('button', { name: 'Retry exact recharge request' })).toBeVisible();
 
   const current = useSessionStore.getState().session!;
   act(() => state.setSession({
@@ -2675,11 +2823,10 @@ it('retains the original request for exact replay after an uncertain result and 
     } },
   }));
   await user.click(within(panel).getByRole('button', { name: 'Retry exact recharge request' }));
-  await waitFor(() => expect(replayServiceShuttleRecharge).toHaveBeenCalledTimes(1));
-  const replay = vi.mocked(replayServiceShuttleRecharge).mock.calls[0]![0];
-  expect(replay).toEqual(original);
-  expect(replay.requestId).toBe(original.requestId);
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent(/spent 4 ore, generated 4 fuel/i);
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  // The exact replay resends the original payload, request id included.
+  expect(shuttleCommands.calls[1]).toEqual(original);
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent(/spent 4 ore, generated 4 fuel/i);
 });
 
 it.each([
@@ -2697,7 +2844,6 @@ it.each([
     }),
     /old recharge request cannot carry into this cycle/i,
   ],
-  ['an unclassified error', new Error('The recharge outcome could not be classified.'), /fleet service is temporarily unavailable/i],
 ])('does not offer exact replay after %s', async (_label, failure, expectedStatus) => {
   const user = userEvent.setup();
   const state = useSessionStore.getState();
@@ -2731,7 +2877,7 @@ it.each([
   });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  vi.mocked(rechargeHostConsoleFromShuttle).mockImplementationOnce(async () => {
+  answerShuttleCommands(() => {
     const current = useSessionStore.getState().session!;
     act(() => state.setSession({
       ...current, currentTurn: 3,
@@ -2759,6 +2905,70 @@ it.each([
   expect(await screen.findByText(expectedStatus)).toBeVisible();
   expect(within(panel).queryByRole('button', { name: 'Retry exact recharge request' })).not.toBeInTheDocument();
   expect(within(panel).queryByRole('button', { name: 'Retry recharge with current revisions' })).not.toBeInTheDocument();
+});
+
+it('offers the exact recharge replay after an unclassified failure, whose outcome is unknown (C5)', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
+      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
+    shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
+    shuttleFuelled: { wobbly: true },
+    shuttleControl: { wobbly: {
+      shuttleId: 'wobbly', ownerRoleId: 'joint-engineering-quellon-refinery', ownerUid: 'u1',
+      holderUid: 'u1', revision: 4,
+    } },
+    maintenanceCycles: { 'refinery-124': {
+      step: 0, revision: 9, turn: 2, results: { '7': 'Maintenance cycle complete.' },
+      charges: ['jump-drive'], refuelled: ['wobbly'], completedAt: '2026-09-21T12:00:00.000Z',
+    } },
+    shipDamage: { 'refinery-124': { damagedSystemIds: [], destroyed: false } },
+    shipResources: { 'refinery-124': {
+      ore: 8, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2,
+    } },
+    serviceShuttleRecharges: {},
+  });
+  state.setMe({
+    ...state.me!, assignedRoleId: 'joint-engineering-quellon-refinery',
+    activeConsoleRoleId: 'joint-engineering-quellon-refinery', fleetGroupId: 'fleet-1',
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  answerShuttleCommands(() => {
+    const current = useSessionStore.getState().session!;
+    act(() => state.setSession({
+      ...current, currentTurn: 3,
+      turnPhase: {
+        turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
+        openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+      },
+      maintenanceCycles: { 'refinery-124': {
+        ...current.maintenanceCycles!['refinery-124']!, turn: 3, revision: 10,
+      } },
+    }));
+    throw new Error('The recharge outcome could not be classified.');
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/wobbly']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'fuel-refinery');
+  await user.clear(within(panel).getByLabelText('Service recharge ore to refine'));
+  await user.type(within(panel).getByLabelText('Service recharge ore to refine'), '4');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+
+  // A code-less failure may have committed, so the command module keeps its request id and the panel offers the replay.
+  await user.click(await within(panel).findByRole('button', { name: 'Retry exact recharge request' }));
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
 });
 
 it.each([
@@ -2873,9 +3083,54 @@ it('lets the current holder request a local departure during open airspace witho
   await user.selectOptions(screen.getByLabelText('Destination ship'), 'icebreaker');
   await user.click(screen.getByRole('button', { name: 'Request departure' }));
 
-  expect(requestShuttleDeparture).toHaveBeenCalledWith('starlight', 'icebreaker', 4, 2);
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent('Departure requested to Icebreaker.');
+  await waitFor(() => expect(sentShuttleCommands()).toEqual([{ callable: 'requestShuttleDeparture', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'starlight',
+    destinationShipId: 'icebreaker', expectedControlRevision: 4, expectedCycle: 2,
+  } }]));
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Departure requested to Icebreaker.');
   expect(screen.getByText('Shuttle location // Docked // AEGIS')).toBeVisible();
+});
+
+it('shows static movement copy, not server text, when the server reports a shuttle movement conflict', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['wing-commander', 'icebreaker-miner'], activeVesselIds: ['aegis', 'icebreaker'],
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2026-01-01T00:05:00.000Z', openAirspaceEndsAt: '2099-01-01T00:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
+    shuttleDockings: [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-01-01T00:00:00.000Z' }],
+    shuttleControl: { starlight: {
+      shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u1', holderUid: 'u1', revision: 4,
+    } },
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander',
+    fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  shuttleCommands.handle(() => {
+    throw Object.assign(new Error('raw server detail'), {
+      code: 'functions/failed-precondition',
+      details: { commandError: 'conflict', movementConflict: {
+        type: 'shuttle-movement-conflict', sessionId: 's1', shuttleId: 'starlight',
+        current: { status: 'docked', docking: {
+          shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-01-01T00:00:00.000Z',
+        } },
+      } },
+    });
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  await user.selectOptions(screen.getByLabelText('Destination ship'), 'icebreaker');
+  await user.click(screen.getByRole('button', { name: 'Request departure' }));
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(await within(control).findByText('Shuttle movement changed; the current server location is available.'))
+    .toBeVisible();
+  expect(control).not.toHaveTextContent('raw server detail');
 });
 
 it('disables departure as soon as the airspace deadline passes without a session update', () => {
@@ -2921,7 +3176,7 @@ it('disables departure as soon as the airspace deadline passes without a session
     expect(destination).toBeDisabled();
     expect(departure).toBeDisabled();
     expect(screen.getByText('Departure requests open when airspace is open.')).toBeVisible();
-    expect(requestShuttleDeparture).not.toHaveBeenCalled();
+    expect(sentShuttleCommands()).toEqual([]);
   } finally {
     unmount();
     vi.useRealTimers();
@@ -2965,9 +3220,10 @@ it('lets the SNN holder request departure during AEGIS-authorized restricted air
   await user.selectOptions(within(departure).getByLabelText('Destination ship'), 'icebreaker');
   await user.click(within(departure).getByRole('button', { name: 'Request departure' }));
 
-  expect(requestShuttleDeparture).toHaveBeenCalledWith(
-    'snn-press-shuttle', 'icebreaker', 4, 2,
-  );
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'requestShuttleDeparture', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'snn-press-shuttle',
+    destinationShipId: 'icebreaker', expectedControlRevision: 4, expectedCycle: 2,
+  } }]));
 });
 
 it('shows an authorized departure as awaiting transit and hides departure controls from a non-holder', () => {
@@ -3001,7 +3257,7 @@ it('shows an authorized departure as awaiting transit and hides departure contro
 it('lets the holder enter transit from an authorized departure without a duplicate request', async () => {
   const user = userEvent.setup();
   const transitRequest = deferred<void>();
-  vi.mocked(beginShuttleTransit).mockReturnValueOnce(transitRequest.promise);
+  movementServer.beginShuttleTransit.mockReturnValueOnce(transitRequest.promise);
   const state = useSessionStore.getState();
   state.setSession({
     ...state.session!, phase: 'active', currentTurn: 2,
@@ -3040,11 +3296,50 @@ it('lets the holder enter transit from an authorized departure without a duplica
     .toHaveTextContent('Departure requested to Icebreaker; ready to begin transit.');
   expect(screen.queryByRole('button', { name: 'Request departure' })).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Begin transit' }));
-  expect(beginShuttleTransit).toHaveBeenCalledWith('starlight', 'departure-1', 3, 2);
+  expect(movementServer.beginShuttleTransit).toHaveBeenCalledWith({ sessionId: 's1', requestId: expect.any(String),
+    shuttleId: 'starlight', expectedDepartureRequestId: 'departure-1', expectedControlRevision: 3, expectedCycle: 2 });
   expect(screen.getByText('Shuttle action pending. Waiting for the server to confirm this action.'))
     .toBeVisible();
   await act(async () => transitRequest.resolve());
   expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent('Transit begun to Icebreaker.');
+});
+
+it('shows normalised copy, not server text, when beginning transit is rejected', async () => {
+  const user = userEvent.setup();
+  movementServer.beginShuttleTransit.mockRejectedValueOnce(Object.assign(new Error('raw server detail'), {
+    code: 'functions/permission-denied',
+  }));
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['wing-commander', 'icebreaker-miner'], activeVesselIds: ['aegis', 'icebreaker'],
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2026-01-01T00:05:00.000Z', openAirspaceEndsAt: '2099-01-01T00:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
+    shuttleControl: { starlight: {
+      shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u1', holderUid: 'u1', revision: 3,
+    } },
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander' });
+  vi.mocked(subscribeShuttleDeparture).mockImplementation((_sessionId, _shuttleId, onDeparture) => {
+    onDeparture({
+      status: 'requested', requestId: 'departure-1', shuttleId: 'starlight', holderUid: 'u1',
+      fleetGroupId: 'fleet-1', originShipId: 'aegis', destinationShipId: 'icebreaker', cycle: 2,
+      controlRevision: 3, requestedAt: '2026-01-01T00:10:00.000Z',
+    });
+    return vi.fn();
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  render(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  await user.click(screen.getByRole('button', { name: 'Begin transit' }));
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(await within(control).findByText('This command is not available to the current station.')).toBeVisible();
+  expect(control).not.toHaveTextContent('raw server detail');
 });
 
 it('shows authoritative transit without a docking or departure action', () => {
@@ -3080,7 +3375,7 @@ it('shows authoritative transit without a docking or departure action', () => {
   expect(screen.getByText('Shuttle location // In transit')).toBeVisible();
   expect(screen.getByRole('region', { name: 'Shuttle departure' })).toHaveTextContent('In transit to Icebreaker.');
   expect(screen.queryByRole('button', { name: /request departure|begin transit/i })).not.toBeInTheDocument();
-  expect(completeShuttleArrival).not.toHaveBeenCalled();
+  expect(movementServer.completeShuttleArrival).not.toHaveBeenCalled();
 });
 
 it('lets the current holder retarget an active shuttle leg without client position input', async () => {
@@ -3125,7 +3420,8 @@ it('lets the current holder retarget an active shuttle leg without client positi
   const departure = screen.getByRole('region', { name: 'Shuttle departure' });
   await user.selectOptions(within(departure).getByLabelText('New destination ship'), 'dione');
   await user.click(within(departure).getByRole('button', { name: 'Retarget shuttle' }));
-  expect(retargetShuttleTransit).toHaveBeenCalledWith('starlight', 'transit-1', 'dione', 3, 2);
+  expect(movementServer.retargetShuttleTransit).toHaveBeenCalledWith({ sessionId: 's1', requestId: expect.any(String),
+    shuttleId: 'starlight', transitRequestId: 'transit-1', destinationShipId: 'dione', expectedControlRevision: 3, expectedCycle: 2 });
   await waitFor(() => expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' }))
     .toHaveTextContent('Course changed to Dione.'));
 });
@@ -3135,7 +3431,7 @@ it.each(['success', 'error'] as const)(
   async (oldOutcome) => {
     const first = deferred<void>();
     const second = deferred<void>();
-    vi.mocked(retargetShuttleTransit).mockReturnValueOnce(first.promise)
+    movementServer.retargetShuttleTransit.mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
     const state = useSessionStore.getState();
     state.setSession({
@@ -3173,7 +3469,7 @@ it.each(['success', 'error'] as const)(
     const departure = screen.getByRole('region', { name: 'Shuttle departure' });
     await userEvent.setup().selectOptions(within(departure).getByLabelText('New destination ship'), 'dione');
     await userEvent.setup().click(within(departure).getByRole('button', { name: 'Retarget shuttle' }));
-    await waitFor(() => expect(retargetShuttleTransit).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(movementServer.retargetShuttleTransit).toHaveBeenCalledTimes(1));
 
     const current = useSessionStore.getState();
     const currentControl = current.session!.shuttleControl?.starlight;
@@ -3192,7 +3488,7 @@ it.each(['success', 'error'] as const)(
     </Routes></MemoryRouter>);
     const nextDeparture = screen.getByRole('region', { name: 'Shuttle departure' });
     await userEvent.setup().click(within(nextDeparture).getByRole('button', { name: 'Retarget shuttle' }));
-    await waitFor(() => expect(retargetShuttleTransit).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(movementServer.retargetShuttleTransit).toHaveBeenCalledTimes(2));
     expect(within(nextDeparture).getByRole('button', { name: 'Retarget shuttle' })).toBeDisabled();
 
     await act(async () => {
@@ -3239,7 +3535,8 @@ it('completes a reached transit automatically and exposes the server-confirmed d
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
 
-  await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledWith('starlight', 'transit-arrived', 3));
+  await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledWith({ sessionId: 's1',
+    shuttleId: 'starlight', transitRequestId: 'transit-arrived', expectedControlRevision: 3 }));
   expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Shuttle arrived at Icebreaker.');
 });
 
@@ -3247,7 +3544,7 @@ it.each(['success', 'error'] as const)(
   'ignores a deferred old-session automatic arrival %s and lets the new identity arrive', async (outcome) => {
     const oldResponse = deferred<{ hostShipId: string; arrivedAt: string }>();
     const newResponse = deferred<{ hostShipId: string; arrivedAt: string }>();
-    vi.mocked(completeShuttleArrival).mockReturnValueOnce(oldResponse.promise)
+    movementServer.completeShuttleArrival.mockReturnValueOnce(oldResponse.promise)
       .mockReturnValueOnce(newResponse.promise);
     const state = useSessionStore.getState();
     state.setSession({
@@ -3272,7 +3569,7 @@ it.each(['success', 'error'] as const)(
       <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
     </Routes></MemoryRouter>);
 
-    await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledTimes(1));
     const current = useSessionStore.getState();
     const currentControl = current.session!.shuttleControl?.starlight;
     if (!currentControl) throw new Error('Expected the active shuttle control.');
@@ -3288,7 +3585,7 @@ it.each(['success', 'error'] as const)(
     view.rerender(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
       <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
     </Routes></MemoryRouter>);
-    await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledTimes(2));
     const arrival = screen.getByRole('region', { name: 'Shuttle departure' });
     expect(within(arrival).getByRole('button', { name: 'Retry arrival' })).toBeDisabled();
 
@@ -3312,7 +3609,7 @@ it.each(['success', 'error'] as const)(
 it('ignores a deferred manual retry after identity changes and preserves the new arrival pending state', async () => {
   const manualResponse = deferred<{ hostShipId: string; arrivedAt: string }>();
   const newResponse = deferred<{ hostShipId: string; arrivedAt: string }>();
-  vi.mocked(completeShuttleArrival).mockRejectedValueOnce(new Error('Retry arrival.'))
+  movementServer.completeShuttleArrival.mockRejectedValueOnce(new Error('Retry arrival.'))
     .mockReturnValueOnce(manualResponse.promise)
     .mockReturnValueOnce(newResponse.promise);
   const state = useSessionStore.getState();
@@ -3338,10 +3635,11 @@ it('ignores a deferred manual retry after identity changes and preserves the new
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
 
-  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Retry arrival.');
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' }))
+    .toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
   const arrival = screen.getByRole('region', { name: 'Shuttle departure' });
   await userEvent.setup().click(within(arrival).getByRole('button', { name: 'Retry arrival' }));
-  await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledTimes(2));
   expect(within(arrival).getByRole('button', { name: 'Retry arrival' })).toBeDisabled();
 
   const current = useSessionStore.getState();
@@ -3359,7 +3657,7 @@ it('ignores a deferred manual retry after identity changes and preserves the new
   view.rerender(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
-  await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledTimes(3));
   expect(within(screen.getByRole('region', { name: 'Shuttle control' })).queryByRole('status', { name: '' })).not.toBeInTheDocument();
   expect(within(screen.getByRole('region', { name: 'Shuttle departure' }))
     .getByRole('button', { name: 'Retry arrival' })).toBeDisabled();
@@ -3375,4 +3673,37 @@ it('ignores a deferred manual retry after identity changes and preserves the new
     hostShipId: 'icebreaker', arrivedAt: '2026-09-22T12:01:00.000Z',
   }));
   expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Shuttle arrived at Icebreaker.');
+});
+
+it('offers the exact cargo retry for every outcome the command module keeps unsettled, such as an aborted transaction (C5)', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', ...cargoPhase('lifted'), activeRoleIds: ['quellon-explorer'], activeVesselIds: ['quellon'],
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    shuttleCargo: { hummingbird: { food: 1, water: 2 } },
+    shuttleDockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'SESSION START' }],
+    shuttleControl: { hummingbird: {
+      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'u1',
+      holderUid: 'u1', revision: 3,
+    } },
+  });
+  state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  answerShuttleCommands(() => { throw Object.assign(new Error('transaction 7 aborted'), { code: 'functions/aborted' }); },
+    (payload) => cargoReply(payload, 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.clear(within(cargo).getByLabelText('Amount'));
+  await user.type(within(cargo).getByLabelText('Amount'), '2');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+
+  await user.click(await within(cargo).findByRole('button', { name: 'Retry exact cargo request' }));
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
 });

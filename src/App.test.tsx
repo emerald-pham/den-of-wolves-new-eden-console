@@ -13,6 +13,7 @@ import { acknowledgeSessionWaiver, SESSION_WAIVER_STORAGE_KEY } from '@/lib/sess
 import { MOTION_SAFETY_STORAGE_KEY } from '@/lib/motionSafety';
 import { recommendedRoleIds } from '@/data/rolePresets';
 import { normalizeCommandError } from '@/lib/commandErrors';
+import { defaultCommandClient } from '@/lib/commandClient';
 
 vi.mock('@/lib/sessionService', () => ({
   buildFighter: vi.fn(),
@@ -66,11 +67,6 @@ vi.mock('@/lib/sessionService', () => ({
 }));
 
 vi.mock('@/lib/scoutRequestService', () => ({ requestScout: vi.fn() }));
-vi.mock('@/lib/shuttleCargoService', () => ({
-  canReplayShuttleCargoTransfer: vi.fn(() => false),
-  replayShuttleCargoTransfer: vi.fn(),
-  transferShuttleCargo: vi.fn(),
-}));
 
 vi.mock('@/lib/firestore', () => ({
   subscribeCrisisReport: vi.fn(() => vi.fn()),
@@ -130,7 +126,8 @@ const {
 } = await import('@/lib/firestore');
 const { startVersionUpgradeMonitor } = await import('@/lib/versionUpgrade');
 const { requestScout } = await import('@/lib/scoutRequestService');
-const { transferShuttleCargo } = await import('@/lib/shuttleCargoService');
+// Panels without a test provider send through the default command client; no command reaches a server here.
+const sendCommand = vi.spyOn(defaultCommandClient, 'send').mockResolvedValue({ kind: 'dropped' });
 
 describe('App', () => {
   const session: GameSession = {
@@ -157,7 +154,7 @@ describe('App', () => {
     localStorage.clear();
     sessionStorage.clear();
     vi.mocked(requestScout).mockReset();
-    vi.mocked(transferShuttleCargo).mockReset();
+    sendCommand.mockClear();
     localStorage.setItem(MOTION_SAFETY_STORAGE_KEY, JSON.stringify({
       acknowledgedAt: Date.now(),
       choice: 'reduce',
@@ -731,7 +728,7 @@ describe('App', () => {
 
     await waitFor(() => expect(within(chepuCargo()).getByLabelText('Resource')).toHaveValue('securityTeams'));
     expect(within(chepuCargo()).getByLabelText('Amount')).toHaveValue(2);
-    expect(transferShuttleCargo).not.toHaveBeenCalled();
+    expect(sendCommand).not.toHaveBeenCalledWith(expect.objectContaining({ callable: 'transferShuttleCargoCommand' }));
   });
 
   it('returns a released Colonel from the console to station selection and restores the unsent relay only after reselect', async () => {
@@ -808,7 +805,7 @@ describe('App', () => {
     expect(window.location.hash).toBe('#/shuttles/chepu');
     await waitFor(() => expect(within(chepuCargo()).getByLabelText('Resource')).toHaveValue('securityTeams'));
     expect(within(chepuCargo()).getByLabelText('Amount')).toHaveValue(2);
-    expect(transferShuttleCargo).not.toHaveBeenCalled();
+    expect(sendCommand).not.toHaveBeenCalledWith(expect.objectContaining({ callable: 'transferShuttleCargoCommand' }));
   });
 
   it('drops a pending station release when the listener identity changes', async () => {

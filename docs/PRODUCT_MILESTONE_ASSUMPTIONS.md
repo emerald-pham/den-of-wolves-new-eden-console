@@ -641,3 +641,25 @@ authority and receipt replay remain. See [owner feedback](PRODUCT_MILESTONE_FEED
 | Chosen reading | Reading (b), fail closed. Member projections (participant replies, exact replays and hand pointers) carry `difficulty: null` and `criticalThreshold: null` for K. The server record keeps 5X for resolution and rewards. Other sites keep their printed thresholds. |
 | Effect and limits | The printed reward still reaches the fleet, so a success or critical reveals X through the reward amounts; a failure does not. That follows from the reward rule and is not redacted. The outcome and total also bound X, as at the table. No app surface currently shows X to the facilitator. |
 | Review state | **Provisional; awaiting owner confirmation.** |
+
+### ENG-478-A1 — Keep every action's current admission while the declaration table records disagreements (provisional)
+
+| Field | Record |
+|---|---|
+| ID and checkpoint | ENG-478-A1, engineering candidate #478 (parent specs #469 actor module and #470 action policy); recorded 2026-11-22. |
+| Source | Facilitator's Guide v1.1, destroyed ships, through the authorized private library. Paraphrase: when a ship is destroyed its players take to the escape pods, flee, keep their shuttles and may scavenge the wreck's resources. The guide gives no list of which other actions a fleeing player may still take. No source wording is reproduced here. |
+| Ambiguity and alternatives | The inventory in `functions/src/actionAdmission.ts` shows actions of the same kind admitting different callers: some craft, Wolf-combat and Commander actions refuse an escaping player and their neighbours do not; some refuse a pending replacement and their neighbours do not; a few GM paths check the GM role without a live GM instance. Readings: (a) settle each pair now from the source and change admissions; (b) keep every action's current admission, record each disagreement on its row, and settle them one decision at a time. |
+| Chosen reading | Reading (b). The source names only shuttles and scavenging, and it does not say whether a player who has fled still operates a shuttle from its console. Several craft actions (Ally, Repair Drones, shuttle arrival, Maliades) refuse a pending or fled escape state. That tension with the guide is recorded for an owner decision rather than changed here, because widening or narrowing admission is a player-facing change. No admission changes in #478; each row's `openQuestion` names the disagreement. A later change needs its own rules reading here, a failing test committed first and a player changelog note. The one presence-clock difference is resolved without a player effect: Maliades no longer accepts a plain date as presence, because the stored value is always a Firestore timestamp and no test fixture relied on it. |
+| Effect and limits | No player-visible change and no version bump. The split-out craft actions now take their uid and active-player answers from `functions/src/actor.ts` with their existing messages. The main callables file keeps its own checks until the migration tickets. |
+| Review state | **Provisional; awaiting owner confirmation.** |
+
+### ENG-474-A1 — Boa reclamation needs exactly one docking, as the callable does
+
+| Field | Record |
+|---|---|
+| ID and checkpoint | ENG-474-A1, engineering candidate #474 (shared vessel abilities, parent spec from the 2026-11-14 architecture review); recorded 2026-11-23 for review finding SP-c1. |
+| Source | Player's Guide v1.1, printed p. 9, general shuttle rules, and the S.A.N.S. "Capybara" expansion v1.1 Boa shuttle sheet, Reclamation, through the authorized private library. Paraphrase: a shuttle is docked at the one ship its holder is standing at, and every shuttle is docked somewhere during the Team Phase; Boa reclamation is chosen before the mission is dealt. No source wording is reproduced here. |
+| Ambiguity and alternatives | #474 asks for one station predicate shared by the Boa panel and its action module, and by default adopts the action module's reading: the first docking row the docking helper finds. The panel and the server callable instead required exactly one Boa docking row. The source does not address a session that records two docking rows for one shuttle. Readings: (a) take the first row, as the helper does; (b) require exactly one row and refuse otherwise. |
+| Chosen reading | Reading (b). The source puts a shuttle at exactly one ship, so two rows are a malformed state rather than a second valid station. Taking the first row would let the panel offer a choice for a host the callable then refuses, which is the disagreement #474 exists to remove. The shared predicate (`src/lib/boaReclamationStation.ts`) mirrors the callable's exactly-one rule, and the agreement test covers docked once, docked twice and undocked. |
+| Effect and limits | No player-visible change: the panel already required one docking and the callable never accepted two, so no changelog note. A Boa recorded at two ships shows the station-unavailable copy until the facilitator corrects the docking. |
+| Review state | **Provisional; awaiting owner confirmation.** |

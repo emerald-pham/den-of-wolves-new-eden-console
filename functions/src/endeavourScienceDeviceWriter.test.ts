@@ -303,3 +303,12 @@ it('rejects foreign replay, request collisions, legacy collisions and rebuilding
   await expect(buildEndeavourScienceDevice.run(request({ ...command, requestId: 'rebuild' })))
     .rejects.toMatchObject({ code: 'failed-precondition' }); noWrites();
 });
+
+it('treats a Scientist with a blank fleet group id as missing Shepherd fleet state, like research does', async () => {
+  put('sessions/s1/serverState/endeavourResearch', { 'ecm-device': 1 });
+  mock.documents.get('sessions/s1/players/scientist')!.fleetGroupId = '';
+  await expect(buildEndeavourScienceDevice.run(request(command))).rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(readEndeavourResearchWorkspace.run(request({ sessionId: 's1' })))
+    .rejects.toMatchObject({ code: 'failed-precondition' });
+  noWrites();
+});

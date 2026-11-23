@@ -1,32 +1,20 @@
 import { randomInt } from 'node:crypto';
-import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
+import { admitActor, playerRecordMeets, requireSignedInUid } from './actor';
 import { commandReceiptDisposition } from './commandIdempotency';
 import { endeavourResearchTrack } from './endeavourResearch';
 import { requireEndeavourScienceDeviceBuilt } from './endeavourScienceDevices';
 import { reserveWolfAgentDetectorTest } from './endeavourWolfAgentDetector';
 import { detectorReportedWolf } from './pc09SpecialistMechanics';
 import { fleetGroupRecord } from './fleetGroups';
-import { isPresenceStale } from './sessionLifecycle';
 import { turnPhaseState } from './turnZero';
 
 type RecordValue = Record<string, unknown>;
 
 function record(value: unknown): value is RecordValue {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function requireUid(auth: { uid?: string } | undefined): string {
-  if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in before testing the Wolf Agent Detector.');
-  return auth.uid;
-}
-
-function activePlayer(player: { exists: boolean; id: string; get(field: string): unknown }): boolean {
-  if (!player.exists || player.get('connected') !== true || player.get('kickedAt') != null) return false;
-  const lastSeen = player.get('lastSeenAt');
-  return lastSeen === undefined ||
-    (lastSeen instanceof Timestamp && !isPresenceStale(lastSeen.toDate(), new Date()));
 }
 
 function validateRequest(raw: unknown): Readonly<{
@@ -69,7 +57,7 @@ export const runWolfAgentDetectorTest = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedCycle?: unknown;
   expectedRevision?: unknown; targetUid?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth, 'Sign in before testing the Wolf Agent Detector.');
   const command = validateRequest(request.data);
   if (command.targetUid === uid) throw new HttpsError('invalid-argument', 'Choose another player to test.');
   const db = getFirestore();
@@ -96,7 +84,9 @@ export const runWolfAgentDetectorTest = onCall<{
       tx.get(researchRef), tx.get(constructionRef), tx.get(stateRef), tx.get(receiptRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!activePlayer(actor) || actor.get('role') !== 'player' || actor.get('replacementStatus') != null ||
+    const now = new Date();
+    if (!admitActor(['active-player', 'player-role'], { uid, player: actor, now }).admitted ||
+        actor.get('replacementStatus') != null ||
         actor.get('assignedRoleId') !== 'shepherd-scientist' ||
         actor.get('activeConsoleRoleId') !== 'shepherd-scientist') {
       throw new HttpsError('permission-denied', 'Only the current Shepherd Scientist can use the detector.');
@@ -156,7 +146,7 @@ export const runWolfAgentDetectorTest = onCall<{
     const targetName = target.get('displayName');
     const payload = secret.get('payload');
     const visibleTo = secret.get('visibleToUids');
-    if (!activePlayer(target) || typeof targetName !== 'string' || !targetName.trim() ||
+    if (!playerRecordMeets(['active-player'], target, now) || typeof targetName !== 'string' || !targetName.trim() ||
         targetName.trim().length > 40 || !Array.isArray(visibleTo) || visibleTo.length !== 1 ||
         visibleTo[0] !== command.targetUid || !record(payload) || payload.type !== 'loyalty' ||
         typeof payload.kind !== 'string') {

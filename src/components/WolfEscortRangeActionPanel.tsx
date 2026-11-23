@@ -2,8 +2,10 @@ import { useCallback } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { WolfAttackMemberView } from '@/types/game';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
-import { commitWolfEscortRangeActionChoice, getWolfEscortRangeActionChoice,
+import { wolfEscortRangeAction, wolfEscortRangeRead,
   type WolfEscortRange, type WolfEscortSourceId, type WolfEscortChoiceView } from '@/lib/wolfEscortRangeService';
+import { CommandFailure, expectReply } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { WolfFighterRangeActionPanelView } from './WolfFighterRangeActionPanel';
 import { DioneMaliadesRangeActionPanelView } from './DioneMaliadesRangeActions';
 
@@ -17,7 +19,16 @@ export default function WolfEscortRangeActionPanel({ sourceId, range }: Readonly
     (me.assignedRoleId === roleId || me.seatId === roleId) &&
     (sourceId !== 'maliades' || control?.holderUid === me.uid);
   const authority = useWolfAttackChoiceAuthority('ship-crew', undefined, ownsRole);
-  const read = useCallback(() => getWolfEscortRangeActionChoice(range, sourceId), [range, sourceId]);
+  const commands = useCommandClient();
+  // The choice controller shows a thrown error's text, so only normalised or client-authored copy is thrown.
+  const read = useCallback(async () => {
+    const outcome = await commands.read(wolfEscortRangeRead(range, sourceId));
+    if (outcome.kind === 'error') throw new CommandFailure(outcome.error);
+    return outcome.reply;
+  }, [commands, range, sourceId]);
+  const commit = useCallback(async (view: WolfEscortChoiceView, choices: Parameters<typeof wolfEscortRangeAction>[2]) => {
+    await expectReply(commands.send(wolfEscortRangeAction(view, sourceId, choices)));
+  }, [commands, sourceId]);
   const expectedStep = useCallback((member: WolfAttackMemberView) => member.currentStep === range, [range]);
   const readMatches = useCallback((value: WolfEscortChoiceView, member: WolfAttackMemberView) =>
     value.sessionId === member.sessionId && value.attackId === member.attackId && value.turn === member.turn &&
@@ -42,10 +53,10 @@ export default function WolfEscortRangeActionPanel({ sourceId, range }: Readonly
   const displayMessage = error ?? message;
   if ('damage' in view) return <DioneMaliadesRangeActionPanelView view={view} writable={authority.ready} busy={busy}
     {...(displayMessage ? { message: displayMessage } : {})}
-    onResolveMedium={(choices) => runMutation(() => commitWolfEscortRangeActionChoice(view, sourceId, choices), 'Maliades Medium choices committed.')}
-    onResolveShort={(targets) => runMutation(() => commitWolfEscortRangeActionChoice(view, sourceId, targets), 'Maliades Short choices committed.')} />;
+    onResolveMedium={(choices) => runMutation(() => commit(view, choices), 'Maliades Medium choices committed.')}
+    onResolveShort={(targets) => runMutation(() => commit(view, targets), 'Maliades Short choices committed.')} />;
   return <WolfFighterRangeActionPanelView view={view} busy={busy}
     {...(displayMessage ? { message: displayMessage } : {})}
-    onResolveMedium={(choices) => runMutation(() => commitWolfEscortRangeActionChoice(view, sourceId, choices), 'PDF Medium choices committed.')}
-    onResolveShort={(indexes) => runMutation(() => commitWolfEscortRangeActionChoice(view, sourceId, indexes), 'PDF Short choices committed.')} />;
+    onResolveMedium={(choices) => runMutation(() => commit(view, choices), 'PDF Medium choices committed.')}
+    onResolveShort={(indexes) => runMutation(() => commit(view, indexes), 'PDF Short choices committed.')} />;
 }

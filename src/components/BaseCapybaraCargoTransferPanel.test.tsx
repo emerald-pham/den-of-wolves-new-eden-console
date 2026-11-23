@@ -1,17 +1,38 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, expect, it } from 'vitest';
+import { act, fireEvent, render as renderUi, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
-import type {
-  BaseCapybaraCargoTransferResult,
-  BaseCapybaraCargoTransferStaleResult,
-  BaseCapybaraCargoTransferServiceResult,
-} from '@/lib/baseCapybaraCargoService';
+import type { BaseCapybaraCargoTransferStaleResult } from '@/lib/baseCapybaraCargoService';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import type { GameSession } from '@/types/game';
 
-const mocks = vi.hoisted(() => ({ transfer: vi.fn() }));
-vi.mock('@/lib/baseCapybaraCargoService', () => ({ transferBaseCapybaraCargo: mocks.transfer }));
-
 import BaseCapybaraCargoTransferPanel from './BaseCapybaraCargoTransferPanel';
+
+type Payload = Readonly<Record<string, unknown>>;
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
+let requestIds: string[];
+
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={client}>{children}</CommandClientContext.Provider>;
+}
+const render = (ui: ReactElement) => renderUi(ui, { wrapper: Commands });
+
+/** The in-memory server commits the request and echoes its identity. */
+function committed(patch: Record<string, unknown> = {}) {
+  return (_callable: string, payload: Payload) => ({
+    status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId,
+    hostShipId: payload.expectedHostShipId, resourceId: payload.resourceId, direction: payload.direction,
+    amount: payload.amount, cycle: payload.expectedCycle, cargoRevision: (payload.expectedRevision as number) + 1,
+    ...patch,
+  });
+}
+
+function sent(index: number): Payload | undefined {
+  return transport.calls[index]?.payload;
+}
 
 function installSession(overrides: Partial<GameSession> = {}): void {
   useSessionStore.getState().reset();
@@ -52,18 +73,13 @@ function installSession(overrides: Partial<GameSession> = {}): void {
 }
 
 beforeEach(() => {
-  mocks.transfer.mockReset();
-  vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'capybara-cargo-stable-id') });
+  transport = createInMemoryCommandTransport(committed());
+  requestIds = [];
+  client = createCommandClient(transport, () => requestIds.shift() ?? 'capybara-cargo-stable-id');
   installSession();
 });
 
-afterEach(() => vi.unstubAllGlobals());
-
 it('shows the six cargo tracks and submits an exact current-host transfer', async () => {
-  mocks.transfer.mockResolvedValue({
-    status: 'committed', hostShipId: 'aegis', resourceId: 'food', direction: 'load',
-    amount: 2, cycle: 3, cargoRevision: 5,
-  } satisfies BaseCapybaraCargoTransferResult);
   render(<BaseCapybaraCargoTransferPanel />);
   const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
   expect(within(panel).getByLabelText('Cargo inventory')).toHaveTextContent('Capybara Security Teams1');
@@ -75,44 +91,40 @@ it('shows the six cargo tracks and submits an exact current-host transfer', asyn
   const button = within(panel).getByRole('button', { name: 'Transfer cargo' });
   expect(button).toBeEnabled();
   fireEvent.click(button);
-  await waitFor(() => expect(mocks.transfer).toHaveBeenCalledWith({
-    requestId: 'capybara-cargo-stable-id', expectedCycle: 3, expectedRevision: 4,
+  await waitFor(() => expect(transport.calls).toEqual([{ callable: 'transferBaseCapybaraCargo', payload: {
+    sessionId: 's1', requestId: 'capybara-cargo-stable-id', expectedCycle: 3, expectedRevision: 4,
     expectedDockingRevision: 2, expectedHostShipId: 'aegis',
     resourceId: 'food', direction: 'load', amount: 2,
-  }));
+  } }]));
   expect(await within(panel).findByText(/2 Food loaded onto Capybara from AEGIS/i)).toBeInTheDocument();
 });
 
 it('keeps an exact request id for retry after a failed response', async () => {
-  mocks.transfer.mockRejectedValueOnce(new Error('network lost'));
-  mocks.transfer.mockResolvedValueOnce({
-    status: 'replayed', hostShipId: 'aegis', resourceId: 'food', direction: 'load',
-    amount: 1, cycle: 3, cargoRevision: 5,
-  } satisfies BaseCapybaraCargoTransferResult);
+  requestIds = ['first-request-id', 'second-request-id'];
+  transport.handle(() => { throw Object.assign(new Error('network lost'), { code: 'functions/unavailable' }); });
   render(<BaseCapybaraCargoTransferPanel />);
   const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
   fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
-  expect(await within(panel).findByRole('alert')).toHaveTextContent('network lost');
-  const firstCommand = mocks.transfer.mock.calls[0]?.[0];
+  expect(await within(panel).findByRole('alert'))
+    .toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
+  expect(within(panel).queryByText(/network lost/)).not.toBeInTheDocument();
+  transport.handle(committed({ status: 'replayed' }));
   fireEvent.click(within(panel).getByRole('button', { name: 'Retry exact cargo request' }));
-  await waitFor(() => expect(mocks.transfer).toHaveBeenCalledTimes(2));
-  expect(mocks.transfer.mock.calls[1]?.[0]).toEqual(firstCommand);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual(sent(0));
+  expect(sent(1)?.requestId).toBe('first-request-id');
   expect(await within(panel).findByText(/already recorded/i)).toBeInTheDocument();
 });
 
 it('unloads Capybara cargo to its active docked host', async () => {
-  mocks.transfer.mockResolvedValue({
-    status: 'committed', hostShipId: 'aegis', resourceId: 'ore', direction: 'unload',
-    amount: 2, cycle: 3, cargoRevision: 5,
-  } satisfies BaseCapybaraCargoTransferResult);
   render(<BaseCapybaraCargoTransferPanel />);
   const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
   fireEvent.change(within(panel).getByLabelText('Resource'), { target: { value: 'ore' } });
   fireEvent.change(within(panel).getByLabelText('Direction'), { target: { value: 'unload' } });
   fireEvent.change(within(panel).getByLabelText('Positive whole amount'), { target: { value: '2' } });
   fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
-  await waitFor(() => expect(mocks.transfer).toHaveBeenCalledWith({
-    requestId: 'capybara-cargo-stable-id', expectedCycle: 3, expectedRevision: 4,
+  await waitFor(() => expect(sent(0)).toEqual({
+    sessionId: 's1', requestId: 'capybara-cargo-stable-id', expectedCycle: 3, expectedRevision: 4,
     expectedDockingRevision: 2, expectedHostShipId: 'aegis',
     resourceId: 'ore', direction: 'unload', amount: 2,
   }));
@@ -151,30 +163,31 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function staleResult(patch: Partial<BaseCapybaraCargoTransferStaleResult> = {}): BaseCapybaraCargoTransferStaleResult {
-  return {
-    status: 'stale', sessionId: 's1', requestId: 'capybara-cargo-stable-id',
+function staleResult(patch: Partial<BaseCapybaraCargoTransferStaleResult> = {}) {
+  return (_callable: string, payload: Payload): BaseCapybaraCargoTransferStaleResult => ({
+    status: 'stale', sessionId: 's1', requestId: payload.requestId as string,
     expectedCycle: 3, currentCycle: 3,
     expectedHostShipId: 'aegis', currentHostShipId: 'aegis',
     expectedDockingRevision: 2, currentDockingRevision: 2,
     resourceId: 'food', direction: 'load', amount: 1,
     expectedRevision: 4, currentCargoRevision: 5,
     ...patch,
-  };
+  });
+}
+
+/** Hold the in-memory server's answer until the test releases it. */
+function heldReply(answer: (callable: string, payload: Payload) => unknown) {
+  const gate = deferred<void>();
+  transport.handle(async (callable, payload) => {
+    await gate.promise;
+    return answer(callable, payload);
+  });
+  return gate;
 }
 
 it('preserves a stale transfer draft until the live revision arrives, then retries with a fresh id and CAS', async () => {
-  vi.stubGlobal('crypto', {
-    randomUUID: vi.fn().mockReturnValueOnce('stale-request-id').mockReturnValueOnce('fresh-request-id'),
-  });
-  mocks.transfer
-    .mockResolvedValueOnce(staleResult({
-      requestId: 'stale-request-id', resourceId: 'ore', direction: 'unload', amount: 2,
-    }))
-    .mockResolvedValueOnce({
-      status: 'committed', hostShipId: 'aegis', resourceId: 'ore', direction: 'unload',
-      amount: 2, cycle: 3, cargoRevision: 6,
-    } satisfies BaseCapybaraCargoTransferResult);
+  requestIds = ['stale-request-id', 'fresh-request-id'];
+  transport.handle(staleResult({ resourceId: 'ore', direction: 'unload', amount: 2 }));
   render(<BaseCapybaraCargoTransferPanel />);
   const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
   fireEvent.change(within(panel).getByLabelText('Resource'), { target: { value: 'ore' } });
@@ -182,7 +195,8 @@ it('preserves a stale transfer draft until the live revision arrives, then retri
   fireEvent.change(within(panel).getByLabelText('Positive whole amount'), { target: { value: '2' } });
   fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
 
-  await waitFor(() => expect(mocks.transfer).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+  expect(sent(0)?.requestId).toBe('stale-request-id');
   expect(await within(panel).findByText(/cargo changed/i)).toBeInTheDocument();
   expect(within(panel).getByLabelText('Resource')).toHaveValue('ore');
   expect(within(panel).getByLabelText('Direction')).toHaveValue('unload');
@@ -198,11 +212,12 @@ it('preserves a stale transfer draft until the live revision arrives, then retri
     },
   } as GameSession));
   expect(within(panel).getByRole('button', { name: 'Retry with current revision' })).toBeEnabled();
+  transport.handle(committed());
   fireEvent.click(within(panel).getByRole('button', { name: 'Retry with current revision' }));
 
-  await waitFor(() => expect(mocks.transfer).toHaveBeenCalledTimes(2));
-  expect(mocks.transfer.mock.calls[1]?.[0]).toEqual({
-    requestId: 'fresh-request-id', expectedCycle: 3, expectedRevision: 5,
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual({
+    sessionId: 's1', requestId: 'fresh-request-id', expectedCycle: 3, expectedRevision: 5,
     expectedDockingRevision: 2, expectedHostShipId: 'aegis',
     resourceId: 'ore', direction: 'unload', amount: 2,
   });
@@ -215,10 +230,7 @@ it.each([
 ] as const)('keeps stale retry disabled when live state shows %s', async (
   _label, direction, liveRevision, cargoFood, hostFood,
 ) => {
-  vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'stale-request-id') });
-  mocks.transfer.mockResolvedValueOnce(staleResult({
-    requestId: 'stale-request-id', direction,
-  }));
+  transport.handle(staleResult({ direction }));
   render(<BaseCapybaraCargoTransferPanel />);
   const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
   if (direction === 'unload') {
@@ -250,12 +262,11 @@ it.each([
   ['seat', { seatId: 'admiral' }],
   ['pending re-role status', { replacementStatus: 'awaiting-re-role' as const }],
 ] as const)('ignores a delayed result after the Captain %s authority changes', async (_label, patch) => {
-  const response = deferred<BaseCapybaraCargoTransferResult>();
-  mocks.transfer.mockReturnValueOnce(response.promise);
+  const response = heldReply(committed());
   render(<BaseCapybaraCargoTransferPanel />);
   const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
   fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
-  await waitFor(() => expect(mocks.transfer).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
 
   act(() => {
     const me = useSessionStore.getState().me!;
@@ -264,10 +275,7 @@ it.each([
   expect(within(panel).getByRole('button', { name: 'Transfer cargo' })).toBeDisabled();
 
   await act(async () => {
-    response.resolve({
-      status: 'committed', hostShipId: 'aegis', resourceId: 'food', direction: 'load',
-      amount: 1, cycle: 3, cargoRevision: 5,
-    });
+    response.resolve();
     await response.promise;
   });
 
@@ -277,12 +285,11 @@ it.each([
 });
 
 it('ignores a delayed stale envelope after the current dock authority changes', async () => {
-  const response = deferred<BaseCapybaraCargoTransferServiceResult>();
-  mocks.transfer.mockReturnValueOnce(response.promise);
+  const response = heldReply(staleResult());
   render(<BaseCapybaraCargoTransferPanel />);
   const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
   fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
-  await waitFor(() => expect(mocks.transfer).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
 
   act(() => {
     const session = useSessionStore.getState().session!;
@@ -297,7 +304,7 @@ it('ignores a delayed stale envelope after the current dock authority changes', 
   });
 
   await act(async () => {
-    response.resolve(staleResult());
+    response.resolve();
     await response.promise;
   });
 
@@ -318,5 +325,50 @@ it('describes cargo debits and credits without submitting a transfer', () => {
     /subtracts the selected amount from the source.*adds it to the destination/i,
   );
   expect(screen.getByLabelText('Positive whole amount')).toHaveAccessibleDescription(/source must hold the full amount/i);
-  expect(mocks.transfer).not.toHaveBeenCalled();
+  expect(transport.calls).toEqual([]);
+});
+
+it('shows normalised copy instead of the server text when the transfer is rejected', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: cargo ledger 4 != 5'), { code: 'functions/permission-denied' });
+  });
+  render(<BaseCapybaraCargoTransferPanel />);
+  const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
+
+  expect(await within(panel).findByRole('alert')).toHaveTextContent('This command is not available to the current station.');
+  expect(within(panel).queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+it('offers no exact retry after a confirmed rejection, and the next transfer starts with a fresh request id (C2)', async () => {
+  requestIds = ['first-request-id', 'second-request-id'];
+  transport.handle(() => { throw Object.assign(new Error('cargo rev 4 != 5'), { code: 'functions/failed-precondition' }); });
+  render(<BaseCapybaraCargoTransferPanel />);
+  const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
+  expect(await within(panel).findByRole('alert'))
+    .toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
+
+  expect(within(panel).queryByRole('button', { name: 'Retry exact cargo request' })).not.toBeInTheDocument();
+  expect(within(panel).queryByText(/original request id/i)).not.toBeInTheDocument();
+  transport.handle(committed());
+  fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)?.requestId).toBe('second-request-id');
+});
+
+it('treats a code-less transport failure as unknown: normalised copy and an exact retry with the same request id (C7)', async () => {
+  requestIds = ['first-request-id', 'second-request-id'];
+  transport.handle(() => { throw new Error('socket hang up while reading cargo ledger rev 4'); });
+  render(<BaseCapybaraCargoTransferPanel />);
+  const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
+
+  expect(await within(panel).findByRole('alert'))
+    .toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
+  expect(within(panel).queryByText(/socket hang up/)).not.toBeInTheDocument();
+  transport.handle(committed({ status: 'replayed' }));
+  fireEvent.click(within(panel).getByRole('button', { name: 'Retry exact cargo request' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)?.requestId).toBe('first-request-id');
 });

@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { findShip } from '@/data/ships';
 import {
+  chacauRepairAction,
   hasCurrentChacauHolderAuthority,
-  repairConsolesFromChacau,
   type ChacauRepairAuthorityBinding,
   type ChacauRepairCommand,
-  type ChacauRepairServiceResult,
   type ChacauRepairStaleResult,
 } from '@/lib/chacauRepairService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { parseChacauRepairLedger } from '@/lib/chacauRepairLedger';
 import {
   captureSessionAuthority,
@@ -35,26 +36,6 @@ interface ChacauExactRetry {
   readonly checkpoint: SessionAuthorityCheckpoint;
 }
 
-function sameSystemIds(left: readonly string[], right: readonly string[]): boolean {
-  const sortedRight = [...right].sort();
-  const sortedLeft = [...left].sort();
-  return sortedLeft.length === sortedRight.length &&
-    sortedLeft.every((id, index) => id === sortedRight[index]);
-}
-
-function staleReplyMatchesCommand(
-  result: ChacauRepairStaleResult,
-  sessionId: string,
-  command: ChacauRepairCommand,
-): boolean {
-  return result.sessionId === sessionId && result.requestId === command.requestId &&
-    result.shuttleId === 'chacau' && result.expectedHostShipId === command.expectedHostShipId &&
-    sameSystemIds(result.systemIds, command.systemIds) &&
-    result.expectedControlRevision === command.expectedControlRevision &&
-    result.expectedRepairRevision === command.expectedRepairRevision &&
-    result.expectedCycle === command.expectedCycle;
-}
-
 export default function ChacauRepairPanel({ control, docking, fuelled }: Props) {
   const session = useSessionStore(state => state.session)! as GameSession;
   const me = useSessionStore(state => state.me)!;
@@ -71,6 +52,7 @@ export default function ChacauRepairPanel({ control, docking, fuelled }: Props) 
   const [retry, setRetry] = useState<ChacauExactRetry | null>(null);
   const [staleRecovery, setStaleRecovery] = useState<ChacauStaleRecovery | null>(null);
   const pendingRef = useRef<SessionAuthorityCheckpoint | null>(null);
+  const commands = useCommandClient();
   const identity = JSON.stringify([session.id, me.uid]);
   const sessionControl = session.shuttleControl?.chacau;
   const currentControl = sessionControl ?? control;
@@ -212,7 +194,6 @@ export default function ChacauRepairPanel({ control, docking, fuelled }: Props) 
     const liveLedger = parseChacauRepairLedger(liveSession.chacauRepairs);
     if (!liveControl || !liveLedger || !docking) return;
     const command: ChacauRepairCommand = exactRetry?.command ?? {
-      requestId: window.crypto.randomUUID(),
       systemIds: [...systemIds],
       expectedControlRevision: liveControl.revision,
       expectedRepairRevision: liveLedger.revision,
@@ -242,17 +223,24 @@ export default function ChacauRepairPanel({ control, docking, fuelled }: Props) 
     setStaleRecovery(null);
     const isCurrentRequest = () => pendingRef.current === checkpoint;
     try {
-      const result: ChacauRepairServiceResult = await repairConsolesFromChacau(command);
-      if (!isCurrentRequest()) return;
-      if (result.status === 'stale') {
-        if (!staleReplyMatchesCommand(result, binding.sessionId, command)) {
+      const outcome = await commands.send(chacauRepairAction(command));
+      if (outcome.kind === 'dropped' || !isCurrentRequest()) return;
+      if (outcome.kind === 'error') {
+        if (hasCurrentChacauHolderAuthority(binding, true)) {
+          if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
+          setError({ checkpoint, message: outcome.error.message });
+        } else {
           setRetry(null);
+          setStaleRecovery(null);
           setError({
             checkpoint,
-            message: 'Chacau repair returned an invalid stale request binding. Refresh before retrying.',
+            message: 'Chacau repair authority or Coordination changed while the request was pending.',
           });
-          return;
         }
+        return;
+      }
+      const result = outcome.reply;
+      if (result.status === 'stale') {
         if (!hasCurrentChacauHolderAuthority(binding, true)) {
           setRetry(null);
           setStaleRecovery(null);
@@ -290,21 +278,15 @@ export default function ChacauRepairPanel({ control, docking, fuelled }: Props) 
       setRetry(null);
       setStaleRecovery(null);
       setSystemIds([]);
-    } catch (cause) {
+    } catch {
+      // Only the client-side action builder throws: the holder, selection or dock moved before sending.
       if (!isCurrentRequest()) return;
-      if (hasCurrentChacauHolderAuthority(binding, true)) {
-        setError({
-          checkpoint,
-          message: cause instanceof Error ? cause.message : 'Chacau repair failed.',
-        });
-      } else {
-        setRetry(null);
-        setStaleRecovery(null);
-        setError({
-          checkpoint,
-          message: 'Chacau repair authority or Coordination changed while the request was pending.',
-        });
-      }
+      setRetry(null);
+      setStaleRecovery(null);
+      setError({
+        checkpoint,
+        message: 'Chacau repair authority or Coordination changed while the request was pending.',
+      });
     } finally {
       if (pendingRef.current === checkpoint) {
         pendingRef.current = null;

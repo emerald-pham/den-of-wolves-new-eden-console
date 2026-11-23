@@ -1,24 +1,55 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
-import type { GorgoneionRepairDronesResult } from '@/lib/gorgoneionRepairDronesService';
 import type { GameSession } from '@/types/game';
-
-const mocks = vi.hoisted(() => ({ repair: vi.fn() }));
-vi.mock('@/lib/gorgoneionRepairDronesService', () => ({ repairWithGorgoneionDrones: mocks.repair }));
 
 import GorgoneionRepairDronesPanel from './GorgoneionRepairDronesPanel';
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((complete) => { resolve = complete; });
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider>;
+}
+
+function renderPanel() {
+  return render(<GorgoneionRepairDronesPanel />, { wrapper: Commands });
+}
+
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>((complete) => { resolve = complete; });
   return { promise, resolve };
 }
 
-function staleResult(repairCycle = 1, repairRevision = 1): GorgoneionRepairDronesResult {
+type Payload = Readonly<Record<string, unknown>>;
+const sent = (index: number) => transport.calls[index]?.payload;
+const lastSent = () => transport.calls[transport.calls.length - 1]?.payload;
+
+/** The canonical committed wire reply the Gorgoneion callable returns for a request. */
+function committedReply(payload: Payload) {
   return {
-    status: 'stale', hostShipId: 'aegis', systemId: 'reactor',
-    cycle: 3, repairCycle, repairRevision,
+    status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, smallShipId: 'gorgoneion',
+    hostShipId: payload.expectedHostShipId, systemId: payload.systemId, materialsSpent: 3,
+    materialsRemaining: 0, cycle: payload.expectedCycle,
+    repairRevision: (payload.expectedRepairRevision as number) + 1,
+  };
+}
+
+/** The canonical stale wire reply bound to the request, with the server's current repair cycle and revision. */
+function staleReply(payload: Payload, repairCycle = 1, repairRevision = 1) {
+  return {
+    status: 'stale', sessionId: payload.sessionId, requestId: payload.requestId,
+    actorUid: 'captain', actorRoleId: 'gorgoneion-captain', smallShipId: 'gorgoneion',
+    hostShipId: payload.expectedHostShipId, systemId: payload.systemId,
+    expectedCycle: payload.expectedCycle, cycle: payload.expectedCycle,
+    expectedRepairRevision: payload.expectedRepairRevision, repairRevision,
+    expectedDockingRevision: payload.expectedDockingRevision, dockingRevision: payload.expectedDockingRevision,
+    repairCycle,
   };
 }
 
@@ -62,7 +93,8 @@ function installSession(overrides: Partial<GameSession> = {}): void {
 }
 
 beforeEach(() => {
-  mocks.repair.mockReset();
+  transport = createInMemoryCommandTransport();
+  commands = createCommandClient(transport);
   vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'gorg-repair-stable-id') });
   installSession();
 });
@@ -71,17 +103,14 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('keeps current-cycle use consumed when previous foreign host details are withheld', () => {
   installSession({ gorgoneionRepairDrones: { cycle: 3, revision: 1, redacted: true } } as Partial<GameSession>);
-  render(<GorgoneionRepairDronesPanel />);
+  renderPanel();
   expect(screen.getByText(/already been used this cycle/i)).toBeVisible();
   expect(screen.getByRole('button', { name: 'Repair one console' })).toBeDisabled();
 });
 
 it('exposes one source-charged repair and submits the selected current docked-host console', async () => {
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'aegis', systemId: 'reactor',
-    materialsSpent: 3, materialsRemaining: 0, cycle: 3, repairRevision: 1,
-  } satisfies GorgoneionRepairDronesResult);
-  render(<GorgoneionRepairDronesPanel />);
+  transport.handle((_callable, payload) => committedReply(payload));
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
   expect(within(panel).getByText(/spend exactly 3 materials.*repair 1 damaged console.*once per cycle/i))
     .toBeInTheDocument();
@@ -94,11 +123,11 @@ it('exposes one source-charged repair and submits the selected current docked-ho
   const repair = within(panel).getByRole('button', { name: 'Repair one console' });
   expect(repair).toBeEnabled();
   fireEvent.click(repair);
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith({
-    requestId: 'gorg-repair-stable-id', expectedCycle: 3,
+  await waitFor(() => expect(transport.calls).toEqual([{ callable: 'repairGorgoneionWithDrones', payload: {
+    sessionId: 's1', requestId: 'gorg-repair-stable-id', expectedCycle: 3,
     expectedRepairRevision: 0, expectedDockingRevision: 2,
     expectedHostShipId: 'aegis', systemId: 'reactor',
-  }));
+  } }]));
   expect(await within(panel).findByText(/Repaired reactor on AEGIS \/\/ 0 materials remain/))
     .toBeInTheDocument();
 });
@@ -119,7 +148,7 @@ it('keeps the charged action available after Team maintenance is closed in the c
     },
   } as GameSession);
 
-  render(<GorgoneionRepairDronesPanel />);
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
   fireEvent.change(within(panel).getByRole('combobox', { name: 'Gorgoneion repair console' }), {
     target: { value: 'reactor' },
@@ -139,7 +168,7 @@ it('blocks an uncharged action and a second repair recorded in the current cycle
       },
     },
   } as GameSession));
-  const view = render(<GorgoneionRepairDronesPanel />);
+  const view = renderPanel();
   let panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
   expect(within(panel).getByRole('button', { name: 'Repair one console' })).toBeDisabled();
   expect(within(panel).getByText(/charge Repair Drones before repairing/i)).toBeInTheDocument();
@@ -153,7 +182,7 @@ it('blocks an uncharged action and a second repair recorded in the current cycle
   panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
   expect(within(panel).getByText(/already been used this cycle/i)).toBeInTheDocument();
   expect(within(panel).getByRole('button', { name: 'Repair one console' })).toBeDisabled();
-  expect(mocks.repair).not.toHaveBeenCalled();
+  expect(transport.calls).toEqual([]);
 });
 
 it('does not let a historical Captain role replace the current replacement entitlement', () => {
@@ -161,7 +190,7 @@ it('does not let a historical Captain role replace the current replacement entit
   useSessionStore.getState().setIdentity(currentSession, {
     ...useSessionStore.getState().me!, replacementRoleId: null,
   });
-  render(<GorgoneionRepairDronesPanel />);
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
   expect(within(panel).getByText(/current Gorgoneion Captain replacement role/i)).toBeInTheDocument();
   expect(within(panel).getByRole('button', { name: 'Repair one console' })).toBeDisabled();
@@ -169,41 +198,38 @@ it('does not let a historical Captain role replace the current replacement entit
 
 it('uses a newer snapshot CAS that arrives before the stale result and preserves the selected console', async () => {
   vi.stubGlobal('crypto', { randomUUID: vi.fn().mockReturnValueOnce('initial-gorg-id').mockReturnValueOnce('fresh-gorg-id') });
-  const pending = deferred<GorgoneionRepairDronesResult>();
-  mocks.repair.mockReturnValue(pending.promise);
-  render(<GorgoneionRepairDronesPanel />);
+  const pending = deferred();
+  transport.handle(() => pending.promise);
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
   const selector = within(panel).getByRole('combobox', { name: 'Gorgoneion repair console' });
   fireEvent.change(selector, { target: { value: 'reactor' } });
   fireEvent.click(within(panel).getByRole('button', { name: 'Repair one console' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
 
   act(() => useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
     gorgoneionRepairDrones: { cycle: 2, revision: 2, hostShipId: 'aegis', systemId: 'storage' },
   } as GameSession));
-  await act(async () => pending.resolve(staleResult(1, 1)));
+  await act(async () => pending.resolve(staleReply(sent(0)!, 1, 1)));
 
   expect(selector).toHaveValue('reactor');
   expect(await within(panel).findByRole('button', { name: 'Retry repair with current revision' }))
     .toBeEnabled();
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'aegis', systemId: 'reactor',
-    materialsSpent: 3, materialsRemaining: 0, cycle: 3, repairRevision: 3,
-  });
+  transport.handle((_callable, payload) => committedReply(payload));
   fireEvent.click(within(panel).getByRole('button', { name: 'Retry repair with current revision' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenLastCalledWith({
-    requestId: 'fresh-gorg-id', expectedCycle: 3, expectedRepairRevision: 2,
+  await waitFor(() => expect(lastSent()).toEqual({
+    sessionId: 's1', requestId: 'fresh-gorg-id', expectedCycle: 3, expectedRepairRevision: 2,
     expectedDockingRevision: 2, expectedHostShipId: 'aegis', systemId: 'reactor',
   }));
 });
 
 it('advances a prepared stale retry when a newer snapshot arrives later', async () => {
   vi.stubGlobal('crypto', {
-    randomUUID: vi.fn().mockReturnValueOnce('initial-gorg-id')
-      .mockReturnValueOnce('stale-retry-id').mockReturnValueOnce('newer-retry-id'),
+    randomUUID: vi.fn().mockReturnValueOnce('initial-gorg-id').mockReturnValueOnce('newer-retry-id'),
   });
-  mocks.repair.mockResolvedValueOnce(staleResult(1, 1));
-  render(<GorgoneionRepairDronesPanel />);
+  transport.handle((_callable, payload) => staleReply(payload, 1, 1));
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
   const selector = within(panel).getByRole('combobox', { name: 'Gorgoneion repair console' });
   fireEvent.change(selector, { target: { value: 'reactor' } });
@@ -218,40 +244,38 @@ it('advances a prepared stale retry when a newer snapshot arrives later', async 
   await waitFor(() => expect(within(panel).getByText(/fresh request id/i)).toBeInTheDocument());
   expect(selector).toHaveValue('reactor');
 
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'aegis', systemId: 'reactor',
-    materialsSpent: 3, materialsRemaining: 0, cycle: 3, repairRevision: 3,
-  });
+  transport.handle((_callable, payload) => committedReply(payload));
   fireEvent.click(within(panel).getByRole('button', { name: 'Retry repair with current revision' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenLastCalledWith({
-    requestId: 'newer-retry-id', expectedCycle: 3, expectedRepairRevision: 2,
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual({
+    sessionId: 's1', requestId: 'newer-retry-id', expectedCycle: 3, expectedRepairRevision: 2,
     expectedDockingRevision: 2, expectedHostShipId: 'aegis', systemId: 'reactor',
-  }));
-  expect(mocks.repair).toHaveBeenCalledTimes(2);
+  });
 });
 
 it('ignores a stale result after the Captain authority changes while it is pending', async () => {
-  const pending = deferred<GorgoneionRepairDronesResult>();
-  mocks.repair.mockReturnValue(pending.promise);
-  render(<GorgoneionRepairDronesPanel />);
+  const pending = deferred();
+  transport.handle(() => pending.promise);
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
   fireEvent.change(within(panel).getByRole('combobox', { name: 'Gorgoneion repair console' }), {
     target: { value: 'reactor' },
   });
   fireEvent.click(within(panel).getByRole('button', { name: 'Repair one console' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
   act(() => useSessionStore.getState().setIdentity(useSessionStore.getState().session!, {
     ...useSessionStore.getState().me!, replacementRoleId: null,
   }));
-  await act(async () => pending.resolve(staleResult(1, 1)));
+  await act(async () => pending.resolve(staleReply(sent(0)!, 1, 1)));
 
   expect(within(panel).queryByRole('button', { name: 'Retry repair with current revision' })).toBeNull();
   expect(within(panel).queryByText(/repair state changed/i)).toBeNull();
-  expect(mocks.repair).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
 });
 
 it('preserves the selection but blocks retry when the stale repair already used this cycle', async () => {
-  mocks.repair.mockResolvedValueOnce(staleResult(3, 1));
-  render(<GorgoneionRepairDronesPanel />);
+  transport.handle((_callable, payload) => staleReply(payload, 3, 1));
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
   const selector = within(panel).getByRole('combobox', { name: 'Gorgoneion repair console' });
   fireEvent.change(selector, { target: { value: 'reactor' } });
@@ -260,4 +284,29 @@ it('preserves the selection but blocks retry when the stale repair already used 
   await waitFor(() => expect(panel.textContent).toMatch(/review the current console damage/i));
   expect(selector).toHaveValue('reactor');
   expect(within(panel).queryByRole('button', { name: 'Retry repair with current revision' })).toBeNull();
+});
+
+it('offers an exact retry with the same request id only while the outcome is unknown', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/deadline-exceeded' });
+  });
+  renderPanel();
+  const panel = screen.getByRole('region', { name: 'Gorgoneion Repair Drones' });
+  fireEvent.change(within(panel).getByRole('combobox', { name: 'Gorgoneion repair console' }), {
+    target: { value: 'reactor' },
+  });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Repair one console' }));
+
+  const retry = await within(panel).findByRole('button', { name: 'Retry exact repair request' });
+  expect(within(panel).getByText(/original request id/i)).toBeInTheDocument();
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' });
+  });
+  fireEvent.click(retry);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual(sent(0));
+
+  expect(await within(panel).findByRole('button', { name: 'Repair one console' })).toBeInTheDocument();
+  expect(within(panel).queryByText(/original request id/i)).toBeNull();
+  expect(within(panel).queryByText(/raw server detail/)).toBeNull();
 });

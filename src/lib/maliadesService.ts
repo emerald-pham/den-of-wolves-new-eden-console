@@ -1,7 +1,6 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
-import { captureSessionAuthority, hasFreshSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec } from './commandClient';
+import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { parseMaliadesState } from './maliadesLedger';
 import { turnPhaseState } from './turnPhase';
 import type { GameSession, MaliadesStateRecord } from '@/types/game';
@@ -51,10 +50,6 @@ export interface MaliadesRepairStaleReply {
 }
 
 export type MaliadesRepairReply = MaliadesRepairCommittedReply | MaliadesRepairStaleReply;
-
-function commandId(): string {
-  return window.crypto.randomUUID();
-}
 
 function safeId(value: string): boolean {
   return /^[\w-]{1,128}$/.test(value);
@@ -208,22 +203,25 @@ export async function resolveMaliadesShort(
   throw new Error('Maliades range choices are not available for this attack.');
 }
 
-export async function repairMaliades(
+/**
+ * One Maliades repair, sent through the command module. It refuses, before
+ * sending, a repair the current holder cannot make in this Team Phase, and
+ * accepts a stale reply only while the same holder keeps authority.
+ */
+export function maliadesRepairAction(
   expectedCycle: number,
   expectedRevision: number,
   expectedHostShipId: string,
   damageToRepair: number,
-): Promise<MaliadesRepairReply> {
+): ActionSpec<MaliadesRepairReply> {
   const { session, me } = useSessionStore.getState();
   if (!session || !me) throw new Error('Reconnect before repairing Maliades.');
-  requireFreshSessionAuthority();
   if (!Number.isSafeInteger(expectedCycle) || expectedCycle < 1 ||
       !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       !safeId(expectedHostShipId) || !Number.isSafeInteger(damageToRepair) ||
       damageToRepair < 1 || damageToRepair > 3) {
     throw new Error('The Maliades repair selection is invalid. Refresh the console and try again.');
   }
-  const checkpoint = captureSessionAuthority(session.id, me.uid);
   const control = session.shuttleControl?.maliades;
   if (!control || control.shuttleId !== 'maliades' || control.ownerRoleId !== 'dione-engineer' ||
       control.holderUid !== me.uid || typeof control.ownerUid !== 'string' || !control.ownerUid.trim() ||
@@ -240,28 +238,25 @@ export async function repairMaliades(
     throw new Error('The current Maliades holder, fleet group, dock, or Team Phase is unavailable.');
   }
   const payload = {
-    sessionId: session.id, requestId: commandId(), expectedCycle, expectedControlRevision: control.revision,
-    expectedRevision, expectedHostShipId, damageToRepair,
+    expectedCycle, expectedControlRevision: control.revision, expectedRevision, expectedHostShipId, damageToRepair,
   };
-  const response = await httpsCallable<typeof payload, unknown>(functions(), 'repairMaliades')(payload);
-  const rawValue = response.data;
-  const stale = record(rawValue)?.status === 'stale'
-    ? parseStaleReply(rawValue, payload)
-    : undefined;
-  if (record(rawValue)?.status === 'stale') {
-    if (!stale) throw new Error('The Maliades repair stale response was malformed or mismatched.');
-    if (!currentMaliadesRepairAuthorityMatches(attempt)) {
-      throw new Error('Maliades repair authority or Team Phase changed while the request was pending.');
-    }
-    return stale;
-  }
-  const raw = parseBaseReply(rawValue, session.id, payload.requestId, expectedCycle, expectedRevision);
-  if (typeof raw.hostShipId !== 'string' || raw.hostShipId !== expectedHostShipId ||
-      raw.damageRepaired !== damageToRepair || !Number.isSafeInteger(raw.materialsRemaining) ||
-      (raw.materialsRemaining as number) < 0) {
-    throw new Error('The Maliades repair response was malformed.');
-  }
-  const reply = raw as unknown as MaliadesRepairReply;
-  if (!isCurrentSessionAuthority(checkpoint)) return reply;
-  return reply;
+  return {
+    callable: 'repairMaliades',
+    payload,
+    parseReply: (rawValue, request) => {
+      if (record(rawValue)?.status === 'stale') {
+        const stale = parseStaleReply(rawValue, { ...request, ...payload });
+        return stale && currentMaliadesRepairAuthorityMatches(attempt) ? stale : undefined;
+      }
+      let raw: Record<string, unknown>;
+      try {
+        raw = parseBaseReply(rawValue, request.sessionId, request.requestId, expectedCycle, expectedRevision);
+      } catch {
+        return undefined;
+      }
+      return typeof raw.hostShipId === 'string' && raw.hostShipId === expectedHostShipId &&
+        raw.damageRepaired === damageToRepair && Number.isSafeInteger(raw.materialsRemaining) &&
+        (raw.materialsRemaining as number) >= 0 ? raw as unknown as MaliadesRepairReply : undefined;
+    },
+  };
 }

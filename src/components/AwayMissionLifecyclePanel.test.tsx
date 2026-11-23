@@ -298,7 +298,9 @@ it('lets the Wing Commander retry an interrupted choice with the same request an
 
   fireEvent.change(within(panel).getByLabelText('Opportunity for 4♦'), { target: { value: 'A-1' } });
   await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: 'Submit mission assignments' })); });
-  expect(within(panel).getByRole('alert')).toHaveTextContent('The connection was interrupted.');
+  // The interrupted uplink shows normalised copy, never the transport's own text.
+  expect(within(panel).getByRole('alert')).toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
+  expect(within(panel).getByRole('alert')).not.toHaveTextContent('The connection was interrupted.');
   await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: 'Submit mission assignments' })); });
 
   expect(invoke).toHaveBeenCalledTimes(2);

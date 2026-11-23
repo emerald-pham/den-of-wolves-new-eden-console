@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ScoutEntitlementId } from '@/lib/scoutRequestAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
   listMyScoutReports, readMyScoutDiscoveryNote, readPrivateScoutResult,
 } from '@/lib/scoutResultService';
@@ -20,6 +21,7 @@ export default function ScoutReportController({ refreshKey, entitlementId = 'end
   const replacementStatus = useSessionStore((state) => state.me?.replacementStatus);
   const connection = useSessionStore((state) => state.connection);
   const freshness = useSessionStore((state) => state.sessionSnapshotFreshness);
+  const { transport } = useCommandClient();
   const [refreshCount, setRefreshCount] = useState(0);
   const [reports, setReports] = useState<readonly ScoutReportView[]>([]);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
@@ -45,7 +47,7 @@ export default function ScoutReportController({ refreshKey, entitlementId = 'end
     const load = async () => {
       let pending = false;
       try {
-        const reports = await listMyScoutReports();
+        const reports = await listMyScoutReports(transport);
         if (disposed) return;
         const ownReports = reports.filter((item) => item.entitlementId === entitlementId);
         setReports(ownReports);
@@ -54,12 +56,12 @@ export default function ScoutReportController({ refreshKey, entitlementId = 'end
         setReport(latest);
         pending = ownReports.some(item => item.status === 'pending');
         if (!latest || latest.status === 'pending') return;
-        const privateResult = await readPrivateScoutResult(latest.requestId);
+        const privateResult = await readPrivateScoutResult(latest.requestId, transport);
         if (disposed) return;
         setResult(privateResult);
         if (latest.noteId) {
           try {
-            const savedNote = await readMyScoutDiscoveryNote(latest.noteId);
+            const savedNote = await readMyScoutDiscoveryNote(latest.noteId, transport);
             if (!disposed) setNote(savedNote);
           } catch {
             if (!disposed) setStatus('The saved note is unavailable for this ship or fleet group.');
@@ -77,7 +79,7 @@ export default function ScoutReportController({ refreshKey, entitlementId = 'end
     void load();
     return () => { disposed = true; if (timer) clearTimeout(timer); };
   }, [sessionId, uid, role, groupId, generation, consoleRole, replacementStatus,
-    connection, freshness, entitlementId, refreshKey, refreshCount, selectedRequestId]);
+    connection, freshness, entitlementId, refreshKey, refreshCount, selectedRequestId, transport]);
 
   if (!sessionId || !uid || role !== 'player') return null;
   if (replacementStatus != null || connection !== 'live' || freshness !== 'server') {

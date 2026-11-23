@@ -362,3 +362,108 @@ it('commits one construction, audit and facilitator receipt when two GM consoles
   });
   expect(mock.audits['sessions/s1/actionAudits/gm-a-build']).not.toHaveProperty('count');
 });
+
+// #477: receipts exactly as the release before the command-receipt module
+// wrote them. They must keep replaying after the move.
+const previousReleaseEnvelope = {
+  actorUid: 'u1', actorRoleId: 'wing-commander', vesselId: 'aegis', turn: 1, phase: 'active',
+};
+const previousReleaseCommitted = {
+  fingerprint: {
+    action: 'fighter-build', sessionId: 's1', requestId: 'build-1', actorUid: 'u1', instanceId: null,
+    expectedRevision: 0, payload: { shipId: 'aegis', wingId: 'fighter-wing-alpha' },
+  },
+  result: {
+    status: 'committed', sessionId: 's1', requestId: 'build-1', wingId: 'fighter-wing-alpha', count: 4,
+    fighterWingRevision: 1, materials: 1, capacity: 4, ...previousReleaseEnvelope, revision: 1,
+    idempotencyKey: 'build-1', auditId: 'fighter-build-build-1',
+  },
+  createdAt: 'server-time',
+};
+const previousReleaseAudit = {
+  schemaVersion: 1, sessionId: 's1', actorUid: 'u1', actorRoleId: 'wing-commander',
+  action: 'fighter-construction', phase: 'active', requestId: 'build-1', revision: 1,
+  outcome: 'committed', resolutionSource: 'server-rules',
+  redactionPolicy: 'action-audit-metadata-only-v1', createdAt: 'server-time',
+};
+
+it('replays a committed build receipt and audit written by the previous release without writing', async () => {
+  mock.receipts[receiptPath] = previousReleaseCommitted;
+  mock.audits[auditPath] = previousReleaseAudit;
+  await expect(buildFighter.run(request(base))).resolves.toEqual(previousReleaseCommitted.result);
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('replays a stale build receipt written by the previous release without an audit', async () => {
+  const stalePath = 'sessions/s1/commandReceipts/build-stale';
+  const stale = {
+    status: 'stale', sessionId: 's1', requestId: 'build-stale', wingId: 'fighter-wing-alpha', count: 3,
+    fighterWingRevision: 0, materials: 2, capacity: 4, currentRevision: 0, ...previousReleaseEnvelope,
+    revision: 0, idempotencyKey: 'build-stale', auditId: 'fighter-build-build-stale',
+  };
+  mock.receipts[stalePath] = {
+    fingerprint: { ...previousReleaseCommitted.fingerprint, requestId: 'build-stale', expectedRevision: 2 },
+    result: stale, createdAt: 'server-time',
+  };
+  await expect(buildFighter.run(request({ ...base, requestId: 'build-stale', expectedRevision: 2 })))
+    .resolves.toEqual(stale);
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.audits).toEqual({});
+});
+
+it('refuses to replay a stored build receipt whose lifecycle phase is not a real phase', async () => {
+  const stalePath = 'sessions/s1/commandReceipts/build-stale';
+  const fingerprint = { ...previousReleaseCommitted.fingerprint, requestId: 'build-stale', expectedRevision: 2 };
+  const stale = {
+    status: 'stale', sessionId: 's1', requestId: 'build-stale', wingId: 'fighter-wing-alpha', count: 3,
+    fighterWingRevision: 0, materials: 2, capacity: 4, currentRevision: 0, ...previousReleaseEnvelope,
+    revision: 0, idempotencyKey: 'build-stale', auditId: 'fighter-build-build-stale',
+  };
+  for (const phase of ['not-a-phase', undefined]) {
+    mock.receipts[stalePath] = { fingerprint, result: { ...stale, phase }, createdAt: 'server-time' };
+    await expect(buildFighter.run(request({ ...base, requestId: 'build-stale', expectedRevision: 2 })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+  }
+  mock.receipts[receiptPath] = {
+    ...previousReleaseCommitted, result: { ...previousReleaseCommitted.result, phase: 'not-a-phase' },
+  };
+  await expect(buildFighter.run(request(base))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('keeps fighter construction\'s own wording for the shared hold and console-holder denials', async () => {
+  mock.attack = { status: 'declared', airspaceLocked: true, turn: 1, attackId: 'attack-1' };
+  await expect(buildFighter.run(request({ ...base, requestId: 'build-held' }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'Replacement fighters cannot be built while a Wolf attack is active.',
+    details: { commandError: 'invalid-phase', admissionDenial: 'wolf-attack-hold' },
+  });
+
+  mock.attack = undefined;
+  mock.activeRole = 'admiral';
+  await expect(buildFighter.run(request({ ...base, requestId: 'build-admiral' }))).rejects.toMatchObject({
+    code: 'permission-denied',
+    message: 'An active Wing Commander console is required.',
+    details: { commandError: 'unauthorized', admissionDenial: 'not-console-holder' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('refuses a GM record holding the Wing Commander console whose GM instance has expired, despite a leftover AEGIS grant', async () => {
+  mock.role = 'gm';
+  mock.activeRole = 'wing-commander';
+  const baseGet = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (path: string) => {
+    if (path.includes('/gmInstances/')) {
+      return { ...snapshot({ uid: mock.owner, connected: true, lastSeenAt: new Date(Date.now() - 24 * 60 * 60 * 1000) }), id: 'gm-1' };
+    }
+    return baseGet(path);
+  });
+  await expect(buildFighter.run(request({ ...base, requestId: 'build-expired-gm', instanceId: 'gm-1' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'Active GM instance required.' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});

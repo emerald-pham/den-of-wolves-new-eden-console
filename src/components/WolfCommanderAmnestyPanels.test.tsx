@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react';
+import { ClientGuardError } from '@/lib/clientGuardError';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -98,7 +99,7 @@ it('requires a live address before offering the printed condition to an active s
 });
 
 it('shows the committed address when the initial private read loses its authority checkpoint', async () => {
-  mocks.get.mockRejectedValueOnce(new Error('The session or player authority changed before this private view arrived.'));
+  mocks.get.mockRejectedValueOnce(new ClientGuardError('The session or player authority changed before this private view arrived.'));
   const user = userEvent.setup();
   render(<WolfCommanderAddressAmnestyPanel />);
 

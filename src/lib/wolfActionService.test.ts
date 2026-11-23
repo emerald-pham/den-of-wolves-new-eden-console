@@ -1,58 +1,63 @@
-import { beforeEach, expect, it, vi } from 'vitest';
-import { httpsCallable } from 'firebase/functions';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-import { submitWolfHomingBeacon, submitWolfIntelligence } from './wolfActionService';
+import { CommandFailure, createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { wolfHomingBeaconAction, wolfIntelligenceAction } from './wolfActionService';
 
-const call = vi.fn();
+let transport: InMemoryCommandTransport;
 
-vi.mock('firebase/functions', () => ({ httpsCallable: vi.fn() }));
-vi.mock('./firebase', () => ({ functions: vi.fn(() => ({ name: 'functions' })) }));
-vi.mock('./sessionMutationAuthority', () => ({ requireFreshSessionAuthority: vi.fn() }));
+function seed(session: Record<string, unknown>) {
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({ id: 's1', name: 'Table', joinCode: '4821', ownerUid: 'gm1',
+    createdAt: '', updatedAt: '', ...session } as never,
+  { uid: 'u1', sessionId: 's1', displayName: 'Holder', role: 'player', seatId: null, joinedAt: '' });
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+}
 
 beforeEach(() => {
-  call.mockReset();
-  vi.mocked(httpsCallable).mockReturnValue(call as never);
-  useSessionStore.getState().reset();
-  useSessionStore.getState().setSession({ id: 's1', phase: 'active', currentTurn: 2 } as never);
+  transport = createInMemoryCommandTransport();
+  seed({ phase: 'active', currentTurn: 2 });
   useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0 });
 });
 
 it('sends only message intent and current cycle authority to the server', async () => {
   const result = {
     status: 'committed' as const, type: 'wolf-intelligence' as const,
-    sessionId: 's1', requestId: 'wolf-intel-1', cycle: 2, revision: 1,
+    sessionId: 's1', cycle: 2, revision: 1,
     coverRoleId: 'dione-engineer', message: 'Relay quiet.', suspicion: 3,
   };
-  call.mockResolvedValue({ data: result });
+  transport.handle((_callable, payload) => ({ ...result, requestId: payload.requestId }));
 
-  await expect(submitWolfIntelligence('  Relay quiet.  ', 'wolf-intel-1')).resolves.toEqual(result);
-  expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'submitWolfIntelligence');
-  expect(call).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: 'wolf-intel-1', expectedCycle: 2, message: 'Relay quiet.',
-  });
+  const sent = await createCommandClient(transport).send(wolfIntelligenceAction('  Relay quiet.  '));
+
+  expect(sent).toEqual({ kind: 'reply', reply: { ...result, requestId: transport.calls[0]?.payload.requestId } });
+  expect(transport.calls).toEqual([{ callable: 'submitWolfIntelligence', payload: {
+    sessionId: 's1', requestId: expect.any(String), expectedCycle: 2, message: 'Relay quiet.' } }]);
 });
 
-it('rejects lower audiences and inactive cycles before calling the server', async () => {
+it('rejects lower audiences and inactive cycles before calling the server', () => {
   useSessionStore.getState().setPrivateLoyalty({ kind: 'fleet-loyalist', suspicion: 0 });
-  await expect(submitWolfIntelligence('Relay quiet.')).rejects.toThrow(/only a Wolf holder/i);
+  expect(() => wolfIntelligenceAction('Relay quiet.')).toThrow(/only a Wolf holder/i);
   useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0 });
-  useSessionStore.getState().setSession({ id: 's1', phase: 'briefing', currentTurn: 0 } as never);
-  await expect(submitWolfIntelligence('Relay quiet.')).rejects.toThrow(/active cycle/i);
-  expect(call).not.toHaveBeenCalled();
+  useSessionStore.getState().setSession({ ...useSessionStore.getState().session!, phase: 'briefing', currentTurn: 0 });
+  expect(() => wolfIntelligenceAction('Relay quiet.')).toThrow(CommandFailure);
+  expect(() => wolfIntelligenceAction('Relay quiet.')).toThrow(/active cycle/i);
+  expect(transport.calls).toEqual([]);
 });
 
 it('submits only current cycle authority for a server-targeted homing beacon', async () => {
   const result = {
     status: 'committed' as const, type: 'wolf-homing-beacon' as const,
-    sessionId: 's1', requestId: 'wolf-beacon-1', cycle: 2, revision: 1,
+    sessionId: 's1', cycle: 2, revision: 1,
     coverRoleId: 'dione-engineer', groupId: 'fleet-1', coordinate: '5143',
     dueCycle: 3, arrivalTiming: 'after-cycle-start' as const, suspicion: 5,
   };
-  call.mockResolvedValue({ data: result });
+  transport.handle((_callable, payload) => ({ ...result, requestId: payload.requestId }));
 
-  await expect(submitWolfHomingBeacon('wolf-beacon-1')).resolves.toEqual(result);
-  expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'submitWolfHomingBeacon');
-  expect(call).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: 'wolf-beacon-1', expectedCycle: 2,
-  });
+  const sent = await createCommandClient(transport).send(wolfHomingBeaconAction());
+
+  expect(sent).toMatchObject({ kind: 'reply', reply: result });
+  expect(transport.calls).toEqual([{ callable: 'submitWolfHomingBeacon', payload: {
+    sessionId: 's1', requestId: expect.any(String), expectedCycle: 2 } }]);
 });

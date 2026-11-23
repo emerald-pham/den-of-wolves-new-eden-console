@@ -104,3 +104,17 @@ it('shows a committed Chepu stay at its unchanged host and ignores a result from
   await vi.waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(2));
   expect(screen.queryByRole('region', { name: 'Chepu boarding relocation' })).not.toBeInTheDocument();
 });
+
+it('shows normalised copy, not the server text, when the boarding choice is refused', async () => {
+  // The refusal stays visible while the refreshed read is still pending.
+  mocks.read.mockResolvedValueOnce(chepuChoice).mockReturnValue(new Promise(() => undefined));
+  mocks.commit.mockRejectedValueOnce(Object.assign(new Error('raw server detail: choice rev 12 != 13'),
+    { code: 'functions/permission-denied' }));
+  render(<WolfBoardingSpecialChoicePanel />);
+  act(() => publish(member));
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Move Chepu to Dione' }));
+
+  expect(await screen.findByText('This command is not available to the current station.')).toBeInTheDocument();
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
+});

@@ -1,23 +1,43 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render as renderBase, screen, waitFor } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
-import { revealAndroidProof } from '@/lib/androidProofService';
-import { submitWolfHomingBeacon, submitWolfIntelligence } from '@/lib/wolfActionService';
-import { investigatePlayer } from '@/lib/intelligenceInvestigationService';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import {
+  createInMemoryCommandTransport,
+  type CommandHandler,
+  type InMemoryCommandTransport,
+} from '@/lib/inMemoryCommandTransport';
+import type { WolfIntelligenceReply } from '@/lib/wolfActionService';
 import {
   subscribeConnectedPlayers,
   subscribeIntelligenceInvestigation,
 } from '@/lib/firestore';
 import PrivateLoyaltyPanel from './PrivateLoyaltyPanel';
 
-vi.mock('@/lib/androidProofService', () => ({ revealAndroidProof: vi.fn() }));
-vi.mock('@/lib/wolfActionService', () => ({
-  submitWolfHomingBeacon: vi.fn(),
-  submitWolfIntelligence: vi.fn(),
-}));
-vi.mock('@/lib/intelligenceInvestigationService', () => ({ investigatePlayer: vi.fn() }));
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+
+function render(ui: ReactElement) {
+  return renderBase(ui, { wrapper: ({ children }: { children: ReactNode }) =>
+    <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider> });
+}
+
+/** The in-memory server answers with this reply, bound to the request it received. */
+function echo(reply: Readonly<Record<string, unknown>>): CommandHandler {
+  return (_callable, payload) => ({ ...reply, requestId: payload.requestId });
+}
+
+function echoLater(reply: Promise<Readonly<Record<string, unknown>>>): CommandHandler {
+  return (_callable, payload) => reply.then((value) => ({ ...value, requestId: payload.requestId }));
+}
+
+function sent(callable: string): readonly Readonly<Record<string, unknown>>[] {
+  return transport.calls.filter((call) => call.callable === callable).map((call) => call.payload);
+}
 vi.mock('@/lib/firestore', () => ({
   subscribeConnectedPlayers: vi.fn(() => vi.fn()),
   subscribeIntelligenceInvestigation: vi.fn(() => vi.fn()),
@@ -33,10 +53,8 @@ function prepareLivePlayer() {
 beforeEach(() => {
   useSessionStore.getState().reset();
   prepareLivePlayer();
-  vi.mocked(revealAndroidProof).mockReset();
-  vi.mocked(submitWolfIntelligence).mockReset();
-  vi.mocked(submitWolfHomingBeacon).mockReset();
-  vi.mocked(investigatePlayer).mockReset();
+  transport = createInMemoryCommandTransport();
+  commands = createCommandClient(transport);
   vi.mocked(subscribeConnectedPlayers).mockReset();
   vi.mocked(subscribeConnectedPlayers).mockReturnValue(vi.fn());
   vi.mocked(subscribeIntelligenceInvestigation).mockReset();
@@ -48,17 +66,19 @@ it('deploys a homing beacon without a client target and explains after-cycle-sta
   prepareLivePlayer();
   useSessionStore.getState().setSession({ id: 's1', phase: 'active', currentTurn: 2 } as never);
   useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0 });
-  vi.mocked(submitWolfHomingBeacon).mockResolvedValue({
+  transport.handle(echo({
     status: 'committed', type: 'wolf-homing-beacon', sessionId: 's1',
-    requestId: 'wolf-beacon-1', cycle: 2, revision: 1,
+    cycle: 2, revision: 1,
     coverRoleId: 'dione-engineer', groupId: 'fleet-1', coordinate: '5143',
     dueCycle: 3, arrivalTiming: 'after-cycle-start', suspicion: 5,
-  });
+  }));
 
   render(<PrivateLoyaltyPanel />);
   await user.click(screen.getByRole('button', { name: 'Deploy homing beacon' }));
 
-  await waitFor(() => expect(submitWolfHomingBeacon).toHaveBeenCalledWith());
+  await waitFor(() => expect(sent('submitWolfHomingBeacon')).toEqual([
+    { sessionId: 's1', requestId: expect.any(String), expectedCycle: 2 },
+  ]));
   expect(await screen.findByRole('status')).toHaveTextContent(
     'Homing beacon scheduled at 5143. Pressure becomes eligible after cycle 3 starts. Suspicion // 5.',
   );
@@ -86,17 +106,19 @@ it('sends a short private Wolf handler message and applies the server suspicion 
   prepareLivePlayer();
   useSessionStore.getState().setSession({ id: 's1', phase: 'active', currentTurn: 2 } as never);
   useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0 });
-  vi.mocked(submitWolfIntelligence).mockResolvedValue({
+  transport.handle(echo({
     status: 'committed', type: 'wolf-intelligence', sessionId: 's1',
-    requestId: 'wolf-intel-1', cycle: 2, revision: 1,
+    cycle: 2, revision: 1,
     coverRoleId: 'dione-engineer', message: 'Relay quiet.', suspicion: 3,
-  });
+  }));
 
   render(<PrivateLoyaltyPanel />);
   await user.type(screen.getByRole('textbox', { name: 'Short handler message' }), 'Relay quiet.');
   await user.click(screen.getByRole('button', { name: 'Send private intelligence' }));
 
-  await waitFor(() => expect(submitWolfIntelligence).toHaveBeenCalledWith('Relay quiet.'));
+  await waitFor(() => expect(sent('submitWolfIntelligence')).toEqual([
+    { sessionId: 's1', requestId: expect.any(String), expectedCycle: 2, message: 'Relay quiet.' },
+  ]));
   expect(await screen.findByRole('status')).toHaveTextContent(
     'Handler message sent privately. Suspicion // 3.',
   );
@@ -109,11 +131,11 @@ it('announces a private result in a focus-contained dialog and restores its revi
   const user = userEvent.setup();
   useSessionStore.getState().setSession({ id: 's1', phase: 'active', currentTurn: 2 } as never);
   useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0 });
-  vi.mocked(submitWolfIntelligence).mockResolvedValue({
+  transport.handle(echo({
     status: 'committed', type: 'wolf-intelligence', sessionId: 's1',
-    requestId: 'wolf-intel-focus-1', cycle: 2, revision: 1,
+    cycle: 2, revision: 1,
     coverRoleId: 'dione-engineer', message: 'Relay quiet.', suspicion: 3,
-  });
+  }));
   render(<PrivateLoyaltyPanel />);
 
   await user.type(screen.getByRole('textbox', { name: 'Short handler message' }), 'Relay quiet.');
@@ -179,20 +201,20 @@ it('does not offer Wolf intelligence when an active snapshot still reports cycle
 
 it('does not apply a stale Wolf intelligence result after the private card changes', async () => {
   const user = userEvent.setup();
-  const reply = deferred<Awaited<ReturnType<typeof submitWolfIntelligence>>>();
+  const reply = deferred<Omit<WolfIntelligenceReply, 'requestId'>>();
   prepareLivePlayer();
   useSessionStore.getState().setSession({ id: 's1', phase: 'active', currentTurn: 2 } as never);
   useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0 });
-  vi.mocked(submitWolfIntelligence).mockReturnValue(reply.promise);
+  transport.handle(echoLater(reply.promise));
 
   render(<PrivateLoyaltyPanel />);
   await user.type(screen.getByRole('textbox', { name: 'Short handler message' }), 'Relay quiet.');
   await user.click(screen.getByRole('button', { name: 'Send private intelligence' }));
-  await waitFor(() => expect(submitWolfIntelligence).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(sent('submitWolfIntelligence')).toHaveLength(1));
   act(() => useSessionStore.getState().setPrivateLoyalty({ kind: 'fleet-loyalist', suspicion: 0 }));
   await act(async () => reply.resolve({
     status: 'committed', type: 'wolf-intelligence', sessionId: 's1',
-    requestId: 'wolf-intel-1', cycle: 2, revision: 1,
+    cycle: 2, revision: 1,
     coverRoleId: 'dione-engineer', message: 'Relay quiet.', suspicion: 3,
   }));
 
@@ -217,17 +239,19 @@ it('privately investigates one selected player and locks the action for that cyc
     ] as never);
     return vi.fn();
   });
-  vi.mocked(investigatePlayer).mockResolvedValue({
+  transport.handle(echo({
     status: 'committed', type: 'intelligence-investigation', sessionId: 's1',
-    requestId: 'investigate-1', cycle: 2, revision: 1, investigatorUid: 'u2',
+    cycle: 2, revision: 1, investigatorUid: 'u2',
     targetUid: 'u3', targetDisplayName: 'Morgan', reportedWolf: true, suspicion: 8,
-  });
+  }));
 
   render(<PrivateLoyaltyPanel />);
   expect(screen.getByRole('combobox', { name: 'Investigation target' })).toHaveValue('u3');
   await user.click(screen.getByRole('button', { name: 'Run private investigation' }));
 
-  await waitFor(() => expect(investigatePlayer).toHaveBeenCalledWith('u3'));
+  await waitFor(() => expect(sent('investigateAsIntelligenceAgent')).toEqual([
+    { sessionId: 's1', requestId: expect.any(String), expectedCycle: 2, targetUid: 'u3' },
+  ]));
   expect(screen.getByRole('status')).toHaveTextContent('Cycle 2 // Morgan // WOLF AGENT');
   expect(screen.getByRole('button', { name: 'Run private investigation' })).toBeDisabled();
   expect(useSessionStore.getState().privateLoyalty).toEqual({
@@ -274,7 +298,7 @@ it('shows a Press holder card with its private partner pointer when present', ()
 
 it('lets the Android holder voluntarily disclose proof and records the committed state', async () => {
   const user = userEvent.setup();
-  vi.mocked(revealAndroidProof).mockResolvedValue({ disclosed: true });
+  transport.handle(() => ({ disclosed: true }));
   prepareLivePlayer();
   useSessionStore.getState().setPrivateLoyalty({ kind: 'android', suspicion: null });
 
@@ -283,7 +307,7 @@ it('lets the Android holder voluntarily disclose proof and records the committed
   expect(screen.getByRole('button', { name: /disclose Android proof/i })).toBeVisible();
   await user.click(screen.getByRole('button', { name: /disclose Android proof/i }));
 
-  await waitFor(() => expect(revealAndroidProof).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(sent('revealAndroidProof')).toHaveLength(1));
   expect(await screen.findByRole('status')).toHaveTextContent(/proof disclosed to the fleet/i);
   expect(screen.queryByRole('button', { name: /disclose Android proof/i })).not.toBeInTheDocument();
 });
@@ -304,7 +328,7 @@ it.each(['failure', 'success', 'debrief'] as const)(
       /endgame evaluation active.*android proof disclosure is frozen/i,
     );
     await user.click(button);
-    expect(revealAndroidProof).not.toHaveBeenCalled();
+    expect(sent('revealAndroidProof')).toEqual([]);
   },
 );
 
@@ -321,13 +345,13 @@ function deferred<T>() {
 it('does not resurrect an Android proof marker after the private card switches', async () => {
   const user = userEvent.setup();
   const reply = deferred<{ disclosed: boolean }>();
-  vi.mocked(revealAndroidProof).mockReturnValue(reply.promise);
+  transport.handle(() => reply.promise);
   prepareLivePlayer();
   useSessionStore.getState().setPrivateLoyalty({ kind: 'android', suspicion: null });
   render(<PrivateLoyaltyPanel />);
 
   await user.click(screen.getByRole('button', { name: /disclose Android proof/i }));
-  await waitFor(() => expect(revealAndroidProof).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(sent('revealAndroidProof')).toHaveLength(1));
   act(() => useSessionStore.getState().setPrivateLoyalty({ kind: 'wolf-agent', suspicion: 0 }));
   await act(async () => reply.resolve({ disclosed: true }));
 
@@ -338,13 +362,13 @@ it('does not resurrect an Android proof marker after the private card switches',
 it('does not surface a stale Android error after demotion or identity change', async () => {
   const user = userEvent.setup();
   const reply = deferred<{ disclosed: boolean }>();
-  vi.mocked(revealAndroidProof).mockReturnValue(reply.promise);
+  transport.handle(() => reply.promise);
   prepareLivePlayer();
   useSessionStore.getState().setPrivateLoyalty({ kind: 'android', suspicion: null });
   render(<PrivateLoyaltyPanel />);
 
   await user.click(screen.getByRole('button', { name: /disclose Android proof/i }));
-  await waitFor(() => expect(revealAndroidProof).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(sent('revealAndroidProof')).toHaveLength(1));
   act(() => {
     useSessionStore.getState().setMe(null);
     useSessionStore.getState().setPrivateLoyalty(null);
@@ -443,12 +467,16 @@ it('keeps the private card in routed flow below the persistent session chrome', 
 
 it('clears existing disclosure errors when the Android card is reassigned', async () => {
   const user = userEvent.setup();
-  vi.mocked(revealAndroidProof).mockRejectedValue(new Error('Previous card failed'));
+  transport.handle(() => {
+    throw Object.assign(new Error('android proof ledger rev 2 rejected for uid u2'), { code: 'functions/failed-precondition' });
+  });
   prepareLivePlayer();
   useSessionStore.getState().setPrivateLoyalty({ kind: 'android', suspicion: null });
   render(<PrivateLoyaltyPanel />);
   await user.click(screen.getByRole('button', { name: /disclose Android proof/i }));
-  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(await screen.findByRole('alert'))
+    .toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
+  expect(screen.queryByText(/ledger rev/)).not.toBeInTheDocument();
   act(() => useSessionStore.getState().setPrivateLoyalty({ kind: 'android', suspicion: null }));
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /disclose Android proof/i })).toBeEnabled();
@@ -458,7 +486,8 @@ it('gives a new Android identity independent pending feedback and ignores the ol
   const user = userEvent.setup();
   const oldReply = deferred<{ disclosed: boolean }>();
   const newReply = deferred<{ disclosed: boolean }>();
-  vi.mocked(revealAndroidProof).mockReturnValueOnce(oldReply.promise).mockReturnValueOnce(newReply.promise);
+  const replies = [oldReply.promise, newReply.promise];
+  transport.handle(() => replies.shift());
   prepareLivePlayer();
   useSessionStore.getState().setPrivateLoyalty({ kind: 'android', suspicion: null });
   render(<PrivateLoyaltyPanel />);

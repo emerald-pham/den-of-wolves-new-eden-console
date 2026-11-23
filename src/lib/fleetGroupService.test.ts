@@ -1,5 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { createFleetGroupActions } from './fleetGroupService';
+import { createCurrentFleetGroupActions, createFleetGroupActions } from './fleetGroupService';
+import { CommandFailure } from './commandClient';
+import { createInMemoryCommandTransport } from './inMemoryCommandTransport';
+import { useSessionStore } from '@/store/useSessionStore';
 vi.mock('@/lib/firebase', () => ({ functions: {} }));
 let context = { sessionId: 's1', actorUid: 'alice', groupId: 'fleet-1', live: true, fresh: true, active: true,
   gmInstanceId: 'bridge', navigationRevision: 4, fleetPartitionRevision: 1 };
@@ -80,4 +83,37 @@ it('binds a P.D.F. relay retry to the same text and Press choice, and rejects a 
   }), () => 'relay-2');
   await expect(mismatched.relayPdfNews('No Press copy.', false)).rejects.toThrow(/uncertain/i);
   await expect(actions.relayPdfNews('   ', false)).rejects.toThrow(/1 to 240/);
+});
+
+function seedCurrentGroup() {
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({ id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'gm',
+    createdAt: '', updatedAt: '', currentTurn: 2 },
+  { uid: 'alice', sessionId: 's1', displayName: 'Alice', role: 'player', seatId: null, joinedAt: '', fleetGroupId: 'fleet-1' });
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+}
+
+it('sends the current group note through the command transport and shows normalised copy when the server refuses it', async () => {
+  seedCurrentGroup();
+  const transport = createInMemoryCommandTransport(() => {
+    throw Object.assign(new Error('group fleet-1 note quota 20/20 for uid alice'), { code: 'functions/failed-precondition' });
+  });
+
+  const failure = await createCurrentFleetGroupActions(transport).send('Hold position.').catch((cause: unknown) => cause);
+
+  expect(transport.calls).toEqual([{ callable: 'sendFleetGroupMessage', payload: {
+    sessionId: 's1', expectedGroupId: 'fleet-1', text: 'Hold position.', requestId: expect.any(String) } }]);
+  expect(failure).toBeInstanceOf(CommandFailure);
+  expect((failure as Error).message).toBe('The command could not be completed. Refresh the live state and try again.');
+});
+
+it('shows normalised copy instead of the server text when group notes cannot be read', async () => {
+  seedCurrentGroup();
+  const transport = createInMemoryCommandTransport(() => {
+    throw Object.assign(new Error('fleet-1 roster lookup failed at shard 3'), { code: 'functions/permission-denied' });
+  });
+
+  await expect(createCurrentFleetGroupActions(transport).read())
+    .rejects.toThrow('This command is not available to the current station.');
 });

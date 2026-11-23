@@ -1,3 +1,4 @@
+import { ClientGuardError } from '@/lib/clientGuardError';
 import { useEffect, useMemo, useState } from 'react';
 import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import {
@@ -7,6 +8,7 @@ import {
 } from '@/lib/sessionService';
 import type { AegisCommandAndControlView, WolfAttackMemberView } from '@/types/game';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 function displayName(value: string): string {
   return value.split('-').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
@@ -177,10 +179,10 @@ export default function AegisCommandAndControlPanel({
           const target = view.targets.find(candidate => candidate.rosterIndex === rosterIndex);
           if (!target || result.sessionId !== view.sessionId || result.turn !== turn || result.revision !== revision + 1 ||
               result.rosterIndex !== rosterIndex || result.shipId !== target.shipId) {
-            throw new Error('The receipt did not match the selected ship.');
+            throw new ClientGuardError('The receipt did not match the selected ship. Refresh the current targeting state before retrying.');
           }
         } catch (cause) {
-          throw new Error(`${cause instanceof Error ? cause.message : 'Redirect rejected.'} Refresh the current targeting state before retrying.`);
+          throw new ClientGuardError(caughtErrorMessage(cause, 'Redirect rejected. Refresh the current targeting state before retrying.'));
         }
       },
       `${targetName(view.targets.find(candidate => candidate.rosterIndex === rosterIndex)!, view.targets)} redirected to AEGIS.`,

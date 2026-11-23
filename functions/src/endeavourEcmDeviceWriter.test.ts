@@ -312,3 +312,14 @@ describe('Endeavour ECM Device writer', () => {
     }))).rejects.toBeInstanceOf(Error);
   });
 });
+
+it.each([
+  ['an escaping Shepherd Scientist', { escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'destroyed-1', revision: 2, fleeRequestId: 'flee-1' } }],
+  ['a kicked Shepherd Scientist', { kickedAt: 'kicked' }],
+  ['a disconnected Shepherd Scientist', { connected: false }],
+] as const)('refuses %s before writing', async (_label, change) => {
+  Object.assign(mock.documents.get('sessions/s1/players/scientist')!, change);
+  const writes = mock.set.mock.calls.length + mock.update.mock.calls.length + mock.create.mock.calls.length;
+  await expect(activateEndeavourEcmDevice.run(request(command))).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.set.mock.calls.length + mock.update.mock.calls.length + mock.create.mock.calls.length).toBe(writes);
+});

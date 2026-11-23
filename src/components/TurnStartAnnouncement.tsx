@@ -7,6 +7,7 @@ import type { GameSession } from '@/types/game';
 import { DradisAirspaceTimer } from './TurnPhaseTimer';
 import LiveChangeRegion from './LiveChangeRegion';
 import { clearTurnAdvanceInterstitial, type ClearCycleBriefingRequest } from '@/lib/turnInterstitialService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import CycleBriefingClearanceView from './CycleBriefingClearanceView';
 import { TeamStartFormalAnnouncementsView } from './TeamStartFormalAnnouncementsView';
 
@@ -203,6 +204,7 @@ export default function TurnStartAnnouncement() {
   const [clearError, setClearError] = useState('');
   const clearButton = useRef<HTMLButtonElement>(null);
   const clearRequest = useRef<{identity: string; request: ClearCycleBriefingRequest} | null>(null);
+  const commands = useCommandClient();
   const localReplay = useSessionStore((state) => state.turnStartReplay);
   const setTurnStartReplay = useSessionStore((state) => state.setTurnStartReplay);
   const previous = useRef<{
@@ -281,14 +283,15 @@ export default function TurnStartAnnouncement() {
   async function clearBriefing(): Promise<void> {
     if (!canClearBriefing || !snapshotFresh || !session || !heldAt || connection !== 'live' || clearing) return;
     if (clearRequest.current?.identity !== holdIdentity) clearRequest.current = {
-      identity: holdIdentity, request: {expectedCycle: session.currentTurn ?? 1, expectedPausedAt: heldAt,
-        requestId: crypto.randomUUID()},
+      identity: holdIdentity, request: {expectedCycle: session.currentTurn ?? 1, expectedPausedAt: heldAt},
     };
     const request = clearRequest.current.request;
     setClearing(true); setClearError('');
-    try { await clearTurnAdvanceInterstitial(request); }
-    catch (cause) { if (clearRequest.current?.identity === holdIdentity)
-      setClearError(cause instanceof Error ? cause.message : 'CIC link unavailable. Reconnect and try again.'); }
+    // The command module keeps this hold's request id while an earlier attempt's outcome is unknown.
+    try {
+      const outcome = await clearTurnAdvanceInterstitial(request, commands);
+      if (outcome.kind === 'error' && clearRequest.current?.identity === holdIdentity) setClearError(outcome.error.message);
+    }
     finally { if (clearRequest.current?.identity === holdIdentity) setClearing(false); }
   }
 

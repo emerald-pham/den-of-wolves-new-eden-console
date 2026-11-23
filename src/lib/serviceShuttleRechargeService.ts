@@ -1,14 +1,14 @@
-import { httpsCallable } from 'firebase/functions';
+import { ClientGuardError } from './clientGuardError';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Player } from '@/types/game';
 import { findShip } from '@/data/ships';
 import { SERVICE_SHUTTLE_IDS } from '@/data/serviceShuttleRecharge';
 import { turnPhaseState } from './turnPhase';
-import { functions } from './firebase';
-import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import { hasFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec, CommandRequest } from './commandClient';
 
+/** One recharge choice; the command module adds the session and request id. */
 export interface ServiceShuttleRechargeCommand {
-  readonly requestId: string;
   readonly shuttleId: string;
   readonly consoleId: string;
   readonly expectedControlRevision: number;
@@ -164,7 +164,7 @@ export function captureServiceShuttleRechargeAuthority(
       !control || !maintenance || typeof control.ownerRoleId !== 'string' ||
       typeof control.ownerUid !== 'string' || !control.ownerUid.trim() ||
       typeof fleetGroupId !== 'string' || !fleetGroupId.trim()) {
-    throw new Error('The current service-shuttle holder, host, or fleet group is unavailable.');
+    throw new ClientGuardError('The current service-shuttle holder, host, or fleet group is unavailable.');
   }
   const binding: ServiceShuttleRechargeAuthorityBinding = {
     sessionId: session.id, uid: me.uid, role: me.role,
@@ -185,14 +185,14 @@ export function captureServiceShuttleRechargeAuthority(
       !hasCurrentCoordination(session, command.expectedCycle) ||
       session.shuttleFuelled?.[command.shuttleId] !== true ||
       !hasCurrentServiceShuttleRechargeAuthority(binding)) {
-    throw new Error('Refresh the live service-shuttle holder, dock, fuel, and Coordination state before recharging.');
+    throw new ClientGuardError('Refresh the live service-shuttle holder, dock, fuel, and Coordination state before recharging.');
   }
   return binding;
 }
 
 function parseStaleReply(
   value: unknown,
-  sessionId: string,
+  request: CommandRequest,
   uid: string,
   command: ServiceShuttleRechargeCommand,
 ): ServiceShuttleRechargeStaleResult | undefined {
@@ -204,7 +204,7 @@ function parseStaleReply(
     'productionScrap', 'productionOreAmount',
   ];
   if (Object.keys(value).length !== keys.length || keys.some((key) => !Object.hasOwn(value, key)) ||
-      value.status !== 'stale' || value.sessionId !== sessionId || value.requestId !== command.requestId ||
+      value.status !== 'stale' || value.sessionId !== request.sessionId || value.requestId !== request.requestId ||
       value.actorUid !== uid || value.shuttleId !== command.shuttleId ||
       value.expectedHostShipId !== command.expectedHostShipId || value.hostShipId !== command.expectedHostShipId ||
       value.consoleId !== command.consoleId ||
@@ -224,7 +224,7 @@ function parseStaleReply(
 
 function parseCommittedReply(
   value: unknown,
-  sessionId: string,
+  request: CommandRequest,
   command: ServiceShuttleRechargeCommand,
 ): ServiceShuttleRechargeCommittedResult | undefined {
   if (!isRecord(value)) return undefined;
@@ -234,7 +234,7 @@ function parseCommittedReply(
   ];
   if (Object.keys(value).length !== keys.length || keys.some((key) => !Object.hasOwn(value, key)) ||
       (value.status !== 'committed' && value.status !== 'replayed') ||
-      value.sessionId !== sessionId || value.requestId !== command.requestId ||
+      value.sessionId !== request.sessionId || value.requestId !== request.requestId ||
       value.shuttleId !== command.shuttleId || value.hostShipId !== command.expectedHostShipId ||
       value.consoleId !== command.consoleId || value.cycle !== command.expectedCycle ||
       !isCounter(value.maintenanceRevision) || value.maintenanceRevision <= command.expectedMaintenanceRevision ||
@@ -243,115 +243,36 @@ function parseCommittedReply(
   return value as unknown as ServiceShuttleRechargeCommittedResult;
 }
 
-export async function rechargeHostConsoleFromShuttle(
+/**
+ * One holder recharge of a host console, sent through the command module.
+ * The binding is the holder authority captured when the choice was made; a
+ * stale reply must name that holder. Sending the same command again while its
+ * outcome is unknown reuses the request id, so the server returns the original
+ * receipt even after Coordination has advanced.
+ */
+export function serviceShuttleRechargeAction(
   command: ServiceShuttleRechargeCommand,
-): Promise<ServiceShuttleRechargeResult> {
-  const { session, me } = useSessionStore.getState();
-  if (!session || !me) throw new Error('Reconnect before recharging a host console.');
-  requireFreshSessionAuthority();
-  if (!/^[\w-]{1,128}$/.test(command.requestId) ||
-      !SERVICE_SHUTTLE_IDS.includes(command.shuttleId as typeof SERVICE_SHUTTLE_IDS[number]) ||
-      !/^[\w-]{1,128}$/.test(command.consoleId) || !findShip(command.expectedHostShipId) ||
-      !isCounter(command.expectedControlRevision) ||
-      !isCounter(command.expectedMaintenanceRevision) ||
-      !Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
-      (command.productionScrap !== undefined && typeof command.productionScrap !== 'boolean') ||
-      (command.productionOreAmount !== undefined &&
-        (!Number.isSafeInteger(command.productionOreAmount) || command.productionOreAmount < 1))) {
-    throw new Error('The service-shuttle recharge selection is invalid. Refresh the console and try again.');
-  }
-  const binding = captureServiceShuttleRechargeAuthority(session as GameSession, me, command);
-  const payload = { sessionId: session.id, ...command };
-  const response = await httpsCallable<typeof payload, unknown>(
-    functions(), 'rechargeHostConsoleFromShuttle',
-  )(payload);
-  const value = response.data;
-  if (isRecord(value) && value.status === 'stale') {
-    const stale = parseStaleReply(value, session.id, me.uid, command);
-    if (!stale) throw new Error('The service-shuttle recharge stale response was malformed or mismatched.');
-    if (!hasCurrentServiceShuttleRechargeAuthority(binding)) {
-      throw new Error('Service-shuttle authority changed while the request was pending.');
-    }
-    return stale;
-  }
-  if (!hasCurrentServiceShuttleRechargeReplayAuthority(binding)) {
-    throw new Error('Service-shuttle authority changed while the request was pending.');
-  }
-  const committed = parseCommittedReply(value, session.id, command);
-  if (!committed) throw new Error('The service-shuttle recharge response was malformed.');
-  return committed;
-}
-
-function captureServiceShuttleRechargeReplayAuthority(
-  session: GameSession,
-  me: Player,
-  command: ServiceShuttleRechargeCommand,
-): ServiceShuttleRechargeAuthorityBinding {
-  const control = session.shuttleControl?.[command.shuttleId];
-  const fleetGroupId = me.fleetGroupId;
-  if (!SERVICE_SHUTTLE_IDS.includes(command.shuttleId as typeof SERVICE_SHUTTLE_IDS[number]) ||
-      !control || typeof control.ownerRoleId !== 'string' || typeof control.ownerUid !== 'string' ||
-      !control.ownerUid.trim() || typeof fleetGroupId !== 'string' || !fleetGroupId.trim()) {
-    throw new Error('The current service-shuttle holder, host, or fleet group is unavailable.');
-  }
-  const binding: ServiceShuttleRechargeAuthorityBinding = {
-    sessionId: session.id, uid: me.uid, role: me.role,
-    assignedRoleId: me.assignedRoleId, activeConsoleRoleId: me.activeConsoleRoleId,
-    fleetGroupId, shuttleId: command.shuttleId, ownerRoleId: control.ownerRoleId,
-    ownerUid: control.ownerUid, hostShipId: command.expectedHostShipId,
-    expectedControlRevision: command.expectedControlRevision,
-    expectedMaintenanceRevision: command.expectedMaintenanceRevision,
-    expectedCycle: command.expectedCycle,
+  binding: ServiceShuttleRechargeAuthorityBinding,
+): ActionSpec<ServiceShuttleRechargeResult> {
+  return {
+    callable: 'rechargeHostConsoleFromShuttle',
+    payload: {
+      shuttleId: command.shuttleId,
+      consoleId: command.consoleId,
+      expectedControlRevision: command.expectedControlRevision,
+      expectedMaintenanceRevision: command.expectedMaintenanceRevision,
+      expectedCycle: command.expectedCycle,
+      expectedHostShipId: command.expectedHostShipId,
+      ...(command.productionScrap !== undefined ? { productionScrap: command.productionScrap } : {}),
+      ...(command.productionOreAmount !== undefined ? { productionOreAmount: command.productionOreAmount } : {}),
+    },
+    retryIdentity: JSON.stringify([
+      command.shuttleId, command.consoleId, command.expectedControlRevision, command.expectedMaintenanceRevision,
+      command.expectedCycle, command.expectedHostShipId, command.productionScrap ?? null,
+      command.productionOreAmount ?? null,
+    ]),
+    parseReply: (data, request) => isRecord(data) && data.status === 'stale'
+      ? parseStaleReply(data, request, binding.uid, command)
+      : parseCommittedReply(data, request, command),
   };
-  if (!hasFreshSessionAuthority() || me.role !== 'player' || me.sessionId !== session.id ||
-      currentDockedHost(session, command.shuttleId) !== command.expectedHostShipId ||
-      !findShip(command.expectedHostShipId) || control.holderUid !== me.uid ||
-      !isCounter(control.revision) || control.revision < command.expectedControlRevision ||
-      !Array.isArray(session.activeVesselIds) || !session.activeVesselIds.includes(command.expectedHostShipId) ||
-      !hasCurrentServiceShuttleRechargeReplayAuthority(binding)) {
-    throw new Error('Refresh the live service-shuttle holder, host, and fleet-group authority before checking this receipt.');
-  }
-  return binding;
-}
-
-function validateServiceShuttleRechargeCommand(command: ServiceShuttleRechargeCommand): void {
-  if (!/^[\w-]{1,128}$/.test(command.requestId) ||
-      !SERVICE_SHUTTLE_IDS.includes(command.shuttleId as typeof SERVICE_SHUTTLE_IDS[number]) ||
-      !/^[\w-]{1,128}$/.test(command.consoleId) || !findShip(command.expectedHostShipId) ||
-      !isCounter(command.expectedControlRevision) || !isCounter(command.expectedMaintenanceRevision) ||
-      !Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
-      (command.productionScrap !== undefined && typeof command.productionScrap !== 'boolean') ||
-      (command.productionOreAmount !== undefined &&
-        (!Number.isSafeInteger(command.productionOreAmount) || command.productionOreAmount < 1))) {
-    throw new Error('The service-shuttle recharge selection is invalid. Refresh the console and try again.');
-  }
-}
-
-export async function replayServiceShuttleRecharge(
-  command: ServiceShuttleRechargeCommand,
-): Promise<ServiceShuttleRechargeResult> {
-  const { session, me } = useSessionStore.getState();
-  if (!session || !me) throw new Error('Reconnect before checking a service-shuttle recharge receipt.');
-  requireFreshSessionAuthority();
-  validateServiceShuttleRechargeCommand(command);
-  const binding = captureServiceShuttleRechargeReplayAuthority(session as GameSession, me, command);
-  const payload = { sessionId: session.id, ...command };
-  const response = await httpsCallable<typeof payload, unknown>(
-    functions(), 'rechargeHostConsoleFromShuttle',
-  )(payload);
-  const value = response.data;
-  if (isRecord(value) && value.status === 'stale') {
-    const stale = parseStaleReply(value, session.id, me.uid, command);
-    if (!stale) throw new Error('The service-shuttle recharge stale response was malformed or mismatched.');
-    if (!hasCurrentServiceShuttleRechargeAuthority(binding)) {
-      throw new Error('Service-shuttle authority changed while the request was pending.');
-    }
-    return stale;
-  }
-  if (!hasCurrentServiceShuttleRechargeReplayAuthority(binding)) {
-    throw new Error('Service-shuttle authority changed while the receipt request was pending.');
-  }
-  const committed = parseCommittedReply(value, session.id, command);
-  if (!committed) throw new Error('The service-shuttle recharge response was malformed.');
-  return committed;
 }

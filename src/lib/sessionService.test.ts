@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from '@testing-library/react';
 import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
+import { caughtErrorMessage } from '@/lib/commandClient';
 import type { SetupReceipt } from '@/types/game';
 import { INITIAL_SHIP_RESOURCES } from '@/data/resources';
 
@@ -4486,6 +4487,17 @@ describe('Colonel Chepu boarding relocation delivery', () => {
     const [first, second] = commit.mock.calls.map(([payload]) => payload as Record<string, unknown>);
     expect(first).toMatchObject({ sessionId: 's1', expectedTurn: 1, expectedRevision: 12, choice: chepuMove });
     expect(second?.requestId).toBe(first?.requestId);
+  });
+
+  it('shows the lost-reply boarding copy, not generic outage copy, wherever a panel renders the failure (C4)', async () => {
+    const commit = Object.assign(vi.fn()
+      .mockRejectedValueOnce({ code: 'functions/deadline-exceeded', message: 'deadline-exceeded' }), { stream: vi.fn() });
+    vi.mocked(httpsCallable).mockReturnValue(commit as never);
+
+    const failure = await commitWolfBoardingSpecialChoice(1, 12, chepuMove).catch((cause: unknown) => cause);
+
+    expect(caughtErrorMessage(failure, 'Fallback.'))
+      .toMatch(/^The connection was lost before the server confirmed this boarding choice\./);
   });
 
   it('uses a fresh request for a different choice or after the earlier request was confirmed', async () => {

@@ -1,5 +1,6 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
+import { ClientGuardError } from './clientGuardError';
+import { callableCommandTransport, CommandFailure, type CommandTransport } from './commandClient';
+import { normalizeCommandError } from './commandErrors';
 import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { SHUTTLECRAFT } from '@/data/shuttles';
@@ -56,7 +57,7 @@ function requireContext(context: FleetGroupContext) {
   if (!context.sessionId || !context.actorUid ||
       (context.role !== 'gm' && !/^fleet-[1-9][0-9]*$/.test(context.groupId)) ||
       (context.role === 'gm' && !context.gmInstanceId) ||
-      !context.live || !context.fresh || !context.active) throw new Error('Wait for the live server session and current fleet group.');
+      !context.live || !context.fresh || !context.active) throw new ClientGuardError('Wait for the live server session and current fleet group.');
 }
 function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigationProjection {
   const point = (candidate: unknown): candidate is { x: number; y: number; z: number } => record(candidate) &&
@@ -68,14 +69,14 @@ function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigat
       typeof value.sampledAt !== 'string' || !Number.isFinite(Date.parse(value.sampledAt as string)) ||
       !Array.isArray(value.ships) || value.ships.length < 1 ||
       !Array.isArray(value.dockedShuttles) || value.dockedShuttles.length > SHUTTLECRAFT.length ||
-      !Array.isArray(value.transits) || value.transits.length > 32) throw new Error('Current fleet navigation is unavailable.');
+      !Array.isArray(value.transits) || value.transits.length > 32) throw new ClientGuardError('Current fleet navigation is unavailable.');
   const ships = value.ships.map(ship => {
     if (!record(ship) || Object.keys(ship).some(key => !['shipId', 'fleetGroupId', 'coordinate'].includes(key)) ||
         typeof ship.shipId !== 'string' || typeof ship.fleetGroupId !== 'string' || ship.fleetGroupId !== value.groupId ||
-        typeof ship.coordinate !== 'string' || !/^\d{4}$/.test(ship.coordinate)) throw new Error('Current fleet navigation is malformed.');
+        typeof ship.coordinate !== 'string' || !/^\d{4}$/.test(ship.coordinate)) throw new ClientGuardError('Current fleet navigation is malformed.');
     return { shipId: ship.shipId, fleetGroupId: ship.fleetGroupId, coordinate: ship.coordinate };
   });
-  if (new Set(ships.map(ship => ship.shipId)).size !== ships.length) throw new Error('Current fleet navigation has duplicate ships.');
+  if (new Set(ships.map(ship => ship.shipId)).size !== ships.length) throw new ClientGuardError('Current fleet navigation has duplicate ships.');
   const shipIds = new Set(ships.map(ship => ship.shipId));
   const knownShuttleIds = new Set(SHUTTLECRAFT.map(shuttle => shuttle.id));
   const dockedShuttles = value.dockedShuttles.map(docking => {
@@ -83,13 +84,13 @@ function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigat
         typeof docking.shuttleId !== 'string' || !knownShuttleIds.has(docking.shuttleId) ||
         typeof docking.fleetGroupId !== 'string' || docking.fleetGroupId !== value.groupId ||
         typeof docking.hostShipId !== 'string' || !shipIds.has(docking.hostShipId)) {
-      throw new Error('Current docked shuttle host is malformed.');
+      throw new ClientGuardError('Current docked shuttle host is malformed.');
     }
     return { shuttleId: docking.shuttleId as string, fleetGroupId: docking.fleetGroupId as string,
       hostShipId: docking.hostShipId as string };
   });
   if (new Set(dockedShuttles.map(docking => docking.shuttleId)).size !== dockedShuttles.length) {
-    throw new Error('Current docked shuttle hosts are duplicated.');
+    throw new ClientGuardError('Current docked shuttle hosts are duplicated.');
   }
   const knownFighterWingIds = new Set(['fighter-wing-alpha', 'fighter-wing-bravo', 'pdf-escort-fighter-wing']);
   const printedFighterWingHosts: Readonly<Record<string, string>> = {
@@ -97,7 +98,7 @@ function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigat
   };
   const rawFighterWings = value.dockedFighterWings ?? [];
   if (!Array.isArray(rawFighterWings) || rawFighterWings.length > knownFighterWingIds.size) {
-    throw new Error('Current fleet navigation is unavailable.');
+    throw new ClientGuardError('Current fleet navigation is unavailable.');
   }
   const dockedFighterWings = rawFighterWings.map(wing => {
     if (!record(wing) || Object.keys(wing).some(key => !['wingId', 'fleetGroupId', 'hostShipId'].includes(key)) ||
@@ -105,12 +106,12 @@ function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigat
         typeof wing.fleetGroupId !== 'string' || wing.fleetGroupId !== value.groupId ||
         typeof wing.hostShipId !== 'string' || !shipIds.has(wing.hostShipId) ||
         printedFighterWingHosts[wing.wingId] !== wing.hostShipId) {
-      throw new Error('Current docked fighter-wing host is malformed.');
+      throw new ClientGuardError('Current docked fighter-wing host is malformed.');
     }
     return { wingId: wing.wingId, fleetGroupId: wing.fleetGroupId, hostShipId: wing.hostShipId };
   });
   if (new Set(dockedFighterWings.map(wing => wing.wingId)).size !== dockedFighterWings.length) {
-    throw new Error('Current docked fighter-wing hosts are duplicated.');
+    throw new ClientGuardError('Current docked fighter-wing hosts are duplicated.');
   }
   const transitIds = new Set<string>();
   const transits = value.transits.map(transit => {
@@ -118,9 +119,9 @@ function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigat
         typeof transit.shuttleId !== 'string' || typeof transit.fleetGroupId !== 'string' || transit.fleetGroupId !== value.groupId ||
         !point(transit.currentPosition) || transit.sampledAt !== value.sampledAt || !Number.isFinite(Date.parse(transit.sampledAt as string)) ||
         typeof transit.destinationShipId !== 'string' || !shipIds.has(transit.destinationShipId) ||
-        typeof transit.arrivesAt !== 'string' || !Number.isFinite(Date.parse(transit.arrivesAt))) throw new Error('Current shuttle transit is malformed.');
+        typeof transit.arrivesAt !== 'string' || !Number.isFinite(Date.parse(transit.arrivesAt))) throw new ClientGuardError('Current shuttle transit is malformed.');
     if (!knownShuttleIds.has(transit.shuttleId) || transitIds.has(transit.shuttleId)) {
-      throw new Error('Current shuttle transit is duplicated or unknown.');
+      throw new ClientGuardError('Current shuttle transit is duplicated or unknown.');
     }
     transitIds.add(transit.shuttleId as string);
     return { shuttleId: transit.shuttleId as string, fleetGroupId: transit.fleetGroupId as string,
@@ -129,11 +130,16 @@ function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigat
       arrivesAt: transit.arrivesAt as string };
   });
   if (dockedShuttles.some(docking => transitIds.has(docking.shuttleId))) {
-    throw new Error('A shuttle cannot be docked and in transit in the same fleet sample.');
+    throw new ClientGuardError('A shuttle cannot be docked and in transit in the same fleet sample.');
   }
   return { groupId: value.groupId, navigationRevision: value.navigationRevision as number,
     fleetPartitionRevision: value.fleetPartitionRevision as number, sampledAt: value.sampledAt, ships, transits, dockedShuttles,
     dockedFighterWings };
+}
+
+/** A refused read reaches the player as normalised copy, never as the server text. */
+async function safeRead(pending: Promise<unknown>): Promise<unknown> {
+  try { return await pending; } catch (error) { throw new CommandFailure(normalizeCommandError(error)); }
 }
 
 export function createFleetGroupActions(getContext: () => FleetGroupContext, transport: Transport,
@@ -142,21 +148,21 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
   const flights = new Map<Action, Promise<unknown>>();
   const current = () => { const value = getContext(); requireContext(value); return value; };
   const guard = (context: FleetGroupContext) => {
-    const next = current(); if (!sameAudience(context, next)) throw new Error('The fleet group or actor changed. Refresh the current group.');
+    const next = current(); if (!sameAudience(context, next)) throw new ClientGuardError('The fleet group or actor changed. Refresh the current group.');
   };
   const invoke = async (action: Action, text?: string, extra?: Record<string, unknown>) => {
     const context = current();
     if (action === 'confirmFleetPartition' && (!context.gmInstanceId || !Number.isSafeInteger(context.navigationRevision) ||
-        (context.navigationRevision ?? -1) < 0)) throw new Error('Fresh facilitator navigation authority is required.');
+        (context.navigationRevision ?? -1) < 0)) throw new ClientGuardError('Fresh facilitator navigation authority is required.');
     if (action === 'shareKnownSystemDetails' && (!Number.isSafeInteger(context.navigationRevision) ||
-        (context.navigationRevision ?? -1) < 0)) throw new Error('Fresh ship knowledge is required before sharing.');
+        (context.navigationRevision ?? -1) < 0)) throw new ClientGuardError('Fresh ship knowledge is required before sharing.');
     if (action === 'sendScoutTaxiTransfer' && (!Number.isSafeInteger(context.navigationRevision) ||
         (context.navigationRevision ?? -1) < 0 || !Number.isSafeInteger(context.fleetPartitionRevision) ||
         (context.fleetPartitionRevision ?? -1) < 0 || !Number.isSafeInteger(context.currentCycle) ||
-        (context.currentCycle ?? 0) < 1)) throw new Error('Fresh cycle, navigation, and fleet membership authority is required for taxi transfer.');
+        (context.currentCycle ?? 0) < 1)) throw new ClientGuardError('Fresh cycle, navigation, and fleet membership authority is required for taxi transfer.');
     const previous = attempts.get(action);
     if (previous && (!sameAudience(previous.context, context) || previous.text !== text)) {
-      throw new Error('An uncertain action is pending. Retry the exact action with the same actor and fleet group.');
+      throw new ClientGuardError('An uncertain action is pending. Retry the exact action with the same actor and fleet group.');
     }
     if (flights.has(action)) return flights.get(action)!;
     const basePayload: Record<string, unknown> = action === 'sendFleetGroupMessage'
@@ -179,8 +185,8 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       try { reply = await transport(action, attempt.payload); }
       catch (error) {
         const code = record(error) && typeof error.code === 'string' ? error.code.replace(/^functions\//, '') : '';
-        if (rejected.has(code)) { attempts.delete(action); throw error instanceof Error ? error : new Error(`Group action rejected: ${code}.`); }
-        throw new Error('The group action result is uncertain. Retry the exact action while this live context remains current.');
+        if (rejected.has(code)) { attempts.delete(action); throw new CommandFailure(normalizeCommandError(error)); }
+        throw new ClientGuardError('The group action result is uncertain. Retry the exact action while this live context remains current.');
       }
       const valid = record(reply) && (reply.status === 'committed' || (action === 'sendScoutTaxiTransfer' && reply.status === 'replayed')) && (action === 'sendFleetGroupMessage'
         ? reply.groupId === context.groupId && reply.messageId === attempt.payload.requestId
@@ -203,7 +209,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
           : Number.isSafeInteger(reply.navigationRevision) && (reply.navigationRevision as number) >= 0 && Array.isArray(reply.groupIds) &&
             reply.groupIds.length > 0 && new Set(reply.groupIds).size === reply.groupIds.length &&
             reply.groupIds.every(id => typeof id === 'string' && /^fleet-[1-9][0-9]*$/.test(id)));
-      if (!valid) throw new Error('The group action result is uncertain. Retry the exact action.');
+      if (!valid) throw new ClientGuardError('The group action result is uncertain. Retry the exact action.');
       attempts.delete(action); guard(context); return reply;
     })();
     flights.set(action, flight);
@@ -211,12 +217,12 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
   };
   return {
     send: async (text: string) => {
-      if (!text.trim() || text.length > 240) throw new Error('Enter a group note of 1 to 240 characters.');
+      if (!text.trim() || text.length > 240) throw new ClientGuardError('Enter a group note of 1 to 240 characters.');
       return invoke('sendFleetGroupMessage', text.trim());
     },
     /** P.D.F. Colonel only; the server rejects any other role and any relay during a Wolf attack. */
     relayPdfNews: async (text: string, handToPress: boolean) => {
-      if (!text.trim() || text.length > 240) throw new Error('Enter a relay message of 1 to 240 characters.');
+      if (!text.trim() || text.length > 240) throw new ClientGuardError('Enter a relay message of 1 to 240 characters.');
       const data = { text: text.trim(), handToPress };
       return await invoke('relayPdfColonelNews', JSON.stringify(data), data) as PdfNewsRelayReply;
     },
@@ -225,7 +231,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       if (!/^\d{4}$/.test(coordinate) || (recipientShipIds !== 'all' &&
           (!recipientShipIds.length || new Set(recipientShipIds).size !== recipientShipIds.length ||
             recipientShipIds.some(id => typeof id !== 'string')))) {
-        throw new Error('Choose a known system and one or more current group ships.');
+        throw new ClientGuardError('Choose a known system and one or more current group ships.');
       }
       return await invoke('shareKnownSystemDetails', JSON.stringify({ coordinate, recipientShipIds }), { coordinate, recipientShipIds }) as FleetKnownSystemShareReply;
     },
@@ -236,12 +242,12 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
             : input.payload.kind !== 'players' || input.payload.playerUids.length < 1 || input.payload.playerUids.length > 2 ||
               new Set(input.payload.playerUids).size !== input.payload.playerUids.length ||
               input.payload.playerUids.some(id => typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id)))) {
-        throw new Error('Choose one legal shuttle destination and up to two current taxi passengers or two fuel units.');
+        throw new ClientGuardError('Choose one legal shuttle destination and up to two current taxi passengers or two fuel units.');
       }
       const context = current();
       const shuttleControlRevision = context.shuttleControlRevisions?.[input.shuttleId];
       if (!Number.isSafeInteger(shuttleControlRevision) || (shuttleControlRevision ?? -1) < 0) {
-        throw new Error('Current shuttle control authority is unavailable.');
+        throw new ClientGuardError('Current shuttle control authority is unavailable.');
       }
       const data = { shuttleId: input.shuttleId, targetShipId: input.targetShipId,
         expectedCycle: context.currentCycle, expectedControlRevision: shuttleControlRevision, payload: input.payload };
@@ -249,12 +255,12 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
     },
     read: async (): Promise<FleetGroupNotes> => {
       const context = current();
-      const reply = await transport('readFleetGroupMessages', { sessionId: context.sessionId, expectedGroupId: context.groupId });
+      const reply = await safeRead(transport('readFleetGroupMessages', { sessionId: context.sessionId, expectedGroupId: context.groupId }));
       guard(context);
       if (!record(reply) || reply.groupId !== context.groupId || !Array.isArray(reply.messages) || reply.messages.length > 20 ||
           reply.messages.some(note => !record(note) || typeof note.id !== 'string' || typeof note.actorUid !== 'string' ||
             typeof note.text !== 'string' || !note.text.trim() || note.text.length > 240 || typeof note.sentAt !== 'string' ||
-            !Number.isFinite(Date.parse(note.sentAt)))) throw new Error('Current group notes are unavailable.');
+            !Number.isFinite(Date.parse(note.sentAt)))) throw new ClientGuardError('Current group notes are unavailable.');
       return { groupId: context.groupId, messages: reply.messages.map(note => {
         const value = note as FleetGroupNote; return { id: value.id, actorUid: value.actorUid, text: value.text, sentAt: value.sentAt };
       }) };
@@ -262,27 +268,27 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
     readNavigation: async (viewerShipId?: string): Promise<FleetGroupNavigationProjection> => {
       const context = current();
       if ((context.role === 'gm') !== (viewerShipId !== undefined)) {
-        throw new Error(context.role === 'gm' ? 'Choose a current ship for the facilitator plot.' : 'Players cannot choose another fleet group.');
+        throw new ClientGuardError(context.role === 'gm' ? 'Choose a current ship for the facilitator plot.' : 'Players cannot choose another fleet group.');
       }
       if (!Number.isSafeInteger(context.navigationRevision) || (context.navigationRevision ?? -1) < 0 ||
           !Number.isSafeInteger(context.fleetPartitionRevision) || (context.fleetPartitionRevision ?? -1) < 0) {
-        throw new Error('Fresh navigation and fleet membership revisions are required.');
+        throw new ClientGuardError('Fresh navigation and fleet membership revisions are required.');
       }
       const payload = { sessionId: context.sessionId, requestId: requestId(),
         expectedNavigationRevision: context.navigationRevision,
         expectedFleetPartitionRevision: context.fleetPartitionRevision,
         ...(viewerShipId ? { viewerShipId, instanceId: context.gmInstanceId } : { expectedGroupId: context.groupId }) };
-      const reply = await transport('readFleetGroupNavigation', payload);
+      const reply = await safeRead(transport('readFleetGroupNavigation', payload));
       guard(context);
       const projection = strictFleetGroupNavigationProjection(reply);
       if (context.role !== 'gm' && projection.groupId !== context.groupId) {
-        throw new Error('The server returned a different fleet group. Refresh before using the plot.');
+        throw new ClientGuardError('The server returned a different fleet group. Refresh before using the plot.');
       }
       return projection;
     },
   };
 }
-export function createCurrentFleetGroupActions() {
+export function createCurrentFleetGroupActions(commandTransport: CommandTransport = callableCommandTransport) {
   return createFleetGroupActions(() => {
     const { session, me, connection, gmInstance } = useSessionStore.getState();
   const sessionFields: Record<string, unknown> = record(session) ? session : {};
@@ -302,7 +308,7 @@ export function createCurrentFleetGroupActions() {
       ...(typeof session?.currentTurn === 'number' ? { currentCycle: session.currentTurn } : {}),
       ...(me?.role === 'gm' && gmInstance && gmInstance.sessionId === session?.id && gmInstance.uid === me.uid
         ? { gmInstanceId: gmInstance.id } : {}) };
-  }, async (name, payload) => (await httpsCallable(functions(), name)(payload)).data);
+  }, (name, payload) => commandTransport.call(name, payload));
 }
 
 export async function readFleetGroupNavigation(viewerShipId?: string): Promise<FleetGroupNavigationProjection> {

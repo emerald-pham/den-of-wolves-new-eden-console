@@ -6,6 +6,7 @@ import {
   type ScoutEntitlementId,
 } from '@/lib/scoutRequestAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useCommandClient } from '@/lib/commandClientContext';
 import ScoutReportController from './ScoutReportController';
 import './ScoutRequestControls.css';
 
@@ -145,6 +146,7 @@ function isDefinitiveInvalidArgument(error: unknown): boolean {
 
 export default function ScoutRequestControls({ entitlementId }: Props) {
   const id = useId();
+  const { transport } = useCommandClient();
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
   const connection = useSessionStore((state) => state.connection);
@@ -209,7 +211,7 @@ export default function ScoutRequestControls({ entitlementId }: Props) {
         entitlementId: attempt.entitlementId,
         targetCoordinate: attempt.targetCoordinate,
         requestId: attempt.requestId,
-      });
+      }, transport);
       if (authorityEpoch.current !== attemptEpoch ||
           currentScoutAuthorityKey(entitlementId) !== attempt.authorityKey) return;
       setRetryAttempt((current) => current?.requestId === attempt.requestId &&

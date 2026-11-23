@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
+import type { ReactElement } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { subscribeSessionState } from '@/lib/firestore';
 import AegisConsoleWorkspace from './AegisConsoleWorkspace';
@@ -11,6 +12,9 @@ import FleetAlertControl from './FleetAlertControl';
 import TurnStartAnnouncement from './TurnStartAnnouncement';
 import { DradisAirspaceTimer } from './TurnPhaseTimer';
 import type { FleetTickerMessage, FleetTickerState } from '@/types/game';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 const firestoreMocks = vi.hoisted(() => ({
   onSnapshot: vi.fn(),
 }));
@@ -31,8 +35,14 @@ vi.mock('@/lib/firebaseConfig', () => ({
   emulatorPorts: { firestore: 8080 },
   useEmulators: false,
 }));
-vi.mock('@/lib/fleetAlertService', () => ({ setFleetRedAlert: vi.fn() }));
-const { setFleetRedAlert } = await import('@/lib/fleetAlertService');
+let transport: InMemoryCommandTransport;
+function renderWithCommands(ui: ReactElement) {
+  return render(<CommandClientContext.Provider value={createCommandClient(transport)}>{ui}</CommandClientContext.Provider>);
+}
+async function expectAlertSent(fields: Readonly<Record<string, unknown>>) {
+  await waitFor(() => expect(transport.calls).toContainEqual({ callable: 'setFleetRedAlert',
+    payload: { sessionId: 's1', requestId: expect.any(String), ...fields } }));
+}
 
 function tickerMessage(overrides: Partial<FleetTickerMessage> = {}): FleetTickerMessage {
   return {
@@ -61,11 +71,13 @@ function tickerState(current: FleetTickerMessage | null, revision: number, queue
   };
 }
 beforeEach(() => {
-  vi.mocked(setFleetRedAlert).mockReset();
+  // The server replies with the new alert state, which carries no request id.
+  transport = createInMemoryCommandTransport((_callable, payload) => ({ active: payload.active, revision: 1 }));
   useSessionStore.getState().reset(); sessionStorage.clear();
   useSessionStore.getState().setIdentity({ id: 's1', name: 'Table', joinCode: '1234', phase: 'active', ownerUid: 'u1', createdAt: '', updatedAt: '' },
     { uid: 'u1', sessionId: 's1', displayName: 'Admiral', role: 'player', seatId: null, activeConsoleRoleId: 'admiral', joinedAt: '' });
   useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
 });
 afterEach(() => vi.useRealTimers());
 
@@ -80,17 +92,15 @@ function ReconnectedPhaseSurface() {
 }
 
 it('runs the Admiral command, waits for authority, then offers stand down', async () => {
-  render(<><FleetAlertControl /><FleetBroadcast /></>);
+  renderWithCommands(<><FleetAlertControl /><FleetBroadcast /></>);
   expect(screen.getByRole('status', { name: 'AIRSPACE CONTROL // AWAITING DISPATCH' })).toBeVisible();
   expect(screen.getByRole('region', { name: 'FLEETWIDE RED ALERT' })).toBeVisible();
   expect(screen.getByRole('button', { name: 'RAISE FLEETWIDE RED ALERT' })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: 'OPEN RED ALERT COMMAND COVER' }));
   expect(screen.getByRole('button', { name: 'RAISE FLEETWIDE RED ALERT' })).toHaveTextContent('STAND UP');
   fireEvent.click(screen.getByRole('button', { name: 'RAISE FLEETWIDE RED ALERT' }));
-  await waitFor(() => expect(setFleetRedAlert).toHaveBeenCalledWith(
-    true,
-    'RED ALERT // WOLF ATTACK IMMINENT ALL HANDS TO BATTLE STATIONS. NON-CREW MUST SHELTER IN PLACE UNTIL ALERT LIFTED',
-  ));
+  await expectAlertSent({ active: true, expectedRevision: 0,
+    text: 'RED ALERT // WOLF ATTACK IMMINENT ALL HANDS TO BATTLE STATIONS. NON-CREW MUST SHELTER IN PLACE UNTIL ALERT LIFTED' });
   expect(screen.queryByRole('status', { name: /WOLF ATTACK IMMINENT/ })).not.toBeInTheDocument();
   act(() => {
     const state = useSessionStore.getState();
@@ -101,7 +111,7 @@ it('runs the Admiral command, waits for authority, then offers stand down', asyn
   })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'OPEN RED ALERT COMMAND COVER' }));
   fireEvent.click(screen.getByRole('button', { name: 'STAND DOWN' }));
-  await waitFor(() => expect(setFleetRedAlert).toHaveBeenCalledWith(false));
+  await expectAlertSent({ active: false, expectedRevision: 1 });
 });
 
 it('keeps entitled Admiral alert controls independent of the Iris gate', () => {
@@ -613,11 +623,12 @@ it('does not offer the command to other roles and shows fleet messages to them',
   })).toBeVisible();
 });
 it('disables offline commands and reports server failures', async () => {
-  vi.mocked(setFleetRedAlert).mockRejectedValueOnce(new Error('Command rejected'));
-  render(<FleetAlertControl />);
+  transport.handle(() => { throw Object.assign(new Error('fleet alert revision 0 != 1 for uid u1'), { code: 'functions/unavailable' }); });
+  renderWithCommands(<FleetAlertControl />);
   fireEvent.click(screen.getByRole('button', { name: 'OPEN RED ALERT COMMAND COVER' }));
   fireEvent.click(screen.getByRole('button', { name: 'RAISE FLEETWIDE RED ALERT' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('FLEET SERVICE IS TEMPORARILY UNAVAILABLE');
+  expect(screen.queryByText(/revision 0/i)).not.toBeInTheDocument();
   act(() => useSessionStore.getState().setConnection('offline'));
   expect(screen.getByRole('button', { name: 'RAISE FLEETWIDE RED ALERT' })).toBeDisabled();
 });
@@ -646,7 +657,7 @@ it('prefixes and capitalizes custom Admiral alerts in the active warning sequenc
   expect(screen.getByRole('status', { name: 'ICSN ADMIRAL // HOLD POSITION' })).toBeVisible();
 });
 it('converts the Admiral warning and default message to uppercase as it is written', async () => {
-  render(<FleetAlertControl />);
+  renderWithCommands(<FleetAlertControl />);
   const input = screen.getByRole('textbox', { name: 'ALERT MESSAGE' });
   const original = (input as HTMLTextAreaElement).value;
   expect(original).toBe('RED ALERT // WOLF ATTACK IMMINENT ALL HANDS TO BATTLE STATIONS. NON-CREW MUST SHELTER IN PLACE UNTIL ALERT LIFTED');
@@ -657,5 +668,5 @@ it('converts the Admiral warning and default message to uppercase as it is writt
   fireEvent.change(input, { target: { value: 'Hold position' } });
   fireEvent.click(screen.getByRole('button', { name: 'OPEN RED ALERT COMMAND COVER' }));
   fireEvent.click(screen.getByRole('button', { name: 'RAISE FLEETWIDE RED ALERT' }));
-  await waitFor(() => expect(setFleetRedAlert).toHaveBeenCalledWith(true, 'HOLD POSITION'));
+  await expectAlertSent({ active: true, expectedRevision: 0, text: 'HOLD POSITION' });
 });

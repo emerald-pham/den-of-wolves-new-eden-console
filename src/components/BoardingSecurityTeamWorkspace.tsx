@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import {
-  getBoardingSecurityTeamLocations,
+  boardingSecurityTeamLocationsRead,
   type BoardingSecurityTeamLocationProjection,
 } from '@/lib/boardingSecurityTeamService';
 import BoardingSecurityTeamPanel, { type BoardingSecurityTeamLoadState } from './BoardingSecurityTeamPanel';
+import { caughtErrorMessage } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 export default function BoardingSecurityTeamWorkspace() {
   const session = useSessionStore((state) => state.session);
@@ -19,6 +21,7 @@ export default function BoardingSecurityTeamWorkspace() {
   const [loadState, setLoadState] = useState<BoardingSecurityTeamLoadState>('unavailable');
   const [error, setError] = useState<string | null>(null);
   const requestSequence = useRef(0);
+  const commands = useCommandClient();
 
   useEffect(() => {
     const updateOnline = () => setOnline(window.navigator.onLine);
@@ -70,19 +73,24 @@ export default function BoardingSecurityTeamWorkspace() {
     setError(null);
     setLoadState('loading');
     try {
-      const next = await getBoardingSecurityTeamLocations();
+      const outcome = await commands.read(boardingSecurityTeamLocationsRead());
       if (requestSequence.current !== requestId) return;
-      setProjection(next);
+      if (outcome.kind === 'error') {
+        setProjection(null);
+        setError(outcome.error.message);
+        setLoadState('error');
+        return;
+      }
+      setProjection(outcome.reply);
       setLoadState('ready');
     } catch (cause) {
+      // Only the client-side read builder throws: the GM identity or session is not current.
       if (requestSequence.current !== requestId) return;
       setProjection(null);
-      setError(cause instanceof Error
-        ? cause.message
-        : 'The current server location snapshot could not be loaded.');
+      setError(caughtErrorMessage(cause, 'The current server location snapshot could not be loaded.'));
       setLoadState('error');
     }
-  }, [eligible]);
+  }, [commands, eligible]);
 
   useEffect(() => {
     if (!eligible) {

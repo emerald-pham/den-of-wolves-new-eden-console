@@ -1,6 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec, CommandRequest } from './commandClient';
+import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
 import {
@@ -8,8 +7,8 @@ import {
   type MacawRepairCallableStaleReply,
 } from '../../functions/src/macawRepairCallable';
 
+/** One Macaw repair choice; the command module adds the session and request id. */
 export interface MacawRepairCommand {
-  readonly requestId: string;
   readonly systemIds: readonly string[];
   readonly expectedControlRevision: number;
   readonly expectedRepairRevision: number;
@@ -143,16 +142,48 @@ function captureAttemptAuthority(
   return attempt;
 }
 
-export async function repairConsolesFromMacaw(
+function parseCommittedResult(
+  result: unknown,
+  { sessionId, requestId }: CommandRequest,
   command: MacawRepairCommand,
-): Promise<MacawRepairServiceResult> {
+): MacawRepairResult | undefined {
+  const expectedSystemIds = [...command.systemIds].sort();
+  if (typeof result !== 'object' || result === null || Array.isArray(result)) return undefined;
+  const value = result as Record<string, unknown>;
+  const fields = [
+    'status', 'sessionId', 'requestId', 'shuttleId', 'hostShipId',
+    'systemIds', 'scrapRemaining', 'cycle', 'repairRevision',
+  ];
+  if (Object.keys(value).length !== fields.length || fields.some((key) => !Object.hasOwn(value, key)) ||
+      (value.status !== 'committed' && value.status !== 'replayed') ||
+      value.sessionId !== sessionId || value.requestId !== requestId ||
+      value.shuttleId !== 'macaw' || value.hostShipId !== command.expectedHostShipId ||
+      !Array.isArray(value.systemIds) || value.systemIds.length !== expectedSystemIds.length ||
+      value.systemIds.some((id, index) => id !== expectedSystemIds[index]) ||
+      !isSafeCounter(value.scrapRemaining) || value.cycle !== command.expectedCycle ||
+      !Number.isSafeInteger(value.repairRevision) ||
+      value.repairRevision !== command.expectedRepairRevision + 1) {
+    return undefined;
+  }
+  return {
+    status: value.status,
+    hostShipId: value.hostShipId as string,
+    systemIds: value.systemIds as string[],
+    scrapRemaining: value.scrapRemaining as number,
+    cycle: value.cycle as number,
+    repairRevision: value.repairRevision as number,
+  };
+}
+
+/**
+ * One Macaw console repair, sent through the command module. It refuses, before
+ * sending, a selection or player that cannot repair now, and accepts only a
+ * reply bound to this request while the same holder still has authority.
+ */
+export function macawRepairAction(command: MacawRepairCommand): ActionSpec<MacawRepairServiceResult> {
   const { session, me } = useSessionStore.getState();
   if (!session || !me) throw new Error('Reconnect before repairing consoles with Macaw.');
-  requireFreshSessionAuthority();
-  const sessionId = session.id;
-  const uid = me.uid;
-  if (!/^[\w-]{1,128}$/.test(command.requestId) ||
-      !isSafeCounter(command.expectedControlRevision) ||
+  if (!isSafeCounter(command.expectedControlRevision) ||
       !Number.isSafeInteger(command.expectedRepairRevision) || command.expectedRepairRevision < 0 ||
       command.expectedRepairRevision >= Number.MAX_SAFE_INTEGER ||
       !Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
@@ -162,57 +193,23 @@ export async function repairConsolesFromMacaw(
       new Set(command.systemIds).size !== command.systemIds.length) {
     throw new Error('The Macaw repair selection is invalid. Refresh the console and try again.');
   }
-  const attempt = captureAttemptAuthority(session as GameSession, uid, command);
-  const payload = {
-    sessionId, requestId: command.requestId, systemIds: [...command.systemIds],
-    expectedControlRevision: command.expectedControlRevision,
-    expectedRepairRevision: command.expectedRepairRevision,
-    expectedCycle: command.expectedCycle,
-    expectedHostShipId: command.expectedHostShipId,
-  };
-  const response = await httpsCallable<typeof payload, unknown>(
-    functions(), 'repairConsolesFromMacaw',
-  )(payload);
-  const result = response.data;
-  if (typeof result === 'object' && result !== null && !Array.isArray(result) &&
-      (result as Record<string, unknown>).status === 'stale') {
-    if (!isMacawRepairCallableStaleReply(result, { sessionId, ...command })) {
-      throw new Error('The Macaw repair stale response was malformed.');
-    }
-    if (!currentAuthorityMatches(attempt, true)) {
-      throw new Error('Macaw repair authority or Coordination changed while the request was pending.');
-    }
-    return result;
-  }
-  if (!currentAuthorityMatches(attempt, false)) {
-    throw new Error('Macaw repair authority changed while the request was pending.');
-  }
-  const expectedSystemIds = [...command.systemIds].sort();
-  if (typeof result !== 'object' || result === null || Array.isArray(result)) {
-    throw new Error('The Macaw repair response was malformed.');
-  }
-  const value = result as Record<string, unknown>;
-  const fields = [
-    'status', 'sessionId', 'requestId', 'shuttleId', 'hostShipId',
-    'systemIds', 'scrapRemaining', 'cycle', 'repairRevision',
-  ];
-  if (Object.keys(value).length !== fields.length || fields.some((key) => !Object.hasOwn(value, key)) ||
-      (value.status !== 'committed' && value.status !== 'replayed') ||
-      value.sessionId !== sessionId || value.requestId !== command.requestId ||
-      value.shuttleId !== 'macaw' || value.hostShipId !== command.expectedHostShipId ||
-      !Array.isArray(value.systemIds) || value.systemIds.length !== expectedSystemIds.length ||
-      value.systemIds.some((id, index) => id !== expectedSystemIds[index]) ||
-      !isSafeCounter(value.scrapRemaining) || value.cycle !== command.expectedCycle ||
-      !Number.isSafeInteger(value.repairRevision) ||
-      value.repairRevision !== command.expectedRepairRevision + 1) {
-    throw new Error('The Macaw repair response was malformed.');
-  }
+  const attempt = captureAttemptAuthority(session as GameSession, me.uid, command);
   return {
-    status: value.status,
-    hostShipId: value.hostShipId as string,
-    systemIds: value.systemIds as string[],
-    scrapRemaining: value.scrapRemaining as number,
-    cycle: value.cycle as number,
-    repairRevision: value.repairRevision as number,
+    callable: 'repairConsolesFromMacaw',
+    payload: {
+      systemIds: [...command.systemIds],
+      expectedControlRevision: command.expectedControlRevision,
+      expectedRepairRevision: command.expectedRepairRevision,
+      expectedCycle: command.expectedCycle,
+      expectedHostShipId: command.expectedHostShipId,
+    },
+    parseReply: (data, request) => {
+      if (typeof data === 'object' && data !== null && !Array.isArray(data) &&
+          (data as Record<string, unknown>).status === 'stale') {
+        return isMacawRepairCallableStaleReply(data, { ...request, ...command }) &&
+          currentAuthorityMatches(attempt, true) ? data : undefined;
+      }
+      return currentAuthorityMatches(attempt, false) ? parseCommittedResult(data, request, command) : undefined;
+    },
   };
 }

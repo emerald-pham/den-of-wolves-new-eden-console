@@ -1,40 +1,36 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
-import { transferBaseCapybaraCargo } from './baseCapybaraCargoService';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { baseCapybaraCargoTransferAction, isValidBaseCapybaraCargoTransfer } from './baseCapybaraCargoService';
 
 const command = {
-  requestId: 'capybara-cargo-1', expectedCycle: 3, expectedRevision: 0,
+  expectedCycle: 3, expectedRevision: 0,
   expectedDockingRevision: 2, expectedHostShipId: 'aegis',
   resourceId: 'materials' as const, direction: 'load' as const, amount: 2,
 };
-const reply = (status: 'committed' | 'replayed' = 'committed') => ({
-  data: {
-    status, sessionId: 's1', requestId: command.requestId, cycle: 3,
+const reply = (status: 'committed' | 'replayed' = 'committed', patch: Record<string, unknown> = {}) =>
+  (_callable: string, payload: Readonly<Record<string, unknown>>) => ({
+    status, sessionId: payload.sessionId, requestId: payload.requestId, cycle: 3,
     hostShipId: 'aegis', resourceId: 'materials', direction: 'load', amount: 2,
-    cargoRevision: 1,
-  },
-});
-const staleReply = (patch: Record<string, unknown> = {}) => ({
-  data: {
-    status: 'stale', sessionId: 's1', requestId: command.requestId,
+    cargoRevision: 1, ...patch,
+  });
+const staleReply = (patch: Record<string, unknown> = {}) =>
+  (_callable: string, payload: Readonly<Record<string, unknown>>) => ({
+    status: 'stale', sessionId: payload.sessionId, requestId: payload.requestId,
     expectedCycle: 3, currentCycle: 3,
     expectedHostShipId: 'aegis', currentHostShipId: 'aegis',
     expectedDockingRevision: 2, currentDockingRevision: 2,
     resourceId: 'materials', direction: 'load', amount: 2,
     expectedRevision: 0, currentCargoRevision: 1,
     ...patch,
-  },
-});
+  });
+
+let transport: InMemoryCommandTransport;
+const send = () => createCommandClient(transport, () => 'capybara-cargo-1').send(baseCapybaraCargoTransferAction(command));
 
 beforeEach(() => {
-  mocks.call.mockReset();
-  mocks.callable.mockReset();
-  mocks.callable.mockReturnValue(mocks.call);
+  transport = createInMemoryCommandTransport(reply());
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner',
@@ -49,27 +45,27 @@ beforeEach(() => {
 });
 
 it('sends the exact revision-bound cargo command and validates its transaction result', async () => {
-  mocks.call.mockResolvedValue(reply());
-  await expect(transferBaseCapybaraCargo(command)).resolves.toEqual({
+  await expect(send()).resolves.toEqual({ kind: 'reply', reply: {
     status: 'committed', hostShipId: 'aegis', resourceId: 'materials',
     direction: 'load', amount: 2, cycle: 3, cargoRevision: 1,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'transferBaseCapybaraCargo');
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1', ...command });
+  } });
+  expect(transport.calls).toEqual([{ callable: 'transferBaseCapybaraCargo',
+    payload: { sessionId: 's1', requestId: 'capybara-cargo-1', ...command } }]);
 });
 
 it('accepts the identical replay and rejects a mismatched result or cached authority', async () => {
-  mocks.call.mockResolvedValue(reply('replayed'));
-  await expect(transferBaseCapybaraCargo(command)).resolves.toMatchObject({ status: 'replayed' });
-  mocks.call.mockResolvedValue({ data: { ...reply().data, amount: 3 } });
-  await expect(transferBaseCapybaraCargo(command)).rejects.toThrow(/malformed/i);
+  transport.handle(reply('replayed'));
+  await expect(send()).resolves.toMatchObject({ kind: 'reply', reply: { status: 'replayed' } });
+  transport.handle(reply('committed', { amount: 3 }));
+  await expect(send()).resolves.toMatchObject({ kind: 'error' });
   useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(transferBaseCapybaraCargo(command)).rejects.toThrow(/live session state/i);
+  await expect(send()).resolves.toMatchObject({ kind: 'error', error: { message: expect.stringMatching(/live session state/i) } });
 });
 
 it('accepts only a strictly request-bound stale envelope with a newer cargo revision', async () => {
-  mocks.call.mockResolvedValue(staleReply());
-  await expect(transferBaseCapybaraCargo(command)).resolves.toEqual(staleReply().data);
+  transport.handle(staleReply());
+  await expect(send()).resolves.toEqual({ kind: 'reply', reply: staleReply()('transferBaseCapybaraCargo', {
+    sessionId: 's1', requestId: 'capybara-cargo-1' }) });
 
   for (const malformed of [
     staleReply({ amount: 3 }),
@@ -78,14 +74,14 @@ it('accepts only a strictly request-bound stale envelope with a newer cargo revi
     staleReply({ currentHostShipId: 'dione' }),
     staleReply({ inventory: { materials: 3 } }),
   ]) {
-    mocks.call.mockResolvedValue(malformed);
-    await expect(transferBaseCapybaraCargo(command)).rejects.toThrow(/malformed|mismatched/i);
+    transport.handle(malformed);
+    await expect(send()).resolves.toMatchObject({ kind: 'error' });
   }
 });
 
-it('rejects nonpositive, fractional, or unsupported resources before calling the server', async () => {
-  await expect(transferBaseCapybaraCargo({ ...command, amount: 0 })).rejects.toThrow(/invalid/i);
-  await expect(transferBaseCapybaraCargo({ ...command, amount: 1.5 })).rejects.toThrow(/invalid/i);
-  await expect(transferBaseCapybaraCargo({ ...command, resourceId: 'scrap' as never })).rejects.toThrow(/invalid/i);
-  expect(mocks.call).not.toHaveBeenCalled();
+it('rejects nonpositive, fractional, or unsupported resources before calling the server', () => {
+  expect(isValidBaseCapybaraCargoTransfer(command)).toBe(true);
+  expect(isValidBaseCapybaraCargoTransfer({ ...command, amount: 0 })).toBe(false);
+  expect(isValidBaseCapybaraCargoTransfer({ ...command, amount: 1.5 })).toBe(false);
+  expect(isValidBaseCapybaraCargoTransfer({ ...command, resourceId: 'scrap' as never })).toBe(false);
 });

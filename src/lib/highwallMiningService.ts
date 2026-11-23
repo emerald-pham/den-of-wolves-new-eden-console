@@ -1,7 +1,7 @@
-import { httpsCallable } from 'firebase/functions';
 import type { GameSession, ShuttleDocking } from '@/types/game';
-import { functions } from './firebase';
-import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec, CommandRequest } from './commandClient';
+import type { NormalizedCommandError } from './commandErrors';
+import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 
 export interface HighwallMiningReply {
@@ -34,8 +34,6 @@ export interface HighwallMiningStaleReply {
 export type HighwallMiningResult = HighwallMiningReply | HighwallMiningStaleReply;
 
 export interface HighwallMiningCommand {
-  readonly sessionId: string;
-  readonly requestId: string;
   readonly resource: 'materials' | 'ore';
   readonly expectedRevision: number;
   readonly expectedControlRevision: number;
@@ -59,16 +57,6 @@ interface HighwallMiningAuthorityBinding {
 export interface HighwallMiningExactRetry {
   readonly command: HighwallMiningCommand;
   readonly authority: HighwallMiningAuthorityBinding;
-}
-
-export class HighwallMiningUncertainError extends Error {
-  readonly retry: HighwallMiningExactRetry;
-
-  constructor(retry: HighwallMiningExactRetry) {
-    super('The Highwall mining result is uncertain. Retry the exact request while your current holder authority remains active.');
-    this.name = 'HighwallMiningUncertainError';
-    this.retry = retry;
-  }
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -97,7 +85,7 @@ function captureAuthority(
   session: GameSession,
   expectedControlRevision: number,
   expectedCycle: number,
-): HighwallMiningAuthorityBinding {
+): HighwallMiningAuthorityBinding | undefined {
   const me = useSessionStore.getState().me;
   const control = session.shuttleControl?.highwall;
   const docking = highwallDocking(session);
@@ -116,7 +104,7 @@ function captureAuthority(
       (discovery !== undefined && (discovery.groupId !== groupId ||
         (discovery.fleetGroupVesselIds !== undefined &&
           !discovery.fleetGroupVesselIds.includes(docking.shipId))))) {
-    throw new Error('The current Highwall holder, role, fleet group, dock, or revision is unavailable. Refresh before mining.');
+    return undefined;
   }
   return {
     sessionId: session.id,
@@ -158,24 +146,27 @@ function currentAuthorityMatches(binding: HighwallMiningAuthorityBinding): boole
     isSafeCounter(session.currentTurn) && session.currentTurn >= binding.expectedCycle;
 }
 
-function isUncertainTransportError(cause: unknown): boolean {
-  const code = record(cause)?.code;
-  if (typeof code !== 'string') return false;
-  const normalized = code.startsWith('functions/') ? code.slice('functions/'.length) : code;
-  return ['cancelled', 'deadline-exceeded', 'internal', 'unknown', 'unavailable'].includes(normalized);
+/** A failure whose commit is unknown, so the exact request (same request id) may be retried. */
+export function isUncertainHighwallMiningError(error: NormalizedCommandError): boolean {
+  return ['cancelled', 'deadline-exceeded', 'internal', 'unknown', 'unavailable'].includes(error.code);
 }
 
-function parseReply(value: unknown, attempt: HighwallMiningExactRetry): HighwallMiningResult {
+function parseReply(
+  value: unknown,
+  attempt: HighwallMiningExactRetry,
+  request: CommandRequest,
+): HighwallMiningResult | undefined {
   const raw = record(value);
-  if (!raw) throw new Error('Highwall mining returned an invalid result. Refresh before operating again.');
+  if (!raw) return undefined;
   const { command, authority } = attempt;
   if (raw.status === 'stale') {
     const staleKeys = [
       'status', 'sessionId', 'requestId', 'resource', 'expectedRevision', 'currentRevision',
       'expectedControlRevision', 'currentControlRevision', 'expectedCycle', 'currentCycle', 'hostShipId',
     ];
-    if (!exactKeys(raw, staleKeys) || raw.sessionId !== command.sessionId ||
-        raw.requestId !== command.requestId || raw.resource !== command.resource ||
+    if (!exactKeys(raw, staleKeys) || raw.sessionId !== request.sessionId ||
+        raw.sessionId !== authority.sessionId ||
+        raw.requestId !== request.requestId || raw.resource !== command.resource ||
         raw.expectedRevision !== command.expectedRevision ||
         raw.expectedControlRevision !== command.expectedControlRevision ||
         raw.expectedCycle !== command.expectedCycle || raw.hostShipId !== authority.hostShipId ||
@@ -186,7 +177,7 @@ function parseReply(value: unknown, attempt: HighwallMiningExactRetry): Highwall
         (raw.currentRevision === command.expectedRevision &&
           raw.currentControlRevision === command.expectedControlRevision &&
           raw.currentCycle === command.expectedCycle)) {
-      throw new Error('Highwall mining returned an invalid stale result. Refresh before operating again.');
+      return undefined;
     }
     return value as HighwallMiningStaleReply;
   }
@@ -196,10 +187,11 @@ function parseReply(value: unknown, attempt: HighwallMiningExactRetry): Highwall
   const resource = operation?.resource;
   const rolls = operation?.rolls;
   if ((raw.status !== 'committed' && raw.status !== 'replayed') ||
-      raw.sessionId !== command.sessionId || raw.requestId !== command.requestId ||
+      raw.sessionId !== request.sessionId || raw.sessionId !== authority.sessionId ||
+      raw.requestId !== request.requestId ||
       !Number.isSafeInteger(raw.cycle) || raw.cycle !== command.expectedCycle ||
       !Number.isSafeInteger(raw.revision) || raw.revision !== command.expectedRevision + 1 ||
-      !operation || operation.requestId !== command.requestId ||
+      !operation || operation.requestId !== request.requestId ||
       resource !== command.resource || !Array.isArray(rolls) ||
       rolls.length !== (resource === 'materials' ? 1 : 3) ||
       rolls.some((roll) => !Number.isSafeInteger(roll) || (roll as number) < 1 || (roll as number) > 6) ||
@@ -207,70 +199,51 @@ function parseReply(value: unknown, attempt: HighwallMiningExactRetry): Highwall
       operation.amount !== rolls.reduce((sum, roll) => sum + (roll as number), 0) ||
       !cargo || !Number.isSafeInteger(cargo.ore) || (cargo.ore as number) < 0 ||
       !Number.isSafeInteger(cargo.materials) || (cargo.materials as number) < 0) {
-    throw new Error('Highwall mining returned an invalid result. Refresh before operating again.');
+    return undefined;
   }
   return value as HighwallMiningReply;
 }
 
 function validCommand(command: HighwallMiningCommand): boolean {
-  return /^[\w-]{1,128}$/.test(command.sessionId) && /^[\w-]{1,128}$/.test(command.requestId) &&
-    (command.resource === 'materials' || command.resource === 'ore') &&
+  return (command.resource === 'materials' || command.resource === 'ore') &&
     isSafeCounter(command.expectedRevision) && isSafeCounter(command.expectedControlRevision) &&
     Number.isSafeInteger(command.expectedCycle) && command.expectedCycle >= 1;
 }
 
-async function sendAttempt(attempt: HighwallMiningExactRetry): Promise<HighwallMiningResult> {
-  if (!validCommand(attempt.command) || !currentAuthorityMatches(attempt.authority)) {
-    throw new Error('The current Highwall holder, role, fleet group, or dock changed. Refresh before mining.');
-  }
+/**
+ * Bind one mining choice to the current holder authority, or return nothing
+ * when the holder, role, fleet group, dock, revision or live snapshot is not current.
+ */
+export function captureHighwallMiningAttempt(
+  resource: 'materials' | 'ore',
+  expectedRevision: number,
+  expectedControlRevision: number,
+  expectedCycle: number,
+): HighwallMiningExactRetry | undefined {
+  const { session } = useSessionStore.getState();
+  if (!session || !hasFreshSessionAuthority()) return undefined;
+  const authority = captureAuthority(session, expectedControlRevision, expectedCycle);
+  if (!authority) return undefined;
+  const attempt = { command: { resource, expectedRevision, expectedControlRevision, expectedCycle }, authority };
+  return canRetryHighwallMiningExactly(attempt) ? attempt : undefined;
+}
+
+/** One Highwall mining operation, sent through the command module. Resending the same attempt retries it exactly. */
+export function highwallMiningAction(attempt: HighwallMiningExactRetry): ActionSpec<HighwallMiningResult> {
   const { command } = attempt;
   const payload = {
-    sessionId: command.sessionId,
-    requestId: command.requestId,
     resource: command.resource,
     expectedRevision: command.expectedRevision,
     expectedControlRevision: command.expectedControlRevision,
     expectedCycle: command.expectedCycle,
   };
-  let reply: { readonly data: unknown };
-  try {
-    reply = await httpsCallable<typeof payload, unknown>(functions(), 'runHighwallMining')(payload);
-  } catch (cause) {
-    if (isUncertainTransportError(cause)) throw new HighwallMiningUncertainError(attempt);
-    throw cause;
-  }
-  if (!currentAuthorityMatches(attempt.authority)) {
-    throw new Error('Highwall mining authority changed while the request was pending. Refresh the console.');
-  }
-  return parseReply(reply.data, attempt);
-}
-
-export async function runHighwallMining(
-  resource: 'materials' | 'ore',
-  expectedRevision: number,
-  expectedControlRevision: number,
-  expectedCycle: number,
-): Promise<HighwallMiningResult> {
-  const { session } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before operating Highwall mining.');
-  requireFreshSessionAuthority();
-  const authority = captureAuthority(session, expectedControlRevision, expectedCycle);
-  const command: HighwallMiningCommand = {
-    sessionId: session.id,
-    requestId: window.crypto.randomUUID(),
-    resource,
-    expectedRevision,
-    expectedControlRevision,
-    expectedCycle,
+  return {
+    callable: 'runHighwallMining',
+    payload,
+    // A reply that returns after the holder authority changed is not applied.
+    parseReply: (data, request) => currentAuthorityMatches(attempt.authority)
+      ? parseReply(data, attempt, request) : undefined,
   };
-  return sendAttempt({ command, authority });
-}
-
-export async function retryHighwallMiningExactly(
-  attempt: HighwallMiningExactRetry,
-): Promise<HighwallMiningResult> {
-  requireFreshSessionAuthority();
-  return sendAttempt(attempt);
 }
 
 export function canRetryHighwallMiningExactly(attempt: HighwallMiningExactRetry): boolean {

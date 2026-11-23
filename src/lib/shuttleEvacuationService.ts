@@ -1,8 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
 import { isSupportedShipPopulation, populationTrackForShip } from '@/data/shipPopulation';
-import { useSessionStore } from '@/store/useSessionStore';
-import { functions } from './firebase';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec } from './commandClient';
 
 export const MAX_SHUTTLE_EVACUATION_PER_CYCLE = 5_000;
 
@@ -37,22 +34,39 @@ export function validShuttleEvacuationAmounts(input: Readonly<{
     .sort((left, right) => left - right);
 }
 
-export async function evacuateShuttleSurvivors(
+export interface ShuttleEvacuationReply {
+  readonly status: 'committed' | 'replayed';
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly shuttleId: string;
+  readonly destinationShipId: string;
+  readonly amount: number;
+}
+
+/** One holder survivor transfer from the shuttle's dock in the current cycle, sent through the command module. */
+export function evacuateShuttleSurvivorsAction(
   shuttleId: string,
   destinationShipId: string,
   amount: number,
   expectedControlRevision: number,
+  expectedCycle: number,
   expectedEvacuationRevision: number,
-): Promise<void> {
-  const { session } = useSessionStore.getState();
-  if (!session || !Number.isSafeInteger(session.currentTurn) || (session.currentTurn ?? 0) < 1) {
-    throw new Error('Reconnect during an active cycle before evacuating survivors.');
-  }
-  requireFreshSessionAuthority();
-  const payload = {
-    sessionId: session.id, requestId: window.crypto.randomUUID(), shuttleId,
-    destinationShipId, amount, expectedControlRevision,
-    expectedCycle: session.currentTurn!, expectedEvacuationRevision,
+): ActionSpec<ShuttleEvacuationReply> {
+  return {
+    callable: 'evacuateShuttleSurvivorsCommand',
+    payload: {
+      shuttleId, destinationShipId, amount, expectedControlRevision, expectedCycle, expectedEvacuationRevision,
+    },
+    retryIdentity: JSON.stringify([
+      shuttleId, destinationShipId, amount, expectedControlRevision, expectedCycle, expectedEvacuationRevision,
+    ]),
+    parseReply: (data, request) => {
+      if (typeof data !== 'object' || data === null) return undefined;
+      const reply = data as ShuttleEvacuationReply;
+      return (reply.status === 'committed' || reply.status === 'replayed') &&
+        reply.sessionId === request.sessionId && reply.requestId === request.requestId &&
+        reply.shuttleId === shuttleId && reply.destinationShipId === destinationShipId &&
+        reply.amount === amount ? reply : undefined;
+    },
   };
-  await httpsCallable<typeof payload, unknown>(functions(), 'evacuateShuttleSurvivorsCommand')(payload);
 }

@@ -1,26 +1,85 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render as renderView, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactElement, ReactNode } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
+import { useSessionStore } from '@/store/useSessionStore';
+import type { GameSession } from '@/types/game';
 
 const mocks = vi.hoisted(() => ({
-  propose: vi.fn(),
-  consent: vi.fn(),
-  decline: vi.fn(),
-  revoke: vi.fn(),
-  apply: vi.fn(),
   subscribe: vi.fn(),
 }));
 
-vi.mock('@/lib/permissionedDismantlingService', () => ({
-  proposePermissionedDismantling: mocks.propose,
-  consentToPermissionedDismantling: mocks.consent,
-  declinePermissionedDismantling: mocks.decline,
-  revokePermissionedDismantlingConsent: mocks.revoke,
-  applyPermissionedDismantling: mocks.apply,
+// Every dismantling action spec stays real and is sent through the in-memory command transport.
+vi.mock('@/lib/permissionedDismantlingService', async (importOriginal) => ({
+  ...await importOriginal<Record<string, unknown>>(),
   subscribePermissionedDismantlingInbox: mocks.subscribe,
 }));
 
 import PermissionedDismantlingPanel from './PermissionedDismantlingPanel';
+
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider>;
+}
+
+/** Every panel sends through the test's command client. */
+function render(ui: ReactElement) {
+  return renderView(ui, { wrapper: Commands });
+}
+
+/** Payloads of one dismantling callable that reached the in-memory server. */
+function sent(callable: string) {
+  return transport.calls.filter((call) => call.callable === callable).map((call) => call.payload);
+}
+
+/** The in-memory server's reply to each dismantling decision for a request. */
+function dismantlingReply(callable: string, payload: Readonly<Record<string, unknown>>) {
+  switch (callable) {
+    case 'proposePermissionedDismantling':
+      return { status: 'proposed', sessionId: payload.sessionId, proposalId: payload.proposalId, craftId: payload.craftId,
+        targetShipId: payload.targetShipId, targetConsoleId: payload.targetConsoleId, targetRevision: 9,
+        controlRevision: payload.expectedControlRevision, materialGain: 3 };
+    case 'consentToPermissionedDismantling':
+      return { status: 'consented', consentStatus: 'granted', sessionId: payload.sessionId, proposalId: payload.proposalId,
+        consentId: payload.consentId, targetRevision: payload.expectedTargetRevision };
+    case 'declinePermissionedDismantling':
+      return { status: 'declined', sessionId: payload.sessionId, proposalId: payload.proposalId };
+    default:
+      return applied(payload, pendingInbox, { materialGain: 3, materialsAfter: 8 });
+  }
+}
+
+/** The current craft holder, docked at the target ship in a live session. */
+function installHolder(uid: string, craftId: string, shipId: string, assignedRoleId: string): void {
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({
+    id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner', createdAt: '', updatedAt: '',
+  }, {
+    uid, sessionId: 's1', displayName: 'Holder', role: 'player', seatId: null,
+    assignedRoleId, activeConsoleRoleId: assignedRoleId, joinedAt: '',
+  });
+  useSessionStore.getState().setSession({
+    ...useSessionStore.getState().session!,
+    shuttleControl: { [craftId]: { shuttleId: craftId, ownerRoleId: assignedRoleId, ownerUid: uid, holderUid: uid, revision: 4 } },
+    shuttleDockings: [{ shuttleId: craftId, shipId, dockedAt: 'SESSION START' }],
+  } as unknown as GameSession);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+}
+
+/** The applied wire reply the apply callable returns for a request. */
+const applied = (payload: Readonly<Record<string, unknown>>, inbox: Readonly<{
+  targetShipId: string; targetConsoleId: string; targetRevision: number;
+}>, reward: Readonly<Record<string, number>>) => ({
+  status: 'applied', sessionId: payload.sessionId, requestId: payload.requestId, proposalId: payload.proposalId,
+  consentId: payload.consentId, targetShipId: inbox.targetShipId, targetConsoleId: inbox.targetConsoleId,
+  targetRevision: inbox.targetRevision + 1, ...reward,
+});
 
 const pendingInbox = {
   type: 'permissioned-dismantling-inbox' as const,
@@ -31,11 +90,9 @@ const pendingInbox = {
 };
 
 beforeEach(() => {
-  mocks.propose.mockReset().mockResolvedValue({ status: 'proposed', targetRevision: 9 });
-  mocks.consent.mockReset().mockResolvedValue({ status: 'consented' });
-  mocks.decline.mockReset().mockResolvedValue({ status: 'declined' });
-  mocks.revoke.mockReset().mockResolvedValue({ status: 'revoked' });
-  mocks.apply.mockReset().mockResolvedValue({ status: 'applied', materialsAfter: 8 });
+  transport = createInMemoryCommandTransport(dismantlingReply);
+  commands = createCommandClient(transport);
+  installHolder('engineer', 'philia', 'dione', 'dione-engineer');
   mocks.subscribe.mockReset().mockImplementation((_sessionId, _shipId, handlers) => {
     handlers.onInbox(pendingInbox);
     return vi.fn();
@@ -59,9 +116,11 @@ it('lets the current docked craft holder choose an undamaged target system and r
   await user.selectOptions(within(panel).getByLabelText('Undamaged target console'), 'reactor');
   await user.click(within(panel).getByRole('button', { name: /request target-player permission/i }));
 
-  await waitFor(() => expect(mocks.propose).toHaveBeenCalledWith({
-    proposalId: 'stable-request-id', craftId: 'philia', targetShipId: 'dione', targetConsoleId: 'reactor',
-  }));
+  // The proposal id is the idempotency key; the callable takes no request id.
+  await waitFor(() => expect(sent('proposePermissionedDismantling')).toEqual([{
+    sessionId: 's1', proposalId: 'stable-request-id', craftId: 'philia', targetShipId: 'dione', targetConsoleId: 'reactor',
+    expectedControlRevision: 4,
+  }]));
   expect(await within(panel).findByText(/awaiting the dione player/i)).toBeInTheDocument();
   expect(mocks.subscribe).toHaveBeenCalledWith('s1', 'dione', expect.any(Object));
 });
@@ -78,7 +137,9 @@ it('shows the exact request to the target player, permits consent, then allows t
   await act(async () => handlers?.onInbox(pendingInbox));
   expect(screen.getByText(/philia.*reactor.*3 materials/i)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: /grant permission/i }));
-  expect(mocks.consent).toHaveBeenCalledWith({ inbox: pendingInbox, consentId: 'stable-request-id' });
+  await waitFor(() => expect(sent('consentToPermissionedDismantling')).toEqual([{
+    sessionId: 's1', proposalId: 'proposal-1', consentId: 'stable-request-id', expectedTargetRevision: 9,
+  }]));
 
   targetView.unmount();
   sessionStorage.setItem('permissioned-dismantling:v1:s1:engineer:philia', JSON.stringify({
@@ -92,10 +153,10 @@ it('shows the exact request to the target player, permits consent, then allows t
     targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
     damagedSystemIds={[]} connection="live" canAct />);
   await user.click(await screen.findByRole('button', { name: /apply consented dismantling/i }));
-  expect(mocks.apply).toHaveBeenCalledWith(expect.objectContaining({
-    inbox: expect.objectContaining({ status: 'consented', consentId: 'stable-request-id' }),
-    requestId: 'stable-request-id',
-  }));
+  await waitFor(() => expect(sent('applyPermissionedDismantling')).toEqual([{
+    sessionId: 's1', requestId: 'stable-request-id', proposalId: 'proposal-1', consentId: 'stable-request-id',
+    expectedTargetRevision: 9,
+  }]));
 });
 
 it('keeps controls unavailable when the live facilitator link or current authority is missing', () => {
@@ -135,7 +196,7 @@ it('lets the target player decline a pending request and closes the old request'
   await act(async () => handlers?.onInbox(pendingInbox));
 
   await user.click(screen.getByRole('button', { name: /decline request/i }));
-  expect(mocks.decline).toHaveBeenCalledWith({ inbox: pendingInbox });
+  await waitFor(() => expect(sent('declinePermissionedDismantling')).toEqual([{ sessionId: 's1', proposalId: 'proposal-1' }]));
 
   await act(async () => handlers?.onInbox({ ...pendingInbox, status: 'declined' }));
   expect(screen.queryByRole('button', { name: /grant permission/i })).not.toBeInTheDocument();
@@ -150,8 +211,7 @@ it('explains that permission hands execution back to the craft holder', async ()
   expect(screen.getByRole('button', { name: 'Decline request' })).toHaveAccessibleDescription(
     /ends this request.*new proposal/i,
   );
-  expect(mocks.consent).not.toHaveBeenCalled();
-  expect(mocks.decline).not.toHaveBeenCalled();
+  expect(transport.calls).toEqual([]);
 });
 
 it('describes the proposal handoff before the craft holder sends it', () => {
@@ -161,7 +221,7 @@ it('describes the proposal handoff before the craft holder sends it', () => {
   expect(screen.getByRole('button', { name: 'Request target-player permission' })).toHaveAccessibleDescription(
     /target-ship player acts next.*does not damage/i,
   );
-  expect(mocks.propose).not.toHaveBeenCalled();
+  expect(transport.calls).toEqual([]);
 });
 
 const macawInbox = {
@@ -183,9 +243,8 @@ it('offers Macaw dismantling for one Capybara Scrap and shows the committed Scra
     value.onInbox({ ...macawInbox, status: 'consented', consentId: 'consent-macaw' });
     return vi.fn();
   });
-  mocks.apply.mockResolvedValue({
-    status: 'applied', targetConsoleId: 'advanced-hydroponics', scrapGain: 1, scrapAfter: 4,
-  });
+  installHolder('captain', 'macaw', 'capybara', 'capybara-captain');
+  transport.handle((_callable, payload) => applied(payload, macawInbox, { scrapGain: 1, scrapAfter: 4 }));
   render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="captain" craftId="macaw"
     targetShipId="capybara" targetSystems={[{ id: 'advanced-hydroponics', name: 'Advanced Hydroponics' }]}
     damagedSystemIds={[]} connection="live" canAct />);
@@ -220,4 +279,59 @@ it('asks a different Capybara player to decide a host request and never lets the
   expect(screen.getByRole('button', { name: 'Grant permission' })).toHaveAccessibleDescription(
     /does not damage.*macaw holder acts next.*1 scrap to the capybara/i,
   );
+});
+
+it('shows normalised copy instead of the server text when applying the consented request is rejected', async () => {
+  const user = userEvent.setup();
+  sessionStorage.setItem('permissioned-dismantling:v1:s1:engineer:philia', JSON.stringify({
+    proposalId: 'proposal-1', craftId: 'philia', targetShipId: 'dione', targetConsoleId: 'reactor',
+  }));
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, value) => {
+    value.onInbox({ ...pendingInbox, status: 'consented', consentId: 'consent-1' });
+    return vi.fn();
+  });
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: target revision 9 != 10'), { code: 'functions/permission-denied' });
+  });
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
+    targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+  await user.click(await within(panel).findByRole('button', { name: /apply consented dismantling/i }));
+
+  expect(await within(panel).findByText('This command is not available to the current station.')).toBeInTheDocument();
+  expect(within(panel).queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+it('shows normalised copy instead of the server text when the target player’s consent is rejected', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: consent revision 9 != 10'), { code: 'functions/failed-precondition' });
+  });
+  render(<PermissionedDismantlingPanel mode="target" sessionId="s1" targetShipId="dione" />);
+  await user.click(await screen.findByRole('button', { name: /grant permission/i }));
+
+  expect(await screen.findByText('The command could not be completed. Refresh the live state and try again.'))
+    .toBeInTheDocument();
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+it('shows the client guard copy, not outage copy, when the craft is no longer docked at the target ship (C4)', async () => {
+  const user = userEvent.setup();
+  installHolder('engineer', 'philia', 'aegis', 'dione-engineer');
+  sessionStorage.setItem('permissioned-dismantling:v1:s1:engineer:philia', JSON.stringify({
+    proposalId: 'proposal-1', craftId: 'philia', targetShipId: 'dione', targetConsoleId: 'reactor',
+  }));
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, value) => {
+    value.onInbox({ ...pendingInbox, status: 'consented', consentId: 'consent-1' });
+    return vi.fn();
+  });
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
+    targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+  await user.click(await within(panel).findByRole('button', { name: /apply consented dismantling/i }));
+
+  expect(await within(panel).findByText('The engineering craft must be docked at the exact target ship.')).toBeInTheDocument();
+  expect(transport.calls).toEqual([]);
 });

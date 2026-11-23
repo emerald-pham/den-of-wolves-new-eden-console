@@ -1,16 +1,19 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { wolfAgentDetectorTestAction } from './wolfAgentDetectorService';
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
+let transport: InMemoryCommandTransport;
 
-import { runWolfAgentDetectorTest } from './wolfAgentDetectorService';
+const report = (payload: Readonly<Record<string, unknown>>) => ({
+  status: 'committed', type: 'wolf-agent-detector-test', sessionId: 's1',
+  requestId: payload.requestId, cycle: 3, revision: 5, investigatorUid: 'scientist',
+  targetUid: 'target', targetDisplayName: 'Target', reportedWolf: true,
+});
 
 beforeEach(() => {
-  mocks.call.mockReset();
-  mocks.callable.mockReset();
-  mocks.callable.mockReturnValue(mocks.call);
+  transport = createInMemoryCommandTransport((_callable, payload) => report(payload));
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner', currentTurn: 3,
@@ -29,19 +32,21 @@ beforeEach(() => {
 });
 
 it('submits only a current cycle/revision target and accepts the sanitized investigator report', async () => {
-  mocks.call.mockImplementation(async (payload) => ({ data: {
-    status: 'committed', type: 'wolf-agent-detector-test', sessionId: 's1',
-    requestId: payload.requestId, cycle: 3, revision: 5, investigatorUid: 'scientist',
-    targetUid: 'target', targetDisplayName: 'Target', reportedWolf: true,
-  } }));
-  await expect(runWolfAgentDetectorTest('target', 4)).resolves.toMatchObject({
-    targetUid: 'target', investigatorUid: 'scientist', cycle: 3, revision: 5, reportedWolf: true,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'runWolfAgentDetectorTest');
-  expect(mocks.call).toHaveBeenCalledWith(expect.objectContaining({
-    sessionId: 's1', expectedCycle: 3, expectedRevision: 4, targetUid: 'target',
-  }));
-  expect(mocks.call.mock.calls[0]?.[0]).not.toHaveProperty('actualWolf');
+  await expect(createCommandClient(transport, () => 'detector-1').send(wolfAgentDetectorTestAction('target', 4)))
+    .resolves.toMatchObject({ kind: 'reply', reply: {
+      targetUid: 'target', investigatorUid: 'scientist', cycle: 3, revision: 5, reportedWolf: true,
+    } });
+  expect(transport.calls).toEqual([{ callable: 'runWolfAgentDetectorTest', payload: {
+    sessionId: 's1', requestId: 'detector-1', expectedCycle: 3, expectedRevision: 4, targetUid: 'target',
+  } }]);
+});
+
+it('rejects a report for another target or a revision it did not reserve', async () => {
+  const client = createCommandClient(transport);
+  transport.handle((_callable, payload) => ({ ...report(payload), targetUid: 'someone-else' }));
+  await expect(client.send(wolfAgentDetectorTestAction('target', 4))).resolves.toMatchObject({ kind: 'error' });
+  transport.handle((_callable, payload) => ({ ...report(payload), revision: 7 }));
+  await expect(client.send(wolfAgentDetectorTestAction('target', 4))).resolves.toMatchObject({ kind: 'error' });
 });
 
 it('refuses to submit without the current Scientist and Endeavour authority', async () => {
@@ -52,6 +57,6 @@ it('refuses to submit without the current Scientist and Endeavour authority', as
     uid: 'other', sessionId: 's1', displayName: 'Other', role: 'player', seatId: null,
     assignedRoleId: 'other-role', activeConsoleRoleId: 'other-role', joinedAt: '',
   });
-  await expect(runWolfAgentDetectorTest('target', 4)).rejects.toThrow(/current Shepherd Scientist/i);
-  expect(mocks.call).not.toHaveBeenCalled();
+  expect(() => wolfAgentDetectorTestAction('target', 4)).toThrow(/current Shepherd Scientist/i);
+  expect(transport.calls).toEqual([]);
 });

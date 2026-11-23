@@ -127,11 +127,11 @@ describe('pull request deployment target dry run', () => {
 
   it('fails with the selector error for a range the deploy selector cannot resolve', async () => {
     const result = await runStepAgainst({
-      'functions/src/unauditedHelper.ts': 'export const unaudited = true;\n',
+      'functions/src/index.ts': "export const createThing = onCall(async () => import('./lazyThing'));\n",
     });
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain(
-      'No audited callable consumer map exists for changed Functions module functions/src/unauditedHelper.ts.',
+      'Cannot safely attribute Functions source functions/src/index.ts: a dynamic import()',
     );
   });
 
@@ -140,7 +140,8 @@ describe('pull request deployment target dry run', () => {
       'functions/src/index.ts': "export const createThing = onCall(async () => { return 'changed'; });\n",
       'src/Landing.tsx': 'export {};\n',
     });
-    expect(result.stderr).toBe('');
+    // Reasons go to stderr so the deploy workflow's $GITHUB_OUTPUT stays key=value.
+    expect(result.stderr).toBe('functions:createThing selected: reaches entrypoint declaration createThing\n');
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('deploy_only=hosting,functions:createThing');
   });

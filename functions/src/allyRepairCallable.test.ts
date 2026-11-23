@@ -55,6 +55,7 @@ vi.mock('firebase-functions/v2/https', () => ({
   }),
 }));
 
+import { Timestamp } from 'firebase-admin/firestore';
 import { repairConsolesFromAlly } from './allyRepairCallable';
 
 const command = {
@@ -336,4 +337,24 @@ it('keeps the explicit choice and committed result in one facilitator-only recei
 it('writes no facilitator receipt detail for a denied actor', async () => {
   await expect(repairConsolesFromAlly.run(request(command, 'stranger'))).rejects.toMatchObject({ code: expect.any(String) });
   expect([...mock.documents.keys()].some((path) => path.includes('/actionAuditDetails/'))).toBe(false);
+});
+
+const fled = { status: 'fled', shipId: 'shepherd', destructionEventId: 'destroyed-1', revision: 2, fleeRequestId: 'flee-1' };
+it.each([
+  ['an escaping holder', { escapeState: fled }],
+  ['a kicked holder', { kickedAt: 'kicked' }],
+  ['a disconnected holder', { connected: false }],
+  ['a holder with stale presence', { lastSeenAt: new Timestamp(new Date(Date.now() - 60_000)) }],
+  ['an observer holding the Ally', { role: 'observer' }],
+] as const)('refuses %s before writing', async (_label, change) => {
+  Object.assign(mock.documents.get('sessions/s1/players/holder')!, change);
+  const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+  await expect(repairConsolesFromAlly.run(request(command))).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+});
+
+it('refuses an unsigned caller before reading the session', async () => {
+  await expect(repairConsolesFromAlly.run({ data: command } as CallableRequest<Fields>))
+    .rejects.toMatchObject({ code: 'unauthenticated', message: 'Sign in before repairing consoles.' });
+  expect(mock.db.runTransaction).not.toHaveBeenCalled();
 });

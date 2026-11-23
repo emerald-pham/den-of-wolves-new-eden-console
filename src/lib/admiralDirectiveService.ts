@@ -1,22 +1,20 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec } from './commandClient';
 import type { AdmiralDirectiveKind } from '@/types/game';
 
-export async function publishAdmiralDirective(
-  kind: AdmiralDirectiveKind,
-  text: string,
-): Promise<void> {
+/** The server answers with the directive state; the workspace waits for the session projection. */
+export type AdmiralDirectiveReply = Readonly<Record<string, unknown>>;
+
+/** Publish one fleet directive against the current directive revision. */
+export function admiralDirectiveAction(kind: AdmiralDirectiveKind, text: string): ActionSpec<AdmiralDirectiveReply> {
   const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before publishing a fleet directive.');
-  requireFreshSessionAuthority();
-  await httpsCallable(functions(), 'publishAdmiralDirectiveCommand')({
-    sessionId: session.id,
-    requestId: window.crypto.randomUUID(),
-    kind,
-    text: text.trim(),
-    expectedRevision: session.admiralDirectives?.revision ?? 0,
-    ...(gmInstance ? { instanceId: gmInstance.id } : {}),
-  });
+  return {
+    callable: 'publishAdmiralDirectiveCommand',
+    payload: {
+      kind, text: text.trim(), expectedRevision: session?.admiralDirectives?.revision ?? 0,
+      ...(gmInstance ? { instanceId: gmInstance.id } : {}),
+    },
+    replyEchoesRequest: false,
+    parseReply: (data) => typeof data === 'object' && data !== null ? data as AdmiralDirectiveReply : undefined,
+  };
 }
