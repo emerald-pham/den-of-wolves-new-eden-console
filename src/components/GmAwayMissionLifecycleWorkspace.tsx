@@ -4,6 +4,7 @@ import { createCurrentAwayMissionLifecycleActions, type AwayMissionPublicState }
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
 import { AWAY_MISSION_LIFECYCLE_WORKSPACE_STYLES } from './AwayMissionLifecycleWorkspace';
 import { missionOverrunForCurrentPhase } from '@/lib/awayMissionPresentation';
+import { useCommandClient } from '@/lib/commandClientContext';
 import type { GameSession, AwayMissionHandPointer } from '@/types/game';
 
 function currentMissions(pointers: readonly AwayMissionHandPointer[], session: GameSession | null): readonly AwayMissionPublicState[] {
@@ -24,8 +25,9 @@ function FacilitatorMission({ state, sessionId, actorUid }: Readonly<{
 }>) {
   const current = useRef(state);
   current.current = state;
-  const actions = useMemo(() => createCurrentAwayMissionLifecycleActions(() => current.current, sessionId, actorUid),
-    [sessionId, actorUid]);
+  const { transport } = useCommandClient();
+  const actions = useMemo(() => createCurrentAwayMissionLifecycleActions(() => current.current, sessionId, actorUid, transport),
+    [sessionId, actorUid, transport]);
   return <AwayMissionLifecyclePanel actorUid={actorUid} isGm isMissionLeader={false}
     publicState={state} privateState={null} actions={actions} />;
 }

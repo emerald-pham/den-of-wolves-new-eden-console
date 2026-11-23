@@ -9,6 +9,7 @@ import {
   type AwayMissionLifecycleFeedState,
   type AwayMissionLifecycleMission,
 } from '@/lib/awayMissionLifecycleService';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 interface AwayMissionLifecycleWorkspaceProps {
   readonly sessionId: string;
@@ -179,9 +180,10 @@ function MissionPanel({
   const presented = missionOverrunForCurrentPhase(mission.publicState, mission.sourceCycle, presentationSession);
   const currentMission = useRef(mission.publicState);
   currentMission.current = mission.publicState;
+  const { transport } = useCommandClient();
   const actions = useMemo(() => createAwayMissionLifecycleActions(() =>
     createCurrentAwayMissionLifecycleContext(currentMission.current, sessionId, actorUid),
-  ), [sessionId, actorUid]);
+  { transport }), [sessionId, actorUid, transport]);
   const [initialAssignmentPlacements] = useState(() => hasFreshStationAuthority
     ? readAssignmentDraft(sessionId, actorUid, actorRoleId, mission)
     : {});
