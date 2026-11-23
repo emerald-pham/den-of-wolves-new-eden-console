@@ -2,8 +2,8 @@ import { DEFAULT_FLEET_ALERT_MESSAGE, MAX_FLEET_ALERT_LENGTH } from '@/lib/fleet
 import { useEffect, useRef, useState } from 'react';
 import { useConsoleAccess } from '@/lib/consoleAccess';
 import { useSessionStore } from '@/store/useSessionStore';
-import { setFleetRedAlert } from '@/lib/fleetAlertService';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { fleetRedAlertAction } from '@/lib/fleetAlertService';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 const FLEET_ALERT_COOLDOWN_MINUTES = 10;
 const FLEET_ALERT_COOLDOWN_MS = FLEET_ALERT_COOLDOWN_MINUTES * 60 * 1000;
@@ -13,6 +13,7 @@ export default function FleetAlertControl() {
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
   const connection = useSessionStore((state) => state.connection);
+  const commands = useCommandClient();
   const defaultMessage = DEFAULT_FLEET_ALERT_MESSAGE.toUpperCase();
   const [text, setText] = useState((session?.fleetRedAlert?.text ?? defaultMessage).toUpperCase());
   const [coverOpen, setCoverOpen] = useState(false);
@@ -43,12 +44,11 @@ export default function FleetAlertControl() {
     if (busy.current || unavailable) return;
     busy.current = true; setPending(true); setError('');
     try {
-      if (nextActive) await setFleetRedAlert(true, text.trim().toUpperCase());
-      else await setFleetRedAlert(false);
-      setCoverOpen(false);
-    }
-    catch (cause) {
-      setError(normalizeCommandError(cause).message.toUpperCase());
+      const outcome = await commands.send(nextActive
+        ? fleetRedAlertAction(true, text.trim().toUpperCase())
+        : fleetRedAlertAction(false));
+      if (outcome.kind === 'error') setError(outcome.error.message.toUpperCase());
+      else if (outcome.kind === 'reply') setCoverOpen(false);
     }
     finally { busy.current = false; setPending(false); }
   };

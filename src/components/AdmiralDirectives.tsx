@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { publishAdmiralDirective } from '@/lib/admiralDirectiveService';
+import { admiralDirectiveAction } from '@/lib/admiralDirectiveService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { AdmiralDirectiveKind, AdmiralDirectiveState } from '@/types/game';
 
@@ -43,6 +44,7 @@ export default function AdmiralDirectiveWorkspace({
   const directives = useSessionStore((state) => state.session?.admiralDirectives);
   const connection = useSessionStore((state) => state.connection);
   const freshness = useSessionStore((state) => state.sessionSnapshotFreshness);
+  const commands = useCommandClient();
   const [copy, setCopy] = useState<Record<AdmiralDirectiveKind, string>>({
     'fleet-policy': '',
     'defence-coordination': '',
@@ -58,11 +60,11 @@ export default function AdmiralDirectiveWorkspace({
     setPending(kind);
     setStatus('');
     try {
-      await publishAdmiralDirective(kind, text);
+      const outcome = await commands.send(admiralDirectiveAction(kind, text));
+      if (outcome.kind === 'error') setStatus(outcome.error.message);
+      if (outcome.kind !== 'reply') return;
       setCopy((current) => ({ ...current, [kind]: '' }));
       setStatus(`${LABELS[kind]} published.`);
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Fleet directive was not published.');
     } finally {
       setPending(null);
     }

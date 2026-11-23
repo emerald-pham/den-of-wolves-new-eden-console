@@ -1,20 +1,24 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec } from './commandClient';
 
-function commandId(): string {
-  return window.crypto.randomUUID();
-}
+/** The server answers with the new alert state; the panel waits for the session projection. */
+export type FleetRedAlertReply = Readonly<Record<string, unknown>>;
 
-export async function setFleetRedAlert(active: boolean, text?: string): Promise<void> {
+const objectReply = (data: unknown): FleetRedAlertReply | undefined =>
+  typeof data === 'object' && data !== null ? data as FleetRedAlertReply : undefined;
+
+/** Raise, update or stand down the fleetwide red alert against the current alert revision. */
+export function fleetRedAlertAction(active: boolean, text?: string): ActionSpec<FleetRedAlertReply> {
   const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before commanding a fleet red alert.');
-  requireFreshSessionAuthority();
-  const requestId = commandId();
-  await httpsCallable(functions(), 'setFleetRedAlert')({
-    ...(active && text !== undefined ? { text: text.trim().toUpperCase() } : {}),
-    sessionId: session.id, active, expectedRevision: session.fleetRedAlert?.revision ?? 0, requestId,
-    ...(gmInstance ? { instanceId: gmInstance.id } : {}),
-  });
+  return {
+    callable: 'setFleetRedAlert',
+    payload: {
+      ...(active && text !== undefined ? { text: text.trim().toUpperCase() } : {}),
+      active, expectedRevision: session?.fleetRedAlert?.revision ?? 0,
+      ...(gmInstance ? { instanceId: gmInstance.id } : {}),
+    },
+    offline: 'fail-fast',
+    replyEchoesRequest: false,
+    parseReply: objectReply,
+  };
 }
