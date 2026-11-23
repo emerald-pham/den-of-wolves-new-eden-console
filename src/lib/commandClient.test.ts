@@ -173,3 +173,15 @@ it('resolves no reply for a caller that expects one when its duplicate was dropp
 
   await expect(expectReply(client.send(spec))).resolves.toBeUndefined();
 });
+
+it('keeps the server failure as the cause, so a caller can read its structured details, while the message stays normalised', async () => {
+  const client = createCommandClient(transport);
+  const refusal = Object.assign(serverError('failed-precondition', 'tally rev 7 for uid gm'),
+    { details: { resolutionRequired: 'vice-president-vacancy' } });
+  transport.handle(() => { throw refusal; });
+
+  const failure = await expectReply(client.send(spec)).catch((cause: unknown) => cause) as Error;
+
+  expect(failure.message).toBe('The command could not be completed. Refresh the live state and try again.');
+  expect(failure.cause).toBe(refusal);
+});
