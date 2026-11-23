@@ -281,3 +281,39 @@ describe('recorded deployment ranges', () => {
     }, 120_000);
   }
 });
+
+// The casting callable requires a bundle at call time, so its modules load
+// only when that callable runs, never at start-up.
+const CASTING_TREE: SourceTree = withChanges({
+  'functions/src/index.ts': `import { createCastingCommands } from './castingCompanionCallable';
+${BASE_TREE['functions/src/index.ts'] ?? ''}
+const castingCompanionCommands = createCastingCommands();
+export const castingCompanionCommand = onCall(async () => castingCompanionCommands.handle());
+`,
+  'functions/src/castingCompanionCallable.ts': `type Core = { handle(): unknown };
+const castingCore = (): Core => require('../lib/casting-companion-core.cjs') as Core;
+export function createCastingCommands() {
+  return { handle: () => castingCore().handle() };
+}
+`,
+  'functions/casting-companion-entry.mjs': "export { CastingService } from '../companion/casting.mjs';\n",
+  'companion/casting.mjs': `import { parseCsv } from './csv.mjs';
+export class CastingService {
+  load(text) { return parseCsv(text); }
+}
+`,
+  'companion/csv.mjs': "export const SEPARATORS = [','];\nexport function parseCsv(text) {\n  return text.split(SEPARATORS[0]);\n}\n",
+  'scripts/build-casting-companion-core.mjs': "await build({ entryPoints: ['functions/casting-companion-entry.mjs'] });\n",
+});
+
+describe('load-time statements outside start-up', () => {
+  it('selects the casting callable when a statement that runs as its bundle loads changes', () => {
+    const csv = `${CASTING_TREE['companion/csv.mjs'] ?? ''}SEPARATORS.push(';');\n`;
+    const alone = select({ ...CASTING_TREE, 'companion/csv.mjs': csv }, CASTING_TREE);
+    expect(alone.functions).toEqual(['castingCompanionCommand']);
+    expect(alone.reasons.get('castingCompanionCommand')).toEqual(['reaches companion/csv.mjs']);
+
+    const beside = select({ ...CASTING_TREE, ...DICE_CHANGE, 'companion/csv.mjs': csv }, CASTING_TREE);
+    expect(beside.functions).toEqual(['castingCompanionCommand', 'rollDice']);
+  });
+});
