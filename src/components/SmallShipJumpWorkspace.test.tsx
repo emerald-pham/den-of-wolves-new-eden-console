@@ -7,16 +7,7 @@ import type { GameSession, Player } from '@/types/game';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
-import type * as SmallShipJumpServiceModule from '@/lib/smallShipJumpService';
 import SmallShipJumpWorkspace from './SmallShipJumpWorkspace';
-
-// The Team Phase charge still runs through the small-ship maintenance service.
-vi.mock('@/lib/smallShipJumpService', async (importOriginal) => ({
-  ...(await importOriginal<typeof SmallShipJumpServiceModule>()),
-  chargeSmallShipJumpDrive: vi.fn(),
-}));
-
-const movementService = await import('@/lib/smallShipJumpService');
 
 type Payload = Readonly<Record<string, unknown>>;
 let transport: InMemoryCommandTransport;
@@ -27,6 +18,7 @@ function Commands({ children }: Readonly<{ children: ReactNode }>) {
 }
 const render = (ui: ReactElement) => renderUi(ui, { wrapper: Commands });
 const jumps = () => transport.calls.filter((call) => call.callable === 'jumpSmallShip').map((call) => call.payload);
+const charges = () => transport.calls.filter((call) => call.callable === 'runSmallShipMaintenance').map((call) => call.payload);
 
 const session = {
   id: 'small-jump-workspace', name: 'Jump review', joinCode: '4821', phase: 'active', currentTurn: 4,
@@ -70,12 +62,13 @@ function installCaptain() {
 let workspaceProjection: Record<string, unknown>;
 
 beforeEach(() => {
-  vi.mocked(movementService.chargeSmallShipJumpDrive).mockReset();
   workspaceProjection = projection;
   jumpReply = () => { throw new Error('No jump reply'); };
-  // The in-memory server answers the workspace read with its projection and each jump with jumpReply.
+  // The in-memory server answers the workspace read with its projection, each jump with jumpReply,
+  // and commits each Team Phase reactor charge.
   transport = createInMemoryCommandTransport((callable, payload) =>
-    callable === 'getSmallShipJumpWorkspace' ? workspaceProjection : jumpReply(payload));
+    callable === 'getSmallShipJumpWorkspace' ? workspaceProjection
+      : callable === 'runSmallShipMaintenance' ? { status: 'committed' } : jumpReply(payload));
   client = createCommandClient(transport);
   installCaptain();
 });
@@ -122,14 +115,18 @@ describe('Small Ship Jump Drive workspace', () => {
     workspaceProjection = {
       ...projection, phase: 'team', cycleStep: 4, cycleTurn: 4, cycleCharges: ['missile-array'], charged: false,
     };
-    vi.mocked(movementService.chargeSmallShipJumpDrive).mockResolvedValue({ status: 'committed' } as never);
+    useSessionStore.getState().setSession({
+      ...session,
+      turnPhase: { ...session.turnPhase!, airspace: { state: 'restricted', tickerActive: false, pressAccess: false } },
+      smallShipStates: { gorgoneion: { ...session.smallShipStates!.gorgoneion!,
+        cycle: { step: 4, revision: 8, results: {}, charges: ['missile-array'], turn: 4 } } },
+    } as GameSession);
     render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
 
     const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
     await user.click(within(workspace).getByRole('button', { name: 'Charge Jump Drive' }));
-    expect(movementService.chargeSmallShipJumpDrive).toHaveBeenCalledWith('gorgoneion', {
-      expectedCycleRevision: 8, requestId: expect.any(String), consoles: ['missile-array', 'jump-drive'],
-    }, false);
+    await waitFor(() => expect(charges()).toEqual([{ sessionId: session.id, smallShipId: 'gorgoneion', action: 'reactor',
+      expectedRevision: 8, requestId: expect.any(String), consoles: ['missile-array', 'jump-drive'] }]));
     expect(await within(workspace).findByText(/charge recorded for this cycle/i)).toBeInTheDocument();
   });
 
