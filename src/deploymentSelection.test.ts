@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { classifyDeploymentRange, deploymentSelector } from '../scripts/deployment-targets.mjs';
+import { classifyChangedFiles, classifyDeploymentRange, deploymentSelector } from '../scripts/deployment-targets.mjs';
 
 // The selector reads every source through its source-at-revision seam. These
 // tests feed it small synthetic Functions trees, so no case depends on a
@@ -364,5 +364,43 @@ describe('requires the analysis cannot read', () => {
       const tree = withChanges({ 'functions/src/cargo.ts': `${cargo}export const loaded = ${call};\n` });
       expect(() => select(tree), call).toThrow(/Cannot safely attribute Functions source functions\/src\/cargo\.ts: .*require/);
     }
+  });
+});
+
+describe('Functions sources no Function reaches', () => {
+  const unreached = withChanges({ 'functions/src/clientShared.ts': 'export const CLIENT_LIMIT = 3;\n' });
+
+  it('treats the shared Functions test helpers as test-only files', () => {
+    const result = classifyChangedFiles(['functions/src/testing/memoryFirestore.ts']);
+    expect(result.targets).toEqual([]);
+    expect(result.ignoredFiles).toEqual(['functions/src/testing/memoryFirestore.ts']);
+  });
+
+  it('refuses a runtime module that imports a test-only helper', () => {
+    const cargo = BASE_TREE['functions/src/cargo.ts'] ?? '';
+    const tree = withChanges({
+      'functions/src/cargo.ts': `import { fakeClock } from './testing/clock';\n${cargo}export const NOW = fakeClock;\n`,
+      'functions/src/testing/clock.ts': 'export const fakeClock = 0;\n',
+    });
+    expect(() => select(tree)).toThrow(/Cannot safely attribute Functions source functions\/src\/cargo\.ts: .*testing/);
+  });
+
+  it('keeps Hosting and drops the Functions deploy when both graphs prove a changed source reaches no Function', () => {
+    const changed = { ...unreached, 'functions/src/clientShared.ts': 'export const CLIENT_LIMIT = 4;\n' };
+    expect(select(changed, unreached).deployOnly).toBe('hosting');
+
+    const result = classifyDeploymentRange({
+      before: 'base', after: 'candidate', currentMainTip: 'candidate',
+      changedFiles: ['functions/src/clientShared.ts'], verificationChangedFiles: ['functions/src/clientShared.ts'],
+      versionMetadataOnly: false, verificationVersionMetadataOnly: false, isAncestor: () => true,
+      sourceAtRevision: (revision, file) => (revision === 'base' ? unreached : changed)[file] ?? '',
+    });
+    expect(result.targets).toEqual(['hosting']);
+    expect(result.deployOnly).toBe('hosting');
+  });
+
+  it('still deploys the reached Functions when an unreached source changes beside them', () => {
+    const changed = { ...unreached, ...DICE_CHANGE, 'functions/src/clientShared.ts': 'export const CLIENT_LIMIT = 4;\n' };
+    expect(select(changed, unreached).deployOnly).toBe('hosting,functions:rollDice');
   });
 });
