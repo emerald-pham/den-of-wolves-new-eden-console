@@ -229,6 +229,34 @@ export class CastingService {
   });
 });
 
+const DICE_CHANGE = { 'functions/src/dice.ts': 'export function rollDie(): number {\n  return 5;\n}\n' } as const;
+
+describe('Functions inputs outside the import graph', () => {
+  it('refuses a range that changes an input every Function is built from, even beside a source change', () => {
+    for (const file of ['functions/package.json', 'functions/package-lock.json', 'functions/tsconfig.json', 'functions/.npmrc']) {
+      expect(() => select(withChanges({ ...DICE_CHANGE, [file]: '{ "changed": true }\n' })), file)
+        .toThrow(/needs a full batched Functions deploy/);
+    }
+  });
+
+  it('refuses a firebase.json Functions section change beside a source change, but not a Hosting one', () => {
+    const files = ['firebase.json', 'functions/src/dice.ts'];
+    const tree = withChanges(DICE_CHANGE);
+    const selectWith = (firebaseJsonChange?: { beforeFirebase: unknown; afterFirebase: unknown }) => deploymentSelector({
+      before: 'base', after: 'candidate', targets: ['hosting', 'functions'], files, firebaseJsonChange,
+      sourceAtRevision: (revision, file) => (revision === 'base' ? BASE_TREE : tree)[file] ?? '',
+      isAncestor: () => false,
+    });
+    const before = { hosting: { public: 'dist' }, functions: { source: 'functions' } };
+
+    expect(() => selectWith({ beforeFirebase: before, afterFirebase: { ...before, functions: { source: 'other' } } }))
+      .toThrow(/needs a full batched Functions deploy/);
+    expect(() => selectWith()).toThrow(/needs a full batched Functions deploy/);
+    expect(selectWith({ beforeFirebase: before, afterFirebase: { ...before, hosting: { public: 'site' } } }))
+      .toBe('hosting,functions:rollDice');
+  });
+});
+
 // Each recorded range must still select at least the callables its verified
 // deployment needed. These are the only cases tied to repository history.
 const HISTORY = JSON.parse(readFileSync('scripts/deployment-selection-history.json', 'utf8')) as {
