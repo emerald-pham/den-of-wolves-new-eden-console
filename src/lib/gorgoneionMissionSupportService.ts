@@ -1,8 +1,7 @@
 import { doc, getDocFromServer, onSnapshot, type Unsubscribe } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
 import { useSessionStore } from '@/store/useSessionStore';
+import type { ActionSpec, ReadSpec } from './commandClient';
 import { db } from './firestore';
-import { functions } from './firebase';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -49,8 +48,6 @@ interface MissionSupportAuthority {
   readonly dockingRevision: number;
   readonly checkpoint: SessionAuthorityCheckpoint;
 }
-
-let pendingApply: { readonly key: string; readonly requestId: string } | null = null;
 
 function isRecord(value: unknown): value is RecordValue {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -168,16 +165,26 @@ function exactSourceOrderPartition(
     expectedBottom.every((cardId, index) => cardId === bottomCardIds[index]);
 }
 
-export async function getGorgoneionMissionSupportProjection(): Promise<GorgoneionMissionSupportProjection> {
+/** Load the current Captain's private top-five projection through the command module. */
+export function gorgoneionMissionSupportRead(): ReadSpec<GorgoneionMissionSupportProjection> {
   const authority = captureMissionSupportAuthority();
-  const callable = httpsCallable(functions(), 'getGorgoneionMissionSupportProjection');
-  const response = await callable({ sessionId: authority.sessionId });
-  if (!authorityIsCurrent(authority)) {
-    throw new Error('Gorgoneion Captain or docking authority changed while loading mission support.');
-  }
-  const projection = parseProjectionReply(isRecord(response) ? response.data : undefined);
-  if (!projection || !projectionMatchesAuthority(projection, authority)) {
-    throw new Error('The mission-support projection was malformed or no longer matches current authority.');
+  return {
+    callable: 'getGorgoneionMissionSupportProjection',
+    parseReply: (data, request) => {
+      if (request.sessionId !== authority.sessionId || !authorityIsCurrent(authority)) return undefined;
+      const projection = parseProjectionReply(data);
+      return projection && projectionMatchesAuthority(projection, authority) ? projection : undefined;
+    },
+  };
+}
+
+/** Confirm a loaded projection against the private server document before its faces are shown. */
+export async function confirmGorgoneionMissionSupportProjection(
+  projection: GorgoneionMissionSupportProjection,
+): Promise<GorgoneionMissionSupportProjection> {
+  const authority = captureMissionSupportAuthority();
+  if (!projectionMatchesAuthority(projection, authority)) {
+    throw new Error('The mission-support projection no longer matches current authority.');
   }
   const serverView = await getDocFromServer(doc(
     db(), `sessions/${authority.sessionId}/gorgoneionMissionSupportViews/${authority.actorUid}`,
@@ -193,25 +200,17 @@ export async function getGorgoneionMissionSupportProjection(): Promise<Gorgoneio
   return currentView;
 }
 
-export async function applyGorgoneionMissionSupport(
+/** Apply the exact inspected five-card partition once, through the command module. */
+export function gorgoneionMissionSupportAction(
   input: GorgoneionMissionSupportApplyInput,
-): Promise<GorgoneionMissionSupportCommandReply> {
+): ActionSpec<GorgoneionMissionSupportCommandReply> {
   const authority = captureMissionSupportAuthority();
   const projection = parseProjection(input.projection);
   if (!projection || !projectionMatchesAuthority(projection, authority) ||
       !exactSourceOrderPartition(projection, input.topCardIds, input.bottomCardIds)) {
     throw new Error('Refresh the exact inspected five-card partition before applying mission support.');
   }
-  const key = JSON.stringify([
-    projection.sessionId, projection.actorUid, projection.hostShipId, projection.dockingRevision,
-    projection.cardIds, input.topCardIds, input.bottomCardIds,
-  ]);
-  const requestId = pendingApply?.key === key ? pendingApply.requestId : window.crypto.randomUUID();
-  pendingApply = { key, requestId };
-  const callable = httpsCallable(functions(), 'applyGorgoneionMissionSupport');
-  const response = await callable({
-    sessionId: projection.sessionId,
-    requestId,
+  const payload = {
     actorUid: projection.actorUid,
     hostShipId: projection.hostShipId,
     dockingRevision: projection.dockingRevision,
@@ -219,14 +218,17 @@ export async function applyGorgoneionMissionSupport(
     cardIds: [...projection.cardIds],
     topCardIds: [...input.topCardIds],
     bottomCardIds: [...input.bottomCardIds],
-  });
-  if (!authorityIsCurrent(authority)) {
-    throw new Error('Gorgoneion Captain or docking authority changed while applying mission support.');
-  }
-  const result = parseApplyReply(isRecord(response) ? response.data : undefined, projection.sessionId, requestId);
-  if (!result) throw new Error('The mission-support receipt was malformed. Retry the unchanged partition.');
-  pendingApply = null;
-  return result;
+  };
+  return {
+    callable: 'applyGorgoneionMissionSupport',
+    payload,
+    retryIdentity: JSON.stringify(payload),
+    offline: 'fail-fast',
+    // A receipt that returns after the Captain or docking authority changed is not applied.
+    parseReply: (data, request) => request.sessionId === projection.sessionId && authorityIsCurrent(authority)
+      ? parseApplyReply(data, request.sessionId, request.requestId) ?? undefined
+      : undefined,
+  };
 }
 
 export function subscribeGorgoneionMissionSupportProjection(

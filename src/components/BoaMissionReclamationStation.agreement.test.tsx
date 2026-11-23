@@ -1,14 +1,14 @@
 import { render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('@/lib/firebase', () => ({ functions: () => 'functions' }));
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 
 import BoaMissionReclamationPanel from './BoaMissionReclamationPanel';
-import { readBoaMissionReclamationWorkspace } from '@/lib/boaMissionReclamationService';
+import { boaMissionReclamationWorkspaceRead } from '@/lib/boaMissionReclamationService';
 import { currentBoaReclamationStation } from '@/lib/boaReclamationStation';
 
 const control = { shuttleId: 'boa', ownerRoleId: 'capybara-recycler', ownerUid: 'holder',
@@ -35,22 +35,33 @@ function installSession(shuttleDockings: readonly ShuttleDocking[]): void {
   store.setSessionSnapshotFreshness('server');
 }
 
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+
+function renderPanel(docking: ShuttleDocking | undefined) {
+  return render(<CommandClientContext.Provider value={commands}>
+    <BoaMissionReclamationPanel control={control} docking={docking} />
+  </CommandClientContext.Provider>);
+}
+
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
-  mocks.call.mockResolvedValue({ data: {
+  transport = createInMemoryCommandTransport(() => ({
     status: 'available', sessionId: 's1', actorUid: 'holder', groupId: 'fleet-1',
     hostShipId: 'aegis', controlRevision: 4, cycle: 3, opportunities: [], lapsedChoices: [],
-  } });
+  }));
+  commands = createCommandClient(transport);
 });
 
 it('opens the procedure and accepts the read for a Boa docked once', async () => {
   installSession([atAegis]);
   const { session, me } = useSessionStore.getState();
   expect(currentBoaReclamationStation(session!, me!)).toEqual({ hostShipId: 'aegis', controlRevision: 4 });
-  render(<BoaMissionReclamationPanel control={control} docking={atAegis} />);
-  await waitFor(() => expect(mocks.callable).toHaveBeenCalledWith('functions', 'readBoaMissionReclamationWorkspace'));
+  renderPanel(atAegis);
+  await waitFor(() => expect(transport.calls).toContainEqual({
+    callable: 'readBoaMissionReclamationWorkspace', payload: { sessionId: 's1' } }));
   expect(screen.queryByText(STATION_REFUSAL)).not.toBeInTheDocument();
-  await expect(readBoaMissionReclamationWorkspace('s1')).resolves.toMatchObject({ hostShipId: 'aegis' });
+  await expect(commands.read(boaMissionReclamationWorkspaceRead()))
+    .resolves.toMatchObject({ kind: 'reply', reply: { hostShipId: 'aegis' } });
 });
 
 it.each([
@@ -60,8 +71,8 @@ it.each([
   installSession(dockings);
   const { session, me } = useSessionStore.getState();
   expect(currentBoaReclamationStation(session!, me!)).toBeNull();
-  render(<BoaMissionReclamationPanel control={control} docking={docking} />);
+  renderPanel(docking);
   expect(await screen.findByText(STATION_REFUSAL)).toBeInTheDocument();
-  await expect(readBoaMissionReclamationWorkspace('s1')).rejects.toThrow(/Boa Recycler station is unavailable/);
-  expect(mocks.call).not.toHaveBeenCalled();
+  expect(() => boaMissionReclamationWorkspaceRead()).toThrow(/Boa Recycler station is unavailable/);
+  expect(transport.calls).toEqual([]);
 });

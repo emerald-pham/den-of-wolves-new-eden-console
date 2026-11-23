@@ -51,8 +51,23 @@ export type CommandResult<Reply> =
   /** The same command was already in flight, so this send did nothing. */
   | Readonly<{ kind: 'dropped' }>;
 
+/** A read-only callable that loads a server-owned view. It takes no request id and changes nothing. */
+export interface ReadSpec<Reply> {
+  /** The callable Cloud Function name. */
+  readonly callable: string;
+  /** The read's own fields; the module adds `sessionId`. */
+  readonly payload?: Readonly<Record<string, unknown>>;
+  /** Accept only a view for this session; return undefined otherwise. */
+  readonly parseReply: (data: unknown, request: Readonly<{ sessionId: string }>) => Reply | undefined;
+}
+
+export type ReadResult<Reply> =
+  | Readonly<{ kind: 'reply'; reply: Reply }>
+  | Readonly<{ kind: 'error'; error: NormalizedCommandError }>;
+
 export interface CommandClient {
   send<Reply>(spec: ActionSpec<Reply>): Promise<CommandResult<Reply>>;
+  read<Reply>(spec: ReadSpec<Reply>): Promise<ReadResult<Reply>>;
 }
 
 /** Rejections that prove the server did not commit; any other failure may have. */
@@ -70,10 +85,26 @@ function outcomeUnknown(cause: unknown): boolean {
     !(code === 'resource-exhausted' && isRateLimitedCommandError(cause));
 }
 
+/**
+ * Whether a failed send may still have committed. While it may, the module keeps
+ * the request id, so resending the same action is an exact retry; after a
+ * confirmed rejection the next send starts fresh.
+ */
+export function commandOutcomeUnknown(error: NormalizedCommandError): boolean {
+  return !CONFIRMED_REJECTION_CODES.has(error.code) &&
+    !(error.code === 'resource-exhausted' && error.kind === 'rate-limited');
+}
+
 const STALE_SESSION_ERROR: NormalizedCommandError = {
   kind: 'unavailable-service',
   code: 'unavailable',
   message: FRESH_SERVER_AUTHORITY_MESSAGE,
+};
+
+const STALE_READ_ERROR: NormalizedCommandError = {
+  kind: 'unavailable-service',
+  code: 'unavailable',
+  message: 'Reconnect until the live session state returns to load this console.',
 };
 
 /** A reply that does not belong to this request: its outcome is unknown. */
@@ -116,6 +147,18 @@ export function createCommandClient(
         return { kind: 'error', error: normalizeCommandError(cause) };
       } finally {
         inFlight.delete(key);
+      }
+    },
+
+    async read<Reply>(spec: ReadSpec<Reply>): Promise<ReadResult<Reply>> {
+      const { session } = useSessionStore.getState();
+      if (!session || !hasFreshSessionAuthority()) return { kind: 'error', error: STALE_READ_ERROR };
+      const sessionId = session.id;
+      try {
+        const reply = spec.parseReply(await transport.call(spec.callable, { sessionId, ...spec.payload }), { sessionId });
+        return reply === undefined ? { kind: 'error', error: UNBOUND_REPLY_ERROR } : { kind: 'reply', reply };
+      } catch (cause) {
+        return { kind: 'error', error: normalizeCommandError(cause) };
       }
     },
   };

@@ -1,16 +1,25 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render as renderUi, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactElement, ReactNode } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { GameSession, HummingbirdHarvest as HummingbirdHarvestState } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import HummingbirdHarvest from './HummingbirdHarvest';
 
 let publishHarvest: ((harvest: HummingbirdHarvestState | null) => void) | undefined;
 let harvestListeners: Array<(harvest: HummingbirdHarvestState | null) => void> = [];
-const { rollHummingbirdHarvest, allocateHummingbirdHarvest } = vi.hoisted(() => ({
-  rollHummingbirdHarvest: vi.fn().mockResolvedValue(undefined),
-  allocateHummingbirdHarvest: vi.fn().mockResolvedValue(undefined),
-}));
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={client}>{children}</CommandClientContext.Provider>;
+}
+const render = (ui: ReactElement) => renderUi(ui, { wrapper: Commands });
+type Payload = Readonly<Record<string, unknown>>;
+const sent = (callable: string) => transport.calls.filter(call => call.callable === callable).map(call => call.payload);
+const unavailable = () => { throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' }); };
 
 vi.mock('@/lib/firestore', () => ({
   subscribeHummingbirdHarvest: vi.fn((_sessionId, _uid, onHarvest) => {
@@ -19,11 +28,6 @@ vi.mock('@/lib/firestore', () => ({
     onHarvest(null);
     return vi.fn();
   }),
-}));
-
-vi.mock('@/lib/hummingbirdHarvestService', () => ({
-  rollHummingbirdHarvest,
-  allocateHummingbirdHarvest,
 }));
 
 const docking = { shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: '2026-09-12T00:00:00.000Z' } as const;
@@ -87,10 +91,10 @@ beforeEach(() => {
   );
   useSessionStore.getState().setConnection('live');
   useSessionStore.getState().setSessionSnapshotFreshness('server');
-  rollHummingbirdHarvest.mockClear();
-  rollHummingbirdHarvest.mockResolvedValue(undefined);
-  allocateHummingbirdHarvest.mockClear();
-  allocateHummingbirdHarvest.mockResolvedValue(undefined);
+  // By default the in-memory server's receipt is not usable, so the private listener is the only result.
+  transport = createInMemoryCommandTransport(() => undefined);
+  let nextRequest = 0;
+  client = createCommandClient(transport, () => `request-${++nextRequest}`);
   publishHarvest = undefined;
   harvestListeners = [];
 });
@@ -100,20 +104,22 @@ it('rolls once, exposes both choices, and activates the visible choice with Ente
   render(<HummingbirdHarvest docking={docking} fuelled={true} />);
 
   await user.click(screen.getByRole('button', { name: /roll 2d6/i }));
-  expect(rollHummingbirdHarvest).toHaveBeenCalledWith(0, expect.any(String));
+  expect(transport.calls).toEqual([{ callable: 'rollHummingbirdHarvest',
+    payload: { sessionId: 's1', expectedRevision: 0, requestId: 'request-1' } }]);
 
   act(() => publishHarvest?.(pending));
   const firstChoice = screen.getByRole('button', { name: /die 1: 2 food \/ 5 water/i });
   expect(firstChoice).toBeVisible();
   firstChoice.focus();
   await user.keyboard('{Enter}');
-  expect(allocateHummingbirdHarvest).toHaveBeenCalledWith(1, 0, expect.any(String));
+  expect(sent('allocateHummingbirdHarvest')).toEqual([
+    { sessionId: 's1', expectedRevision: 1, foodDieIndex: 0, requestId: 'request-2' },
+  ]);
 });
 
 it('recovers the current private roll from a validated stale reply', async () => {
   const user = userEvent.setup();
-  rollHummingbirdHarvest.mockImplementationOnce(async (_revision: number, requestId: string) =>
-    staleReply(pending, requestId));
+  transport.handle((_callable, payload: Payload) => staleReply(pending, payload.requestId as string));
   render(<HummingbirdHarvest docking={docking} fuelled={true} />);
 
   await user.click(screen.getByRole('button', { name: /roll 2d6/i }));
@@ -133,7 +139,7 @@ it('uses the previous resolved revision when the next cycle starts', async () =>
   expect(screen.queryByText(/resolved this cycle/i)).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: /roll 2d6/i }));
 
-  expect(rollHummingbirdHarvest).toHaveBeenCalledWith(4, expect.any(String));
+  expect(sent('rollHummingbirdHarvest')).toEqual([{ sessionId: 's1', expectedRevision: 4, requestId: 'request-1' }]);
 });
 
 it('does not expose or retry a pending roll after its cycle advances', () => {
@@ -158,23 +164,23 @@ it('does not expose or retry a pending roll after its cycle advances', () => {
 
 it('retries an uncertain roll with the same request id and shows the committed server dice', async () => {
   const user = userEvent.setup();
-  rollHummingbirdHarvest
-    .mockRejectedValueOnce({ code: 'functions/unavailable' })
-    .mockImplementationOnce(async (_revision: number, requestId: string) => ({
-      ...staleReply({ ...pending, requestId }, requestId), status: 'committed',
-    }));
+  transport.handle(unavailable);
   render(<HummingbirdHarvest docking={docking} fuelled={true} />);
 
   await user.click(screen.getByRole('button', { name: /roll 2d6/i }));
   const retry = await screen.findByRole('button', { name: /retry roll request/i });
-  const originalRequestId = rollHummingbirdHarvest.mock.calls[0]?.[1];
+  const originalRequestId = sent('rollHummingbirdHarvest')[0]?.requestId;
   expect(originalRequestId).toEqual(expect.any(String));
+  transport.handle((_callable, payload: Payload) => {
+    const requestId = payload.requestId as string;
+    return { ...staleReply({ ...pending, requestId }, requestId), status: 'committed' };
+  });
 
   await user.click(retry);
 
   // The client sends only its revision and request identity; the dice shown
   // are the server's committed result for that same request.
-  expect(rollHummingbirdHarvest).toHaveBeenNthCalledWith(2, 0, originalRequestId);
+  expect(sent('rollHummingbirdHarvest')[1]).toEqual({ sessionId: 's1', expectedRevision: 0, requestId: originalRequestId });
   expect(await screen.findByRole('button', { name: /die 1: 2 food \/ 5 water/i })).toBeVisible();
   expect(screen.getByRole('button', { name: /die 2: 5 food \/ 2 water/i })).toBeVisible();
   expect(screen.queryByRole('button', { name: /retry roll request/i })).not.toBeInTheDocument();
@@ -182,27 +188,26 @@ it('retries an uncertain roll with the same request id and shows the committed s
 
 it('preserves the selected die and reuses the same request id after an uncertain allocation', async () => {
   const user = userEvent.setup();
-  allocateHummingbirdHarvest
-    .mockRejectedValueOnce({ code: 'functions/unavailable' })
-    .mockResolvedValueOnce(undefined);
+  transport.handle(unavailable);
   render(<HummingbirdHarvest docking={docking} fuelled={true} />);
   act(() => publishHarvest?.(pending));
 
   await user.click(screen.getByRole('button', { name: /die 2: 5 food \/ 2 water/i }));
   const retry = await screen.findByRole('button', { name: /retry die 2 allocation/i });
   expect(screen.getByRole('button', { name: /die 2: 5 food \/ 2 water/i })).toHaveAttribute('aria-pressed', 'true');
-  const originalRequestId = allocateHummingbirdHarvest.mock.calls[0]?.[2];
+  const originalRequestId = sent('allocateHummingbirdHarvest')[0]?.requestId;
+  expect(screen.queryByText(/raw transport detail/)).not.toBeInTheDocument();
 
   await user.click(retry);
 
-  expect(allocateHummingbirdHarvest).toHaveBeenNthCalledWith(2, 1, 1, originalRequestId);
+  expect(sent('allocateHummingbirdHarvest')[1])
+    .toEqual({ sessionId: 's1', expectedRevision: 1, foodDieIndex: 1, requestId: originalRequestId });
 });
 
 it('preserves a pending die choice after stale recovery and gives an explicit retry a fresh request id', async () => {
   const user = userEvent.setup();
   const newerPending = { ...pending, revision: 2, requestId: 'new-roll' };
-  allocateHummingbirdHarvest.mockImplementationOnce(async (_revision: number, _index: 0 | 1, requestId: string) =>
-    staleReply(newerPending, requestId));
+  transport.handle((_callable, payload: Payload) => staleReply(newerPending, payload.requestId as string));
   render(<HummingbirdHarvest docking={docking} fuelled={true} />);
   act(() => publishHarvest?.(pending));
 
@@ -210,20 +215,24 @@ it('preserves a pending die choice after stale recovery and gives an explicit re
 
   const retainedChoice = await screen.findByRole('button', { name: /die 2: 5 food \/ 2 water/i });
   expect(retainedChoice).toHaveAttribute('aria-pressed', 'true');
-  expect(allocateHummingbirdHarvest).toHaveBeenCalledTimes(1);
-  const firstRequestId = allocateHummingbirdHarvest.mock.calls[0]?.[2];
+  expect(sent('allocateHummingbirdHarvest')).toHaveLength(1);
+  const firstRequestId = sent('allocateHummingbirdHarvest')[0]?.requestId;
 
   await user.click(retainedChoice);
 
-  expect(allocateHummingbirdHarvest).toHaveBeenCalledTimes(2);
-  expect(allocateHummingbirdHarvest).toHaveBeenLastCalledWith(2, 1, expect.any(String));
-  expect(allocateHummingbirdHarvest.mock.calls[1]?.[2]).not.toBe(firstRequestId);
+  expect(sent('allocateHummingbirdHarvest')).toHaveLength(2);
+  expect(sent('allocateHummingbirdHarvest')[1])
+    .toEqual({ sessionId: 's1', expectedRevision: 2, foodDieIndex: 1, requestId: expect.any(String) });
+  expect(sent('allocateHummingbirdHarvest')[1]?.requestId).not.toBe(firstRequestId);
 });
 
 it('does not let a delayed stale reply replace a newer private listener snapshot', async () => {
   const user = userEvent.setup();
-  const request = deferred<Record<string, unknown>>();
-  rollHummingbirdHarvest.mockReturnValueOnce(request.promise);
+  const request = deferred<void>();
+  transport.handle(async (_callable, payload: Payload) => {
+    await request.promise;
+    return staleReply(pending, payload.requestId as string);
+  });
   render(<HummingbirdHarvest docking={docking} fuelled={true} />);
 
   await user.click(screen.getByRole('button', { name: /roll 2d6/i }));
@@ -233,7 +242,7 @@ it('does not let a delayed stale reply replace a newer private listener snapshot
   };
   act(() => publishHarvest?.(resolved));
   await act(async () => {
-    request.resolve(staleReply(pending, 'late-roll'));
+    request.resolve();
   });
 
   expect(screen.getByText(/2 food and 5 water added/i)).toHaveAttribute('role', 'status');
@@ -242,8 +251,11 @@ it('does not let a delayed stale reply replace a newer private listener snapshot
 
 it('discards a delayed private stale reply after the Explorer role is lost', async () => {
   const user = userEvent.setup();
-  const request = deferred<Record<string, unknown>>();
-  rollHummingbirdHarvest.mockReturnValueOnce(request.promise);
+  const request = deferred<void>();
+  transport.handle(async (_callable, payload: Payload) => {
+    await request.promise;
+    return staleReply(pending, payload.requestId as string);
+  });
   render(<HummingbirdHarvest docking={docking} fuelled={true} />);
 
   await user.click(screen.getByRole('button', { name: /roll 2d6/i }));
@@ -251,7 +263,7 @@ it('discards a delayed private stale reply after the Explorer role is lost', asy
     ...useSessionStore.getState().me!, activeConsoleRoleId: 'quellon-captain',
   }));
   await act(async () => {
-    request.resolve(staleReply(pending, 'late-roll'));
+    request.resolve();
   });
 
   expect(screen.queryByRole('button', { name: /die 1:/i })).not.toBeInTheDocument();
@@ -273,14 +285,17 @@ it.each([
   }, /active Quellon Explorer console is required/i],
 ] as const)('hides a delayed private stale reply after %s', async (_label, revokeAuthority, statusPattern) => {
   const user = userEvent.setup();
-  const request = deferred<Record<string, unknown>>();
-  rollHummingbirdHarvest.mockReturnValueOnce(request.promise);
+  const request = deferred<void>();
+  transport.handle(async (_callable, payload: Payload) => {
+    await request.promise;
+    return staleReply(pending, payload.requestId as string);
+  });
   render(<HummingbirdHarvest docking={docking} fuelled={true} />);
 
   await user.click(screen.getByRole('button', { name: /roll 2d6/i }));
   act(revokeAuthority);
   await act(async () => {
-    request.resolve(staleReply(pending, 'late-roll'));
+    request.resolve();
   });
 
   expect(screen.queryByRole('button', { name: /die 1:/i })).not.toBeInTheDocument();
@@ -348,4 +363,17 @@ it('clears the receipt when a replacement supersedes the Explorer console', () =
   expect(screen.queryByRole('button', { name: /die 1: 2 food/i })).not.toBeInTheDocument();
   act(() => harvestListeners[0]?.(pending));
   expect(screen.queryByRole('button', { name: /die 1: 2 food/i })).not.toBeInTheDocument();
+});
+
+it('shows normalised copy instead of the server text when the roll is rejected', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: harvest ledger 3 != 4'), { code: 'functions/permission-denied' });
+  });
+  render(<HummingbirdHarvest docking={docking} fuelled={true} />);
+
+  await user.click(screen.getByRole('button', { name: /roll 2d6/i }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('This command is not available to the current station.');
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });

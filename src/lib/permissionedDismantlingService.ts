@@ -2,6 +2,7 @@ import { doc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { db } from './firestore';
 import { functions } from './firebase';
+import type { ActionSpec } from './commandClient';
 import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { dismantlingRewardFor, PERMISSIONED_DISMANTLING_CRAFT_IDS } from '@/data/shuttles';
@@ -335,39 +336,49 @@ export async function declinePermissionedDismantling(input: Readonly<{
   return data as unknown as DismantlingDeclineReply;
 }
 
-export async function applyPermissionedDismantling(input: Readonly<{
-  inbox: PermissionedDismantlingInbox;
-  requestId: string;
-}>): Promise<DismantlingApplyReply> {
-  const { session, me } = requireActor(input.inbox.sessionId);
+/**
+ * Apply the exact consented request, sent through the command module. Only the
+ * original craft holder, still docked at the target, can build it, and only a
+ * reply for this request while that holder keeps authority is accepted.
+ */
+export function permissionedDismantlingApplyAction(
+  inbox: PermissionedDismantlingInbox,
+): ActionSpec<DismantlingApplyReply> {
+  const { session, me } = requireActor(inbox.sessionId);
   const proposalBinding = currentProposalBinding({
-    proposalId: input.inbox.proposalId,
-    craftId: input.inbox.craftId,
-    targetShipId: input.inbox.targetShipId,
-    targetConsoleId: input.inbox.targetConsoleId,
+    proposalId: inbox.proposalId,
+    craftId: inbox.craftId,
+    targetShipId: inbox.targetShipId,
+    targetConsoleId: inbox.targetConsoleId,
   });
   if (session.id !== proposalBinding.session.id || me.uid !== proposalBinding.uid ||
-      input.inbox.status !== 'consented' || !input.inbox.consentId ||
-      !ID_PATTERN.test(input.requestId)) {
+      inbox.status !== 'consented' || !inbox.consentId) {
     throw new Error('Only the original engineering-craft holder can apply an exact current consent.');
   }
-  const consentId = input.inbox.consentId;
-  const craftReward = reward(input.inbox.craftId);
+  const consentId = inbox.consentId;
+  const craftReward = reward(inbox.craftId);
   if (!craftReward) throw new Error('This craft cannot perform permissioned dismantling.');
-  const { data } = await callable<unknown>('applyPermissionedDismantling', {
-    sessionId: session.id, requestId: input.requestId, proposalId: input.inbox.proposalId,
-    consentId, expectedTargetRevision: input.inbox.targetRevision,
-  });
-  if (!isRecord(data) || (data.status !== 'applied' && data.status !== 'replayed') ||
-      data.sessionId !== session.id || data.requestId !== input.requestId ||
-      data.proposalId !== input.inbox.proposalId || data.consentId !== consentId ||
-      data.targetShipId !== input.inbox.targetShipId || data.targetConsoleId !== input.inbox.targetConsoleId ||
-      !isCounter(data.targetRevision) ||
-      data[craftReward.gain] !== craftReward.value || !isCounter(data[craftReward.after])) {
-    throw new Error('The permissioned-dismantling apply reply was malformed.');
-  }
-  requireSameProposalAuthority(proposalBinding);
-  return data as unknown as DismantlingApplyReply;
+  return {
+    callable: 'applyPermissionedDismantling',
+    payload: { proposalId: inbox.proposalId, consentId, expectedTargetRevision: inbox.targetRevision },
+    offline: 'fail-fast',
+    parseReply: (data, request) => {
+      if (!isRecord(data) || (data.status !== 'applied' && data.status !== 'replayed') ||
+          data.sessionId !== request.sessionId || data.requestId !== request.requestId ||
+          data.proposalId !== inbox.proposalId || data.consentId !== consentId ||
+          data.targetShipId !== inbox.targetShipId || data.targetConsoleId !== inbox.targetConsoleId ||
+          !isCounter(data.targetRevision) ||
+          data[craftReward.gain] !== craftReward.value || !isCounter(data[craftReward.after])) {
+        return undefined;
+      }
+      try {
+        requireSameProposalAuthority(proposalBinding);
+      } catch {
+        return undefined;
+      }
+      return data as unknown as DismantlingApplyReply;
+    },
+  };
 }
 
 export function subscribePermissionedDismantlingInbox(

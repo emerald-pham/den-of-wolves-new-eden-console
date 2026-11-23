@@ -1,17 +1,32 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render as renderUi, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactElement, ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Player } from '@/types/game';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
+import type * as SmallShipJumpServiceModule from '@/lib/smallShipJumpService';
 import SmallShipJumpWorkspace from './SmallShipJumpWorkspace';
 
-vi.mock('@/lib/smallShipJumpService', () => ({
-  getSmallShipJumpWorkspace: vi.fn(),
-  jumpSmallShip: vi.fn(),
+// The Team Phase charge still runs through the small-ship maintenance service.
+vi.mock('@/lib/smallShipJumpService', async (importOriginal) => ({
+  ...(await importOriginal<typeof SmallShipJumpServiceModule>()),
   chargeSmallShipJumpDrive: vi.fn(),
 }));
 
 const movementService = await import('@/lib/smallShipJumpService');
+
+type Payload = Readonly<Record<string, unknown>>;
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
+let jumpReply: (payload: Payload) => unknown;
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={client}>{children}</CommandClientContext.Provider>;
+}
+const render = (ui: ReactElement) => renderUi(ui, { wrapper: Commands });
+const jumps = () => transport.calls.filter((call) => call.callable === 'jumpSmallShip').map((call) => call.payload);
 
 const session = {
   id: 'small-jump-workspace', name: 'Jump review', joinCode: '4821', phase: 'active', currentTurn: 4,
@@ -52,11 +67,16 @@ function installCaptain() {
   useSessionStore.getState().setSessionSnapshotFreshness('server');
 }
 
+let workspaceProjection: Record<string, unknown>;
+
 beforeEach(() => {
-  vi.mocked(movementService.getSmallShipJumpWorkspace).mockReset();
-  vi.mocked(movementService.jumpSmallShip).mockReset();
   vi.mocked(movementService.chargeSmallShipJumpDrive).mockReset();
-  vi.mocked(movementService.getSmallShipJumpWorkspace).mockResolvedValue(projection as never);
+  workspaceProjection = projection;
+  jumpReply = () => { throw new Error('No jump reply'); };
+  // The in-memory server answers the workspace read with its projection and each jump with jumpReply.
+  transport = createInMemoryCommandTransport((callable, payload) =>
+    callable === 'getSmallShipJumpWorkspace' ? workspaceProjection : jumpReply(payload));
+  client = createCommandClient(transport);
   installCaptain();
 });
 
@@ -78,29 +98,30 @@ describe('Small Ship Jump Drive workspace', () => {
 
   it('submits the current movement, docking, and charge revisions with a server-resolved destination', async () => {
     const user = userEvent.setup();
-    vi.mocked(movementService.jumpSmallShip).mockResolvedValue({
-      status: 'committed', origin: '0000', destination: '5143', length: 'short', fuelCost: 1,
+    jumpReply = (payload) => ({
+      status: 'committed', sessionId: payload.sessionId, smallShipId: 'gorgoneion', requestId: payload.requestId,
+      origin: '0000', destination: '5143', length: 'short', fuelCost: 1,
       remainingHostFuel: 4, movementRevision: 3, dockingRevision: 4, cycleRevision: 9,
-    } as never);
+    });
     render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
 
     const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
     await user.selectOptions(within(workspace).getByRole('combobox', { name: 'Known destination' }), '5143');
     await user.click(within(workspace).getByRole('button', { name: 'Execute jump' }));
 
-    expect(movementService.jumpSmallShip).toHaveBeenCalledWith(expect.objectContaining({
-      smallShipId: 'gorgoneion', hostShipId: 'aegis', destination: '5143',
+    expect(jumps()).toEqual([{
+      sessionId: session.id, smallShipId: 'gorgoneion', hostShipId: 'aegis', destination: '5143',
       expectedOrigin: '0000', expectedMovementRevision: 2, expectedDockingRevision: 3, expectedCycleRevision: 8,
       requestId: expect.stringMatching(/^[A-Za-z0-9_-]{1,128}$/),
-    }), false);
+    }]);
     expect(await within(workspace).findByText(/committed.*5143.*host fuel 4/i)).toBeInTheDocument();
   });
 
   it('exposes a Team Phase charge control and records its successful result', async () => {
     const user = userEvent.setup();
-    vi.mocked(movementService.getSmallShipJumpWorkspace).mockResolvedValue({
+    workspaceProjection = {
       ...projection, phase: 'team', cycleStep: 4, cycleTurn: 4, cycleCharges: ['missile-array'], charged: false,
-    } as never);
+    };
     vi.mocked(movementService.chargeSmallShipJumpDrive).mockResolvedValue({ status: 'committed' } as never);
     render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
 
@@ -114,19 +135,38 @@ describe('Small Ship Jump Drive workspace', () => {
 
   it('keeps the same request identity when the first jump response is uncertain', async () => {
     const user = userEvent.setup();
-    vi.mocked(movementService.jumpSmallShip)
-      .mockRejectedValueOnce(new Error('connection result unavailable'))
-      .mockResolvedValueOnce({ status: 'replayed', destination: '5143', remainingHostFuel: 4 } as never);
+    jumpReply = () => {
+      throw Object.assign(new Error('connection result unavailable'), { code: 'functions/unavailable' });
+    };
     render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
 
     const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
     await user.selectOptions(within(workspace).getByRole('combobox', { name: 'Known destination' }), '5143');
     await user.click(within(workspace).getByRole('button', { name: 'Execute jump' }));
-    await user.click(await within(workspace).findByRole('button', { name: 'Retry exact jump' }));
+    const retry = await within(workspace).findByRole('button', { name: 'Retry exact jump' });
+    expect(within(workspace).queryByText(/connection result unavailable/)).not.toBeInTheDocument();
+    jumpReply = (payload) => ({ status: 'replayed', sessionId: payload.sessionId, smallShipId: 'gorgoneion',
+      requestId: payload.requestId, destination: '5143', remainingHostFuel: 4 });
+    await user.click(retry);
 
-    const attempts = vi.mocked(movementService.jumpSmallShip).mock.calls;
+    const attempts = jumps();
     expect(attempts).toHaveLength(2);
-    expect(attempts[0]?.[0].requestId).toBe(attempts[1]?.[0].requestId);
+    expect(attempts[0]?.requestId).toBe(attempts[1]?.requestId);
     await waitFor(() => expect(within(workspace).getByText(/replayed.*5143/i)).toBeInTheDocument());
+  });
+
+  it('shows normalised copy instead of the server text when the jump is rejected', async () => {
+    const user = userEvent.setup();
+    jumpReply = () => {
+      throw Object.assign(new Error('raw server detail: route 0000 -> 5143 unknown'), { code: 'functions/permission-denied' });
+    };
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await user.selectOptions(within(workspace).getByRole('combobox', { name: 'Known destination' }), '5143');
+    await user.click(within(workspace).getByRole('button', { name: 'Execute jump' }));
+
+    expect(await within(workspace).findByRole('alert')).toHaveTextContent('This command is not available to the current station.');
+    expect(within(workspace).queryByText(/raw server detail/)).not.toBeInTheDocument();
   });
 });

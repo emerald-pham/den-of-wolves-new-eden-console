@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
-  activateEndeavourEcmDevice,
   createEndeavourEcmDeviceAttempt,
-  readEndeavourEcmDeviceWorkspace,
-  retryEndeavourEcmDeviceAttempt,
+  endeavourEcmDeviceAction,
+  endeavourEcmDeviceRetryAction,
+  endeavourEcmDeviceWorkspaceRead,
   type EndeavourEcmDeviceAttempt,
   type EndeavourEcmDeviceReply,
   type EndeavourEcmDeviceWorkspace,
@@ -42,16 +43,14 @@ function currentResult(value: EndeavourEcmDeviceWorkspace): EndeavourEcmDevicePr
   return { status: 'ready', groupId: value.pursuit.groupId, pursuit: value.pursuit.current };
 }
 
-function isDefinitiveRejection(cause: unknown): boolean {
-  if (typeof cause !== 'object' || cause === null || !('code' in cause)) return false;
-  const code = cause.code;
-  return typeof code === 'string' && [
-    'functions/unauthenticated',
-    'functions/permission-denied',
-    'functions/invalid-argument',
-    'functions/not-found',
-    'functions/failed-precondition',
-  ].includes(code);
+/** Rejections that prove the server did not commit; any other failure leaves the outcome uncertain. */
+const DEFINITIVE_REJECTION_CODES: ReadonlySet<string> = new Set([
+  'unauthenticated', 'permission-denied', 'invalid-argument', 'not-found', 'failed-precondition',
+]);
+
+/** Client-authored guard copy from a spec builder that refused to send. */
+function guardMessage(guard: unknown, fallback: string): string {
+  return guard instanceof Error && guard.message ? guard.message : fallback;
 }
 
 export default function EndeavourEcmDevicePanel({ control }: { readonly control: ShuttleControlEntry }) {
@@ -74,6 +73,7 @@ export default function EndeavourEcmDevicePanel({ control }: { readonly control:
     value: EndeavourEcmDeviceReply;
   }> | null>(null);
   const [error, setError] = useState('');
+  const commands = useCommandClient();
   const generation = useRef(0);
   const sessionId = session?.id;
   const uid = me?.uid;
@@ -99,19 +99,25 @@ export default function EndeavourEcmDevicePanel({ control }: { readonly control:
     setLoading(true);
     setError('');
     try {
-      const next = await readEndeavourEcmDeviceWorkspace();
-      if (currentGeneration !== generation.current || !isCurrentScientistHolder(sessionId, uid)) return null;
-      setLoadedWorkspace({ identityKey, value: next });
-      return next;
-    } catch (cause) {
-      if (currentGeneration === generation.current && isCurrentScientistHolder(sessionId, uid)) {
-        setError(cause instanceof Error && cause.message ? cause.message : 'ECM Device status could not be loaded.');
+      let spec;
+      try {
+        spec = endeavourEcmDeviceWorkspaceRead();
+      } catch (guard) {
+        setError(guardMessage(guard, 'ECM Device status could not be loaded.'));
+        return null;
       }
-      return null;
+      const outcome = await commands.read(spec);
+      if (currentGeneration !== generation.current || !isCurrentScientistHolder(sessionId, uid)) return null;
+      if (outcome.kind === 'error') {
+        setError(outcome.error.message);
+        return null;
+      }
+      setLoadedWorkspace({ identityKey, value: outcome.reply });
+      return outcome.reply;
     } finally {
       if (currentGeneration === generation.current) setLoading(false);
     }
-  }, [entitled, identityKey, sessionId, uid]);
+  }, [commands, entitled, identityKey, sessionId, uid]);
 
   useEffect(() => {
     void reload();
@@ -123,40 +129,38 @@ export default function EndeavourEcmDevicePanel({ control }: { readonly control:
         snapshotFreshness !== 'server' || !window.navigator.onLine) return;
     if (retry ? !activeAttempt : (!canActivate || !workspace)) return;
     let attempt = retry ? activeAttempt : null;
+    let spec;
     try {
       if (!attempt) {
         if (!workspace) return;
         attempt = createEndeavourEcmDeviceAttempt(workspace);
-        setPendingAttempt({ identityKey, attempt });
       }
-      setBusy(true);
-      setError('');
-      const result = retry
-        ? await retryEndeavourEcmDeviceAttempt(attempt)
-        : await activateEndeavourEcmDevice(attempt);
-      if (!isCurrentScientistHolder(sessionId, uid)) return;
-      setLastSuccess({ identityKey, value: result });
-      setPendingAttempt(null);
-      await reload();
-    } catch (cause) {
-      if (isCurrentScientistHolder(sessionId, uid)) {
-        if (isDefinitiveRejection(cause)) {
-          setPendingAttempt(null);
-          const message = cause instanceof Error && cause.message
-            ? cause.message
-            : 'The ECM Device request was rejected.';
-          await reload();
-          if (isCurrentScientistHolder(sessionId, uid)) setError(message);
-        } else {
-          setError(cause instanceof Error && cause.message
-            ? cause.message
-            : 'The ECM Device result is uncertain. Retry the same request or refresh.');
-        }
+      spec = retry ? endeavourEcmDeviceRetryAction(attempt) : endeavourEcmDeviceAction(attempt);
+    } catch (guard) {
+      setError(guardMessage(guard, 'Endeavour ECM Device state changed. Refresh before use.'));
+      return;
+    }
+    if (!retry) setPendingAttempt({ identityKey, attempt });
+    setBusy(true);
+    setError('');
+    try {
+      const outcome = await commands.send(spec);
+      if (outcome.kind === 'dropped' || !isCurrentScientistHolder(sessionId, uid)) return;
+      if (outcome.kind === 'reply') {
+        setLastSuccess({ identityKey, value: outcome.reply });
+        setPendingAttempt(null);
+        await reload();
+      } else if (DEFINITIVE_REJECTION_CODES.has(outcome.error.code)) {
+        setPendingAttempt(null);
+        await reload();
+        if (isCurrentScientistHolder(sessionId, uid)) setError(outcome.error.message);
+      } else {
+        setError(outcome.error.message);
       }
     } finally {
       if (isCurrentScientistHolder(sessionId, uid)) setBusy(false);
     }
-  }, [activeAttempt, canActivate, connection, entitled, identityKey, reload, sessionId,
+  }, [activeAttempt, canActivate, commands, connection, entitled, identityKey, reload, sessionId,
     snapshotFreshness, uid, workspace]);
 
   if (!entitled) return null;

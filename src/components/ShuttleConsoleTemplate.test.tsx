@@ -17,9 +17,6 @@ vi.mock('./PressConfetti', () => ({ default: () => <section aria-label="Newspape
 vi.mock('./PressDispatch', () => ({ default: () => <section aria-label="Press dispatch desk" /> }));
 vi.mock('./MacawRepairPanel', () => ({ default: () => <section aria-label="Macaw repair controls" /> }));
 vi.mock('./BoaRecyclingPanel', () => ({ default: () => <section aria-label="Boa recycling controls" /> }));
-vi.mock('@/lib/boaMissionReclamationService', () => ({
-  readBoaMissionReclamationWorkspace: vi.fn(), chooseBoaMissionReclamationOpportunity: vi.fn(),
-}));
 vi.mock('@/components/WolfAttackAftermathActionPanel', () => ({
   default: ({ operator }: { operator: { shuttleId: string } }) => <section aria-label={`${operator.shuttleId} aftermath controls`} />,
 }));

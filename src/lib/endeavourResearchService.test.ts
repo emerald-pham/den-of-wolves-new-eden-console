@@ -1,30 +1,43 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
+import { createCommandClient, type CommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 import {
-  advanceEndeavourResearchTrack,
-  buildEndeavourScienceDevice,
   createEndeavourResearchAttempt,
   createEndeavourScienceDeviceAttempt,
-  readEndeavourResearchWorkspace,
-  retryEndeavourResearchAttempt,
-  retryUncertainEndeavourScienceDevice,
+  endeavourResearchAction,
+  endeavourResearchRetryAction,
+  endeavourResearchWorkspaceRead,
+  endeavourScienceDeviceAction,
+  endeavourScienceDeviceRetryAction,
   type EndeavourResearchAttempt,
   type EndeavourResearchWorkspace,
 } from './endeavourResearchService';
 import { endeavourScienceDeviceBuildCost } from '../../functions/src/endeavourScienceDevices';
 import { ENDEAVOUR_RESEARCH_TRACKS } from '../../functions/src/endeavourResearch';
 
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
+type Payload = Readonly<Record<string, unknown>>;
+
+/** The in-memory server answers the next request with `reply(payload)`. */
+function answer(reply: (payload: Payload) => unknown): void {
+  transport.handle((_callable, payload) => reply(payload));
+}
+
+/** The in-memory server holds the next request until the test settles it. */
+function deferAnswer(reply: (payload: Payload) => unknown): () => void {
+  let settle!: () => void;
+  transport.handle((_callable, payload) => new Promise((resolve) => { settle = () => resolve(reply(payload)); }));
+  return () => settle();
+}
+
 const deviceAttempt = {
-  sessionId: 's1', requestId: 'device-1', expectedControlRevision: 4,
+  sessionId: 's1', expectedControlRevision: 4,
   expectedResearchRevision: 0, expectedDeviceRevision: 0, expectedCycle: 3, deviceId: 'ecm-device',
 } as const;
 const deviceReply = {
-  status: 'committed', sessionId: 's1', requestId: 'device-1', cycle: 3, deviceId: 'ecm-device',
+  status: 'committed', sessionId: 's1', requestId: 'request-1', cycle: 3, deviceId: 'ecm-device',
   deviceRevision: 1, built: true, materialCost: 18, shepherdMaterials: 12,
 } as const;
 
@@ -44,9 +57,9 @@ const workspace: EndeavourResearchWorkspace = {
   },
 };
 
-function committedReply(attempt: EndeavourResearchAttempt) {
+function committedReply(attempt: EndeavourResearchAttempt, requestId: unknown) {
   return {
-    status: 'committed', sessionId: attempt.sessionId, requestId: attempt.requestId,
+    status: 'committed', sessionId: attempt.sessionId, requestId,
     cycle: attempt.expectedCycle, researchRevision: attempt.expectedResearchRevision + 1,
     trackId: attempt.trackId, funding: attempt.funding,
     oreCost: attempt.funding === 'standard' ? 0 : 5,
@@ -59,9 +72,9 @@ function committedReply(attempt: EndeavourResearchAttempt) {
   };
 }
 
-function staleReply(attempt: EndeavourResearchAttempt) {
+function staleReply(attempt: EndeavourResearchAttempt, requestId: unknown) {
   return {
-    status: 'stale', sessionId: attempt.sessionId, requestId: attempt.requestId,
+    status: 'stale', sessionId: attempt.sessionId, requestId,
     trackId: attempt.trackId, funding: attempt.funding,
     expected: {
       cycle: attempt.expectedCycle,
@@ -77,9 +90,9 @@ function staleReply(attempt: EndeavourResearchAttempt) {
 }
 
 beforeEach(() => {
-  mocks.call.mockReset();
-  mocks.callable.mockReset();
-  mocks.callable.mockReturnValue(mocks.call);
+  let requestIndex = 0;
+  transport = createInMemoryCommandTransport();
+  client = createCommandClient(transport, () => `request-${++requestIndex}`);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner',
@@ -98,10 +111,9 @@ beforeEach(() => {
 });
 
 it('reads and validates the private research workspace through the named callable', async () => {
-  mocks.call.mockResolvedValueOnce({ data: workspace });
-  await expect(readEndeavourResearchWorkspace()).resolves.toEqual(workspace);
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'readEndeavourResearchWorkspace');
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1' });
+  answer(() => workspace);
+  await expect(client.read(endeavourResearchWorkspaceRead())).resolves.toEqual({ kind: 'reply', reply: workspace });
+  expect(transport.calls).toEqual([{ callable: 'readEndeavourResearchWorkspace', payload: { sessionId: 's1' } }]);
 });
 
 it('accepts the server-normalized legacy Used ECM projection at revision one', async () => {
@@ -122,17 +134,14 @@ it('accepts the server-normalized legacy Used ECM projection at revision one', a
       buildCosts: { 'ecm-device': null, 'wolf-agent-detector': 18 },
     },
   };
-  mocks.call.mockResolvedValueOnce({ data: legacyWorkspace });
-  await expect(readEndeavourResearchWorkspace()).resolves.toEqual(legacyWorkspace);
+  answer(() => legacyWorkspace);
+  await expect(client.read(endeavourResearchWorkspaceRead())).resolves.toEqual({ kind: 'reply', reply: legacyWorkspace });
   expect(createEndeavourScienceDeviceAttempt({ workspace: legacyWorkspace, deviceId: 'wolf-agent-detector' }))
     .toMatchObject({ expectedDeviceRevision: 1, deviceId: 'wolf-agent-detector' });
 });
 
 it('binds construction to the private source quote, current material stock, and observed revisions', () => {
-  expect(createEndeavourScienceDeviceAttempt({ workspace, deviceId: 'ecm-device' })).toMatchObject({
-    sessionId: 's1', expectedControlRevision: 4, expectedResearchRevision: 0,
-    expectedDeviceRevision: 0, expectedCycle: 3, deviceId: 'ecm-device',
-  });
+  expect(createEndeavourScienceDeviceAttempt({ workspace, deviceId: 'ecm-device' })).toEqual(deviceAttempt);
   expect(() => createEndeavourScienceDeviceAttempt({
     workspace: { ...workspace, scienceDevices: { ...workspace.scienceDevices!, shepherdMaterials: 17 } },
     deviceId: 'ecm-device',
@@ -145,13 +154,16 @@ it('binds construction to the private source quote, current material stock, and 
 });
 
 it('submits the exact Scientist build payload and accepts only its request-bound committed result', async () => {
-  mocks.call.mockResolvedValueOnce({ data: deviceReply });
-  await expect(buildEndeavourScienceDevice(deviceAttempt)).resolves.toMatchObject({ status: 'committed' });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'buildEndeavourScienceDevice');
-  expect(mocks.call).toHaveBeenCalledWith(deviceAttempt);
+  answer((payload) => ({ ...deviceReply, requestId: payload.requestId }));
+  await expect(client.send(endeavourScienceDeviceAction(deviceAttempt)))
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'committed', requestId: 'request-1' } });
+  expect(transport.calls).toEqual([{ callable: 'buildEndeavourScienceDevice', payload: {
+    sessionId: 's1', requestId: 'request-1', expectedControlRevision: 4, expectedResearchRevision: 0,
+    expectedDeviceRevision: 0, expectedCycle: 3, deviceId: 'ecm-device',
+  } }]);
 
-  mocks.call.mockResolvedValueOnce({ data: { ...deviceReply, requestId: 'other-request' } });
-  await expect(buildEndeavourScienceDevice(deviceAttempt)).rejects.toThrow(/invalid Endeavour science device result/i);
+  answer((payload) => ({ ...deviceReply, requestId: payload.requestId, deviceId: 'wolf-agent-detector' }));
+  await expect(client.send(endeavourScienceDeviceAction(deviceAttempt))).resolves.toMatchObject({ kind: 'error' });
 });
 
 it('retries the identical build receipt after a same-Scientist cycle rollover', async () => {
@@ -161,33 +173,34 @@ it('retries the identical build receipt after a same-Scientist cycle rollover', 
     currentTurn: 4,
     shuttleControl: { endeavour: { ...session.shuttleControl!.endeavour!, revision: 5 } },
   } });
-  mocks.call.mockResolvedValueOnce({ data: { ...deviceReply, status: 'replayed' } });
-  await expect(retryUncertainEndeavourScienceDevice(deviceAttempt)).resolves.toMatchObject({ status: 'replayed' });
-  expect(mocks.call).toHaveBeenCalledWith(deviceAttempt);
+  expect(() => endeavourScienceDeviceAction(deviceAttempt)).toThrow(/authority changed/i);
+  answer((payload) => ({ ...deviceReply, requestId: payload.requestId, status: 'replayed' }));
+  await expect(client.send(endeavourScienceDeviceRetryAction(deviceAttempt)))
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'replayed' } });
+  expect(transport.calls[0]?.payload).toMatchObject({ expectedControlRevision: 4, expectedCycle: 3 });
 });
 
 it('sends only the selected track, funding, and observed revision/cycle/control CAS', async () => {
   const attempt = createEndeavourResearchAttempt({ workspace, trackId: 'reactor', funding: 'shepherd-ore' });
-  mocks.call.mockResolvedValueOnce({ data: committedReply(attempt) });
-  await expect(advanceEndeavourResearchTrack(attempt)).resolves.toEqual({ status: 'committed' });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'advanceEndeavourResearchTrack');
-  expect(mocks.call).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: attempt.requestId, expectedControlRevision: 4,
+  answer((payload) => committedReply(attempt, payload.requestId));
+  await expect(client.send(endeavourResearchAction(attempt)))
+    .resolves.toEqual({ kind: 'reply', reply: { status: 'committed' } });
+  expect(transport.calls).toEqual([{ callable: 'advanceEndeavourResearchTrack', payload: {
+    sessionId: 's1', requestId: 'request-1', expectedControlRevision: 4,
     expectedResearchRevision: 0, expectedCycle: 3, trackId: 'reactor', funding: 'shepherd-ore',
-  });
+  } }]);
 });
 
 it('accepts only a minimal stale envelope bound to the exact request and observed revisions', async () => {
   const attempt = createEndeavourResearchAttempt({ workspace, trackId: 'reactor', funding: 'standard' });
-  const envelope = staleReply(attempt);
-  mocks.call.mockResolvedValueOnce({ data: envelope });
-  await expect(advanceEndeavourResearchTrack(attempt)).resolves.toEqual(envelope);
+  answer((payload) => staleReply(attempt, payload.requestId));
+  await expect(client.send(endeavourResearchAction(attempt)))
+    .resolves.toEqual({ kind: 'reply', reply: staleReply(attempt, 'request-1') });
 });
 
 it('fails closed on malformed, mismatched, or privacy-expanded stale envelopes', async () => {
   const attempt = createEndeavourResearchAttempt({ workspace, trackId: 'reactor', funding: 'standard' });
-  const valid = staleReply(attempt);
-  const invalid = [
+  const invalid = (valid: ReturnType<typeof staleReply>) => [
     { ...valid, progress: { reactor: 99 } },
     { ...valid, currentMaterialCost: 7 },
     { ...valid, shepherdOre: 10 },
@@ -196,29 +209,30 @@ it('fails closed on malformed, mismatched, or privacy-expanded stale envelopes',
     { ...valid, current: { ...valid.current, controlRevision: 9 } },
     { ...valid, current: { ...valid.current, researchRevision: attempt.expectedResearchRevision } },
   ];
-  for (const data of invalid) {
-    mocks.call.mockResolvedValueOnce({ data });
-    await expect(advanceEndeavourResearchTrack(attempt)).rejects.toThrow(/invalid Endeavour research result/i);
+  for (let index = 0; index < invalid(staleReply(attempt, '')).length; index += 1) {
+    answer((payload) => invalid(staleReply(attempt, payload.requestId))[index]);
+    await expect(client.send(endeavourResearchAction(attempt))).resolves.toMatchObject({ kind: 'error' });
   }
 });
 
 it('retries uncertain transport with the identical request ID and CAS payload', async () => {
   const attempt = createEndeavourResearchAttempt({ workspace, trackId: 'reactor', funding: 'standard' });
-  mocks.call.mockRejectedValueOnce(new Error('connection interrupted'));
-  mocks.call.mockResolvedValueOnce({ data: committedReply(attempt) });
-  await expect(advanceEndeavourResearchTrack(attempt)).rejects.toThrow(/connection interrupted/i);
-  await expect(advanceEndeavourResearchTrack(attempt)).resolves.toEqual({ status: 'committed' });
-  expect(mocks.call.mock.calls[0]![0]).toEqual(mocks.call.mock.calls[1]![0]);
-  expect(mocks.call.mock.calls[0]![0]).toEqual({
-    sessionId: 's1', requestId: attempt.requestId, expectedControlRevision: 4,
+  answer(() => { throw new Error('connection interrupted'); });
+  await expect(client.send(endeavourResearchAction(attempt))).resolves.toMatchObject({ kind: 'error' });
+  answer((payload) => committedReply(attempt, payload.requestId));
+  await expect(client.send(endeavourResearchAction(attempt)))
+    .resolves.toEqual({ kind: 'reply', reply: { status: 'committed' } });
+  expect(transport.calls[0]!.payload).toEqual(transport.calls[1]!.payload);
+  expect(transport.calls[0]!.payload).toEqual({
+    sessionId: 's1', requestId: 'request-1', expectedControlRevision: 4,
     expectedResearchRevision: 0, expectedCycle: 3, trackId: 'reactor', funding: 'standard',
   });
 });
 
 it('confirms the immutable request after cycle and control rollover without exposing its private receipt', async () => {
   const attempt = createEndeavourResearchAttempt({ workspace, trackId: 'reactor', funding: 'standard' });
-  mocks.call.mockRejectedValueOnce(new Error('connection interrupted'));
-  await expect(advanceEndeavourResearchTrack(attempt)).rejects.toThrow(/connection interrupted/i);
+  answer(() => { throw new Error('connection interrupted'); });
+  await expect(client.send(endeavourResearchAction(attempt))).resolves.toMatchObject({ kind: 'error' });
 
   const { session, me } = useSessionStore.getState();
   useSessionStore.getState().setIdentity({
@@ -226,19 +240,17 @@ it('confirms the immutable request after cycle and control rollover without expo
     currentTurn: 4,
     shuttleControl: { endeavour: { ...session!.shuttleControl!.endeavour!, revision: 5 } },
   }, { ...me! });
-  mocks.call.mockResolvedValueOnce({ data: {
-    ...committedReply(attempt),
-    status: 'replayed',
-  } });
+  answer((payload) => ({ ...committedReply(attempt, payload.requestId), status: 'replayed' }));
 
-  await expect(retryEndeavourResearchAttempt(attempt)).resolves.toEqual({ status: 'replayed' });
-  expect(mocks.call).toHaveBeenLastCalledWith({
-    sessionId: 's1', requestId: attempt.requestId, expectedControlRevision: 4,
+  await expect(client.send(endeavourResearchRetryAction(attempt)))
+    .resolves.toEqual({ kind: 'reply', reply: { status: 'replayed' } });
+  expect(transport.calls.at(-1)?.payload).toEqual({
+    sessionId: 's1', requestId: 'request-1', expectedControlRevision: 4,
     expectedResearchRevision: 0, expectedCycle: 3, trackId: 'reactor', funding: 'standard',
   });
 });
 
-it('denies exact confirmation when the current Scientist holder has changed', async () => {
+it('denies exact confirmation when the current Scientist holder has changed', () => {
   const attempt = createEndeavourResearchAttempt({ workspace, trackId: 'reactor', funding: 'standard' });
   const { session, me } = useSessionStore.getState();
   useSessionStore.getState().setIdentity({
@@ -248,16 +260,15 @@ it('denies exact confirmation when the current Scientist holder has changed', as
     } },
   }, { ...me! });
 
-  await expect(retryEndeavourResearchAttempt(attempt)).rejects.toThrow(/current Shepherd Scientist/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
+  expect(() => endeavourResearchRetryAction(attempt)).toThrow(/current Shepherd Scientist/i);
+  expect(transport.calls).toEqual([]);
 });
 
 it('drops a delayed replay reply after the current holder changes', async () => {
   const attempt = createEndeavourResearchAttempt({ workspace, trackId: 'reactor', funding: 'standard' });
-  let resolve!: (result: { data: ReturnType<typeof committedReply> }) => void;
-  mocks.call.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-  const pending = retryEndeavourResearchAttempt(attempt);
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'advanceEndeavourResearchTrack');
+  const settle = deferAnswer((payload) => ({ ...committedReply(attempt, payload.requestId), status: 'replayed' }));
+  const pending = client.send(endeavourResearchRetryAction(attempt));
+  expect(transport.calls[0]?.callable).toBe('advanceEndeavourResearchTrack');
 
   const { session, me } = useSessionStore.getState();
   useSessionStore.getState().setIdentity({
@@ -266,27 +277,25 @@ it('drops a delayed replay reply after the current holder changes', async () => 
       ...session!.shuttleControl!.endeavour!, holderUid: 'new-scientist', revision: 5,
     } },
   }, { ...me! });
-  resolve({ data: { ...committedReply(attempt), status: 'replayed' } });
+  settle();
 
-  await expect(pending).rejects.toThrow(/authority changed/i);
+  await expect(pending).resolves.toMatchObject({ kind: 'error' });
 });
 
 it('accepts a delayed stale envelope after an unrelated live session snapshot refresh', async () => {
   const attempt = createEndeavourResearchAttempt({ workspace, trackId: 'reactor', funding: 'standard' });
-  let resolve!: (value: { data: ReturnType<typeof staleReply> }) => void;
-  mocks.call.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-  const pending = advanceEndeavourResearchTrack(attempt);
+  const settle = deferAnswer((payload) => staleReply(attempt, payload.requestId));
+  const pending = client.send(endeavourResearchAction(attempt));
   const { session, me } = useSessionStore.getState();
   useSessionStore.getState().setIdentity({ ...session!, name: 'Fleet refreshed' }, { ...me! });
-  resolve({ data: staleReply(attempt) });
-  await expect(pending).resolves.toMatchObject({ status: 'stale' });
+  settle();
+  await expect(pending).resolves.toMatchObject({ kind: 'reply', reply: { status: 'stale' } });
 });
 
 it('accepts a valid original-submit stale envelope after same-holder cycle and control rollover', async () => {
   const attempt = createEndeavourResearchAttempt({ workspace, trackId: 'reactor', funding: 'standard' });
-  let resolve!: (value: { data: ReturnType<typeof staleReply> }) => void;
-  mocks.call.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-  const pending = advanceEndeavourResearchTrack(attempt);
+  const settle = deferAnswer((payload) => staleReply(attempt, payload.requestId));
+  const pending = client.send(endeavourResearchAction(attempt));
 
   const { session, me } = useSessionStore.getState();
   useSessionStore.getState().setIdentity({
@@ -294,45 +303,38 @@ it('accepts a valid original-submit stale envelope after same-holder cycle and c
     currentTurn: 4,
     shuttleControl: { endeavour: { ...session!.shuttleControl!.endeavour!, revision: 5 } },
   }, { ...me! });
-  resolve({ data: staleReply(attempt) });
+  settle();
 
-  await expect(pending).resolves.toMatchObject({ status: 'stale', requestId: attempt.requestId });
+  await expect(pending).resolves.toMatchObject({ kind: 'reply', reply: { status: 'stale', requestId: 'request-1' } });
 });
 
 it('ignores a delayed stale envelope after Scientist authority changes', async () => {
   const attempt = createEndeavourResearchAttempt({ workspace, trackId: 'reactor', funding: 'standard' });
-  let resolve!: (value: { data: ReturnType<typeof staleReply> }) => void;
-  mocks.call.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-  const pending = advanceEndeavourResearchTrack(attempt);
+  const settle = deferAnswer((payload) => staleReply(attempt, payload.requestId));
+  const pending = client.send(endeavourResearchAction(attempt));
   useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, activeConsoleRoleId: 'shepherd-engineer',
   });
-  resolve({ data: staleReply(attempt) });
-  await expect(pending).rejects.toThrow(/authority changed/i);
+  settle();
+  await expect(pending).resolves.toMatchObject({ kind: 'error' });
 });
 
-it('does not request or retain private research from a cached session or a different role', async () => {
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(readEndeavourResearchWorkspace()).rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
-
-  useSessionStore.getState().setSessionSnapshotFreshness('server');
+it('does not request or retain private research for a different role', () => {
   useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, activeConsoleRoleId: 'shepherd-engineer',
   });
-  await expect(readEndeavourResearchWorkspace()).rejects.toThrow(/current Shepherd Scientist/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
+  expect(() => endeavourResearchWorkspaceRead()).toThrow(/current Shepherd Scientist/i);
+  expect(transport.calls).toEqual([]);
 });
 
 it('drops a delayed private reply after the active console role changes', async () => {
-  let resolve!: (result: { data: EndeavourResearchWorkspace }) => void;
-  mocks.call.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-  const pending = readEndeavourResearchWorkspace();
+  const settle = deferAnswer(() => workspace);
+  const pending = client.read(endeavourResearchWorkspaceRead());
   useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, activeConsoleRoleId: 'shepherd-engineer',
   });
-  resolve({ data: workspace });
-  await expect(pending).rejects.toThrow(/authority changed/i);
+  settle();
+  await expect(pending).resolves.toMatchObject({ kind: 'error' });
 });
 
 it('fails closed on malformed server projections', async () => {
@@ -344,8 +346,8 @@ it('fails closed on malformed server projections', async () => {
     { ...workspace, scienceDevices: { ...workspace.scienceDevices!, ecmUsed: true } },
     { ...workspace, scienceDevices: { ...workspace.scienceDevices!, buildCosts: { 'ecm-device': 0, 'wolf-agent-detector': null } } },
   ]) {
-    mocks.call.mockResolvedValueOnce({ data });
-    await expect(readEndeavourResearchWorkspace()).rejects.toThrow(/invalid Endeavour research data/i);
+    answer(() => data);
+    await expect(client.read(endeavourResearchWorkspaceRead())).resolves.toMatchObject({ kind: 'error' });
   }
 });
 
@@ -368,14 +370,15 @@ it('accepts exactly the construction prices the server can charge for each scien
         } },
       };
       const accepted = serverPrices.has(candidate);
-      mocks.call.mockResolvedValueOnce({ data: quoted });
-      const quote = expect(readEndeavourResearchWorkspace(), `${deviceId} quote ${candidate}`);
-      if (accepted) await quote.resolves.toEqual(quoted);
-      else await quote.rejects.toThrow(/invalid Endeavour research data/i);
-      mocks.call.mockResolvedValueOnce({ data: { ...deviceReply, deviceId, materialCost: candidate } });
-      const charge = expect(buildEndeavourScienceDevice({ ...deviceAttempt, deviceId }), `${deviceId} charge ${candidate}`);
-      if (accepted) await charge.resolves.toMatchObject({ materialCost: candidate });
-      else await charge.rejects.toThrow(/invalid Endeavour science device result/i);
+      answer(() => quoted);
+      const quote = expect(client.read(endeavourResearchWorkspaceRead()), `${deviceId} quote ${candidate}`);
+      if (accepted) await quote.resolves.toEqual({ kind: 'reply', reply: quoted });
+      else await quote.resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
+      answer((payload) => ({ ...deviceReply, requestId: payload.requestId, deviceId, materialCost: candidate }));
+      const charge = expect(client.send(endeavourScienceDeviceAction({ ...deviceAttempt, deviceId })),
+        `${deviceId} charge ${candidate}`);
+      if (accepted) await charge.resolves.toMatchObject({ kind: 'reply', reply: { materialCost: candidate } });
+      else await charge.resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
     }
   }
 });

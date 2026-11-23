@@ -8,6 +8,9 @@ import type * as FirebaseModule from '@/lib/firebase';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as SessionServiceModule from '@/lib/sessionService';
 import type * as FleetGroupServiceModule from '@/lib/fleetGroupService';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import ShipConsole from './ShipConsole';
 import ShipRoleSelect from './ShipRoleSelect';
 import SessionMode from './SessionMode';
@@ -43,14 +46,6 @@ vi.mock('@/lib/sessionService', async (importOriginal) => ({
   getWolfBoardingSpecialChoice: boardingService.readSpecial,
   commitWolfBoardingSpecialChoice: boardingService.commitSpecial,
   getWolfBoardingDefenceChoice: boardingService.readDefence,
-}));
-vi.mock('@/lib/pdfFighterAceService', () => ({
-  getPdfFighterAcePermissionView: aceService.read,
-  grantPdfFighterAcePermission: aceService.grant,
-}));
-vi.mock('@/lib/wolfEscortRangeService', () => ({
-  getWolfEscortRangeActionChoice: rangeService.read,
-  commitWolfEscortRangeActionChoice: rangeService.commit,
 }));
 vi.mock('@/lib/fleetGroupService', async (importOriginal) => ({
   ...(await importOriginal<typeof FleetGroupServiceModule>()),
@@ -104,8 +99,19 @@ function seedColonelSession(): void {
   state.setSessionSnapshotFreshness('server');
 }
 
+/** The in-memory server routes each console command to this file's service fixtures. */
+let commands: CommandClient;
+function inMemoryServer(callable: string, payload: Readonly<Record<string, unknown>>): unknown {
+  if (callable === 'getWolfEscortRangeActionChoice') return rangeService.read(payload);
+  if (callable === 'commitWolfEscortRangeActionChoice') return rangeService.commit(payload);
+  if (callable === 'getPdfFighterAcePermissionView') return aceService.read(payload);
+  if (callable === 'grantPdfFighterAcePermission') return aceService.grant(payload);
+  throw new Error(`No in-memory reply for ${callable}.`);
+}
+
 function ColonelRoutes({ initial }: { readonly initial: string }) {
   return (
+    <CommandClientContext.Provider value={commands}>
     <MemoryRouter initialEntries={[initial]}>
       <Routes>
         <Route path="/console" element={<SessionMode mode="console" />} />
@@ -113,11 +119,13 @@ function ColonelRoutes({ initial }: { readonly initial: string }) {
         <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
       </Routes>
     </MemoryRouter>
+    </CommandClientContext.Provider>
   );
 }
 
 beforeEach(() => {
   localStorage.clear();
+  commands = createCommandClient(createInMemoryCommandTransport(inMemoryServer));
   launchService.read.mockReset();
   launchService.launch.mockReset();
   launchService.pass.mockReset();
@@ -237,14 +245,17 @@ it('carries the launched P.D.F. Escort Wing through committed Medium and Short r
     targets: [{ instanceId: 'contact-1', label: 'Wolf contact 1', targetNumber: 4 }], launched: true,
   });
   const rangeStatus: Record<string, 'pending' | 'committed'> = { 'medium-range': 'pending', 'short-range': 'pending' };
-  rangeService.read.mockImplementation(async (range: 'medium-range' | 'short-range') =>
+  rangeService.read.mockImplementation(async ({ range }: { range: 'medium-range' | 'short-range' }) =>
     rangeChoice(range, range === 'medium-range' ? 3 : 4, rangeStatus[range]!));
-  rangeService.commit.mockImplementation(async (view: { range: 'medium-range' | 'short-range' }) => {
-    rangeStatus[view.range] = 'committed';
-    publishWing(view.range === 'medium-range'
+  rangeService.commit.mockImplementation(async (payload: Record<string, unknown> & { range: 'medium-range' | 'short-range' }) => {
+    rangeStatus[payload.range] = 'committed';
+    publishWing(payload.range === 'medium-range'
       ? { revision: 2, mediumResolved: true, mediumActionCount: 1 }
       : { revision: 3, shortResolved: true, shortRollCount: 2, fighters: 3, losses: 1 });
-    return { status: 'committed' };
+    return { type: 'wolf-escort-range-action-choice', status: 'committed', sessionId: payload.sessionId,
+      requestId: payload.requestId, attackId: 'attack-1', turn: payload.expectedTurn,
+      revision: (payload.expectedRevision as number) + 1, range: payload.range, sourceId: payload.sourceId,
+      choiceStatus: 'pending-resolution', actionCount: ((payload.actions ?? payload.fighterIndexes) as unknown[]).length };
   });
   act(() => attackFeed.publish(memberView('targeting', 1)));
   render(<ColonelRoutes initial="/console" />);
@@ -265,8 +276,9 @@ it('carries the launched P.D.F. Escort Wing through committed Medium and Short r
   await user.selectOptions(within(medium).getByLabelText('Fighter 1 action'), 'attack');
   await user.selectOptions(within(medium).getByLabelText('Fighter 1 target'), 'contact-1');
   await user.click(within(medium).getByRole('button', { name: 'Resolve Medium actions' }));
-  expect(rangeService.commit).toHaveBeenCalledWith(expect.objectContaining({ range: 'medium-range', revision: 3 }),
-    'pdf-escort-fighter-wing', [{ fighterIndex: 0, kind: 'attack', targetInstanceId: 'contact-1' }]);
+  expect(rangeService.commit).toHaveBeenCalledWith({ sessionId: 's1', requestId: expect.any(String),
+    sourceId: 'pdf-escort-fighter-wing', range: 'medium-range', expectedTurn: 1, expectedRevision: 3,
+    actions: [{ kind: 'attack', targetContactId: 'contact-1', fighterIndex: 0 }] });
   expect(await within(await screen.findByRole('region', { name: 'P.D.F. Escort Fighter Wing Medium Range actions' }))
     .findByText(/This range is committed/)).toBeVisible();
   expect(within(wing).getByText('Medium Range').nextElementSibling).toHaveTextContent('Resolved // 1 fighter actions');
@@ -279,8 +291,8 @@ it('carries the launched P.D.F. Escort Wing through committed Medium and Short r
   await user.click(within(short).getByRole('checkbox', { name: 'Fighter 1 Short attack' }));
   await user.click(within(short).getByRole('checkbox', { name: 'Fighter 2 Short attack' }));
   await user.click(within(short).getByRole('button', { name: 'Resolve selected Short attacks' }));
-  expect(rangeService.commit).toHaveBeenLastCalledWith(expect.objectContaining({ range: 'short-range', revision: 4 }),
-    'pdf-escort-fighter-wing', [0, 1]);
+  expect(rangeService.commit).toHaveBeenLastCalledWith({ sessionId: 's1', requestId: expect.any(String),
+    sourceId: 'pdf-escort-fighter-wing', range: 'short-range', expectedTurn: 1, expectedRevision: 4, fighterIndexes: [0, 1] });
   expect(await within(await screen.findByRole('region', { name: 'P.D.F. Escort Fighter Wing Short Range actions' }))
     .findByText(/This range is committed/)).toBeVisible();
   expect(within(wing).getByText('Short Range').nextElementSibling).toHaveTextContent('Resolved // 2 fighter rolls');
@@ -300,12 +312,17 @@ it('keeps Fighter Ace permission grantable through the range steps after targeti
   rangeService.read.mockResolvedValue(null);
   const aceView = (status: 'ready' | 'granted' | 'closed', reason: string | null = null) => ({
     type: 'pdf-fighter-ace-permission-view', sessionId: 's1', attackId: 'attack-1', turn: 1, revision: 3,
-    range: 'medium', sourceId: 'pdf-escort-fighter-wing', sourceLabel: 'P.D.F. Escort Fighter Wing',
+    range: 'medium', sourceId: 'pdf-escort-fighter-wing', sourceLabel: 'PDF Escort Fighter Wing',
     status, reason, fighters: 4, availableFighterIndexes: status === 'ready' ? [0, 1, 2, 3] : [],
   });
   let granted = false;
   aceService.read.mockImplementation(async () => granted ? aceView('granted') : aceView('ready'));
-  aceService.grant.mockImplementation(async () => { granted = true; return { status: 'committed' }; });
+  aceService.grant.mockImplementation(async (payload: Record<string, unknown>) => {
+    granted = true;
+    return { status: 'committed', type: 'pdf-fighter-ace-permission', sessionId: 's1', requestId: payload.requestId,
+      attackId: 'attack-1', turn: 1, revision: 4, sourceId: 'pdf-escort-fighter-wing', fighterIndex: 0,
+      permissionRevision: 1, actorRoleId: PDF_ROLE };
+  });
   act(() => attackFeed.publish(memberView('medium-range', 3)));
   render(<ColonelRoutes initial="/console" />);
 
@@ -317,7 +334,7 @@ it('keeps Fighter Ace permission grantable through the range steps after targeti
   const authorize = await within(ace).findByRole('button', { name: 'Authorize Fighter Ace' });
   expect(authorize).toBeEnabled();
   await user.click(authorize);
-  expect(aceService.grant).toHaveBeenCalledWith({
+  expect(aceService.grant).toHaveBeenCalledWith({ sessionId: 's1', requestId: expect.any(String),
     attackId: 'attack-1', expectedRevision: 3, sourceId: 'pdf-escort-fighter-wing', fighterIndex: 0,
   });
   expect(await within(ace).findByText('A fighter slot is already authorized for this attack.')).toBeVisible();

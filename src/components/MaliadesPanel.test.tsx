@@ -1,13 +1,32 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { beforeEach, expect, it } from 'vitest';
 import MaliadesPanel from './MaliadesPanel';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 
-const mocks = vi.hoisted(() => ({ repair: vi.fn() }));
-vi.mock('@/lib/maliadesService', () => ({
-  repairMaliades: mocks.repair,
-}));
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+let replies: ((payload: Readonly<Record<string, unknown>>) => unknown)[];
+
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider>;
+}
+
+/** The committed wire reply the Maliades repair callable returns for a request. */
+const committed = (payload: Readonly<Record<string, unknown>>) => ({
+  status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, craftId: 'maliades',
+  cycle: payload.expectedCycle, revision: (payload.expectedRevision as number) + 1,
+  hostShipId: payload.expectedHostShipId, damageRepaired: payload.damageToRepair, materialsRemaining: 3,
+  state: { ...state, revision: (payload.expectedRevision as number) + 1, damage: 0 },
+});
+
+/** The repair arguments (cycle, revision, host, damage) each sent command carried. */
+const repairs = () => transport.calls.map(({ payload }) =>
+  [payload.expectedCycle, payload.expectedRevision, payload.expectedHostShipId, payload.damageToRepair]);
 
 const control = { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'owner', holderUid: 'u1', revision: 2 } as const;
 const docking = { shuttleId: 'maliades', shipId: 'dione', dockedAt: 'SESSION START' } as const;
@@ -31,7 +50,10 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
-  mocks.repair.mockReset();
+  replies = [];
+  transport = createInMemoryCommandTransport((_callable, payload) => (replies.shift() ?? committed)(payload));
+  let requestCount = 0;
+  commands = createCommandClient(transport, () => `repair-request-${++requestCount}`);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity(
     {
@@ -52,22 +74,24 @@ beforeEach(() => {
   );
   useSessionStore.getState().setConnection('live');
   useSessionStore.getState().setSessionSnapshotFreshness('server');
-  mocks.repair.mockResolvedValue({ status: 'committed', cycle: 2, revision: 3, state: { ...state, revision: 3, damage: 0 }, hostShipId: 'dione', damageRepaired: 1, materialsRemaining: 3 });
 });
 
 it('withholds range choices until safe Wolf targets are available and keeps fuelled repair', async () => {
   const user = userEvent.setup();
   expect(useSessionStore.getState().session?.shuttleControl?.maliades).toEqual(control);
   expect(useSessionStore.getState().me).toMatchObject({ uid: 'u1', role: 'player', assignedRoleId: 'dione-engineer', activeConsoleRoleId: 'dione-engineer' });
-  render(<MaliadesPanel control={control} docking={docking} fuelled />);
+  render(<MaliadesPanel control={control} docking={docking} fuelled />, { wrapper: Commands });
   expect(screen.getByRole('heading', { name: 'Maliades operations' })).toBeVisible();
   expect(screen.getByText(/medium and short attacks are unavailable/i)).toBeVisible();
   expect(screen.queryByLabelText('Attack target')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /resolve medium range/i })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /resolve short range/i })).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: /repair 1 damage/i }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith(2, 2, 'dione', 1));
-  expect(screen.getByRole('status')).toHaveTextContent(/repair committed/i);
+  await waitFor(() => expect(transport.calls).toEqual([{ callable: 'repairMaliades', payload: {
+    sessionId: 's1', requestId: 'repair-request-1', expectedCycle: 2, expectedControlRevision: 2,
+    expectedRevision: 2, expectedHostShipId: 'dione', damageToRepair: 1,
+  } }]));
+  expect(await screen.findByRole('status')).toHaveTextContent(/repair committed/i);
 });
 
 it('can repair from a current operational member view without receiving private range results', async () => {
@@ -76,22 +100,19 @@ it('can repair from a current operational member view without receiving private 
     type: 'maliades-operational-view', revision: 2, attackId: 'attack-2', attackCycle: 2,
     launched: true, damage: 1, destroyed: false, mediumResolved: true, shortResolved: false,
   }});
-  render(<MaliadesPanel control={control} docking={docking} fuelled />);
+  render(<MaliadesPanel control={control} docking={docking} fuelled />, { wrapper: Commands });
   await user.click(screen.getByRole('button', {name: /repair 1 damage/i}));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith(2, 2, 'dione', 1));
+  await waitFor(() => expect(repairs()).toEqual([[2, 2, 'dione', 1]]));
 });
 
 it.each(['stale reply arrives before the current snapshot', 'current snapshot arrives before the stale reply'])(
   'waits for live repair state and requires an explicit fresh retry when %s', async (order) => {
     const user = userEvent.setup();
-    const pending = deferred<{ status: string; requestId: string; sessionId: string; craftId: string; expectedHostShipId: string; damageToRepair: number; expectedControlRevision: number; currentControlRevision: number; expectedRevision: number; currentRevision: number; expectedCycle: number; currentCycle: number }>();
-    mocks.repair.mockReturnValueOnce(pending.promise).mockResolvedValue({
-      status: 'committed', cycle: 2, revision: 4, state: { ...state, revision: 4, damage: 0 },
-      hostShipId: 'dione', damageRepaired: 1, materialsRemaining: 2,
-    });
-    render(<MaliadesPanel control={control} docking={docking} fuelled />);
+    const pending = deferred<typeof staleReply>();
+    replies.push(() => pending.promise);
+    render(<MaliadesPanel control={control} docking={docking} fuelled />, { wrapper: Commands });
     await user.click(screen.getByRole('button', { name: /repair 1 damage/i }));
-    await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
 
     if (order === 'current snapshot arrives before the stale reply') {
       updateSession({
@@ -104,18 +125,18 @@ it.each(['stale reply arrives before the current snapshot', 'current snapshot ar
     const retry = await screen.findByRole('button', { name: /retry maliades repair/i });
     if (order === 'stale reply arrives before the current snapshot') {
       expect(retry).toBeDisabled();
-      expect(mocks.repair).toHaveBeenCalledTimes(1);
+      expect(transport.calls).toHaveLength(1);
       updateSession({
         shuttleControl: { maliades: { ...control, revision: 3 } },
         maliadesState: { ...state, revision: 3 },
       });
     }
     await waitFor(() => expect(retry).toBeEnabled());
-    expect(mocks.repair).toHaveBeenCalledTimes(1);
+    expect(transport.calls).toHaveLength(1);
     await user.click(retry);
-    await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-    expect(mocks.repair).toHaveBeenLastCalledWith(2, 3, 'dione', 1);
-    expect(screen.getByRole('status')).toHaveTextContent(/repair committed/i);
+    await waitFor(() => expect(transport.calls).toHaveLength(2));
+    expect(repairs()[1]).toEqual([2, 3, 'dione', 1]);
+    expect(await screen.findByRole('status')).toHaveTextContent(/repair committed/i);
   },
 );
 
@@ -130,10 +151,10 @@ it.each([
 ])('discards pending stale recovery when %s authority changes', async (_label, changeAuthority) => {
   const user = userEvent.setup();
   const pending = deferred<typeof staleReply>();
-  mocks.repair.mockReturnValueOnce(pending.promise);
-  render(<MaliadesPanel control={control} docking={docking} fuelled />);
+  replies.push(() => pending.promise);
+  render(<MaliadesPanel control={control} docking={docking} fuelled />, { wrapper: Commands });
   await user.click(screen.getByRole('button', { name: /repair 1 damage/i }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
   const current = useSessionStore.getState();
   const session = { ...current.session! } as unknown as Record<string, unknown>;
   const me = { ...current.me! } as unknown as Record<string, unknown>;
@@ -143,5 +164,17 @@ it.each([
 
   expect(await screen.findByRole('status')).toHaveTextContent(/authority.*changed/i);
   expect(screen.queryByRole('button', { name: /retry maliades repair/i })).not.toBeInTheDocument();
-  expect(mocks.repair).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
+});
+
+it('shows normalised copy instead of the server text when the Maliades repair is rejected', async () => {
+  const user = userEvent.setup();
+  replies.push(() => {
+    throw Object.assign(new Error('raw server detail: revision 2 != 3'), { code: 'functions/permission-denied' });
+  });
+  render(<MaliadesPanel control={control} docking={docking} fuelled />, { wrapper: Commands });
+  await user.click(screen.getByRole('button', { name: /repair 1 damage/i }));
+
+  expect(await screen.findByRole('status')).toHaveTextContent('This command is not available to the current station.');
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });

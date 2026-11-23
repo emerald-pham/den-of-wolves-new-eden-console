@@ -1,24 +1,35 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as renderUi, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
+import type * as MissionSupportServiceModule from '@/lib/gorgoneionMissionSupportService';
 
+// The private Firestore listener and server-document confirmation stay outside the command transport.
 const mocks = vi.hoisted(() => ({
-  get: vi.fn(),
-  apply: vi.fn(),
+  confirm: vi.fn(),
   subscribe: vi.fn(),
   unsubscribe: vi.fn(),
   onProjection: undefined as ((projection: unknown) => void) | undefined,
 }));
 
-vi.mock('@/lib/gorgoneionMissionSupportService', () => ({
-  getGorgoneionMissionSupportProjection: mocks.get,
-  applyGorgoneionMissionSupport: mocks.apply,
+vi.mock('@/lib/gorgoneionMissionSupportService', async (importOriginal) => ({
+  ...(await importOriginal<typeof MissionSupportServiceModule>()),
+  confirmGorgoneionMissionSupportProjection: mocks.confirm,
   hasCurrentGorgoneionMissionSupportAuthority: () => true,
   subscribeGorgoneionMissionSupportProjection: mocks.subscribe,
 }));
 
 import GorgoneionMissionSupportWorkspace from './GorgoneionMissionSupportWorkspace';
+
+let transport: InMemoryCommandTransport;
+const render = (ui: ReactElement) => renderUi(
+  <CommandClientContext.Provider value={createCommandClient(transport)}>{ui}</CommandClientContext.Provider>,
+);
+const callsTo = (callable: string) => transport.calls.filter((call) => call.callable === callable);
 
 const projection = {
   sessionId: 's1', actorUid: 'captain', hostShipId: 'aegis', dockingRevision: 2,
@@ -53,8 +64,11 @@ function installSession(): void {
 }
 
 beforeEach(() => {
-  mocks.get.mockReset().mockResolvedValue(projection);
-  mocks.apply.mockReset().mockResolvedValue({ status: 'committed' });
+  // The in-memory server offers the projection and commits each apply for its request.
+  transport = createInMemoryCommandTransport((callable, payload) => callable === 'getGorgoneionMissionSupportProjection'
+    ? { status: 'available', ...projection }
+    : { status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, cardCount: 5 });
+  mocks.confirm.mockReset().mockImplementation(async (loaded: unknown) => loaded);
   mocks.unsubscribe.mockReset();
   mocks.subscribe.mockReset().mockImplementation((_sessionId, _actorUid, onProjection) => {
     mocks.onProjection = onProjection;
@@ -69,7 +83,10 @@ it('loads a current private projection and removes its faces when the server inv
   render(<GorgoneionMissionSupportWorkspace />);
   const panel = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
   expect(await within(panel).findByRole('group', { name: 'Card 1 — Queen of clubs' })).toBeVisible();
-  expect(mocks.get).toHaveBeenCalledWith();
+  expect(callsTo('getGorgoneionMissionSupportProjection')).toEqual([
+    { callable: 'getGorgoneionMissionSupportProjection', payload: { sessionId: 's1' } },
+  ]);
+  expect(mocks.confirm).toHaveBeenCalledWith(projection);
   expect(mocks.subscribe).toHaveBeenCalledWith('s1', 'captain', expect.any(Function));
 
   act(() => mocks.onProjection?.(null));
@@ -85,11 +102,13 @@ it('submits the exact source-order partition and clears the one-use workspace af
   fireEvent.click(within(ace).getByLabelText('Move to bottom'));
   fireEvent.click(within(panel).getByRole('button', { name: 'Apply deck support' }));
 
-  await waitFor(() => expect(mocks.apply).toHaveBeenCalledWith({
-    projection,
-    topCardIds: ['Q♣', '5♦', 'K♥', '4♥'],
-    bottomCardIds: ['A♥'],
-  }));
+  await waitFor(() => expect(callsTo('applyGorgoneionMissionSupport')).toEqual([{
+    callable: 'applyGorgoneionMissionSupport', payload: {
+      sessionId: 's1', requestId: expect.any(String), actorUid: 'captain', hostShipId: 'aegis',
+      dockingRevision: 2, dealtCount: 0, cardIds: projection.cardIds,
+      topCardIds: ['Q♣', '5♦', 'K♥', '4♥'], bottomCardIds: ['A♥'],
+    },
+  }]));
   await waitFor(() => expect(within(panel).getByRole('status')).toHaveTextContent(/cannot be repeated/i));
   expect(within(panel).queryByRole('group', { name: 'Card 2 — Ace of hearts' })).not.toBeInTheDocument();
 });
@@ -100,6 +119,33 @@ it('does not contact the callable before active gameplay and a current docked Ca
   });
   render(<GorgoneionMissionSupportWorkspace />);
   expect(screen.getByRole('status')).toHaveTextContent(/unavailable/i);
-  expect(mocks.get).not.toHaveBeenCalled();
+  expect(transport.calls).toEqual([]);
   expect(mocks.subscribe).not.toHaveBeenCalled();
+});
+
+it('shows static copy instead of the server text when the projection read is refused', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: deck cursor 3'), { code: 'functions/failed-precondition' });
+  });
+  render(<GorgoneionMissionSupportWorkspace />);
+  const panel = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
+
+  await waitFor(() => expect(within(panel).getByRole('status'))
+    .toHaveTextContent('Mission support has already been used or is not available for the current docking. It cannot be repeated.'));
+  expect(within(panel).queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+it('clears the inspected cards with static copy when the server refuses the apply', async () => {
+  render(<GorgoneionMissionSupportWorkspace />);
+  const panel = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
+  await within(panel).findByRole('group', { name: 'Card 1 — Queen of clubs' });
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: belongs to another player'), { code: 'functions/permission-denied' });
+  });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Apply deck support' }));
+
+  await waitFor(() => expect(within(panel).getByRole('status'))
+    .toHaveTextContent('The server no longer authorizes this projection. The inspected cards were cleared.'));
+  expect(within(panel).queryByRole('group', { name: 'Card 1 — Queen of clubs' })).not.toBeInTheDocument();
+  expect(within(panel).queryByText(/raw server detail/)).not.toBeInTheDocument();
 });

@@ -1,37 +1,43 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render as renderUi, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it, vi } from 'vitest';
+import type { ReactElement, ReactNode } from 'react';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import HighwallMining from './HighwallMining';
 
-const mocks = vi.hoisted(() => {
-  class UncertainError extends Error {
-    constructor(readonly retry: unknown) {
-      super('The Highwall mining result is uncertain.');
-    }
-  }
-  return {
-    run: vi.fn(), retry: vi.fn(), canRetry: vi.fn(() => true), UncertainError,
-  };
-});
+type Payload = Readonly<Record<string, unknown>>;
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={client}>{children}</CommandClientContext.Provider>;
+}
+const render = (ui: ReactElement) => renderUi(ui, { wrapper: Commands });
+const sent = (index: number) => transport.calls[index]?.payload;
 
-vi.mock('@/lib/highwallMiningService', () => ({
-  runHighwallMining: mocks.run,
-  retryHighwallMiningExactly: mocks.retry,
-  canRetryHighwallMiningExactly: mocks.canRetry,
-  HighwallMiningUncertainError: mocks.UncertainError,
-}));
+/** The in-memory server mines the requested resource and echoes the request. */
+function mined(status: 'committed' | 'replayed' = 'committed', rolls = [2, 5, 3]) {
+  return (_callable: string, payload: Payload) => ({
+    status, sessionId: payload.sessionId, requestId: payload.requestId,
+    cycle: payload.expectedCycle, revision: (payload.expectedRevision as number) + 1,
+    operation: { requestId: payload.requestId, resource: payload.resource, rolls,
+      amount: rolls.reduce((sum, roll) => sum + roll, 0) },
+    cargo: { ore: 13, materials: 2 },
+  });
+}
 
 const control = {
   shuttleId: 'highwall', ownerRoleId: 'icebreaker-miner', ownerUid: 'owner', holderUid: 'u1', revision: 4,
 } as const;
 const docking = { shuttleId: 'highwall', shipId: 'icebreaker', dockedAt: 'SESSION START' } as const;
 const operation = { requestId: 'mine-existing', resource: 'materials' as const, rolls: [3], amount: 3 };
-const staleReply = {
-  status: 'stale', sessionId: 's1', requestId: 'mine-request', resource: 'ore',
+const staleReply = (_callable: string, payload: Payload) => ({
+  status: 'stale', sessionId: 's1', requestId: payload.requestId, resource: 'ore',
   expectedRevision: 2, currentRevision: 3, expectedControlRevision: 4,
   currentControlRevision: 5, expectedCycle: 2, currentCycle: 2, hostShipId: 'icebreaker',
-} as const;
+});
 
 function updateSession(patch: Record<string, unknown>): void {
   const current = useSessionStore.getState();
@@ -55,9 +61,8 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
-  mocks.run.mockReset();
-  mocks.retry.mockReset();
-  mocks.canRetry.mockReset().mockReturnValue(true);
+  transport = createInMemoryCommandTransport(mined());
+  client = createCommandClient(transport);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Table one', joinCode: '4821', phase: 'active', ownerUid: 'gm1',
@@ -84,38 +89,39 @@ beforeEach(() => {
 
 it('waits for the current server state and requires an explicit fresh-CAS retry', async () => {
   const user = userEvent.setup();
-  const pending = deferred<typeof staleReply>();
-  mocks.run.mockReturnValueOnce(pending.promise).mockResolvedValue({
-    status: 'committed', operation: { requestId: 'new-request', resource: 'ore', rolls: [2, 5, 3], amount: 10 },
+  const pending = deferred<void>();
+  transport.handle(async (callable, payload) => {
+    await pending.promise;
+    return staleReply(callable, payload);
   });
   render(<HighwallMining control={control} docking={docking} fuelled={false} />);
   await user.click(screen.getByRole('button', { name: /roll 3d6 strytium ore/i }));
-  await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
 
-  await act(async () => pending.resolve(staleReply));
+  await act(async () => pending.resolve());
   const retry = screen.getByRole('button', { name: /retry selected highwall operation/i });
   expect(retry).toBeDisabled();
-  expect(mocks.run).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
+  transport.handle(mined());
 
   updateSession({
     shuttleControl: { highwall: { ...control, revision: 5 } },
     highwallMining: { cycle: 2, revision: 3, operations: [operation] },
   });
   await waitFor(() => expect(retry).toBeEnabled());
-  expect(mocks.run).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
   await user.click(retry);
-  await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2));
-  expect(mocks.run).toHaveBeenLastCalledWith('ore', 3, 5, 2);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual({ sessionId: 's1', requestId: expect.any(String), resource: 'ore',
+    expectedRevision: 3, expectedControlRevision: 5, expectedCycle: 2 });
+  expect(sent(1)?.requestId).not.toBe(sent(0)?.requestId);
   expect(screen.getByRole('status')).toHaveTextContent(/operation committed/i);
 });
 
 it('lets a same-group legal-dock Engineer holder explicitly retry stale mining', async () => {
   const user = userEvent.setup();
   handHighwallToEngineer();
-  mocks.run.mockResolvedValueOnce(staleReply).mockResolvedValueOnce({
-    status: 'committed',
-    operation: { requestId: 'fresh-mine-request', resource: 'ore', rolls: [2, 5, 3], amount: 10 },
-  });
+  transport.handle(staleReply);
   render(<HighwallMining control={control} docking={docking} fuelled={false} />);
   await user.click(screen.getByRole('button', { name: /roll 3d6 strytium ore/i }));
   const retry = await screen.findByRole('button', { name: /retry selected highwall operation/i });
@@ -126,14 +132,16 @@ it('lets a same-group legal-dock Engineer holder explicitly retry stale mining',
     highwallMining: { cycle: 2, revision: 3, operations: [operation] },
   });
   await waitFor(() => expect(retry).toBeEnabled());
+  transport.handle(mined());
   await user.click(retry);
-  await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2));
-  expect(mocks.run).toHaveBeenLastCalledWith('ore', 3, 5, 2);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual({ sessionId: 's1', requestId: expect.any(String), resource: 'ore',
+    expectedRevision: 3, expectedControlRevision: 5, expectedCycle: 2 });
 });
 
 it('withholds fresh retry when the current Highwall holder changes', async () => {
   const user = userEvent.setup();
-  mocks.run.mockResolvedValueOnce(staleReply);
+  transport.handle(staleReply);
   render(<HighwallMining control={control} docking={docking} fuelled={false} />);
   await user.click(screen.getByRole('button', { name: /roll 3d6 strytium ore/i }));
   const retry = await screen.findByRole('button', { name: /retry selected highwall operation/i });
@@ -146,31 +154,19 @@ it('withholds fresh retry when the current Highwall holder changes', async () =>
   expect(retry).toBeDisabled();
   expect(screen.getByRole('status')).toHaveTextContent(/authority changed/i);
   await user.click(retry);
-  expect(mocks.run).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
 });
 
 it('offers an exact replay after an uncertain response and preserves it across a cycle rollover', async () => {
   const user = userEvent.setup();
-  const attempt = {
-    command: {
-      sessionId: 's1', requestId: 'mine-uncertain', resource: 'ore',
-      expectedRevision: 2, expectedControlRevision: 4, expectedCycle: 2,
-    },
-    authority: {
-      sessionId: 's1', uid: 'u1', role: 'player', assignedRoleId: 'icebreaker-miner',
-      activeConsoleRoleId: 'icebreaker-miner', fleetGroupId: 'fleet-1',
-      ownerRoleId: 'icebreaker-miner', ownerUid: 'owner', hostShipId: 'icebreaker',
-      expectedControlRevision: 4, expectedCycle: 2,
-    },
-  };
-  const uncertain = new mocks.UncertainError(attempt);
-  mocks.run.mockRejectedValueOnce(uncertain);
-  mocks.retry.mockResolvedValueOnce({
-    status: 'replayed', operation: { requestId: 'mine-uncertain', resource: 'ore', rolls: [2, 5, 3], amount: 10 },
+  transport.handle(() => {
+    throw Object.assign(new Error('raw transport detail'), { code: 'functions/unavailable' });
   });
   render(<HighwallMining control={control} docking={docking} fuelled={false} />);
   await user.click(screen.getByRole('button', { name: /roll 3d6 strytium ore/i }));
   const retry = await screen.findByRole('button', { name: /retry exact highwall request/i });
+  expect(screen.queryByText(/raw transport detail/)).not.toBeInTheDocument();
+  transport.handle(mined('replayed'));
 
   updateSession({
     currentTurn: 3,
@@ -183,6 +179,21 @@ it('offers an exact replay after an uncertain response and preserves it across a
   });
   expect(retry).toBeEnabled();
   await user.click(retry);
-  await waitFor(() => expect(mocks.retry).toHaveBeenCalledWith(attempt));
-  expect(screen.getByRole('status')).toHaveTextContent(/operation replayed/i);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual(sent(0));
+  expect(sent(0)).toEqual({ sessionId: 's1', requestId: expect.any(String), resource: 'ore',
+    expectedRevision: 2, expectedControlRevision: 4, expectedCycle: 2 });
+  expect(await screen.findByRole('status')).toHaveTextContent(/operation replayed/i);
+});
+
+it('shows normalised copy instead of the server text when mining is rejected', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: highwall cadence 2/2'), { code: 'functions/permission-denied' });
+  });
+  render(<HighwallMining control={control} docking={docking} fuelled={false} />);
+  await user.click(screen.getByRole('button', { name: /roll 1d6 materials/i }));
+
+  expect(await screen.findByRole('status')).toHaveTextContent('This command is not available to the current station.');
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
