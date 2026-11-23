@@ -5,9 +5,10 @@ import { useCommandClient } from '@/lib/commandClientContext';
 import {
   beginShuttleTransit,
   completeShuttleArrival,
-  requestShuttleDeparture,
+  requestShuttleDepartureAction,
   retargetShuttleTransit,
 } from '@/lib/shuttleDepartureService';
+import { ShuttleMovementConflictError } from '@/lib/shuttleMovementConflict';
 import {
   canReplayShuttleCargoTransfer,
   replayShuttleCargoTransfer,
@@ -39,7 +40,7 @@ import { findShip } from '@/data/ships';
 import { dockingForShuttle, SHUTTLECRAFT, shuttleDestinationIsAllowed } from '@/data/shuttles';
 import { RESOURCE_DEFINITIONS, type ResourceId } from '@/data/resources';
 import { SERVICE_SHUTTLE_IDS, serviceRechargeConsoleOptions } from '@/data/serviceShuttleRecharge';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { normalizeCommandError, type NormalizedCommandError } from '@/lib/commandErrors';
 import {
   captureBlacksmithRepairAuthority,
   hasCurrentBlacksmithRepairAuthority,
@@ -157,6 +158,20 @@ const EMPTY_CARGO_TYPES: readonly ResourceId[] = Object.freeze([]);
 const AMBIGUOUS_RECHARGE_OUTCOME_CODES = new Set([
   'unavailable', 'deadline-exceeded',
 ]);
+
+/** A lost movement race: the live shuttle location from the server replaces the player's choice. */
+const MOVEMENT_CONFLICT_MESSAGE = 'Shuttle movement changed; the current server location is available.';
+
+function movementErrorMessage(error: NormalizedCommandError): string {
+  return error.kind === 'conflict' ? MOVEMENT_CONFLICT_MESSAGE : error.message;
+}
+
+/** Static copy for a direct movement callable's failure; never the error's own text. */
+function movementFailureMessage(cause: unknown): string {
+  return cause instanceof ShuttleMovementConflictError
+    ? MOVEMENT_CONFLICT_MESSAGE
+    : movementErrorMessage(normalizeCommandError(cause));
+}
 
 function hasAmbiguousServiceShuttleRechargeOutcome(cause: unknown): boolean {
   const failure = normalizeCommandError(cause);
@@ -638,10 +653,7 @@ export default function ShuttleControl({ control }: Props) {
       });
     }).catch((cause) => {
       if (!isCurrentArrivalAttempt(attempt)) return;
-      setArrivalStatus({
-        key,
-        message: cause instanceof Error ? cause.message : 'Shuttle arrival could not be confirmed.',
-      });
+      setArrivalStatus({ key, message: movementFailureMessage(cause) });
     }).finally(() => {
       if (!isCurrentArrivalAttempt(attempt)) return;
       if (arrivalPendingKeyRef.current === key) arrivalPendingKeyRef.current = null;
@@ -717,18 +729,21 @@ export default function ShuttleControl({ control }: Props) {
     setPending(true);
     setStatus('');
     try {
-      await requestShuttleDeparture(
+      const outcome = await commands.send(requestShuttleDepartureAction(
         control.shuttleId,
         destinationShipId,
         control.revision,
         session.turnPhase.turn,
-      );
+      ));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(movementErrorMessage(outcome.error));
+        return;
+      }
       // Rules can deny the listener while this private route does not exist.
       // The committed request creates it; bind a fresh current-authority read.
       setDepartureReadRevision(revision => revision + 1);
       setStatus(`Departure requested to ${findShip(destinationShipId)?.name ?? destinationShipId}.`);
-    } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Shuttle departure request failed.');
     } finally {
       setPending(false);
     }
@@ -747,7 +762,7 @@ export default function ShuttleControl({ control }: Props) {
       );
       setStatus(`Transit begun to ${findShip(departure.destinationShipId)?.name ?? departure.destinationShipId}.`);
     } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Shuttle transit failed.');
+      setStatus(movementFailureMessage(cause));
     } finally {
       setPending(false);
     }
@@ -778,7 +793,7 @@ export default function ShuttleControl({ control }: Props) {
       setDestinationShipId('');
     }).catch((cause) => {
       if (!isCurrentRetargetAttempt(attempt)) return;
-      setStatus(cause instanceof Error ? cause.message : 'Shuttle course change failed.');
+      setStatus(movementFailureMessage(cause));
     }).finally(() => {
       if (!isCurrentRetargetAttempt(attempt)) return;
       retargetPendingRef.current = null;
