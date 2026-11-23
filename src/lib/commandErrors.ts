@@ -29,6 +29,8 @@ export interface NormalizedCommandError {
   readonly message: string;
   /** Optional server-provided wait hint, bounded before it reaches the UI. */
   readonly retryAfterSeconds?: number;
+  /** Set when the client refused before sending, so the outcome is known: nothing committed. */
+  readonly notSent?: true;
 }
 
 export interface CommandErrorDetails {

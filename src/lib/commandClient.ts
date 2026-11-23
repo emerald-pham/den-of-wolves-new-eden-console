@@ -115,7 +115,7 @@ export function causeOutcomeUnknown(cause: unknown): boolean {
  * of a retry keeps the earlier unknown attempt's id until a reply settles it.
  */
 export function commandOutcomeUnknown(error: NormalizedCommandError): boolean {
-  return !CONFIRMED_REJECTION_CODES.has(error.code) &&
+  return error.notSent !== true && !CONFIRMED_REJECTION_CODES.has(error.code) &&
     !(error.code === 'resource-exhausted' && error.kind === 'rate-limited');
 }
 
@@ -123,6 +123,7 @@ const STALE_SESSION_ERROR: NormalizedCommandError = {
   kind: 'unavailable-service',
   code: 'unavailable',
   message: FRESH_SERVER_AUTHORITY_MESSAGE,
+  notSent: true,
 };
 
 const STALE_READ_ERROR: NormalizedCommandError = {
