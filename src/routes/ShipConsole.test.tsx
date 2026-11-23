@@ -2570,6 +2570,7 @@ it('lets a transferred recipient view and retransfer a private card from their a
     return vi.fn();
   });
 
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
   const server = vipCardServer();
   render(<CommandClientContext.Provider value={server.client}><MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}><Routes>
     <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
@@ -2601,6 +2602,7 @@ it('lets the current replacement VIP Host reach the Dione draw control without a
   useSessionStore.getState().setMe({ ...activeMe, replacementRoleId: 'vip-host', activeConsoleRoleId: null });
   useSessionStore.getState().setConnection('live');
 
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
   const server = vipCardServer();
   render(<CommandClientContext.Provider value={server.client}><MemoryRouter initialEntries={['/ships/dione/roles/vip-host']}><Routes>
     <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
