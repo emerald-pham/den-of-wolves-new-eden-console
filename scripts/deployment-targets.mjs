@@ -358,7 +358,9 @@ export function classifyDeploymentRange({
 // artifact the casting callable requires. A Function is selected when it uses,
 // directly or through other top-level declarations, a declaration, import or
 // export the range changes, or when a statement every Function runs at start-up
-// changes. A shape this analysis cannot attribute stops the run.
+// changes. A change to a file every Function is built from selects every
+// Function by name, which the deploy batches. A shape this analysis cannot
+// attribute stops the run.
 const FUNCTIONS_ENTRYPOINT = 'functions/src/index.ts';
 
 // castingCompanionCallable.ts requires this esbuild bundle at call time. It is
@@ -1350,7 +1352,21 @@ function changedParts(file, previous, current) {
  * is selected so the deploy creates or deletes it. A changed statement that
  * runs when a start-up module loads reaches every Function.
  */
-function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, explain = null }) {
+/**
+ * Files every Function is built or configured from, which no import graph
+ * attributes: the Functions package, lockfile, compiler and npm settings and
+ * ignore list. A change to one (or to the firebase.json functions section)
+ * selects every Function by name, so the deploy still batches them.
+ */
+const EVERY_FUNCTION_INPUTS = new Set([
+  'functions/package.json',
+  'functions/package-lock.json',
+  'functions/tsconfig.json',
+  'functions/.npmrc',
+  'functions/.gitignore',
+]);
+
+function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, everyFunctionInputs = [], explain = null }) {
   const read = functionsSourceReader(cwd, sourceAtRevision);
   const previous = analyzeFunctionsAt(before, read);
   const current = analyzeFunctionsAt(after, read);
@@ -1359,11 +1375,13 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   const changedFiles = normalized.filter(file => analyses.some(analysis => analysis.graph.modules.has(file)));
   // A source neither revision's graph reaches is loaded by no Function.
   const unreached = new Set();
+  const everyFunction = new Set(everyFunctionInputs);
   for (const file of normalized) {
     if (changedFiles.includes(file) || !file.startsWith('functions/')) continue;
     if (isDocumentation(file) || isTestFile(file)) continue;
     if (file.startsWith('functions/src/') && PARSED_SOURCE.test(file)) { unreached.add(file); continue; }
-    throw needsFullFunctionsDeploy(file);
+    if (EVERY_FUNCTION_INPUTS.has(file)) { everyFunction.add(file); continue; }
+    throw unattributable(file, 'its role in the Functions deploy is unknown');
   }
   const starts = new Map();
   for (const file of changedFiles) {
@@ -1381,6 +1399,7 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   for (const name of currentFunctions.keys()) if (!previousFunctions.has(name)) note(name, 'added to the entrypoint');
   for (const name of previousFunctions.keys()) if (!currentFunctions.has(name)) note(name, 'removed from the entrypoint');
   const kept = [...currentFunctions.keys()].filter(name => previousFunctions.has(name));
+  for (const file of everyFunction) for (const name of kept) note(name, `${file} is an input of every Function`);
   // A module that starts or stops loading at start-up runs its load-time statements in every Function.
   for (const [loaded, other] of [[current, previous], [previous, current]]) {
     for (const file of loaded.startup) {
@@ -1412,18 +1431,6 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   return { names, unreached };
 }
 
-/**
- * A changed file every Function is built or configured from, which no import
- * graph attributes: the Functions package, lockfile and compiler settings, any
- * other non-source file under functions/, and the firebase.json functions
- * section. Deploying only the changed sources' consumers would leave every
- * other Function on the old inputs, so the automatic selector refuses.
- */
-function needsFullFunctionsDeploy(file) {
-  return new Error(`Functions changed but no named callable deployment could be proven: ${file} is an input ` +
-    'of every Function, so this range needs a full batched Functions deploy (the manual Deploy dispatch).');
-}
-
 function firebaseJsonFromSources(before, after, cwd, sourceAtRevision) {
   const read = functionsSourceReader(cwd, sourceAtRevision);
   const parse = (revision) => {
@@ -1436,10 +1443,11 @@ export function deploymentSelector({ before, after, files, targets, cwd = proces
   if (!targets?.includes('functions')) return (targets ?? []).join(',');
   if (manual) throw new Error('Manual deployment with Functions requires an audited named-function selector.');
   if (!before || !after) throw new Error('Functions deployment requires a known successful deployment baseline.');
+  const everyFunctionInputs = [];
   if ((files ?? []).map(normalizeFile).includes('firebase.json')) {
     // An unreadable comparison cannot prove the functions section unchanged.
     const sections = firebaseJsonSectionTargets(firebaseJsonChange ?? firebaseJsonFromSources(before, after, cwd, sourceAtRevision));
-    if (!sections || sections.has('functions')) throw needsFullFunctionsDeploy('firebase.json');
+    if (!sections || sections.has('functions')) everyFunctionInputs.push('firebase.json');
   }
   let callableBaseline = before;
   for (const receipt of VERIFIED_LIVE_FUNCTION_BASELINES) {
@@ -1456,7 +1464,7 @@ export function deploymentSelector({ before, after, files, targets, cwd = proces
   }
   const rangeFiles = callableBaseline === before ? files : filesSinceBaseline ?? filesFromGit(callableBaseline, after, cwd);
   const { names: selected, unreached } = callablesChangedInRange({
-    before: callableBaseline, after, files: rangeFiles, cwd, sourceAtRevision, explain,
+    before: callableBaseline, after, files: rangeFiles, cwd, sourceAtRevision, everyFunctionInputs, explain,
   });
   const deployTargets = (targets ?? []).filter((target) => target !== 'functions');
   if (selected.length === 0) {
