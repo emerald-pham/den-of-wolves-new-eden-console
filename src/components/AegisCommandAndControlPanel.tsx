@@ -7,6 +7,7 @@ import {
 } from '@/lib/sessionService';
 import type { AegisCommandAndControlView, WolfAttackMemberView } from '@/types/game';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 function displayName(value: string): string {
   return value.split('-').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
@@ -180,7 +181,7 @@ export default function AegisCommandAndControlPanel({
             throw new Error('The receipt did not match the selected ship.');
           }
         } catch (cause) {
-          throw new Error(`${cause instanceof Error ? cause.message : 'Redirect rejected.'} Refresh the current targeting state before retrying.`);
+          throw new Error(`${caughtErrorMessage(cause, 'Redirect rejected.')} Refresh the current targeting state before retrying.`);
         }
       },
       `${targetName(view.targets.find(candidate => candidate.rosterIndex === rosterIndex)!, view.targets)} redirected to AEGIS.`,

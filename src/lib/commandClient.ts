@@ -206,5 +206,18 @@ export function commandFailureMessage(cause: unknown): string {
   return cause instanceof CommandFailure ? cause.message : normalizeCommandError(cause).message;
 }
 
+/**
+ * Player copy for any failure a panel catches, with the panel's own copy for a
+ * value that is not an Error. A CommandFailure keeps its normalised copy; a
+ * client-authored guard (an Error with no transport code, which never came
+ * from the server) keeps its own copy; any server failure becomes normalised
+ * copy, so server text never reaches the player.
+ */
+export function caughtErrorMessage(cause: unknown, fallback: string): string {
+  if (cause instanceof CommandFailure) return cause.message;
+  if (!(cause instanceof Error)) return fallback;
+  return 'code' in cause ? normalizeCommandError(cause).message : cause.message;
+}
+
 /** The client panels use unless a test supplies one built on the in-memory adapter. */
 export const defaultCommandClient: CommandClient = createCommandClient(callableCommandTransport);

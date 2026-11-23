@@ -29,6 +29,7 @@ import Voyage33MovementPanel, {
   type Voyage33MovementPanelProps,
 } from './Voyage33MovementPanel';
 import Voyage33MaintenancePanel from './Voyage33MaintenancePanel';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 type Outcome = Voyage33MovementPanelProps['outcome'];
 type Notice = Readonly<{ role: 'status' | 'alert'; message: string }>;
@@ -309,7 +310,7 @@ export default function Voyage33MovementWorkspace() {
         setUncertainAction(null);
         const message = error instanceof Voyage33MovementRejectedError
           ? error.message
-          : error instanceof Error ? error.message : 'The docking command was rejected.';
+          : caughtErrorMessage(error, 'The docking command was rejected.');
         setOutcome({ status: 'denied', message });
       }
     }
@@ -365,7 +366,7 @@ export default function Voyage33MovementWorkspace() {
         setUncertainAction(null);
         const message = error instanceof Voyage33MovementRejectedError
           ? error.message
-          : error instanceof Error ? error.message : 'The jump command was rejected.';
+          : caughtErrorMessage(error, 'The jump command was rejected.');
         setOutcome({ status: 'denied', message });
       }
     }

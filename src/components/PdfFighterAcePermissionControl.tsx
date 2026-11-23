@@ -3,6 +3,7 @@ import type { PdfFighterAcePermissionView, PdfFighterAceSourceId } from '@/types
 import { pdfFighterAcePermissionAction, pdfFighterAcePermissionRead } from '@/lib/pdfFighterAceService';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { PdfFighterAcePermissionPanel } from './Pc09SpecialistPresenters';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 export default function PdfFighterAcePermissionControl({
   sourceId,
@@ -19,7 +20,7 @@ export default function PdfFighterAcePermissionControl({
     try { spec = pdfFighterAcePermissionRead(sourceId); } catch (guard) {
       // Client-authored role guidance, shown before anything is sent.
       setView(null);
-      setLoadError(guard instanceof Error ? guard.message : 'Fighter Ace permission is unavailable.');
+      setLoadError(caughtErrorMessage(guard, 'Fighter Ace permission is unavailable.'));
       return;
     }
     const outcome = await commands.read(spec);

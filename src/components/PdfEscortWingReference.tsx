@@ -7,6 +7,7 @@ import { initialPdfEscortWingMemberView } from '@/lib/pdfEscortWingProjection';
 import { useSessionStore } from '@/store/useSessionStore';
 import refinery124 from '@/data/vessels/refinery-124';
 import './PdfEscortWingReference.css';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 /**
  * Outside targeting the server's launch view reports only 'waiting'; the member
@@ -131,7 +132,7 @@ export default function PdfEscortWingReference({ state, writable = false }: {
     } catch (cause) {
       if (launchReadGeneration.current !== generation) return;
       setLaunchView(null);
-      setError({ authorityKey, message: cause instanceof Error ? cause.message : 'Escort Wing launch authority is unavailable.' });
+      setError({ authorityKey, message: caughtErrorMessage(cause, 'Escort Wing launch authority is unavailable.') });
     }
   }, [authorityKey, canReadLaunchAuthority]);
 
@@ -152,7 +153,7 @@ export default function PdfEscortWingReference({ state, writable = false }: {
       if (launchReadGeneration.current === generation) setLaunchView({ authorityKey, view: result });
     } catch (cause) {
       if (launchReadGeneration.current !== generation) return;
-      setError({ authorityKey, message: cause instanceof Error ? cause.message : 'Escort Wing launch failed.' });
+      setError({ authorityKey, message: caughtErrorMessage(cause, 'Escort Wing launch failed.') });
       await refreshLaunchView();
     } finally {
       if (launchReadGeneration.current === generation) setPending(false);
@@ -171,7 +172,7 @@ export default function PdfEscortWingReference({ state, writable = false }: {
       if (launchReadGeneration.current === generation) await refreshLaunchView();
     } catch (cause) {
       if (launchReadGeneration.current !== generation) return;
-      setError({ authorityKey, message: cause instanceof Error ? cause.message : 'Escort Wing pass failed.' });
+      setError({ authorityKey, message: caughtErrorMessage(cause, 'Escort Wing pass failed.') });
       await refreshLaunchView();
     } finally {
       if (launchReadGeneration.current === generation) setPending(false);

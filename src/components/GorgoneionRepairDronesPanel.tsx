@@ -15,6 +15,7 @@ import {
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 const ROLE_ID = 'gorgoneion-captain';
 
@@ -248,7 +249,7 @@ export default function GorgoneionRepairDronesPanel() {
       if (!isCurrentSessionAuthority(checkpoint)) return;
       setError({
         checkpoint,
-        message: cause instanceof Error ? cause.message : 'Gorgoneion Repair Drones failed.',
+        message: caughtErrorMessage(cause, 'Gorgoneion Repair Drones failed.'),
       });
     } finally {
       if (pendingRef.current?.checkpoint === checkpoint) {

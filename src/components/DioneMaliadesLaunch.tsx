@@ -3,6 +3,7 @@ import { getDioneMaliadesLaunch, launchDioneMaliades, passWolfFighterLaunchChoic
 import { useSessionStore } from '@/store/useSessionStore';
 import type { DioneMaliadesLaunchView } from '@/types/game';
 import './DioneMaliadesLaunch.css';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 function statusCopy(view: DioneMaliadesLaunchView | null): string {
   if (!view) return 'Checking battle-table authority…';
@@ -63,7 +64,7 @@ export default function DioneMaliadesLaunch({ writable }: { writable: boolean })
       setView(next);
       setError(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Maliades launch authority is unavailable.');
+      setError(caughtErrorMessage(cause, 'Maliades launch authority is unavailable.'));
     }
   }, [connection, session]);
 
@@ -78,7 +79,7 @@ export default function DioneMaliadesLaunch({ writable }: { writable: boolean })
     try {
       setView(await launchDioneMaliades(view.turn, view.revision));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Maliades launch failed.');
+      setError(caughtErrorMessage(cause, 'Maliades launch failed.'));
       await refresh();
     } finally {
       setPending(false);
@@ -93,7 +94,7 @@ export default function DioneMaliadesLaunch({ writable }: { writable: boolean })
       await passWolfFighterLaunchChoice('maliades', view.turn, view.revision);
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Maliades pass failed.');
+      setError(caughtErrorMessage(cause, 'Maliades pass failed.'));
       await refresh();
     } finally {
       setPending(false);

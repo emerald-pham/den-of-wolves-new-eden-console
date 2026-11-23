@@ -3,6 +3,7 @@ import { findShip } from '@/data/ships';
 import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
 import { setUnionCraftStartingHost, UNION_CRAFT_STARTING_HOSTS } from '@/lib/unionCraftSetupService';
 import { useSessionStore } from '@/store/useSessionStore';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 interface ViewProps {
   craftId: 'wobbly' | 'ally';
@@ -54,7 +55,7 @@ export default function UnionCraftStartingHostPanel() {
       await setUnionCraftStartingHost(craftId, hostShipId);
       if (scopeRef.current === binding) setStatus('Starting host saved. Check the live docking list before starting play.');
     } catch (error) {
-      if (scopeRef.current === binding) setStatus(error instanceof Error ? error.message : 'Starting host could not be saved. Review setup and try again.');
+      if (scopeRef.current === binding) setStatus(caughtErrorMessage(error, 'Starting host could not be saved. Review setup and try again.'));
     } finally { if (scopeRef.current === binding) setBusy(false); }
   }
   return <>{(Object.keys(UNION_CRAFT_STARTING_HOSTS) as Array<'wobbly' | 'ally'>).filter(craftId =>
