@@ -68,7 +68,7 @@ export type ActorDecision =
   | Readonly<{ admitted: true; uid: string }>
   | Readonly<{ admitted: false; denial: ActorDenial }>;
 
-function signedInUid(auth: { readonly uid?: unknown } | undefined): string | undefined {
+function signedInUid(auth: { readonly uid?: unknown } | null | undefined): string | undefined {
   return typeof auth?.uid === 'string' && auth.uid.length > 0 ? auth.uid : undefined;
 }
 
@@ -155,7 +155,7 @@ export function playerRecordMeets(
  * Return the signed-in uid or refuse with the action's own unauthenticated
  * message, so each action keeps the wording players already see.
  */
-export function requireSignedInUid(auth: { readonly uid?: unknown } | undefined, message: string): string {
+export function requireSignedInUid(auth: { readonly uid?: unknown } | null | undefined, message: string): string {
   const uid = signedInUid(auth);
   if (uid === undefined) throw commandError('unauthenticated', message, 'unauthenticated');
   return uid;

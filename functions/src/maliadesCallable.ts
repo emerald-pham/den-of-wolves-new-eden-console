@@ -8,7 +8,7 @@ import { EventVisibility, buildAuthoritativeEventEnvelope } from './eventEnvelop
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { fleetGroupRecord } from './fleetGroups';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { isPresenceStale } from './sessionLifecycle';
+import { admitActor, requireSignedInUid } from './actor';
 import { parseShuttleControl } from './shuttleControl';
 import { shuttleDockingsAreParked } from './craftOwnership';
 import { turnPhaseState } from './turnZero';
@@ -43,24 +43,13 @@ function isRecord(value: unknown): value is RecordValue {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function requireUid(auth: { uid?: string } | undefined): string {
-  if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in before using Maliades.');
-  return auth.uid;
-}
-
-function activePlayer(player: DocumentSnapshot): boolean {
-  if (!player.exists || player.get('connected') !== true || player.get('kickedAt') != null) return false;
-  const lastSeenAt = player.get('lastSeenAt');
-  return lastSeenAt === undefined ||
-    (lastSeenAt instanceof Date && !isPresenceStale(lastSeenAt, new Date())) ||
-    (typeof lastSeenAt?.toDate === 'function' && !isPresenceStale(lastSeenAt.toDate(), new Date()));
-}
+const UNAUTHENTICATED_MESSAGE = 'Sign in before using Maliades.';
 
 function requireDioneEngineer(player: DocumentSnapshot, uid: string): void {
-  if (!activePlayer(player) || player.get('role') !== 'player' ||
+  if (!admitActor(['active-player', 'player-role', 'not-escaping'], { uid, player, now: new Date() }).admitted ||
       player.get('activeConsoleRoleId') !== 'dione-engineer' ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== 'dione-engineer' ||
-      player.id !== uid || (player.get('escapeState') !== undefined && player.get('escapeState') !== null)) {
+      player.id !== uid) {
     throw new HttpsError('permission-denied', 'Only the active Dione Engineer may use Maliades.');
   }
 }
@@ -182,7 +171,7 @@ async function runMaliadesRangeAction(
   request: { data?: unknown; auth?: { uid?: string } },
   kind: 'medium' | 'short',
 ): Promise<never> {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
   const command = exactCommandRequest(request.data, kind);
   const db = getFirestore();
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
@@ -205,7 +194,7 @@ export const resolveMaliadesShort = onCall(CALLABLE_RUNTIME_OPTIONS, async reque
   runMaliadesRangeAction(request, 'short'));
 
 export const repairMaliades = onCall(CALLABLE_RUNTIME_OPTIONS, async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
   const command = exactCommandRequest(request.data, 'repair');
   const fingerprint = fingerprintFor('maliades-repair', uid, command);
   const db = getFirestore();

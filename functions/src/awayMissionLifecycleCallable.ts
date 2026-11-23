@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { HttpsError } from 'firebase-functions/v2/https';
+import { requireSignedInUid } from './actor';
 import {
   commandReceiptDisposition,
   type CommandFingerprint,
@@ -251,7 +252,7 @@ export function createAwayMissionLifecycleCallables(
       request: AwayMissionLifecycleCallableRequest,
     ): Promise<AwayMissionLifecycleCallableReply> => {
       const parsed = parseCallableCommand(request.data);
-      const actorUid = requireActorUid(request.auth);
+      const actorUid = requirePathSafeActorUid(request.auth);
       const random = createCachedRandomIndex(randomSource);
       const d6Rolls = new Map<string, number>();
       const p = missionPaths(parsed.sessionId, parsed.missionId, parsed.requestId, actorUid);
@@ -1328,10 +1329,13 @@ function uniqueStringArray(value: unknown): readonly string[] | null {
   return values && new Set(values).size === values.length ? values : null;
 }
 
-function requireActorUid(auth: AwayMissionLifecycleCallableRequest['auth']): string {
-  const uid = auth?.uid;
-  if (typeof uid !== 'string' || uid.trim().length === 0 || uid.length > 128 || uid.includes('/')) {
-    fail('unauthenticated', 'Sign in before using away-mission commands.');
+const UNAUTHENTICATED_MESSAGE = 'Sign in before using away-mission commands.';
+
+/** The signed-in uid, which must also be safe as a Firestore path segment. */
+function requirePathSafeActorUid(auth: AwayMissionLifecycleCallableRequest['auth']): string {
+  const uid = requireSignedInUid(auth, UNAUTHENTICATED_MESSAGE);
+  if (uid.trim().length === 0 || uid.length > 128 || uid.includes('/')) {
+    fail('unauthenticated', UNAUTHENTICATED_MESSAGE);
   }
   return uid;
 }

@@ -1,9 +1,9 @@
-import { FieldValue, Timestamp, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { isPresenceStale } from './sessionLifecycle';
+import { admitActor, requireSignedInUid } from './actor';
 import {
   BASE_CAPYBARA_CARGO_TYPES,
   parseBaseCapybaraCargoState,
@@ -67,13 +67,6 @@ function isRecord(value: unknown): value is RecordValue {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function requireUid(auth: { uid?: string } | undefined): string {
-  if (typeof auth?.uid !== 'string' || auth.uid.length === 0) {
-    throw new HttpsError('unauthenticated', 'Sign in before transferring Capybara cargo.');
-  }
-  return auth.uid;
-}
-
 function parseCommand(value: unknown): BaseCapybaraCargoTransferCommand {
   const allowed = new Set([
     'sessionId', 'requestId', 'expectedCycle', 'expectedRevision',
@@ -94,14 +87,6 @@ function parseCommand(value: unknown): BaseCapybaraCargoTransferCommand {
     throw new HttpsError('invalid-argument', 'Invalid base Capybara Cargo Transfer request.');
   }
   return value as unknown as BaseCapybaraCargoTransferCommand;
-}
-
-function isActivePlayer(player: DocumentSnapshot): boolean {
-  if (!player.exists || player.get('role') !== 'player' || player.get('connected') !== true ||
-      (player.get('kickedAt') !== undefined && player.get('kickedAt') !== null)) return false;
-  const lastSeenAt = player.get('lastSeenAt');
-  if (lastSeenAt === undefined) return true;
-  return lastSeenAt instanceof Timestamp && !isPresenceStale(lastSeenAt.toDate(), new Date());
 }
 
 function failClosed(message: string): never {
@@ -158,11 +143,11 @@ function requireCaptainAuthority(
   players: readonly DocumentSnapshot[],
   uid: string,
 ): string {
-  if (!isActivePlayer(player) || player.get('replacementRoleId') !== ROLE_ID ||
+  if (!admitActor(['active-player', 'player-role', 'not-escaping'], { uid, player, now: new Date() }).admitted ||
+      player.get('replacementRoleId') !== ROLE_ID ||
       player.get('replacementStatus') != null ||
       player.get('activeConsoleRoleId') !== null ||
-      player.get('seatId') !== null ||
-      (player.get('escapeState') !== undefined && player.get('escapeState') !== null)) {
+      player.get('seatId') !== null) {
     throw new HttpsError('permission-denied', 'Only the connected current base Capybara Captain may transfer cargo.');
   }
   const role = replacementRoleFor(ROLE_ID);
@@ -205,7 +190,7 @@ export const transferBaseCapybaraCargo = onCall<{
   direction?: unknown;
   amount?: unknown;
 }>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth, 'Sign in before transferring Capybara cargo.');
   const command = parseCommand(request.data);
   const fingerprint: CommandFingerprint = {
     action: 'transfer-base-capybara-cargo',
