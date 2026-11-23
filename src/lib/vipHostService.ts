@@ -4,7 +4,8 @@ import { SHIPS } from '@/data/ships';
 import { useSessionStore } from '@/store/useSessionStore';
 import { functions } from './firebase';
 import { db } from './firestore';
-import { captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import { captureSessionAuthority, hasFreshSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec } from './commandClient';
 
 type RecordValue = Record<string, unknown>;
 
@@ -169,16 +170,15 @@ export async function attestVipHostVisit(shipId: string): Promise<VipHostVisitRe
 }
 
 /** Consume the current ship's member-safe benefit during the open maintenance unrest reroll window. */
-export async function rerollHostedShipMaintenance(input: Readonly<{
+export function hostedShipMaintenanceRerollAction(input: Readonly<{
   shipId: string;
   expectedCycle: number;
   expectedGrantRevision: number;
   expectedMaintenanceRevision: number;
   dieIndex: 0 | 1;
   consoleRoleId?: string;
-}>): Promise<VipHostMaintenanceRerollResult> {
-  const store = useSessionStore.getState();
-  const { session, me, gmInstance, connection } = store;
+}>): ActionSpec<VipHostMaintenanceRerollResult> {
+  const { session, me, gmInstance, connection } = useSessionStore.getState();
   if (!session || session.phase !== 'active' || !me?.uid || me.sessionId !== session.id || connection !== 'live' ||
       session.currentTurn !== input.expectedCycle || !activeShip(input.shipId) ||
       !Number.isSafeInteger(input.expectedGrantRevision) || input.expectedGrantRevision < 1 ||
@@ -193,26 +193,29 @@ export async function rerollHostedShipMaintenance(input: Readonly<{
   }
   const checkpoint = captureSessionAuthority(session.id, me.uid);
   if (!checkpoint) throw new Error('Reconnect before consuming the hosted maintenance grant.');
-  requireFreshSessionAuthority('Reconnect before consuming the hosted maintenance grant.');
   if (me.role !== 'gm' && (me.role !== 'player' || !input.consoleRoleId ||
       me.activeConsoleRoleId !== input.consoleRoleId || me.replacementStatus != null)) {
     throw new Error('Use the active officer console aboard the visited ship to reroll maintenance.');
   }
-  const requestId = window.crypto.randomUUID();
+  const instanceId = gmInstance && me.role === 'gm' ? gmInstance.id : undefined;
   const payload = {
-    sessionId: session.id, shipId: input.shipId, requestId, expectedCycle: input.expectedCycle,
+    shipId: input.shipId, expectedCycle: input.expectedCycle,
     expectedGrantRevision: input.expectedGrantRevision,
     expectedMaintenanceRevision: input.expectedMaintenanceRevision, dieIndex: input.dieIndex,
-    ...(gmInstance && me.role === 'gm' ? { instanceId: gmInstance.id } : {}),
+    ...(instanceId ? { instanceId } : {}),
     ...(input.consoleRoleId ? { consoleRoleId: input.consoleRoleId } : {}),
   };
-  const reply = parseRerollResult((await httpsCallable<typeof payload, unknown>(functions(), 'rerollHostedShipMaintenance')(payload)).data,
-    { sessionId: session.id, requestId, shipId: input.shipId, cycle: input.expectedCycle,
-      grantRevision: input.expectedGrantRevision, maintenanceRevision: input.expectedMaintenanceRevision });
-  requireFreshSessionAuthority('Reconnect before accepting the hosted maintenance result.');
-  if (!isCurrentSessionAuthority(checkpoint) || useSessionStore.getState().me?.uid !== me.uid) {
-    throw new Error('Your console authority changed before the maintenance reroll was recorded.');
-  }
-  if (!reply) throw new Error('The server returned an invalid hosted maintenance receipt.');
-  return reply;
+  return {
+    callable: 'rerollHostedShipMaintenance',
+    payload,
+    retryIdentity: JSON.stringify(payload),
+    offline: 'fail-fast',
+    // A reply that arrives after this console's authority changed is not accepted.
+    parseReply: (data, request) => hasFreshSessionAuthority() && isCurrentSessionAuthority(checkpoint) &&
+      useSessionStore.getState().me?.uid === me.uid
+      ? parseRerollResult(data, { sessionId: request.sessionId, requestId: request.requestId, shipId: input.shipId,
+        cycle: input.expectedCycle, grantRevision: input.expectedGrantRevision,
+        maintenanceRevision: input.expectedMaintenanceRevision }) ?? undefined
+      : undefined,
+  };
 }
