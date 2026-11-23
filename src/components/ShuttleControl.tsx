@@ -14,8 +14,7 @@ import type { ShuttleCargoTransferAuthorityBinding } from '@/lib/shuttleCargoSer
 import {
   captureServiceShuttleRechargeAuthority,
   hasCurrentServiceShuttleRechargeReplayAuthority,
-  rechargeHostConsoleFromShuttle,
-  replayServiceShuttleRecharge,
+  serviceShuttleRechargeAction,
 } from '@/lib/serviceShuttleRechargeService';
 import type {
   ServiceShuttleRechargeAuthorityBinding,
@@ -148,9 +147,6 @@ type ServiceShuttleRechargeRecovery =
 
 const EMPTY_SYSTEM_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_CARGO_TYPES: readonly ResourceId[] = Object.freeze([]);
-const AMBIGUOUS_RECHARGE_OUTCOME_CODES = new Set([
-  'unavailable', 'deadline-exceeded',
-]);
 
 /** A lost movement race: the live shuttle location from the server replaces the player's choice. */
 const MOVEMENT_CONFLICT_MESSAGE = 'Shuttle movement changed; the current server location is available.';
@@ -164,25 +160,6 @@ function movementFailureMessage(cause: unknown): string {
   return cause instanceof ShuttleMovementConflictError
     ? MOVEMENT_CONFLICT_MESSAGE
     : movementErrorMessage(normalizeCommandError(cause));
-}
-
-function hasAmbiguousServiceShuttleRechargeOutcome(cause: unknown): boolean {
-  const failure = normalizeCommandError(cause);
-  if (!AMBIGUOUS_RECHARGE_OUTCOME_CODES.has(failure.code) || failure.kind !== 'unavailable-service') {
-    return false;
-  }
-  if (typeof cause !== 'object' || cause === null) return false;
-
-  // A server response with details is a classified outcome, even when its
-  // transport wrapper uses an ambiguous code. Keep exact replay only for a
-  // bare transport failure with no server-declared result.
-  if ('kind' in cause && cause.kind !== undefined) return false;
-  if ('details' in cause && cause.details !== undefined) return false;
-  if (!('customData' in cause) || typeof cause.customData !== 'object' || cause.customData === null) {
-    return true;
-  }
-  const customData = cause.customData as Record<string, unknown>;
-  return customData.serverResponse === undefined;
 }
 
 /** Transport codes that can describe a dropped response rather than a server decision. */
@@ -1007,14 +984,12 @@ export default function ShuttleControl({ control }: Props) {
       command = mode === 'stale-retry' && staleRechargeRecovery
         ? {
             ...staleRechargeRecovery.command,
-            requestId: window.crypto.randomUUID(),
             expectedControlRevision: liveControl.revision,
             expectedMaintenanceRevision: liveHostCycle.revision,
             expectedCycle: liveCycle as number,
             expectedHostShipId: liveDocking.shipId,
           }
         : {
-            requestId: window.crypto.randomUUID(),
             shuttleId: control.shuttleId,
             consoleId: rechargeConsoleId,
             expectedControlRevision: liveControl.revision,
@@ -1034,9 +1009,24 @@ export default function ShuttleControl({ control }: Props) {
     setPending(true);
     setStatus('');
     try {
-      const result = mode === 'exact-replay'
-        ? await replayServiceShuttleRecharge(command)
-        : await rechargeHostConsoleFromShuttle(command);
+      // An exact replay resends the stored command, so the command module reuses its request id.
+      const outcome = await commands.send(serviceShuttleRechargeAction(command, authority));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        if (!commandOutcomeUncertain(outcome.error)) {
+          setRechargeRecovery(null);
+          setStatus(outcome.error.kind === 'stale-revision'
+            ? 'The Coordination cycle changed before this request could be accepted. The old recharge request cannot carry into this cycle; change the selection before starting a new request.'
+            : outcome.error.message);
+        } else if (hasCurrentServiceShuttleRechargeReplayAuthority(authority)) {
+          setRechargeRecovery({ kind: 'uncertain', authority, command });
+          setStatus('The service-shuttle recharge result could not be confirmed. Retry the exact request to check its server receipt.');
+        } else {
+          setRechargeRecovery(null);
+        }
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         setRechargeRecovery({ kind: 'stale', stale: result, authority, command });
         return;
@@ -1046,19 +1036,6 @@ export default function ShuttleControl({ control }: Props) {
       setRechargeConsoleId('');
       setRechargeProductionScrap(false);
       setRechargeProductionOreAmount(1);
-    } catch (cause) {
-      if (!hasAmbiguousServiceShuttleRechargeOutcome(cause)) {
-        const failure = normalizeCommandError(cause);
-        setRechargeRecovery(null);
-        setStatus(failure.kind === 'stale-revision'
-          ? 'The Coordination cycle changed before this request could be accepted. The old recharge request cannot carry into this cycle; change the selection before starting a new request.'
-          : failure.message);
-      } else if (hasCurrentServiceShuttleRechargeReplayAuthority(authority)) {
-        setRechargeRecovery({ kind: 'uncertain', authority, command });
-        setStatus(cause instanceof Error ? cause.message : 'Service-shuttle recharge result could not be confirmed.');
-      } else {
-        setRechargeRecovery(null);
-      }
     } finally {
       setPending(false);
     }
