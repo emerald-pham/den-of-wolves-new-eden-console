@@ -9,15 +9,8 @@ import {
   retargetShuttleTransit,
 } from '@/lib/shuttleDepartureService';
 import { ShuttleMovementConflictError } from '@/lib/shuttleMovementConflict';
-import {
-  canReplayShuttleCargoTransfer,
-  replayShuttleCargoTransfer,
-  transferShuttleCargo,
-} from '@/lib/shuttleCargoService';
-import type {
-  ShuttleCargoTransferAttempt,
-  ShuttleCargoTransferAuthorityBinding,
-} from '@/lib/shuttleCargoService';
+import { shuttleCargoTransferAction } from '@/lib/shuttleCargoService';
+import type { ShuttleCargoTransferAuthorityBinding } from '@/lib/shuttleCargoService';
 import {
   captureServiceShuttleRechargeAuthority,
   hasCurrentServiceShuttleRechargeReplayAuthority,
@@ -192,15 +185,19 @@ function hasAmbiguousServiceShuttleRechargeOutcome(cause: unknown): boolean {
   return customData.serverResponse === undefined;
 }
 
-function isUncertainCargoTransfer(
-  cause: unknown,
-): cause is Error & { readonly attempt: ShuttleCargoTransferAttempt } {
-  return cause instanceof Error && cause.name === 'ShuttleCargoTransferUncertainError' &&
-    'attempt' in cause;
-}
+/** Transport codes that can describe a dropped response rather than a server decision. */
+const UNCERTAIN_TRANSPORT_CODES = new Set(['cancelled', 'deadline-exceeded', 'internal', 'unavailable']);
 
-function isConfirmedCargoRejection(cause: unknown): cause is Error {
-  return cause instanceof Error && cause.name === 'ShuttleCargoTransferRejectedError';
+/**
+ * Whether a failed send may still have committed, so the panel offers an exact
+ * retry. The command module keeps the request id for such a choice, so the
+ * retry reads the original receipt. A server-classified rejection (an explicit
+ * kind such as stale-revision) never qualifies, nor does an unclassified error.
+ */
+function commandOutcomeUncertain(error: NormalizedCommandError): boolean {
+  if (error.kind === 'unknown' && error.code === 'unknown') return true;
+  return (error.kind === 'unavailable-service' || error.kind === 'unknown') &&
+    UNCERTAIN_TRANSPORT_CODES.has(error.code);
 }
 
 function captureCargoAttemptAuthority(
@@ -326,7 +323,7 @@ export default function ShuttleControl({ control }: Props) {
   });
   const [cargoRetry, setCargoRetry] = useState<CargoRetry | null>(null);
   const [uncertainCargoAttempts, setUncertainCargoAttempts] = useState<
-    ReadonlyMap<string, ShuttleCargoTransferAttempt>
+    ReadonlyMap<string, CargoTransferAttempt>
   >(() => new Map());
   const [cargoStatus, setCargoStatus] = useState<CargoStatus | null>(null);
   const [rechargeConsoleId, setRechargeConsoleId] = useState('');
@@ -414,7 +411,7 @@ export default function ShuttleControl({ control }: Props) {
   const cargoRetryWaiting = Boolean(cargoRetryMatchesDraft && activeCargoRetry &&
     cargoAttemptAuthorityIsCurrent(activeCargoRetry.authority) && !cargoRetryReady);
   const uncertainCargoReady = Boolean(uncertainCargo && currentCargoAuthority &&
-    canReplayShuttleCargoTransfer(uncertainCargo));
+    cargoAttemptAuthorityIsCurrent(uncertainCargo.authority));
   const uncertainCargoAuthorityWaiting = Boolean(uncertainCargo && !uncertainCargoReady);
   const visibleCargoStatus = visibleCargoAuthorityKey &&
     cargoStatus?.authorityKey === visibleCargoAuthorityKey
@@ -825,15 +822,15 @@ export default function ShuttleControl({ control }: Props) {
       cargoAuthorityScopeKey(current.authority) === authorityKey ? null : current);
   }
 
-  function rememberUncertainCargoAttempt(attempt: ShuttleCargoTransferAttempt): void {
+  function rememberUncertainCargoAttempt(attempt: CargoTransferAttempt): void {
     const authorityKey = cargoAuthorityScopeKey(attempt.authority);
     setUncertainCargoAttempts((current) => new Map(current).set(authorityKey, attempt));
   }
 
-  function clearUncertainCargoAttempt(attempt: ShuttleCargoTransferAttempt): void {
+  function clearUncertainCargoAttempt(attempt: CargoTransferAttempt): void {
     const authorityKey = cargoAuthorityScopeKey(attempt.authority);
     setUncertainCargoAttempts((current) => {
-      if (current.get(authorityKey)?.command.requestId !== attempt.command.requestId) return current;
+      if (current.get(authorityKey) !== attempt) return current;
       const next = new Map(current);
       next.delete(authorityKey);
       return next;
@@ -856,23 +853,34 @@ export default function ShuttleControl({ control }: Props) {
 
   async function performCargoTransfer(
     attempt: CargoTransferAttempt,
-    exactAttempt?: ShuttleCargoTransferAttempt,
+    exactAttempt?: CargoTransferAttempt,
   ): Promise<void> {
     setPending(true);
     setCargoStatusForAuthority(attempt.authority, exactAttempt
       ? 'Checking the exact cargo request with the server…'
       : `Transferring ${attempt.amount} ${RESOURCE_DEFINITIONS.find((resource) => resource.id === attempt.resourceId)?.label ?? attempt.resourceId}…`);
     try {
-      const result = exactAttempt
-        ? await replayShuttleCargoTransfer(exactAttempt)
-        : await transferShuttleCargo(
-            attempt.authority.shuttleId,
-            attempt.resourceId,
-            attempt.direction,
-            attempt.amount,
-            attempt.authority.expectedControlRevision,
-          );
-      if (result?.status === 'stale') {
+      // An exact retry rebuilds the same choice under the same authority, so the
+      // command module resends its original request id.
+      const outcome = await commands.send(shuttleCargoTransferAction(
+        attempt.authority, attempt.resourceId, attempt.direction, attempt.amount,
+      ));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        if (commandOutcomeUncertain(outcome.error)) {
+          rememberUncertainCargoAttempt(attempt);
+          setCargoStatusForAuthority(attempt.authority, exactAttempt
+            ? 'The exact cargo request is retained because its server outcome remains unconfirmed. Restore the same live holder authority before retrying.'
+            : 'The cargo transfer result is uncertain. Retry the exact request to check its server receipt.');
+        } else {
+          if (exactAttempt) clearUncertainCargoAttempt(exactAttempt);
+          clearCargoRetryForAuthority(attempt.authority);
+          setCargoStatusForAuthority(attempt.authority, outcome.error.message);
+        }
+        return;
+      }
+      const result = outcome.reply;
+      if (result.status === 'stale') {
         if (result.hostShipId !== attempt.authority.hostShipId ||
             !Number.isSafeInteger(result.currentControlRevision) ||
             result.currentControlRevision <= attempt.authority.expectedControlRevision) {
@@ -898,21 +906,6 @@ export default function ShuttleControl({ control }: Props) {
       clearCargoRetryForAuthority(attempt.authority);
       setCargoStatusForAuthority(attempt.authority,
         `${attempt.direction === 'load' ? 'Loaded' : 'Unloaded'} ${attempt.amount} ${RESOURCE_DEFINITIONS.find((resource) => resource.id === attempt.resourceId)?.label ?? attempt.resourceId}.`);
-    } catch (cause) {
-      if (isUncertainCargoTransfer(cause)) {
-        rememberUncertainCargoAttempt(cause.attempt);
-        setCargoStatusForAuthority(cause.attempt.authority,
-          'The cargo transfer result is uncertain. Retry the exact request to check its server receipt.');
-      } else if (exactAttempt && !isConfirmedCargoRejection(cause)) {
-        rememberUncertainCargoAttempt(exactAttempt);
-        setCargoStatusForAuthority(exactAttempt.authority,
-          'The exact cargo request is retained because its server outcome remains unconfirmed. Restore the same live holder authority before retrying.');
-      } else {
-        if (exactAttempt) clearUncertainCargoAttempt(exactAttempt);
-        clearCargoRetryForAuthority(attempt.authority);
-        setCargoStatusForAuthority(attempt.authority,
-          cause instanceof Error ? cause.message : 'Shuttle cargo transfer failed.');
-      }
     } finally {
       setPending(false);
     }
@@ -929,13 +922,7 @@ export default function ShuttleControl({ control }: Props) {
 
   async function retryExactCargoTransfer(): Promise<void> {
     if (busy || !uncertainCargo || !uncertainCargoReady) return;
-    const attempt: CargoTransferAttempt = {
-      authority: uncertainCargo.authority,
-      resourceId: uncertainCargo.command.resourceId,
-      direction: uncertainCargo.command.direction,
-      amount: uncertainCargo.command.amount,
-    };
-    await performCargoTransfer(attempt, uncertainCargo);
+    await performCargoTransfer(uncertainCargo, uncertainCargo);
   }
 
   async function retryCargoTransfer(): Promise<void> {
