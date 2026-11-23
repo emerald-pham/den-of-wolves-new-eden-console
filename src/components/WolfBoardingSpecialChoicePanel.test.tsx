@@ -106,7 +106,8 @@ it('shows a committed Chepu stay at its unchanged host and ignores a result from
 });
 
 it('shows normalised copy, not the server text, when the boarding choice is refused', async () => {
-  mocks.read.mockResolvedValue(chepuChoice);
+  // The refusal stays visible while the refreshed read is still pending.
+  mocks.read.mockResolvedValueOnce(chepuChoice).mockReturnValue(new Promise(() => undefined));
   mocks.commit.mockRejectedValueOnce(Object.assign(new Error('raw server detail: choice rev 12 != 13'),
     { code: 'functions/permission-denied' }));
   render(<WolfBoardingSpecialChoicePanel />);
