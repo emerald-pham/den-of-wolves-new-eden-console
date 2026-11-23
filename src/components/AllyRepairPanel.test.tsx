@@ -1,19 +1,40 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { AllyRepairAuthorityBinding, AllyRepairResult } from '@/lib/allyRepairService';
+import type { ReactElement, ReactNode } from 'react';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 
-const mocks = vi.hoisted(() => ({ repair: vi.fn() }));
-interface AllyRepairServiceExports {
-  hasCurrentAllyHolderAuthority(binding: AllyRepairAuthorityBinding, requireCoordination: boolean): boolean;
-}
-vi.mock('@/lib/allyRepairService', async (importOriginal) => ({
-  ...await importOriginal<AllyRepairServiceExports>(),
-  repairConsolesFromAlly: mocks.repair,
-}));
-
 import AllyRepairPanel from './AllyRepairPanel';
+
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider>;
+}
+
+function renderPanel(ui: ReactElement) {
+  return render(ui, { wrapper: Commands });
+}
+
+/** The canonical committed wire reply the Ally callable returns for a request. */
+function committed(payload: Readonly<Record<string, unknown>>, reply: Readonly<{
+  systemIds: readonly string[]; materialsRemaining: number; repairRevision: number;
+}>) {
+  return { status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId,
+    shuttleId: 'ally', hostShipId: payload.expectedHostShipId, cycle: payload.expectedCycle, ...reply };
+}
+
+function deferred() {
+  let resolve!: (reply: unknown) => void;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+const sent = (index: number) => transport.calls[index]?.payload;
 
 const control = {
   shuttleId: 'ally', ownerRoleId: 'joint-engineering-shepherd-icebreaker', ownerUid: 'owner',
@@ -58,7 +79,8 @@ function installSession(overrides: Readonly<Record<string, unknown>> = {}): void
 }
 
 beforeEach(() => {
-  mocks.repair.mockReset();
+  transport = createInMemoryCommandTransport();
+  commands = createCommandClient(transport);
   vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'ally-repair-stable-id') });
   installSession();
 });
@@ -67,26 +89,25 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('keeps the second-host fuel requirement when the first host is in another group', () => {
   installSession({ allyRepairs: { cycle: 3, revision: 1, hosts: [], totalHostsUsed: 1 } });
-  render(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
+  renderPanel(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
   expect(screen.getByText(/Fuel Ally before repairing a second ship this cycle/i)).toBeVisible();
   expect(screen.getByRole('button', { name: 'Repair selected consoles' })).toBeDisabled();
 });
 
 it('submits the Union Ally repair authority and reports the server result', async () => {
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'shepherd', systemIds: ['reactor', 'storage'],
-    materialsRemaining: 4, cycle: 3, repairRevision: 1,
-  } satisfies AllyRepairResult);
-  render(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
+  transport.handle((_callable, payload) => committed(payload, {
+    systemIds: ['reactor', 'storage'], materialsRemaining: 4, repairRevision: 1,
+  }));
+  renderPanel(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
   const repair = screen.getByRole('region', { name: 'Ally console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith({
-    requestId: 'ally-repair-stable-id', systemIds: ['reactor', 'storage'],
+  await waitFor(() => expect(transport.calls).toEqual([{ callable: 'repairConsolesFromAlly', payload: {
+    sessionId: 's1', requestId: 'ally-repair-stable-id', systemIds: ['reactor', 'storage'],
     expectedControlRevision: 2, expectedRepairRevision: 0,
     expectedCycle: 3, expectedHostShipId: 'shepherd',
-  }));
+  } }]));
   expect(await within(repair).findByRole('status'))
     .toHaveTextContent('Repaired 2 consoles // 4 materials remain.');
 });
@@ -96,7 +117,7 @@ it('fails closed on malformed persisted Ally history and copied authority', () =
     cycle: 3, revision: 1, hosts: [{ shipId: 'aegis', systemIds: ['fighter-bay-alpha'] }],
   } });
   const wrongControl = { ...control, ownerRoleId: 'dione-engineer' } as ShuttleControlEntry;
-  render(<AllyRepairPanel control={wrongControl} docking={docking} fuelled={false} />);
+  renderPanel(<AllyRepairPanel control={wrongControl} docking={docking} fuelled={false} />);
   const repair = screen.getByRole('region', { name: 'Ally console repair' });
   expect(within(repair).getByText(/repair history is unavailable/i)).toBeInTheDocument();
   expect(within(repair).getByRole('checkbox', { name: 'Reactor' })).toBeDisabled();
@@ -133,16 +154,16 @@ function advanceRepairProjection(): void {
 }
 
 it('preserves an eligible selection and creates a fresh current-revision retry after the snapshot catches up', async () => {
-  let resolveStale!: (reply: ReturnType<typeof staleReply>) => void;
-  mocks.repair.mockReturnValueOnce(new Promise((resolve) => { resolveStale = resolve; }));
+  const stale = deferred();
+  transport.handle(() => stale.promise);
   vi.stubGlobal('crypto', { randomUUID: vi.fn()
     .mockReturnValueOnce('ally-repair-stable-id').mockReturnValueOnce('ally-repair-fresh-id') });
-  const { rerender } = render(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
+  const { rerender } = renderPanel(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
   const repair = screen.getByRole('region', { name: 'Ally console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(1));
-  await act(async () => { resolveStale(staleReply()); });
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+  await act(async () => { stale.resolve(staleReply()); });
   expect(await within(repair).findByRole('status')).toHaveTextContent(/state changed/i);
   expect(within(repair).getByRole('checkbox', { name: 'Reactor' })).toBeChecked();
   expect(within(repair).getByRole('button', { name: 'Retry repair with current revision' })).toBeDisabled();
@@ -155,36 +176,35 @@ it('preserves an eligible selection and creates a fresh current-revision retry a
   const retry = within(repair).getByRole('button', { name: 'Retry repair with current revision' });
   expect(retry).toBeEnabled();
   expect(within(repair).getByRole('checkbox', { name: 'Jump Drive' })).toBeChecked();
-  mocks.repair.mockResolvedValueOnce({
-    status: 'committed', hostShipId: 'shepherd', systemIds: ['jump-drive'],
-    materialsRemaining: 4, cycle: 3, repairRevision: 2,
-  });
+  transport.handle((_callable, payload) => committed(payload, {
+    systemIds: ['jump-drive'], materialsRemaining: 4, repairRevision: 2,
+  }));
   fireEvent.click(retry);
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-  expect(mocks.repair.mock.calls[1]?.[0]).toMatchObject({
-    requestId: 'ally-repair-fresh-id', systemIds: ['jump-drive'],
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual({
+    sessionId: 's1', requestId: 'ally-repair-fresh-id', systemIds: ['jump-drive'],
     expectedControlRevision: 2, expectedRepairRevision: 1,
     expectedCycle: 3, expectedHostShipId: 'shepherd',
   });
 });
 
 it('accepts a stale reply that arrives after the matching projection and offers a fresh retry', async () => {
-  let resolveStale!: (reply: ReturnType<typeof staleReply>) => void;
-  mocks.repair.mockReturnValueOnce(new Promise((resolve) => { resolveStale = resolve; }));
+  const stale = deferred();
+  transport.handle(() => stale.promise);
   vi.stubGlobal('crypto', { randomUUID: vi.fn()
     .mockReturnValueOnce('ally-repair-stable-id').mockReturnValueOnce('ally-repair-fresh-id') });
-  const { rerender } = render(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
+  const { rerender } = renderPanel(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
   const repair = screen.getByRole('region', { name: 'Ally console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
   const revisedControl = { ...control, revision: 3 };
   const session = useSessionStore.getState().session!;
   act(() => useSessionStore.getState().setSession({
     ...session, shuttleControl: { ally: revisedControl },
   } as GameSession));
   rerender(<AllyRepairPanel control={revisedControl} docking={docking} fuelled={false} />);
-  await act(async () => { resolveStale(staleReply('ally-repair-stable-id', {
+  await act(async () => { stale.resolve(staleReply('ally-repair-stable-id', {
     currentControlRevision: 3, currentRepairRevision: 0,
   })); });
   expect(await within(repair).findByRole('button', { name: 'Retry repair with current revision' })).toBeEnabled();
@@ -192,18 +212,17 @@ it('accepts a stale reply that arrives after the matching projection and offers 
 });
 
 it('ignores a superseded dock request when overlapping attempts settle in reverse order', async () => {
-  let resolveOld!: (reply: ReturnType<typeof staleReply>) => void;
-  let resolveCurrent!: (reply: ReturnType<typeof staleReply>) => void;
-  mocks.repair
-    .mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }))
-    .mockReturnValueOnce(new Promise((resolve) => { resolveCurrent = resolve; }));
+  const old = deferred();
+  const current = deferred();
+  const replies = [old.promise, current.promise];
+  transport.handle(() => replies.shift());
   vi.stubGlobal('crypto', { randomUUID: vi.fn()
     .mockReturnValueOnce('ally-repair-shepherd-id').mockReturnValueOnce('ally-repair-icebreaker-id') });
-  const { rerender } = render(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
+  const { rerender } = renderPanel(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
   const repair = screen.getByRole('region', { name: 'Ally console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
 
   const icebreakerDocking = { ...docking, shipId: 'icebreaker' } as ShuttleDocking;
   act(() => {
@@ -213,30 +232,30 @@ it('ignores a superseded dock request when overlapping attempts settle in revers
   rerender(<AllyRepairPanel control={control} docking={icebreakerDocking} fuelled={false} />);
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-  expect(mocks.repair.mock.calls[1]?.[0]).toMatchObject({
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toMatchObject({
     requestId: 'ally-repair-icebreaker-id', expectedHostShipId: 'icebreaker', systemIds: ['reactor'],
   });
 
   await act(async () => {
-    resolveCurrent({ ...staleReply('ally-repair-icebreaker-id'), expectedHostShipId: 'icebreaker' });
+    current.resolve({ ...staleReply('ally-repair-icebreaker-id'), expectedHostShipId: 'icebreaker' });
   });
   const currentRetry = within(repair).getByRole('button', { name: 'Retry repair with current revision' });
   expect(currentRetry).toBeDisabled();
 
-  await act(async () => { resolveOld(staleReply('ally-repair-shepherd-id')); });
+  await act(async () => { old.resolve(staleReply('ally-repair-shepherd-id')); });
   expect(within(repair).getByRole('button', { name: 'Retry repair with current revision' })).toBeDisabled();
   expect(within(repair).queryByRole('alert')).toBeNull();
 });
 
 it.each(['holder', 'fleet group'] as const)('drops stale recovery when %s authority is lost', async (authority) => {
-  let resolveStale!: (reply: ReturnType<typeof staleReply>) => void;
-  mocks.repair.mockReturnValueOnce(new Promise((resolve) => { resolveStale = resolve; }));
-  render(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
+  const stale = deferred();
+  transport.handle(() => stale.promise);
+  renderPanel(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
   const repair = screen.getByRole('region', { name: 'Ally console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
   if (authority === 'holder') {
     const session = useSessionStore.getState().session!;
     act(() => useSessionStore.getState().setSession({
@@ -246,7 +265,21 @@ it.each(['holder', 'fleet group'] as const)('drops stale recovery when %s author
     const me = useSessionStore.getState().me!;
     act(() => useSessionStore.getState().setMe({ ...me, fleetGroupId: 'fleet-2' }));
   }
-  await act(async () => { resolveStale(staleReply()); });
+  await act(async () => { stale.resolve(staleReply()); });
   expect(await within(repair).findByRole('alert')).toHaveTextContent(/authority or Coordination changed/i);
   expect(within(repair).queryByRole('button', { name: 'Retry repair with current revision' })).toBeNull();
+});
+
+it('shows normalised copy instead of the server text when the Ally repair is rejected', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: ledger revision 4 != 5'), { code: 'functions/permission-denied' });
+  });
+  renderPanel(<AllyRepairPanel control={control} docking={docking} fuelled={false} />);
+  const repair = screen.getByRole('region', { name: 'Ally console repair' });
+  fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+
+  expect(await within(repair).findByRole('alert'))
+    .toHaveTextContent('This command is not available to the current station.');
+  expect(within(repair).queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
