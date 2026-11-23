@@ -1726,18 +1726,6 @@ type TurnAdvanceEvent = Readonly<{
   reason: 'expiry' | 'override';
 }>;
 
-function txSetIfSupported(
-  tx: Transaction,
-  reference: DocumentReference,
-  value: Record<string, unknown>,
-): void {
-  // A few legacy unit fixtures model only update/get transactions. Production
-  // Firestore transactions always expose set; keeping the compatibility guard
-  // lets those fixtures continue to exercise the authority path.
-  const setter = (tx as unknown as { set?: (ref: DocumentReference, data: Record<string, unknown>) => void }).set;
-  if (typeof setter === 'function') setter.call(tx, reference, value);
-}
-
 function writeFleetTickerAudit(
   tx: Transaction,
   sessionId: string,
@@ -1746,7 +1734,7 @@ function writeFleetTickerAudit(
   messageId: string | undefined,
   serverTime: string,
 ): void {
-  txSetIfSupported(tx, db.doc(`sessions/${sessionId}/events/fleet-ticker-${stream.revision}`),
+  tx.set(db.doc(`sessions/${sessionId}/events/fleet-ticker-${stream.revision}`),
     buildPrivacySafeEventRecord({
       type: 'fleet-ticker',
       payload: {
@@ -4870,7 +4858,7 @@ function writeVesselActionAudit(
   requestId: string,
   revision: number,
 ): void {
-  txSetIfSupported(tx, auditRef, buildActionAuditRecord({
+  tx.set(auditRef, buildActionAuditRecord({
     sessionId, actorUid, actorRoleId, action, phase, requestId, revision,
     outcome: 'committed', resolutionSource: 'facilitator',
     createdAt: FieldValue.serverTimestamp(),
@@ -4917,8 +4905,7 @@ function writeActionAuditDetail(
   binding: ReceiptBoundActionAudit,
   detail: ActionAuditDetail,
 ): void {
-  txSetIfSupported(
-    tx,
+  tx.set(
     db.doc(`sessions/${binding.sessionId}/actionAuditDetails/${binding.requestId}`),
     buildActionAuditDetailRecord(binding, detail, FieldValue.serverTimestamp()),
   );
@@ -4948,7 +4935,7 @@ function writeShipDamageActionAudit(
   requestId: string,
   revision: number,
 ): void {
-  txSetIfSupported(tx, auditRef, buildActionAuditRecord({
+  tx.set(auditRef, buildActionAuditRecord({
     sessionId, actorUid, actorRoleId, action: 'ship-damage', phase, requestId, revision,
     outcome: 'committed', resolutionSource: 'server-random',
     createdAt: FieldValue.serverTimestamp(),
@@ -5019,7 +5006,7 @@ function ensureVesselActionAuditForReplay(
 
   // Older receipts predate standardized action audits. Replays may safely add
   // their original metadata once, using the bound receipt envelope only.
-  txSetIfSupported(tx, auditRef, record);
+  tx.set(auditRef, record);
 }
 
 function ensureShipDamageActionAuditForReplay(
@@ -5108,7 +5095,7 @@ function ensureShipDamageActionAuditForReplay(
     return;
   }
 
-  txSetIfSupported(tx, auditRef, record);
+  tx.set(auditRef, record);
 }
 
 function ensureRepairAllShipDamageActionAuditForReplay(
@@ -16724,7 +16711,7 @@ export const setCandidatePlanCheckpoint = onCall<{
       checkedAt,
       revision,
     };
-    txSetIfSupported(tx, receiptRef, {
+    tx.set(receiptRef, {
       fingerprint,
       result,
       createdAt: FieldValue.serverTimestamp(),
@@ -19646,7 +19633,7 @@ export const moveShipToLocation = onCall<{
         identity.requestId, 'move-ship');
       const stale = { status: 'stale' as const, shipId: change.shipId,
         currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     // The request ID is the durable audit identity. It also makes navigation
@@ -19765,7 +19752,7 @@ export const moveShipToLocation = onCall<{
       ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
         identity.requestId, 'move-ship'),
     };
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
@@ -20040,7 +20027,7 @@ export const jumpShip = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'jump-ship');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     if (change.shipId === 'capybara' && session.get('capybaraEnabled') === false) {
@@ -20177,7 +20164,7 @@ export const jumpShip = onCall<{
         phase: vesselActionPhase(session), revision: currentRevision, outcome: 'not-charged',
         occurredAt: now.toISOString(),
       });
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
 
@@ -20397,7 +20384,7 @@ export const jumpShip = onCall<{
           ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
             identity.requestId, 'jump-ship'),
         };
-        txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+        tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
         return reply;
       } catch (cause) {
         if (cause instanceof HttpsError) throw cause;
@@ -20438,7 +20425,7 @@ export const jumpShip = onCall<{
           phase: vesselActionPhase(session), revision: currentRevision, outcome: 'fuel-shortage',
           occurredAt: now.toISOString(), payload: { length: attemptedLength },
         });
-        txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+        tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
         return reply;
       }
     }
@@ -20487,7 +20474,7 @@ export const jumpShip = onCall<{
         phase: vesselActionPhase(session), revision: currentRevision, outcome: 'integrity-locked',
         occurredAt: now.toISOString(),
       });
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
     if (result.status === 'integrity-lockout') {
@@ -20521,7 +20508,7 @@ export const jumpShip = onCall<{
         phase: vesselActionPhase(session), revision, outcome: 'wrong-destination',
         occurredAt: now.toISOString(),
       });
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
     if (result.status === 'drive-failure') {
@@ -20556,7 +20543,7 @@ export const jumpShip = onCall<{
           failureThreshold: upgraded ? 1 : 3,
         },
       });
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
 
@@ -20719,7 +20706,7 @@ export const jumpShip = onCall<{
         ...(ramScoopOreGain > 0 ? { ramScoopOreGain } : {}),
       },
     });
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -20853,7 +20840,7 @@ export const adjudicateFailedJump = onCall<{
         ...vesselActionEnvelope(session, player, uid, shipId, currentRevision,
           change.requestId, 'adjudicate-failed-jump'),
       };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     requireNavigableShip(session, shipId);
@@ -20878,7 +20865,7 @@ export const adjudicateFailedJump = onCall<{
         ...vesselActionEnvelope(session, player, uid, shipId, currentRevision,
           change.requestId, 'adjudicate-failed-jump'),
       };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     if (currentJumpState.lastJumpTurn === currentTurn) {
@@ -20929,7 +20916,7 @@ export const adjudicateFailedJump = onCall<{
         ...vesselActionEnvelope(session, player, uid, shipId, revision,
           change.requestId, 'adjudicate-failed-jump', undefined, null),
       };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: delayed, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: delayed, createdAt: FieldValue.serverTimestamp() });
       return delayed;
     }
     if (!change.destination) {
@@ -21111,7 +21098,7 @@ export const adjudicateFailedJump = onCall<{
       ...vesselActionEnvelope(session, player, uid, shipId, revision,
         change.requestId, 'adjudicate-failed-jump', undefined, null),
     };
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -21153,7 +21140,7 @@ export const setShipConsoleLock = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'console-lock');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const revision = currentRevision + 1;
@@ -21172,7 +21159,7 @@ export const setShipConsoleLock = onCall<{
       ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
         identity.requestId, 'console-lock'),
     };
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
@@ -36954,7 +36941,7 @@ function writeCommissarPurgeAuthorityViews(
 ): void {
   for (const player of players.docs) {
     const projection = commissarPurgeAuthorityProjection(session, player, state, revisions);
-    if (projection) txSetIfSupported(tx, commissarPurgeAuthorityRef(sessionId, player.id), projection);
+    if (projection) tx.set(commissarPurgeAuthorityRef(sessionId, player.id), projection);
   }
 }
 
@@ -37205,7 +37192,7 @@ export const scavengeDestroyedShipStores = onCall<{
           'scavenge-destroyed-ship-stores',
         ),
       };
-      txSetIfSupported(tx, receiptRef, {
+      tx.set(receiptRef, {
         fingerprint, result: stale, createdAt: FieldValue.serverTimestamp(),
       });
       return stale;
@@ -37324,7 +37311,7 @@ export const scavengeDestroyedShipStores = onCall<{
       'ship-store-scavenge', vesselActionPhase(session), change.requestId,
       revisions[change.sourceShipId]!,
     );
-    txSetIfSupported(tx, receiptRef, {
+    tx.set(receiptRef, {
       fingerprint, result, createdAt: FieldValue.serverTimestamp(),
     });
     return result;
@@ -37374,7 +37361,7 @@ export const adjustShipResource = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'adjust-resource');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const inventories = shipResources(session.get('shipResources'));
@@ -37399,7 +37386,7 @@ export const adjustShipResource = onCall<{
       'ship-resource-adjustment', vesselActionPhase(session), identity.requestId,
       currentRevision + 1,
     );
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
@@ -37447,7 +37434,7 @@ export const adjustShipUnrest = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'adjust-unrest');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
@@ -37488,7 +37475,7 @@ export const adjustShipUnrest = onCall<{
       'ship-unrest-adjustment', vesselActionPhase(session), identity.requestId,
       currentRevision + 1,
     );
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -37534,7 +37521,7 @@ export const consentCommissarPurge = onCall<{
           consent.requestId, 'commissar-consent',
         ),
       };
-      txSetIfSupported(tx, receiptRef, {
+      tx.set(receiptRef, {
         fingerprint, result: stale, createdAt: FieldValue.serverTimestamp(),
       });
       return stale;
@@ -37556,7 +37543,7 @@ export const consentCommissarPurge = onCall<{
         captainRoleId,
         vesselRevision: currentRevision,
       };
-      txSetIfSupported(tx, commissarPurgeStateRef(consent.sessionId), {
+      tx.set(commissarPurgeStateRef(consent.sessionId), {
         type: 'commissar-purge-state',
         consents,
         ledger,
@@ -37577,7 +37564,7 @@ export const consentCommissarPurge = onCall<{
         consent.requestId, 'commissar-consent',
       ),
     };
-    txSetIfSupported(tx, receiptRef, {
+    tx.set(receiptRef, {
       fingerprint, result, createdAt: FieldValue.serverTimestamp(),
     });
     return result;
@@ -37624,7 +37611,7 @@ export const applyCommissarPurge = onCall<{
           purge.requestId, 'commissar-purge',
         ),
       };
-      txSetIfSupported(tx, receiptRef, {
+      tx.set(receiptRef, {
         fingerprint, result: stale, createdAt: FieldValue.serverTimestamp(),
       });
       return stale;
@@ -37701,7 +37688,7 @@ export const applyCommissarPurge = onCall<{
       updatedAt: FieldValue.serverTimestamp(),
     });
     const nextState = { consents: nextConsents, ledger: nextLedger };
-    txSetIfSupported(tx, commissarPurgeStateRef(purge.sessionId), {
+    tx.set(commissarPurgeStateRef(purge.sessionId), {
       type: 'commissar-purge-state',
       ...nextState,
       updatedAt: FieldValue.serverTimestamp(),
@@ -37731,7 +37718,7 @@ export const applyCommissarPurge = onCall<{
       unrestBefore: unrest,
       unrestAfter: unrestResult.amount,
     }));
-    txSetIfSupported(tx, receiptRef, {
+    tx.set(receiptRef, {
       fingerprint, result, createdAt: FieldValue.serverTimestamp(),
     });
     return result;
@@ -37757,7 +37744,7 @@ export const getCommissarPurgeAuthority = onCall<{
     const state = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
     const projection = commissarPurgeAuthorityProjection(session, player, state);
     if (!projection) throw new HttpsError('permission-denied', 'The current Commissar or captain role is required.');
-    txSetIfSupported(tx, commissarPurgeAuthorityRef(authorityRequest.sessionId, uid), projection);
+    tx.set(commissarPurgeAuthorityRef(authorityRequest.sessionId, uid), projection);
     return projection;
   });
 });
@@ -37790,7 +37777,7 @@ export const dismissUnrestAlert = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, dismissal.shipId, currentRevision,
         identity.requestId, 'dismiss-unrest');
       const stale = { status: 'stale' as const, shipId: dismissal.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
@@ -37798,7 +37785,7 @@ export const dismissUnrestAlert = onCall<{
     if (!alert) {
       const result = { dismissed: true, ...vesselActionEnvelope(session, player, uid,
         dismissal.shipId, currentRevision, identity.requestId, 'dismiss-unrest') };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
       return result;
     }
     const nextAlerts = { ...alerts };
@@ -37807,7 +37794,7 @@ export const dismissUnrestAlert = onCall<{
     tx.update(sessionRef, { unrestAlerts: nextAlerts, ...vesselActionRevisionPatch(dismissal.shipId, revision), updatedAt: FieldValue.serverTimestamp() });
     const result = { dismissed: true, ...vesselActionEnvelope(session, player, uid,
       dismissal.shipId, revision, identity.requestId, 'dismiss-unrest') };
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
@@ -38463,7 +38450,7 @@ export const addShipDamage = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'add-damage');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     drawEntropy ??= randomInt(0, entropyRange);
@@ -38501,7 +38488,7 @@ export const addShipDamage = onCall<{
       const reply = { destroyed: true,
         ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
           identity.requestId, 'add-damage') };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
 
@@ -38592,7 +38579,7 @@ export const addShipDamage = onCall<{
           requestId: identity.requestId, revision,
         }, { choice: fingerprint.payload, result: reply });
       }
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
     if (nextPopulation !== currentPopulation) {
@@ -38628,7 +38615,7 @@ export const addShipDamage = onCall<{
       sessionId: change.sessionId, actorUid: uid, action: 'ship-damage',
       requestId: identity.requestId, revision: currentRevision + 1,
     }, { choice: fingerprint.payload, result: reply });
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -38744,7 +38731,7 @@ export const adjustShipPopulation = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'adjust-population');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
@@ -38813,7 +38800,7 @@ export const adjustShipPopulation = onCall<{
       'ship-population-adjustment', vesselActionPhase(session), identity.requestId,
       currentRevision + 1,
     );
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -38920,7 +38907,7 @@ export const applyShipCounterSteps = onCall<{
         currentRevision,
         ...envelope,
       };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const revision = currentRevision + 1;
@@ -38944,7 +38931,7 @@ export const applyShipCounterSteps = onCall<{
         tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
         'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
       );
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
 
@@ -38989,7 +38976,7 @@ export const applyShipCounterSteps = onCall<{
         tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
         'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
       );
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
 
@@ -39061,7 +39048,7 @@ export const applyShipCounterSteps = onCall<{
       tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
       'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
     );
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -39517,7 +39504,7 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
     });
     if (alpha.revision !== change.expectedAlphaRevision || bravo.revision !== change.expectedBravoRevision) {
       const stale = reply('stale', counts);
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const plan = planFighterWingExchange(counts, change.sourceWingId, change.amount, capacity);
@@ -39536,7 +39523,7 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
       'fighterWingCounts.fighter-wing-bravo': plan.counts['fighter-wing-bravo'],
       updatedAt: FieldValue.serverTimestamp(),
     });
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: committed, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: committed, createdAt: FieldValue.serverTimestamp() });
     return committed;
   });
 });
@@ -39567,7 +39554,7 @@ export const dismissPopulationAlert = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, dismissal.shipId, currentRevision,
         identity.requestId, 'dismiss-population');
       const stale = { status: 'stale' as const, shipId: dismissal.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
@@ -39575,7 +39562,7 @@ export const dismissPopulationAlert = onCall<{
     if (!alert) {
       const result = { dismissed: true, ...vesselActionEnvelope(session, player, uid,
         dismissal.shipId, currentRevision, identity.requestId, 'dismiss-population') };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
       return result;
     }
     const nextAlerts = { ...alerts };
@@ -39584,7 +39571,7 @@ export const dismissPopulationAlert = onCall<{
     tx.update(sessionRef, { populationAlerts: nextAlerts, ...vesselActionRevisionPatch(dismissal.shipId, revision), updatedAt: FieldValue.serverTimestamp() });
     const result = { dismissed: true, ...vesselActionEnvelope(session, player, uid,
       dismissal.shipId, revision, identity.requestId, 'dismiss-population') };
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
@@ -42861,8 +42848,7 @@ export const publishAdmiralDirectiveCommand = onCall<{
       admiralDirectives: next,
       updatedAt: FieldValue.serverTimestamp(),
     });
-    txSetIfSupported(
-      tx,
+    tx.set(
       eventRef,
       buildPrivacySafeEventRecord({
         type: 'admiral-directive',
@@ -43010,8 +42996,7 @@ export const recordPresidentActionCommand = onCall<{
       cycle: sessionTurn(session.get('currentTurn')),
       recordedAt: serverTime,
     }));
-    txSetIfSupported(
-      tx,
+    tx.set(
       eventRef,
       buildPrivacySafeEventRecord({
         type: 'president-action',
@@ -43796,7 +43781,7 @@ export const updatePoliticalCapital = onCall<{
         capitalGrantedAt: FieldValue.serverTimestamp(),
       });
     }
-    txSetIfSupported(tx, eventRef, buildPrivacySafeEventRecord({
+    tx.set(eventRef, buildPrivacySafeEventRecord({
       type: 'political-capital',
       payload: {
         action: data.action, amount: 1, balance: next.balance, revision: next.revision,
@@ -43865,7 +43850,7 @@ export const setFleetRedAlert = onCall<{
     if ((current?.active ?? false) === data.active && (!data.active || text === current?.text)) {
       const result = { active: current?.active ?? false, revision: current?.revision ?? 0 };
       if (receiptRef && fingerprint) {
-        txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+        tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
       }
       return result;
     }
@@ -43904,7 +43889,7 @@ export const setFleetRedAlert = onCall<{
     writeFleetTickerAudit(tx, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
       fleetTicker.current?.id, serverTime);
     if (receiptRef && fingerprint) {
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: fleetRedAlert, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: fleetRedAlert, createdAt: FieldValue.serverTimestamp() });
     }
     return fleetRedAlert;
   });
@@ -43986,7 +43971,7 @@ export const publishPressDispatch = onCall<{
     });
     writeFleetTickerAudit(tx, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
     if (receiptRef && fingerprint) {
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
     }
     return pressDispatch;
   });
@@ -44070,7 +44055,7 @@ export const dismissPressDispatch = onCall<{
     tx.update(ref, { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() });
     writeFleetTickerAudit(tx, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
     if (receiptRef && fingerprint) {
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
     }
     return pressDispatch;
   });
@@ -44125,7 +44110,7 @@ export const repairAllShipDamage = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'repair-damage');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const revision = currentRevision + 1;
@@ -44148,7 +44133,7 @@ export const repairAllShipDamage = onCall<{
       tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
       'repair-damage', vesselActionPhase(session), identity.requestId, revision,
     );
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
