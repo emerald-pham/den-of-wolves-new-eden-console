@@ -8,7 +8,6 @@ import { dockingForShuttle, SHUTTLECRAFT } from '@/data/shuttles';
 import { findConsoleRole } from '@/data/roles';
 import { consoleRoleRoute } from '@/lib/consoleRole';
 import { recommendedRoleIds } from '@/data/rolePresets';
-import type * as FirebaseModule from '@/lib/firebase';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
 import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairService';
@@ -35,6 +34,15 @@ function committedShuttleReply(callable: string, payload: Readonly<Record<string
       return cargoReply(payload);
     case 'rechargeHostConsoleFromShuttle':
       return rechargeReply(payload, 'Hydroponics: spent 1 water, generated 3 food.');
+    // The Endeavour research and ECM Device specs answer from the per-test Endeavour replies.
+    case 'readEndeavourResearchWorkspace':
+      return endeavourResearchMocks.read(payload);
+    case 'advanceEndeavourResearchTrack':
+      return endeavourResearchMocks.advance(payload);
+    case 'readEndeavourEcmDeviceWorkspace':
+      return endeavourEcmMocks.read(payload);
+    case 'activateEndeavourEcmDevice':
+      return endeavourEcmMocks.activate(payload);
     default:
       throw new Error(`No in-memory reply for ${callable}.`);
   }
@@ -109,20 +117,6 @@ vi.mock('@/components/PermissionedDismantlingPanel', () => ({
 vi.mock('@/lib/scoutRequestService', async (importOriginal) => ({
   ...(await importOriginal<typeof ScoutRequestServiceModule>()),
   requestScout: scoutRequestMock.request,
-}));
-// The Endeavour callable boundary: the real research and ECM Device specs and command module answer from these replies.
-vi.mock('firebase/functions', () => ({
-  httpsCallable: (_functions: unknown, name: string) => async (data: Record<string, unknown>) => {
-    if (name === 'readEndeavourResearchWorkspace') return { data: await endeavourResearchMocks.read(data) };
-    if (name === 'advanceEndeavourResearchTrack') return { data: await endeavourResearchMocks.advance(data) };
-    if (name === 'readEndeavourEcmDeviceWorkspace') return { data: await endeavourEcmMocks.read(data) };
-    if (name === 'activateEndeavourEcmDevice') return { data: await endeavourEcmMocks.activate(data) };
-    throw Object.assign(new Error(`Unexpected callable ${name}`), { code: 'functions/unimplemented' });
-  },
-}));
-vi.mock('@/lib/firebase', async (importOriginal) => ({
-  ...(await importOriginal<typeof FirebaseModule>()),
-  functions: vi.fn(() => ({ kind: 'functions' })),
 }));
 vi.mock('@/lib/sessionService', () => ({
   getWolfBoardingDefenceChoice: vi.fn(async () => null),
@@ -1456,7 +1450,7 @@ it('opens Endeavour for the Shepherd Scientist with every printed registration f
     fieldUpgradeState: { upgradeRevision: 0, targetsUsedThisCycle: 0 },
     scienceDevices: {
       revision: 1, ecmBuilt: true, detectorBuilt: false, ecmUsed: false,
-      shepherdMaterials: 10, buildCosts: { 'ecm-device': null, 'wolf-agent-detector': 9 },
+      shepherdMaterials: 10, buildCosts: { 'ecm-device': null, 'wolf-agent-detector': 10 },
     },
   });
 
@@ -1487,7 +1481,7 @@ it('opens Endeavour for the Shepherd Scientist with every printed registration f
     'Reactor: 0 of 5 boxes crossed; next field-upgrade cost is 8 materials.',
   );
   expect(await screen.findByRole('region', { name: 'Science device construction controls' })).toHaveTextContent(
-    /ECM Device \/\/ Built.*Wolf Agent Detector \/\/ Unbuilt.*9 materials from Shepherd/s,
+    /ECM Device \/\/ Built.*Wolf Agent Detector \/\/ Unbuilt.*10 materials from Shepherd/s,
   );
   expect(endeavourResearchMocks.read).toHaveBeenCalledTimes(1);
 

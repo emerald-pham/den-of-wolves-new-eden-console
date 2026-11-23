@@ -370,14 +370,15 @@ it('accepts exactly the construction prices the server can charge for each scien
         } },
       };
       const accepted = serverPrices.has(candidate);
-      mocks.call.mockResolvedValueOnce({ data: quoted });
-      const quote = expect(readEndeavourResearchWorkspace(), `${deviceId} quote ${candidate}`);
-      if (accepted) await quote.resolves.toEqual(quoted);
-      else await quote.rejects.toThrow(/invalid Endeavour research data/i);
-      mocks.call.mockResolvedValueOnce({ data: { ...deviceReply, deviceId, materialCost: candidate } });
-      const charge = expect(buildEndeavourScienceDevice({ ...deviceAttempt, deviceId }), `${deviceId} charge ${candidate}`);
-      if (accepted) await charge.resolves.toMatchObject({ materialCost: candidate });
-      else await charge.rejects.toThrow(/invalid Endeavour science device result/i);
+      answer(() => quoted);
+      const quote = expect(client.read(endeavourResearchWorkspaceRead()), `${deviceId} quote ${candidate}`);
+      if (accepted) await quote.resolves.toEqual({ kind: 'reply', reply: quoted });
+      else await quote.resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
+      answer((payload) => ({ ...deviceReply, requestId: payload.requestId, deviceId, materialCost: candidate }));
+      const charge = expect(client.send(endeavourScienceDeviceAction({ ...deviceAttempt, deviceId })),
+        `${deviceId} charge ${candidate}`);
+      if (accepted) await charge.resolves.toMatchObject({ kind: 'reply', reply: { materialCost: candidate } });
+      else await charge.resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
     }
   }
 });
