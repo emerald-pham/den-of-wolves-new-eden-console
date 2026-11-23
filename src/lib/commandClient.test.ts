@@ -119,7 +119,7 @@ it('turns a server error into normalised copy instead of the server text', async
   const result = await client.send(spec);
 
   expect(result).toEqual({ kind: 'error', error: { kind: 'unauthorized', code: 'permission-denied',
-    message: 'This command is not available to the current station.' } });
+    message: 'This command is not available to the current station.' }, cause: expect.any(Error) });
 });
 
 it('drops a duplicate of a command that is still in flight', async () => {
