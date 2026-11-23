@@ -10,7 +10,6 @@ import { consoleRoleRoute } from '@/lib/consoleRole';
 import { recommendedRoleIds } from '@/data/rolePresets';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
-import type * as ShuttleEvacuationServiceModule from '@/lib/shuttleEvacuationService';
 import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairService';
 import type * as ServiceShuttleRechargeServiceModule from '@/lib/serviceShuttleRechargeService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
@@ -27,6 +26,8 @@ function committedShuttleReply(callable: string, payload: Readonly<Record<string
   switch (callable) {
     case 'transferShuttleControlCommand':
       return { status: 'committed', ...payload, holderUid: payload.targetUid };
+    case 'evacuateShuttleSurvivorsCommand':
+      return { status: 'committed', ...payload };
     default:
       throw new Error(`No in-memory reply for ${callable}.`);
   }
@@ -125,10 +126,6 @@ vi.mock('@/lib/highwallMiningService', () => ({
     cargo: { ore: 25, materials: 4 },
   }),
 }));
-vi.mock('@/lib/shuttleEvacuationService', async (importOriginal) => ({
-  ...(await importOriginal<typeof ShuttleEvacuationServiceModule>()),
-  evacuateShuttleSurvivors: vi.fn().mockResolvedValue(undefined),
-}));
 const { dismissPressDispatch, publishPressDispatch } = await import('@/lib/pressDispatchService');
 const { releaseConsoleRole, selectConsoleRole } = await import('@/lib/sessionService');
 const { subscribeConnectedPlayers } = await import('@/lib/firestore');
@@ -141,7 +138,6 @@ const { rechargeHostConsoleFromShuttle, replayServiceShuttleRecharge } =
   await import('@/lib/serviceShuttleRechargeService');
 const { repairConsolesFromBlacksmith } = await import('@/lib/blacksmithRepairService');
 const { runHighwallMining } = await import('@/lib/highwallMiningService');
-const { evacuateShuttleSurvivors } = await import('@/lib/shuttleEvacuationService');
 const { requestScout } = await import('@/lib/scoutRequestService');
 
 function deferred<T>() {
@@ -290,8 +286,6 @@ beforeEach(() => {
     operation: { requestId: 'mine-3', resource: 'ore', rolls: [4, 5, 6], amount: 15 },
     cargo: { ore: 25, materials: 4 },
   });
-  vi.mocked(evacuateShuttleSurvivors).mockReset();
-  vi.mocked(evacuateShuttleSurvivors).mockResolvedValue(undefined);
   sessionStorage.clear();
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
@@ -1322,8 +1316,7 @@ it('drops stale cargo recovery when the fleet group changes while the request is
   expect(within(cargo).queryByText(/Loaded 2 Food/i)).not.toBeInTheDocument();
 });
 
-it('offers only printed-track survivor transfers within the shuttle cycle allowance', async () => {
-  const user = userEvent.setup();
+function prepareEvacuationState() {
   const state = useSessionStore.getState();
   state.setSession({
     ...state.session!, phase: 'active', currentTurn: 3,
@@ -1348,6 +1341,13 @@ it('offers only printed-track survivor transfers within the shuttle cycle allowa
     } },
   });
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+}
+
+it('offers only printed-track survivor transfers within the shuttle cycle allowance', async () => {
+  const user = userEvent.setup();
+  prepareEvacuationState();
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1359,8 +1359,32 @@ it('offers only printed-track survivor transfers within the shuttle cycle allowa
   expect(screen.queryByRole('option', { name: '5,000' })).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText('Survivors'), '2000');
   await user.click(screen.getByRole('button', { name: 'Move survivors' }));
-  expect(evacuateShuttleSurvivors).toHaveBeenCalledWith('hummingbird', 'capybara', 2_000, 3, 4);
-  expect(screen.getByText('Moved 2,000 survivors to Capybara.')).toHaveAttribute('role', 'status');
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'evacuateShuttleSurvivorsCommand', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'hummingbird', destinationShipId: 'capybara',
+    amount: 2_000, expectedControlRevision: 3, expectedCycle: 3, expectedEvacuationRevision: 4,
+  } }]));
+  expect(await screen.findByText('Moved 2,000 survivors to Capybara.')).toHaveAttribute('role', 'status');
+});
+
+it('shows normalised copy, not server text, when a survivor evacuation is rejected', async () => {
+  const user = userEvent.setup();
+  prepareEvacuationState();
+  shuttleCommands.handle(() => {
+    throw Object.assign(new Error('raw server detail'), {
+      code: 'functions/failed-precondition', details: { commandError: 'stale-revision' },
+    });
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  await user.selectOptions(screen.getByLabelText('Receiving ship'), 'capybara');
+  await user.selectOptions(screen.getByLabelText('Survivors'), '2000');
+  await user.click(screen.getByRole('button', { name: 'Move survivors' }));
+  expect(await screen.findByText(
+    'The live session changed before this command committed. Refresh the live state and retry.',
+  )).toBeVisible();
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
 
 it('keeps survivor destinations inside the projected fleet group and closes invalid transfer windows', async () => {
@@ -1401,7 +1425,7 @@ it('keeps survivor destinations inside the projected fleet group and closes inva
   expect(screen.getByLabelText('Receiving ship')).toBeDisabled();
   expect(screen.getByText('Survivor transfers open during Coordination Phase.')).toBeVisible();
   expect(screen.getByText("Resolve this ship's survivor alert before another transfer.")).toBeVisible();
-  expect(evacuateShuttleSurvivors).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
 });
 
 it('opens Endeavour for the Shepherd Scientist with every printed registration fact', async () => {
