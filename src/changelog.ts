@@ -28,6 +28,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
     },
     changes: [
       'When a Wolf attack aftermath choice cannot be recorded (Doctor Medical Aid, Warrior Salvage Drones, or Macaw or Boa Scrap collection), the panel now says what to do next in plain language instead of showing an internal server message.',
+      'The same plain-language guidance now replaces internal server messages when a fleet alert, Admiral directive, fleet group note, P.D.F. news relay, loyalty card action, Wolf action, escort range choice, President or election action, Press dispatch, scouting request, away mission step, or facilitator VIP Host, arrest posse or Approaching Vessel ruling cannot be recorded.',
       '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
     ],
   },
