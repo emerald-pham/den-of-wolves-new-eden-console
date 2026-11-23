@@ -9,7 +9,6 @@ import type { ReactElement, ReactNode } from 'react';
 import { createCommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
-const vipReroll = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const vipHandSubscription = vi.hoisted(() => vi.fn((_sessionId: string, _uid: string, onCards: (value: unknown) => void) => {
   onCards({ sessionId: 's1', ownerUid: 'u1', revision: 0, cards: [] });
   return () => undefined;
@@ -17,9 +16,6 @@ const vipHandSubscription = vi.hoisted(() => vi.fn((_sessionId: string, _uid: st
 const connectedPlayersSubscription = vi.hoisted(() => vi.fn((_sessionId: string, onPlayers: (value: readonly Player[]) => void) => {
   onPlayers([]);
   return () => undefined;
-}));
-vi.mock('@/lib/vipCardService', () => ({
-  drawVipCard: vi.fn(), transferVipCard: vi.fn(), rerollVipUnrest: vipReroll,
 }));
 vi.mock('@/lib/firestore', () => ({
   subscribeVipCards: vipHandSubscription,
@@ -60,7 +56,8 @@ beforeEach(() => {
   transport = createInMemoryCommandTransport((callable, payload) =>
     callable === 'addShipDamage' || callable === 'repairAllShipDamage'
       ? damageReply(callable, payload)
-      : { status: 'committed', ...payload });
+      // VIP card replies bind through the vessel envelope's idempotency key.
+      : { status: 'committed', ...payload, vesselId: payload.shipId ?? 'dione', idempotencyKey: payload.requestId });
   sentFrom = 0;
   damageResults = [];
 });
@@ -273,7 +270,28 @@ it('offers an owned VIP card on the open unrest check, showing dice and spending
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'VIP card to discard' }), 'party-deck');
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Unrest die to reroll' }), '1');
   await userEvent.click(screen.getByRole('button', { name: 'Discard card and reroll one die' }));
-  expect(vipReroll).toHaveBeenCalledWith('aegis', 'party-deck', 1, 4, undefined);
+  expect(transport.calls.filter(call => call.callable === 'rerollVipUnrest').map(call => call.payload)).toEqual([{
+    sessionId: 's1', shipId: 'aegis', cardId: 'party-deck', dieIndex: 1, expectedRevision: 4, requestId: expect.any(String) }]);
+});
+
+it('shows normalised copy instead of the server text when a VIP card draw is refused', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: lounge rev 3 != 4'), { code: 'functions/permission-denied' });
+  });
+  useSessionStore.setState({ session: {
+    ...session,
+    currentTurn: 1,
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: false } },
+    maintenanceCycles: { dione: { step: 5, revision: 3, results: {}, charges: ['vip-lounge'], refuelled: [] } },
+  } });
+  render(<DioneVipCards shipId="dione"
+    cycle={{ step: 5, revision: 3, charges: ['vip-lounge'] }}
+    damaged={false} />);
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Draw private VIP card' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('This command is not available to the current station.');
+  expect(screen.getByRole('alert')).not.toHaveTextContent('raw server detail');
 });
 
 it('keeps an owned card available for Coordination transfer after maintenance advances', async () => {
