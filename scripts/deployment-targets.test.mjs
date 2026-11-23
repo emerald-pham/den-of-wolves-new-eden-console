@@ -114,6 +114,15 @@ test('classifies the isolated PC06 review entry as Hosting', () => {
   assert.deepEqual(result.unknownFiles, []);
 });
 
+// Moved from the retired per-checkpoint selector files.
+test('classifies the PC07, PC08, PC09 and PC10.1 review entries as Hosting', () => {
+  for (const file of ['pc07-review.html', 'pc08-review.html', 'pc09-review.html', 'pc10-1-review.html']) {
+    const result = classifyChangedFiles([file]);
+    assert.deepEqual(result.targets, ['hosting'], file);
+    assert.deepEqual(result.unknownFiles, [], file);
+  }
+});
+
 test('ignores only the three generated PC07 roadmap data artifacts', () => {
   const files = ['docs/PC07_ROADMAP_GANTT.csv', 'docs/PC07_ROADMAP_GANTT.html', 'docs/PC07_ROADMAP_GANTT.json'];
   const result = classifyChangedFiles(files);
