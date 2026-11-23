@@ -88,7 +88,7 @@ it.each([
 });
 
 it('retargets a trip with the observed transit identity, destination, custody revision, and cycle', async () => {
-  const { transport, result } = send(retargetShuttleTransitAction('starlight', 'transit-1', 'dione', 3, 2), (_callable, payload) => ({
+  const { transport, result } = send(retargetShuttleTransitAction('starlight', 'transit-1', 'dione', 3, 2, 1), (_callable, payload) => ({
     status: 'in-transit', sessionId: payload.sessionId, shuttleId: 'starlight', requestId: 'departure-1',
     transitRequestId: 'transit-1', destinationShipId: 'dione',
   }));
@@ -104,10 +104,10 @@ it('retargets a trip with the observed transit identity, destination, custody re
 it('rejects a retarget reply for another transit or destination', async () => {
   const reply = { status: 'in-transit', sessionId: 's1', shuttleId: 'starlight', requestId: 'departure-1' };
 
-  await expect(send(retargetShuttleTransitAction('starlight', 'transit-1', 'dione', 3, 2),
+  await expect(send(retargetShuttleTransitAction('starlight', 'transit-1', 'dione', 3, 2, 1),
     () => ({ ...reply, transitRequestId: 'transit-2', destinationShipId: 'dione' })).result)
     .resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
-  await expect(send(retargetShuttleTransitAction('starlight', 'transit-1', 'dione', 3, 2),
+  await expect(send(retargetShuttleTransitAction('starlight', 'transit-1', 'dione', 3, 2, 1),
     () => ({ ...reply, transitRequestId: 'transit-1', destinationShipId: 'icebreaker' })).result)
     .resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
@@ -153,7 +153,7 @@ it('reports a lost race as a conflict, keeps its validated state on the cause, a
   for (const spec of [
     // Each movement spec is checked as a plain action; only its failure matters here.
     beginShuttleTransitAction('starlight', 'departure-1', 3, 2),
-    retargetShuttleTransitAction('starlight', 'transit-1', 'dione', 3, 2),
+    retargetShuttleTransitAction('starlight', 'transit-1', 'dione', 3, 2, 1),
     completeShuttleArrivalAction('starlight', 'transit-1', 3),
   ]) {
     const { transport, result } = send<unknown>(spec, () => { throw lostRace; });
