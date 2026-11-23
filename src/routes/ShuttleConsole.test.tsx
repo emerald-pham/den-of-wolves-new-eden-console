@@ -13,6 +13,9 @@ import type * as ShuttleEvacuationServiceModule from '@/lib/shuttleEvacuationSer
 import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairService';
 import type * as ServiceShuttleRechargeServiceModule from '@/lib/serviceShuttleRechargeService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import type { TurnPhase } from '@/types/game';
 import ShuttleConsole from './ShuttleConsole';
 
@@ -99,13 +102,6 @@ vi.mock('@/lib/blacksmithRepairService', async (importOriginal) => ({
     materialsRemaining: 4, cycle: 3, repairRevision: 1,
   }),
 }));
-vi.mock('@/lib/highwallMiningService', () => ({
-  runHighwallMining: vi.fn().mockResolvedValue({
-    status: 'committed', cycle: 2, revision: 3,
-    operation: { requestId: 'mine-3', resource: 'ore', rolls: [4, 5, 6], amount: 15 },
-    cargo: { ore: 25, materials: 4 },
-  }),
-}));
 vi.mock('@/lib/shuttleEvacuationService', async (importOriginal) => ({
   ...(await importOriginal<typeof ShuttleEvacuationServiceModule>()),
   evacuateShuttleSurvivors: vi.fn().mockResolvedValue(undefined),
@@ -122,7 +118,6 @@ const { canReplayShuttleCargoTransfer, transferShuttleCargo, replayShuttleCargoT
 const { rechargeHostConsoleFromShuttle, replayServiceShuttleRecharge } =
   await import('@/lib/serviceShuttleRechargeService');
 const { repairConsolesFromBlacksmith } = await import('@/lib/blacksmithRepairService');
-const { runHighwallMining } = await import('@/lib/highwallMiningService');
 const { evacuateShuttleSurvivors } = await import('@/lib/shuttleEvacuationService');
 const { requestScout } = await import('@/lib/scoutRequestService');
 
@@ -266,12 +261,6 @@ beforeEach(() => {
   vi.mocked(repairConsolesFromBlacksmith).mockResolvedValue({
     status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
     materialsRemaining: 4, cycle: 3, repairRevision: 1,
-  });
-  vi.mocked(runHighwallMining).mockReset();
-  vi.mocked(runHighwallMining).mockResolvedValue({
-    status: 'committed', cycle: 2, revision: 3,
-    operation: { requestId: 'mine-3', resource: 'ore', rolls: [4, 5, 6], amount: 15 },
-    cargo: { ore: 25, materials: 4 },
   });
   vi.mocked(evacuateShuttleSurvivors).mockReset();
   vi.mocked(evacuateShuttleSurvivors).mockResolvedValue(undefined);
@@ -752,12 +741,21 @@ it('lets the current Highwall holder run its fuelled third mining operation', as
       ],
     },
   });
-  state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-miner', activeConsoleRoleId: 'icebreaker-miner' });
+  state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-miner', activeConsoleRoleId: 'icebreaker-miner',
+    fleetGroupId: 'fleet-1' });
   state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({
+    status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, cycle: 2, revision: 3,
+    operation: { requestId: payload.requestId, resource: 'ore', rolls: [4, 5, 6], amount: 15 },
+    cargo: { ore: 25, materials: 4 },
+  }));
 
-  render(<MemoryRouter initialEntries={['/shuttles/highwall']}><Routes>
-    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
-  </Routes></MemoryRouter>);
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <MemoryRouter initialEntries={['/shuttles/highwall']}><Routes>
+      <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+    </Routes></MemoryRouter>
+  </CommandClientContext.Provider>);
 
   const panel = screen.getByRole('region', { name: 'Highwall mining operations' });
   expect(within(panel).getByText(/operations remaining.*1 of 3/i)).toBeVisible();
@@ -765,8 +763,9 @@ it('lets the current Highwall holder run its fuelled third mining operation', as
     /operation 2.*2 \+ 3 \+ 5 = 10 ore/i,
   );
   await user.click(within(panel).getByRole('button', { name: 'Roll 3d6 strytium ore' }));
-  expect(runHighwallMining).toHaveBeenCalledWith('ore', 2, 4, 2);
-  expect(within(panel).getByRole('status')).toHaveTextContent(/4 \+ 5 \+ 6 = 15 strytium ore/i);
+  expect(transport.calls).toEqual([{ callable: 'runHighwallMining', payload: { sessionId: 's1',
+    requestId: expect.any(String), resource: 'ore', expectedRevision: 2, expectedControlRevision: 4, expectedCycle: 2 } }]);
+  expect(await within(panel).findByRole('status')).toHaveTextContent(/4 \+ 5 \+ 6 = 15 strytium ore/i);
   act(() => useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
     turnPhase: {
