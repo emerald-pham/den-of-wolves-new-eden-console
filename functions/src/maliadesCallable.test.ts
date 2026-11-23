@@ -277,3 +277,16 @@ it.each([
   await expect(repairMaliades.run(request(repairRequest()))).rejects.toMatchObject({ code });
   expectNoRepairWrites('repair-stale-1');
 });
+
+it.each([
+  ['an escaping Dione Engineer', { escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'destroyed-1', revision: 2, fleeRequestId: 'flee-1' } }],
+  ['a kicked Dione Engineer', { kickedAt: 'kicked' }],
+  ['a disconnected Dione Engineer', { connected: false }],
+] as const)('refuses %s before writing', async (_label, change) => {
+  Object.assign(mock.documents.get('sessions/s1/players/holder')!, change);
+  const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+  await expect(repairMaliades.run(request(repairRequest()))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Only the active Dione Engineer may use Maliades.',
+  });
+  expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
+});

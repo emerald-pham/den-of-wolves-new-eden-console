@@ -1,4 +1,4 @@
-import { FieldValue, Timestamp, getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { decideActionAuthorization } from './actionMetadata';
@@ -14,16 +14,11 @@ import {
   type EndeavourResearchCadenceState,
   type EndeavourResearchFunding,
 } from './endeavourResearchCadence';
-import { fleetGroupRecord } from './fleetGroups';
-import { boundCoreConsoleRole } from './consoleRolePolicy';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { isPresenceStale } from './sessionLifecycle';
-import { parseShuttleControl } from './shuttleControl';
+import { requireSignedInUid } from './actor';
+import { requireEndeavourScientist } from './endeavourScientistAuthority';
 import { turnPhaseState } from './turnZero';
 import { serviceRechargeResourceState } from './serviceShuttleRecharge';
-import { isResourceShipId } from './resources';
-import { ROLE_IDS } from './roleConfiguration';
-import { parsePlayerEscapeState } from './escapeState';
 import { parseEndeavourFieldUpgradeState } from './endeavourFieldUpgrades';
 import { parseEndeavourEcmDeviceState } from './endeavourEcmDevice';
 import { endeavourScienceDeviceBuildCost, parseEndeavourScienceDevicesState } from './endeavourScienceDevices';
@@ -91,12 +86,7 @@ function isTrackId(value: unknown): value is EndeavourResearchTrackId {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(ENDEAVOUR_RESEARCH_TRACKS, value);
 }
 
-function requireUid(auth: { uid?: string } | undefined): string {
-  if (typeof auth?.uid !== 'string' || auth.uid.length === 0) {
-    throw new HttpsError('unauthenticated', 'Sign in before resolving Endeavour research.');
-  }
-  return auth.uid;
-}
+const UNAUTHENTICATED_MESSAGE = 'Sign in before resolving Endeavour research.';
 
 function validateCommand(raw: unknown): EndeavourResearchWriterCommand {
   const fields = [
@@ -231,12 +221,14 @@ function replayReply(
   return { ...stored, status: 'replayed' };
 }
 
-function activePlayer(player: DocumentSnapshot): boolean {
-  if (!player.exists || player.get('connected') !== true || player.get('kickedAt') != null) return false;
-  const lastSeenAt = player.get('lastSeenAt');
-  return lastSeenAt === undefined ||
-    (lastSeenAt instanceof Timestamp && !isPresenceStale(lastSeenAt.toDate(), new Date()));
-}
+const RESEARCH_SCIENTIST_DENIALS = Object.freeze({
+  actor: 'Only the current connected Shepherd Scientist may resolve Endeavour research.',
+  escaping: 'An active Shepherd Scientist aboard a ship is required.',
+  roster: 'The Shepherd Scientist role is not active in this session.',
+  holder: 'Only the current Endeavour holder may resolve research.',
+  fleetState: 'The authoritative Shepherd research state is unavailable.',
+  group: 'The Scientist is outside the current Shepherd fleet group.',
+});
 
 async function requireCurrentScientist(
   tx: Transaction,
@@ -245,45 +237,12 @@ async function requireCurrentScientist(
   sessionId: string,
   uid: string,
 ): Promise<Readonly<{ controlRevision: number; shepherdOre: number; shepherdMaterials: number }>> {
-  if (!activePlayer(actor) || actor.get('role') !== 'player' ||
-      actor.get('replacementRoleId') != null ||
-      boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist') {
-    throw new HttpsError('permission-denied', 'Only the current connected Shepherd Scientist may resolve Endeavour research.');
-  }
-  const rawEscape = actor.get('escapeState');
-  const escape = parsePlayerEscapeState(rawEscape);
-  if ((rawEscape !== undefined && rawEscape !== null && !escape) || escape) {
-    throw new HttpsError('permission-denied', 'An active Shepherd Scientist aboard a ship is required.');
-  }
-
-  const activeRoleIds = session.get('activeRoleIds');
-  if (!Array.isArray(activeRoleIds) || activeRoleIds.some((roleId) =>
-    typeof roleId !== 'string' || !ROLE_IDS.includes(roleId as typeof ROLE_IDS[number])) ||
-      new Set(activeRoleIds).size !== activeRoleIds.length ||
-      !activeRoleIds.includes('shepherd-scientist')) {
-    throw new HttpsError('permission-denied', 'The Shepherd Scientist role is not active in this session.');
-  }
-  const controls = parseShuttleControl(session.get('shuttleControl'));
-  const control = controls?.endeavour;
-  if (!control || control.ownerRoleId !== 'shepherd-scientist' || control.holderUid !== uid) {
-    throw new HttpsError('permission-denied', 'Only the current Endeavour holder may resolve research.');
-  }
-  const activeVesselIds = session.get('activeVesselIds');
-  const groupId = actor.get('fleetGroupId');
-  if (typeof groupId !== 'string' || groupId.length === 0 || !Array.isArray(activeVesselIds) ||
-      activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-      new Set(activeVesselIds).size !== activeVesselIds.length || !activeVesselIds.includes('shepherd')) {
-    throw new HttpsError('failed-precondition', 'The authoritative Shepherd research state is unavailable.');
-  }
-  const groupSnapshot = await tx.get(getFirestore().doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-  const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-  if (!group || group.id !== groupId || !group.memberUids.includes(uid) || !group.vesselIds.includes('shepherd') ||
-      !activeVesselIds.includes('shepherd')) {
-    throw new HttpsError('permission-denied', 'The Scientist is outside the current Shepherd fleet group.');
-  }
+  const { controlRevision } = await requireEndeavourScientist({
+    tx, session, actor, sessionId, uid, denials: RESEARCH_SCIENTIST_DENIALS,
+  });
   const resources = serviceRechargeResourceState(session.get('shipResources'), 'shepherd');
   if (!resources) throw new HttpsError('failed-precondition', 'The authoritative Shepherd ore inventory is unavailable.');
-  return { controlRevision: control.revision, shepherdOre: resources.ore, shepherdMaterials: resources.materials };
+  return { controlRevision, shepherdOre: resources.ore, shepherdMaterials: resources.materials };
 }
 
 function researchTracks(progress: unknown) {
@@ -379,7 +338,7 @@ function readPrivateState(
 export const readEndeavourResearchWorkspace = onCall<{ sessionId?: unknown }>(
   CALLABLE_RUNTIME_OPTIONS,
   async (request) => {
-    const uid = requireUid(request.auth);
+    const uid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const sessionId = validateReadRequest(request.data);
     const db = getFirestore();
     const sessionRef = db.doc(`sessions/${sessionId}`);
@@ -416,7 +375,7 @@ export const advanceEndeavourResearchTrack = onCall<{
 }>(
   CALLABLE_RUNTIME_OPTIONS,
   async (request) => {
-    const uid = requireUid(request.auth);
+    const uid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const command = validateCommand(request.data);
     const fingerprint = fingerprintFor(uid, command);
     const db = getFirestore();

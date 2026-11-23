@@ -1,4 +1,4 @@
-import { FieldValue, Timestamp, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import {
@@ -6,10 +6,10 @@ import {
   type ReceiptBoundActionAudit,
 } from './actionAudit';
 import { decideActionAuthorization } from './actionMetadata';
+import { admitActor, requireSignedInUid } from './actor';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
 import { fleetGroupRecord } from './fleetGroups';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { isPresenceStale } from './sessionLifecycle';
 import { parseShuttleControl } from './shuttleControl';
 import { shuttleDockingsAreParked } from './craftOwnership';
 import { turnPhaseState } from './turnZero';
@@ -74,18 +74,6 @@ function isRecord(value: unknown): value is RecordValue {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function requireUid(auth: { uid?: string } | undefined): string {
-  if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in before repairing consoles.');
-  return auth.uid;
-}
-
-function activePlayer(player: DocumentSnapshot): boolean {
-  if (!player.exists || player.get('connected') !== true || player.get('kickedAt') != null) return false;
-  const lastSeenAt = player.get('lastSeenAt');
-  if (lastSeenAt === undefined) return true;
-  return lastSeenAt instanceof Timestamp && !isPresenceStale(lastSeenAt.toDate(), new Date());
-}
-
 function actualPlayerRole(player: DocumentSnapshot): string | undefined {
   for (const field of ['replacementRoleId', 'assignedRoleId', 'activeConsoleRoleId']) {
     const value = player.get(field);
@@ -105,8 +93,7 @@ function activeUnionControl(session: DocumentSnapshot, player: DocumentSnapshot,
       control.holderUid !== uid) {
     throw new HttpsError('permission-denied', 'Only the current J.E.U. Ally holder may repair consoles.');
   }
-  if (player.get('role') !== 'player' ||
-      (player.get('escapeState') !== undefined && player.get('escapeState') !== null)) {
+  if (!admitActor(['player-role', 'not-escaping'], { uid, player, now: new Date() }).admitted) {
     throw new HttpsError('permission-denied', 'An active Union player aboard a ship is required.');
   }
 }
@@ -215,7 +202,7 @@ export const repairConsolesFromAlly = onCall<{
   expectedHostShipId?: unknown;
   systemIds?: unknown;
 }>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth, 'Sign in before repairing consoles.');
   const command = validateRequest(request.data);
   const fingerprint = fingerprintFor(uid, command);
   const db = getFirestore();
@@ -236,7 +223,7 @@ export const repairConsolesFromAlly = onCall<{
       ...legacyRefs.map((ref) => tx.get(ref)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!activePlayer(actor) || actor.get('role') !== 'player') {
+    if (!admitActor(['active-player', 'player-role'], { uid, player: actor, now: new Date() }).admitted) {
       throw new HttpsError('permission-denied', 'Only a connected J.E.U. Ally holder may repair consoles.');
     }
     activeUnionControl(session, actor, uid);

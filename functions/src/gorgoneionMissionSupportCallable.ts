@@ -13,6 +13,7 @@ import {
   type MissionDeckState,
 } from './missionDeck';
 import { parseSmallShipState } from './smallShip';
+import { requireSignedInUid } from './actor';
 
 type Data = Record<string, unknown>;
 type TransactionSnapshot = Readonly<{
@@ -139,7 +140,7 @@ export function createGorgoneionMissionSupportCallables(
     getGorgoneionMissionSupportProjection: async (
       request: GorgoneionMissionSupportCallableRequest,
     ): Promise<GorgoneionMissionSupportProjection> => {
-      const actorUid = requireActorUid(request.auth);
+      const actorUid = requireSignedInUid(request.auth, 'Sign in before using Gorgoneion mission support.');
       const sessionId = parseProjectionRequest(request.data);
 
       return dependencies.db.runTransaction(async (rawTransaction) => {
@@ -186,7 +187,7 @@ export function createGorgoneionMissionSupportCallables(
     applyGorgoneionMissionSupport: async (
       request: GorgoneionMissionSupportCallableRequest,
     ): Promise<GorgoneionMissionSupportApplyReply> => {
-      const actorUid = requireActorUid(request.auth);
+      const actorUid = requireSignedInUid(request.auth, 'Sign in before using Gorgoneion mission support.');
       const command = parseApplyCommand(request.data);
       if (command.actorUid !== actorUid) {
         throw new HttpsError('permission-denied', 'The inspected Gorgoneion projection belongs to another player.');
@@ -443,13 +444,6 @@ function replayReply(
     requestId: fingerprint.requestId,
     cardCount: MISSION_SUPPORT_CARD_COUNT,
   };
-}
-
-function requireActorUid(auth: GorgoneionMissionSupportCallableRequest['auth']): string {
-  if (typeof auth?.uid !== 'string' || auth.uid.length === 0) {
-    throw new HttpsError('unauthenticated', 'Sign in before using Gorgoneion mission support.');
-  }
-  return auth.uid;
 }
 
 function requireDocumentSnapshot(value: TransactionSnapshot | PlayerQuerySnapshot): TransactionSnapshot {

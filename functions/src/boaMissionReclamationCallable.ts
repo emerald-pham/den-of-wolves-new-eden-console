@@ -4,6 +4,7 @@ import { missionCardForCode } from './missionCards';
 import { laterCycleMissionOpportunityIds, missionOpportunityDocumentPath, missionStartDocumentPaths,
   parseStoredMissionOpportunity, type MissionOpportunityEligibility } from './missionEligibility';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
+import { requireSignedInUid } from './actor';
 import { createBoaChoiceStore, type BoaChoiceTransaction } from './boaChoiceStore';
 import type {
   BoaMissionReclamationChoiceReply,
@@ -99,13 +100,6 @@ function nonEmptyId(value: unknown): value is string {
 
 function fail(code: 'failed-precondition' | 'invalid-argument' | 'permission-denied' | 'not-found', message: string): never {
   throw new HttpsError(code, message);
-}
-
-function requireActorUid(auth: BoaMissionReclamationCallableRequest['auth']): string {
-  if (!auth || typeof auth.uid !== 'string' || auth.uid.length === 0) {
-    throw new HttpsError('unauthenticated', 'Sign in before using the Boa mission procedure.');
-  }
-  return auth.uid;
 }
 
 function parseWorkspaceRequest(value: unknown): string {
@@ -308,7 +302,7 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
     readBoaMissionReclamationWorkspace: async (
       request: BoaMissionReclamationCallableRequest,
     ): Promise<BoaMissionReclamationWorkspaceReply> => {
-      const actorUid = requireActorUid(request.auth);
+      const actorUid = requireSignedInUid(request.auth, 'Sign in before using the Boa mission procedure.');
       const sessionId = parseWorkspaceRequest(request.data);
       return dependencies.db.runTransaction(async (rawTransaction) => {
         const transaction = rawTransaction as Transaction;
@@ -400,7 +394,7 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
     chooseBoaMissionReclamationOpportunity: async (
       request: BoaMissionReclamationCallableRequest,
     ): Promise<BoaMissionReclamationChoiceReply> => {
-      const actorUid = requireActorUid(request.auth);
+      const actorUid = requireSignedInUid(request.auth, 'Sign in before using the Boa mission procedure.');
       const command = parseChoiceCommand(request.data);
       const expectedFingerprint = fingerprint(actorUid, command);
       return dependencies.db.runTransaction(async (rawTransaction) => {

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import boa from '@/data/vessels/boa';
+import { currentBoaReclamationStation } from '@/lib/boaReclamationStation';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -38,19 +40,10 @@ function isCurrentBoaStation(
   control: ShuttleControlEntry,
   docking?: ShuttleDocking,
 ): boolean {
-  const currentControl = session.shuttleControl?.boa;
-  const currentDockings = session.shuttleDockings?.filter(({ shuttleId }) => shuttleId === 'boa') ?? [];
-  return me.role === 'player' && me.assignedRoleId === 'capybara-recycler' &&
-    me.sessionId === session.id && typeof me.fleetGroupId === 'string' && /^fleet-[1-9]\d*$/.test(me.fleetGroupId) &&
-    session.phase === 'active' && session.expansion === 'capybara' && session.capybaraEnabled === true &&
-    session.activeRoleIds?.includes('capybara-captain') === true &&
-    session.activeRoleIds.includes('capybara-recycler') && session.activeVesselIds?.includes('capybara') === true &&
-    currentControl?.shuttleId === 'boa' && currentControl.ownerRoleId === 'capybara-recycler' &&
-    currentControl.holderUid === me.uid && currentControl.revision === control.revision &&
-    control.shuttleId === 'boa' && control.ownerRoleId === 'capybara-recycler' && control.holderUid === me.uid &&
-    Number.isSafeInteger(control.revision) && control.revision >= 0 &&
-    currentDockings.length === 1 && currentDockings[0]?.shipId === docking?.shipId &&
-    typeof docking?.shipId === 'string' && session.activeVesselIds.includes(docking.shipId);
+  const station = currentBoaReclamationStation(session, me);
+  return station !== null && station.controlRevision === control.revision &&
+    station.hostShipId === docking?.shipId && control.shuttleId === boa.id &&
+    control.ownerRoleId === boa.captainRoleId && control.holderUid === me.uid;
 }
 
 function labelFor(opportunity: BoaMissionReclamationWorkspaceOpportunity): string {

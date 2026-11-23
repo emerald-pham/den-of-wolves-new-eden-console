@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { Timestamp } from 'firebase-admin/firestore';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { enterShuttleTransit, toPublicShuttleTransit, toShuttleTransitChain } from './shuttleTransit';
 
@@ -478,4 +479,18 @@ it('fails closed on replay when the committed member event is missing or unsafe'
   put(eventPath, restoredEvent);
   await expect(completeShuttleArrival.run(request()))
     .rejects.toMatchObject({ code: 'failed-precondition' });
+});
+
+it.each([
+  ['an escaping shuttle holder', { escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'destroyed-1', revision: 2, fleeRequestId: 'flee-1' } }],
+  ['a kicked shuttle holder', { kickedAt: 'kicked' }],
+  ['a disconnected shuttle holder', { connected: false }],
+  ['a shuttle holder with stale presence', { lastSeenAt: new Timestamp(new Date(Date.now() - 60_000)) }],
+] as const)('refuses %s before writing', async (_label, change) => {
+  Object.assign(mock.documents.get('sessions/s1/players/holder')!, change);
+  const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+  await expect(completeShuttleArrival.run(request())).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Only a connected shuttle holder may complete arrival.',
+  });
+  expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });

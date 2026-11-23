@@ -1,8 +1,7 @@
 import type { ActionSpec, ReadSpec } from './commandClient';
 import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
-import { dockingForShuttle } from '@/data/shuttles';
-import boa from '@/data/vessels/boa';
+import { currentBoaReclamationStation } from './boaReclamationStation';
 import type {
   BoaMissionReclamationChoiceReply,
   BoaMissionReclamationLapseReason,
@@ -26,27 +25,20 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
-/** The Boa's owner role and docking come from its typed vessel config. */
+/** The shared Boa station predicate plus a numbered cycle and live server authority. */
 function currentBoaHolder(sessionId: string, uid: string): Readonly<{
   controlRevision: number; cycle: number; hostShipId: string;
 }> {
-  const current = useSessionStore.getState();
-  const session = current.session;
-  const me = current.me;
-  const control = session?.shuttleControl?.[boa.id];
-  const docking = session ? dockingForShuttle(session, boa.id) : undefined;
-  if (!hasFreshSessionAuthority() || !session || !me || session.id !== sessionId || me.sessionId !== sessionId ||
-      me.uid !== uid || me.role !== 'player' || me.assignedRoleId !== boa.captainRoleId ||
-      typeof me.fleetGroupId !== 'string' || !/^fleet-[1-9]\d*$/.test(me.fleetGroupId) ||
-      session.phase !== 'active' || session.expansion !== 'capybara' || session.capybaraEnabled !== true ||
-      !session.activeRoleIds?.includes('capybara-captain') || !session.activeRoleIds.includes(boa.captainRoleId) ||
-      !session.activeVesselIds?.includes('capybara') || control?.shuttleId !== boa.id ||
-      control.ownerRoleId !== boa.captainRoleId || control.holderUid !== uid || !isCount(control.revision) ||
-      !Number.isSafeInteger(session.currentTurn) || (session.currentTurn as number) < 1 ||
-      !docking || !session.activeVesselIds.includes(docking.shipId)) {
+  const { session, me } = useSessionStore.getState();
+  const station = session && me ? currentBoaReclamationStation(session, me) : null;
+  if (!hasFreshSessionAuthority() || !session || !me || !station || session.id !== sessionId ||
+      me.sessionId !== sessionId || me.uid !== uid ||
+      !Number.isSafeInteger(session.currentTurn) || (session.currentTurn as number) < 1) {
     throw new Error('The current Boa Recycler station is unavailable. Return to the Boa console and refresh.');
   }
-  return { controlRevision: control.revision, cycle: session.currentTurn as number, hostShipId: docking.shipId };
+  return {
+    controlRevision: station.controlRevision, cycle: session.currentTurn as number, hostShipId: station.hostShipId,
+  };
 }
 
 function parseWorkspace(value: unknown, expected: Readonly<{
