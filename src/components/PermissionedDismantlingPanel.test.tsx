@@ -28,7 +28,7 @@ function Commands({ children }: Readonly<{ children: ReactNode }>) {
 }
 
 /** Every panel sends through the test's command client. */
-function render(ui: ReactElement, _options?: unknown) {
+function render(ui: ReactElement) {
   return renderView(ui, { wrapper: Commands });
 }
 
@@ -151,7 +151,7 @@ it('shows the exact request to the target player, permits consent, then allows t
   });
   render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
     targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
-    damagedSystemIds={[]} connection="live" canAct />, { wrapper: Commands });
+    damagedSystemIds={[]} connection="live" canAct />);
   await user.click(await screen.findByRole('button', { name: /apply consented dismantling/i }));
   await waitFor(() => expect(sent('applyPermissionedDismantling')).toEqual([{
     sessionId: 's1', requestId: 'stable-request-id', proposalId: 'proposal-1', consentId: 'stable-request-id',
@@ -247,7 +247,7 @@ it('offers Macaw dismantling for one Capybara Scrap and shows the committed Scra
   transport.handle((_callable, payload) => applied(payload, macawInbox, { scrapGain: 1, scrapAfter: 4 }));
   render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="captain" craftId="macaw"
     targetShipId="capybara" targetSystems={[{ id: 'advanced-hydroponics', name: 'Advanced Hydroponics' }]}
-    damagedSystemIds={[]} connection="live" canAct />, { wrapper: Commands });
+    damagedSystemIds={[]} connection="live" canAct />);
 
   const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
   expect(within(panel).getByText(/instead of repairing.*1 scrap.*capybara/i)).toBeInTheDocument();
@@ -295,7 +295,7 @@ it('shows normalised copy instead of the server text when applying the consented
   });
   render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
     targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
-    damagedSystemIds={[]} connection="live" canAct />, { wrapper: Commands });
+    damagedSystemIds={[]} connection="live" canAct />);
   const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
   await user.click(await within(panel).findByRole('button', { name: /apply consented dismantling/i }));
 
