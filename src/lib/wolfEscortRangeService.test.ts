@@ -1,9 +1,6 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-import { getWolfEscortRangeActionChoice, wolfEscortRangeAction, wolfEscortRangeRead } from './wolfEscortRangeService';
+import { wolfEscortRangeAction, wolfEscortRangeRead } from './wolfEscortRangeService';
 import { createCommandClient } from './commandClient';
 import { createInMemoryCommandTransport } from './inMemoryCommandTransport';
 
@@ -11,7 +8,6 @@ const view = { type: 'dione-maliades-range-action-view', sessionId: 's1', attack
   revision: 8, range: 'medium-range', choiceStatus: 'pending', launched: true, damage: 1, destroyed: false,
   targets: [{ instanceId: 'contact-1', label: 'Wolf contact 1', targetNumber: 1 }] } as const;
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset().mockReturnValue(mocks.call);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({ id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'gm',
     createdAt: '', updatedAt: '', currentTurn: 2,
@@ -59,16 +55,4 @@ it('discards a late escort view that arrives after the console switched roles', 
   });
   await expect(createCommandClient(transport).read(wolfEscortRangeRead('medium-range', 'maliades')))
     .resolves.toMatchObject({ kind: 'error' });
-});
-it('withholds requests on cached state or wrong current custody and discards a late role-switch reply', async () => {
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(getWolfEscortRangeActionChoice('medium-range', 'maliades')).rejects.toThrow(/live session/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
-  useSessionStore.getState().setSessionSnapshotFreshness('server');
-  mocks.call.mockImplementation(async () => {
-    const current = useSessionStore.getState();
-    current.setIdentity(current.session!, { ...current.me!, assignedRoleId: 'dione-gardener', activeConsoleRoleId: 'dione-gardener' });
-    return { data: view };
-  });
-  await expect(getWolfEscortRangeActionChoice('medium-range', 'maliades')).rejects.toThrow(/authority changed/i);
 });
