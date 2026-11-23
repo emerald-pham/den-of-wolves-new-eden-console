@@ -24,10 +24,21 @@ import type { ActorRequirement } from './actor';
  *   same kind. Behaviour is unchanged; see PRODUCT_MILESTONE_ASSUMPTIONS.md
  *   entry ENG-478-A1.
  *
+ * - `handlerAuthorization` records authorization the handler applies that no
+ *   actor path can express, such as "only the session owner" or "these command
+ *   types are facilitator-only". The row's paths are then broader than the
+ *   handler, so they are necessary, never sufficient.
+ *
  * The command-receipt module enforces a row for each action that runs through
  * it (`runCommandReceipt` in `commandReceipt.ts`). Every other action still
  * applies its own checks until a migration ticket routes it through that
  * module, so for those actions the row is a declaration, not enforcement.
+ *
+ * Authorization a row cannot express stays before `runCommandReceipt` reads
+ * the receipt: in the handler before the call, or as the admission's
+ * `authorize`, which the module runs right after the actor paths and requires
+ * for a row with `handlerAuthorization`. It never belongs in `preconditions`:
+ * a replay skips those, so a caller who fails it could read back a reply.
  */
 
 export type AdmissionPath = readonly ActorRequirement[];
@@ -44,6 +55,8 @@ export type ActionAdmissionDeclaration = Readonly<{
   revisionFields: readonly string[];
   /** Extra admission checks at the call site, in one plain sentence. */
   callSite: string;
+  /** Authorization the handler applies that `actor` cannot express; see the header. */
+  handlerAuthorization?: string;
   /** A disagreement with same-kind actions, left for a rules decision. */
   openQuestion?: string;
 }>;
@@ -443,6 +456,9 @@ export const ACTION_ADMISSION = {
       'facilitator-only; other commands need a recorded mission participant (Mission Leader for ' +
       'distributeExtraCard and dropOff); the player path checks neither role nor escape state; a ' +
       'mismatch records and returns a stale reply.',
+    handlerAuthorization: 'The player path admits only a recorded mission participant (the Mission ' +
+      'Leader for distributeExtraCard and dropOff), and openDiscards, addFacilitatorCards, resolve ' +
+      'and exploreSystems are facilitator-only.',
     openQuestion: 'Disagrees with discardPrivateMissionCard: the legacy discard requires role ' +
       'player, while this command\'s discardCard accepts any active member who is a recorded ' +
       'participant; neither refuses an escaping player.',
@@ -760,6 +776,7 @@ export const ACTION_ADMISSION = {
     callSite: 'First path: the session owner (ownerUid), with no role or GM instance check; ' +
       'second path: a GM with a live owned instance; the target must be active and hold no core ' +
       'seat, assignment or Press state; no phase gate.',
+    handlerAuthorization: 'The first path admits only the session owner (ownerUid).',
   },
   evacuateShuttleSurvivorsCommand: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],

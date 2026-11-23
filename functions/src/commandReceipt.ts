@@ -23,7 +23,8 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * The command-receipt module runs the envelope every game action shares, inside
  * the action's own Firestore transaction:
  *
- * 1. admit the caller through one of the action's declared actor paths;
+ * 1. admit the caller through one of the action's declared actor paths, then
+ *    run the action's own authorization for anything its row cannot express;
  * 2. read the command receipt and its standardized audit;
  * 3. recognise a retry, refusing a foreign actor or a changed command;
  * 4. on replay, validate the audit or backfill a missing one;
@@ -127,9 +128,15 @@ export type CommandAdmission<R> = Readonly<{
   /**
    * Call-site checks the row does not declare, such as the action's phase
    * window. They refuse a new command before the declared hold and revision;
-   * a replay skips them.
+   * a replay skips them, so authorization never belongs here.
    */
   preconditions?: () => void;
+  /**
+   * Authorization the row's actor paths cannot express. It runs after the
+   * declared actor and before the receipt read, so a replay is refused too.
+   * Required when the row records `handlerAuthorization`.
+   */
+  authorize?: () => void | Promise<void>;
 }>;
 
 export type CommandReceiptInput<R> = Readonly<{
@@ -313,6 +320,10 @@ export async function runCommandReceipt<R>(
   // cannot read back an earlier reply either.
   enforceDeclaredActor(input.admission, fingerprint.actorUid);
   const row: ActionAdmissionDeclaration = ACTION_ADMISSION[input.admission.action];
+  if (row.handlerAuthorization !== undefined && !input.admission.authorize) {
+    throw new Error(`${input.admission.action} authorizes more than its actor paths express but supplied no authorize.`);
+  }
+  await input.admission.authorize?.();
   const bound = { ...fingerprint, sessionId };
   const receiptRef = db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
