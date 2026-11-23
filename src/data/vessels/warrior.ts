@@ -14,6 +14,7 @@ export default defineSupplementalVessel({
   description: 'An optional salvage vessel auxiliary for an expanded fleet line-up.',
   flag: rosal,
   color: 'var(--cic-faction-rosal)',
+  repairDrones: { callable: 'repairWarriorWithDrones', materialsSpent: 6, maxConsoles: 2 },
   printedStatistics: {
     capacity: null,
     population: 2_000,

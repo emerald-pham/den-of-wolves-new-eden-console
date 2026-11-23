@@ -1,17 +1,16 @@
 import { endeavourResearchTrack } from './endeavourResearch';
+import {
+  ENDEAVOUR_SCIENCE_DEVICE_BUILD_COSTS as BUILD_COSTS,
+  type EndeavourScienceDeviceId,
+} from './endeavourScienceDeviceCosts';
 
-export type EndeavourScienceDeviceId = 'ecm-device' | 'wolf-agent-detector';
+export type { EndeavourScienceDeviceId };
 
 export interface EndeavourScienceDevicesState {
   readonly revision: number;
   readonly ecmBuilt: boolean;
   readonly detectorBuilt: boolean;
 }
-
-const BUILD_COSTS: Readonly<Record<EndeavourScienceDeviceId, readonly (number | null)[]>> = Object.freeze({
-  'ecm-device': Object.freeze([18, 13, 9, 7, 5]),
-  'wolf-agent-detector': Object.freeze([null, null, 18, 12, 10]),
-});
 
 /**
  * The printed construction lane has its own availability and prices. Keep that

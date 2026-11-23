@@ -1,4 +1,4 @@
-import { FieldValue, Timestamp, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
@@ -6,7 +6,7 @@ import { isExtraShipAdmitted } from './extraShipAdmission';
 import { buildAuthoritativeEventEnvelope, EventVisibility } from './eventEnvelope';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { isPresenceStale } from './sessionLifecycle';
+import { admitActor, requireSignedInUid } from './actor';
 import {
   parseGorgoneionRepairDronesState,
   resolveGorgoneionRepairDrones,
@@ -71,11 +71,6 @@ function safeCounter(value: unknown, minimum: number): value is number {
   return Number.isSafeInteger(value) && (value as number) >= minimum;
 }
 
-function requireUid(auth: { uid?: string } | undefined): string {
-  if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in before using Repair Drones.');
-  return auth.uid;
-}
-
 export function parseGorgoneionRepairDronesCommand(value: unknown): GorgoneionRepairDronesCommand | null {
   const raw = isRecord(value) ? value : undefined;
   const fields = [
@@ -99,14 +94,6 @@ export function parseGorgoneionRepairDronesCommand(value: unknown): GorgoneionRe
     expectedHostShipId: raw.expectedHostShipId,
     systemId: raw.systemId,
   };
-}
-
-function activePlayer(player: DocumentSnapshot): boolean {
-  if (!player.exists || player.get('role') !== 'player' || player.get('connected') !== true ||
-      player.get('kickedAt') != null || player.get('escapeState') != null) return false;
-  const lastSeenAt = player.get('lastSeenAt');
-  if (lastSeenAt === undefined) return true;
-  return lastSeenAt instanceof Timestamp && !isPresenceStale(lastSeenAt.toDate(), new Date());
 }
 
 function currentCaptainReplacementRole(player: DocumentSnapshot): void {
@@ -191,7 +178,7 @@ export const repairGorgoneionWithDrones = onCall<{
   expectedHostShipId?: unknown;
   systemId?: unknown;
 }>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth, 'Sign in before using Repair Drones.');
   const command = parseGorgoneionRepairDronesCommand(request.data);
   if (!command) throw new HttpsError('invalid-argument', 'Invalid Gorgoneion Repair Drones request.');
   const fingerprint = fingerprintFor(uid, command);
@@ -208,7 +195,7 @@ export const repairGorgoneionWithDrones = onCall<{
       ...legacyRefs.map((ref) => tx.get(ref)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!activePlayer(actor)) {
+    if (!admitActor(['active-player', 'player-role', 'not-escaping'], { uid, player: actor, now: new Date() }).admitted) {
       throw new HttpsError('permission-denied', 'A connected Gorgoneion Captain is required.');
     }
     currentCaptainReplacementRole(actor);

@@ -6,9 +6,13 @@ import {
   requireFreshSessionAuthority,
 } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
+import {
+  isEndeavourScienceDeviceBuildCost,
+  type EndeavourScienceDeviceId,
+} from '../../functions/src/endeavourScienceDeviceCosts';
 
+export type { EndeavourScienceDeviceId };
 export type EndeavourResearchFunding = 'standard' | 'shepherd-ore';
-export type EndeavourScienceDeviceId = 'ecm-device' | 'wolf-agent-detector';
 
 export interface EndeavourResearchTrackView {
   readonly trackId: string;
@@ -142,10 +146,10 @@ function parseWorkspace(value: unknown, expectedSessionId: string): EndeavourRes
       typeof rawDevices.ecmUsed !== 'boolean' || (rawDevices.ecmUsed && !rawDevices.ecmBuilt) ||
       !isCounter(rawDevices.shepherdMaterials) || !isRecord(rawDevices.buildCosts) ||
       !hasExactKeys(rawDevices.buildCosts, ['ecm-device', 'wolf-agent-detector'])) return null;
-  const validBuildCost = (cost: unknown): cost is number | null =>
-    cost === null || (isCounter(cost) && [5, 7, 9, 10, 12, 13, 18].includes(cost));
-  if (!validBuildCost(rawDevices.buildCosts['ecm-device']) ||
-      !validBuildCost(rawDevices.buildCosts['wolf-agent-detector'])) return null;
+  const validBuildCost = (deviceId: EndeavourScienceDeviceId, cost: unknown): cost is number | null =>
+    cost === null || isEndeavourScienceDeviceBuildCost(deviceId, cost);
+  if (!validBuildCost('ecm-device', rawDevices.buildCosts['ecm-device']) ||
+      !validBuildCost('wolf-agent-detector', rawDevices.buildCosts['wolf-agent-detector'])) return null;
 
   const progress: Record<string, number> = {};
   for (const [trackId, count] of Object.entries(value.progress)) {
@@ -374,8 +378,7 @@ function parseScienceDeviceReply(
       value.cycle !== attempt.expectedCycle || value.deviceId !== attempt.deviceId || value.built !== true ||
       value.deviceRevision !== attempt.expectedDeviceRevision + 1 || !isCounter(value.materialCost) ||
       !isCounter(value.shepherdMaterials)) return null;
-  const validCosts = attempt.deviceId === 'ecm-device' ? [18, 13, 9, 7, 5] : [18, 12, 10];
-  if (!validCosts.includes(value.materialCost)) return null;
+  if (!isEndeavourScienceDeviceBuildCost(attempt.deviceId, value.materialCost)) return null;
   return {
     status: value.status,
     sessionId: attempt.sessionId,
