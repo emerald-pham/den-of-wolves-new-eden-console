@@ -451,3 +451,19 @@ it('keeps fighter construction\'s own wording for the shared hold and console-ho
   });
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+it('refuses a GM record holding the Wing Commander console whose GM instance has expired, despite a leftover AEGIS grant', async () => {
+  mock.role = 'gm';
+  mock.activeRole = 'wing-commander';
+  const baseGet = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (path: string) => {
+    if (path.includes('/gmInstances/')) {
+      return { ...snapshot({ uid: mock.owner, connected: true, lastSeenAt: new Date(Date.now() - 24 * 60 * 60 * 1000) }), id: 'gm-1' };
+    }
+    return baseGet(path);
+  });
+  await expect(buildFighter.run(request({ ...base, requestId: 'build-expired-gm', instanceId: 'gm-1' })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'Active GM instance required.' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
