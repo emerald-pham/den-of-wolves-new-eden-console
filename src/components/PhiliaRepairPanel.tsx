@@ -3,7 +3,7 @@ import { findShip } from '@/data/ships';
 import {
   capturePhiliaRepairAuthority,
   hasCurrentPhiliaRepairAuthority,
-  repairConsolesFromPhilia,
+  philiaRepairAction,
   type PhiliaRepairAuthorityBinding,
   type PhiliaRepairCommand,
   type PhiliaRepairStaleResult,
@@ -17,6 +17,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, PhiliaRepairLedger, Player, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import { memberConsoleRepairLedger } from '../../functions/src/memberSession';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -84,6 +85,7 @@ export default function PhiliaRepairPanel({ control, docking, fuelled }: Props) 
     readonly authority: PhiliaRepairAuthorityBinding;
   } | null>(null);
   const pendingRef = useRef<SessionAuthorityCheckpoint | null>(null);
+  const commands = useCommandClient();
   const identity = JSON.stringify([session.id, me.uid]);
 
   const repairHistoryValid = isRepairLedger(session.philiaRepairs);
@@ -119,7 +121,7 @@ export default function PhiliaRepairPanel({ control, docking, fuelled }: Props) 
   if (docking && Number.isSafeInteger(session.currentTurn) && repairHistoryValid) {
     try {
       displayAuthority = capturePhiliaRepairAuthority(session as GameSession, me as Player, {
-        requestId: 'philia-panel-authority-check', systemIds: ['reactor'],
+        systemIds: ['reactor'],
         expectedControlRevision: control.revision, expectedRepairRevision: repairRevision,
         expectedCycle: session.currentTurn as number, expectedHostShipId: docking.shipId,
       });
@@ -201,7 +203,6 @@ export default function PhiliaRepairPanel({ control, docking, fuelled }: Props) 
     const latest = current.session as GameSession | undefined;
     const latestControl = latest?.shuttleControl?.philia;
     const command: PhiliaRepairCommand = activeRetry?.command ?? {
-      requestId: window.crypto.randomUUID(),
       systemIds: [...systemIds],
       expectedControlRevision: latestControl?.revision ?? control.revision,
       expectedRepairRevision: repairRevision,
@@ -219,12 +220,19 @@ export default function PhiliaRepairPanel({ control, docking, fuelled }: Props) 
     if (activeStaleRetry) setStaleRecovery(null);
     let authority: PhiliaRepairAuthorityBinding | null = null;
     try {
+      // The builder refuses a selection or holder that cannot repair now, before anything is sent.
+      const action = philiaRepairAction(command);
       authority = capturePhiliaRepairAuthority(
         current.session as GameSession, current.me as Player, command,
       );
       setRetry({ command, checkpoint, authority });
-      const result = await repairConsolesFromPhilia(command);
-      if (!hasCurrentPhiliaRepairAuthority(authority)) return;
+      const outcome = await commands.send(action);
+      if (outcome.kind === 'dropped' || !hasCurrentPhiliaRepairAuthority(authority)) return;
+      if (outcome.kind === 'error') {
+        setError({ checkpoint, message: outcome.error.message });
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         setRetry(null);
         setStaleRecovery({ reply: result, authority });
@@ -240,7 +248,6 @@ export default function PhiliaRepairPanel({ control, docking, fuelled }: Props) 
       setStaleRecovery(null);
       setSystemIds([]);
     } catch (cause) {
-      if (authority && !hasCurrentPhiliaRepairAuthority(authority)) return;
       setError({
         checkpoint,
         message: caughtErrorMessage(cause, 'Philia repair failed.'),
