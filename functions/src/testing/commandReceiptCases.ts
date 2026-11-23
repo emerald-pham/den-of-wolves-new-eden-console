@@ -76,9 +76,18 @@ function actionWithHandlerAuthorization(): DeclaredActionName {
   return found;
 }
 
+/**
+ * A row whose handler authorizes more than its actor paths express needs the
+ * action's own authorize, which the generic cases below do not model; only
+ * the case that covers that rule picks one.
+ */
+function modelledByGenericCases(name: DeclaredActionName): boolean {
+  return !('handlerAuthorization' in ACTION_ADMISSION[name]);
+}
+
 /** The first declared action whose actor paths are exactly these. */
 function actionWithPaths(paths: readonly AdmissionPath[]): DeclaredActionName {
-  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
+  const names = (Object.keys(ACTION_ADMISSION) as DeclaredActionName[]).filter(modelledByGenericCases);
   const found = names.find((name) => JSON.stringify(ACTION_ADMISSION[name].actor) === JSON.stringify(paths));
   if (!found) throw new Error(`No declared action admits exactly ${JSON.stringify(paths)}.`);
   return found;
@@ -126,7 +135,7 @@ function holdKind(row: ActionAdmissionDeclaration): HoldKind {
 
 /** The first declared action with this hold and revision rule that a seated player can take. */
 function actionWith(hold: HoldKind, revision: RevisionRule): DeclaredActionName {
-  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
+  const names = (Object.keys(ACTION_ADMISSION) as DeclaredActionName[]).filter(modelledByGenericCases);
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
     return holdKind(row) === hold && row.revision === revision &&
