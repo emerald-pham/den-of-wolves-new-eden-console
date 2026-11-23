@@ -1,11 +1,21 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-import { assignShipDamage } from './shipDamageService';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { assignShipDamageAction, repairAllShipDamageAction } from './shipDamageService';
+
+/** The server binds a vessel-action reply to its request through the envelope's idempotency key. */
+function envelope(payload: Readonly<Record<string, unknown>>) {
+  return { actorUid: 'u1', actorRoleId: null, vesselId: payload.shipId, turn: 1, phase: 'active', revision: 1,
+    idempotencyKey: payload.requestId, auditId: `add-damage-${String(payload.requestId)}` };
+}
+
+let transport: InMemoryCommandTransport;
+
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
+  transport = createInMemoryCommandTransport((callable, payload) => callable === 'addShipDamage'
+    ? { destroyed: false, card: { card: '10♥', systemId: 'reactor', systemName: 'Reactor' }, recycled: false, ...envelope(payload) }
+    : { repaired: true, ...envelope(payload) });
   useSessionStore.getState().reset();
   useSessionStore.setState({ connection: 'live',
     sessionSnapshotFreshness: 'server',
@@ -14,43 +24,47 @@ beforeEach(() => {
     gmInstance: { id: 'gm1', uid: 'u1', sessionId: 's1', name: 'GM', deviceLabel: '', claimedAt: '' },
   });
 });
-it('requests one authoritative draw with GM identity', async () => {
-  mocks.call.mockResolvedValue({ data: {
-    destroyed: false,
-    card: { card: '10♥', systemId: 'reactor', systemName: 'Reactor' },
-    recycled: false,
-  } });
-  await expect(assignShipDamage('aegis')).resolves.toEqual({
-    destroyed: false,
-    card: { card: '10♥', systemId: 'reactor', systemName: 'Reactor' },
-    recycled: false,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'addShipDamage');
-  expect(mocks.call).toHaveBeenCalledWith(expect.objectContaining({
-    sessionId: 's1', shipId: 'aegis', instanceId: 'gm1',
-    requestId: expect.any(String), expectedRevision: 0,
-  }));
+
+it('requests one authoritative draw with GM identity and returns the drawn card', async () => {
+  const result = await createCommandClient(transport).send(assignShipDamageAction('aegis'));
+
+  expect(result).toMatchObject({ kind: 'reply', reply: { destroyed: false,
+    card: { card: '10♥', systemId: 'reactor', systemName: 'Reactor' }, recycled: false } });
+  expect(transport.calls).toEqual([{ callable: 'addShipDamage', payload: {
+    sessionId: 's1', shipId: 'aegis', instanceId: 'gm1', expectedRevision: 0, requestId: expect.any(String) } }]);
   expect(useSessionStore.getState().session?.shipDamage).toBeUndefined();
 });
-it('rejects offline or non-GM assignments', async () => {
-  useSessionStore.setState({ connection: 'offline' });
-  await expect(assignShipDamage('aegis')).rejects.toThrow();
-  useSessionStore.setState({ connection: 'live', gmInstance: null });
-  await expect(assignShipDamage('aegis')).rejects.toThrow();
-  expect(mocks.call).not.toHaveBeenCalled();
+
+it('accepts a draw only when the reply is bound to this request and ship', async () => {
+  transport.handle((_callable, payload) => ({ destroyed: true, ...envelope({ ...payload, requestId: 'another-request' }) }));
+
+  const result = await createCommandClient(transport).send(assignShipDamageAction('aegis'));
+
+  expect(result).toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
+
+it('refuses a non-GM assignment before anything is sent', () => {
+  useSessionStore.setState({ gmInstance: null });
+
+  expect(() => assignShipDamageAction('aegis')).toThrow(/GM instance/);
+  expect(transport.calls).toEqual([]);
+});
+
 it('rejects damage commands authorized only by a cached session', async () => {
   useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(assignShipDamage('aegis')).rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
+
+  const result = await createCommandClient(transport).send(assignShipDamageAction('aegis'));
+
+  expect(result).toMatchObject({ kind: 'error', error: { message: expect.stringMatching(/live session state/i) } });
+  expect(transport.calls).toEqual([]);
 });
-it('requests GM repair through its callable', async () => {
-  const { repairAllShipDamage } = await import('./shipDamageService');
-  mocks.call.mockResolvedValue({ data: { repaired: true } });
-  await repairAllShipDamage('aegis');
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'repairAllShipDamage');
-  expect(mocks.call).toHaveBeenCalledWith(expect.objectContaining({
-    sessionId: 's1', shipId: 'aegis', instanceId: 'gm1',
-    requestId: expect.any(String), expectedRevision: 0,
-  }));
+
+it('requests GM repair through its callable against the current vessel revision', async () => {
+  useSessionStore.setState({ session: { ...useSessionStore.getState().session!, vesselActionRevisions: { aegis: 3 } } });
+
+  const result = await createCommandClient(transport).send(repairAllShipDamageAction('aegis'));
+
+  expect(result).toMatchObject({ kind: 'reply', reply: { repaired: true } });
+  expect(transport.calls).toEqual([{ callable: 'repairAllShipDamage', payload: {
+    sessionId: 's1', shipId: 'aegis', instanceId: 'gm1', expectedRevision: 3, requestId: expect.any(String) } }]);
 });
