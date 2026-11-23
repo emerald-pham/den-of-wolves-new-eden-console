@@ -39,6 +39,12 @@ export interface ActionSpec<Reply> {
   /** Which attempts are retries of one another. Defaults to the payload itself. */
   readonly retryIdentity?: string;
   /**
+   * Whether the server reply echoes `requestId`. Defaults to true. Set false
+   * only for a callable whose current reply carries no request id; binding is
+   * then left to `parseReply` until the command-receipt envelope adds the echo.
+   */
+  readonly replyEchoesRequest?: false;
+  /**
    * Actions sent through this module fail fast while the session is not fresh.
    * Actions that queue offline stay on the session outbox for now.
    */
@@ -107,7 +113,8 @@ export function createCommandClient(
       inFlight.add(key);
       try {
         const data = await transport.call(spec.callable, { sessionId, ...spec.payload, requestId });
-        const reply = echoesRequest(data, requestId) ? spec.parseReply(data, { sessionId, requestId }) : undefined;
+        const bound = spec.replyEchoesRequest === false || echoesRequest(data, requestId);
+        const reply = bound ? spec.parseReply(data, { sessionId, requestId }) : undefined;
         if (reply === undefined) return { kind: 'error', error: UNBOUND_REPLY_ERROR };
         unsettled.delete(key);
         return { kind: 'reply', reply };
@@ -119,6 +126,25 @@ export function createCommandClient(
       }
     },
   };
+}
+
+/** A failed command as a thrown error. Its message is the normalised, player-safe copy. */
+export class CommandFailure extends Error {
+  constructor(readonly error: NormalizedCommandError) {
+    super(error.message);
+    this.name = 'CommandFailure';
+  }
+}
+
+/**
+ * For callers that expect a reply or a thrown error: the reply, or a thrown
+ * CommandFailure. A dropped duplicate resolves undefined because the first send
+ * still reports its own outcome.
+ */
+export async function expectReply<Reply>(pending: Promise<CommandResult<Reply>>): Promise<Reply | undefined> {
+  const result = await pending;
+  if (result.kind === 'error') throw new CommandFailure(result.error);
+  return result.kind === 'reply' ? result.reply : undefined;
 }
 
 /** The production transport. It loads the Functions SDK only when a command is first sent. */
