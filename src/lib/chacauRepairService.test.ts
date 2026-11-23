@@ -1,27 +1,31 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport } from './inMemoryCommandTransport';
+import { chacauRepairAction, type ChacauRepairCommand } from './chacauRepairService';
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
-import { repairConsolesFromChacau } from './chacauRepairService';
-
+const requestId = 'chacau-repair-1';
 const command = {
-  requestId: 'chacau-repair-1', systemIds: ['storage', 'reactor'],
+  systemIds: ['storage', 'reactor'],
   expectedControlRevision: 2, expectedRepairRevision: 2,
   expectedCycle: 4, expectedHostShipId: 'refinery-124',
 };
 const response = (status: 'committed' | 'replayed' = 'committed') => ({
   data: {
-    status, sessionId: 's1', requestId: command.requestId, shuttleId: 'chacau',
+    status, sessionId: 's1', requestId, shuttleId: 'chacau',
     hostShipId: 'refinery-124', systemIds: ['reactor', 'storage'],
     materialsRemaining: 4, cycle: 4, repairRevision: 3,
   },
 });
 
+/** Send one Chacau repair through the command module, answered with this wire reply. */
+function send(reply: unknown | (() => unknown), repair: ChacauRepairCommand = command) {
+  const transport = createInMemoryCommandTransport(() =>
+    typeof reply === 'function' ? (reply as () => unknown)() : reply);
+  return { transport, result: createCommandClient(transport, () => requestId).send(chacauRepairAction(repair)) };
+}
+
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner',
@@ -60,37 +64,34 @@ beforeEach(() => {
 });
 
 it('sends the Chacau command and validates its exact committed reply', async () => {
-  mocks.call.mockResolvedValue(response());
-  await expect(repairConsolesFromChacau(command)).resolves.toEqual({
+  const { transport, result } = send(response().data);
+  await expect(result).resolves.toEqual({ kind: 'reply', reply: {
     status: 'committed', hostShipId: 'refinery-124', systemIds: ['reactor', 'storage'],
     materialsRemaining: 4, cycle: 4, repairRevision: 3,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'repairConsolesFromChacau');
-  expect(mocks.call).toHaveBeenCalledWith({
+  } });
+  expect(transport.calls).toEqual([{ callable: 'repairConsolesFromChacau', payload: {
     sessionId: 's1', requestId: 'chacau-repair-1', systemIds: ['storage', 'reactor'],
     expectedControlRevision: 2, expectedRepairRevision: 2,
     expectedCycle: 4, expectedHostShipId: 'refinery-124',
-  });
+  } }]);
 });
 
 it('accepts the exact replay response and rejects replies for another request or craft', async () => {
-  mocks.call.mockResolvedValue(response('replayed'));
-  await expect(repairConsolesFromChacau(command)).resolves.toMatchObject({ status: 'replayed' });
-  mocks.call.mockResolvedValue({ data: { ...response().data, requestId: 'different-request' } });
-  await expect(repairConsolesFromChacau(command)).rejects.toThrow(/malformed/i);
-  mocks.call.mockResolvedValue({ data: { ...response().data, shuttleId: 'philia' } });
-  await expect(repairConsolesFromChacau(command)).rejects.toThrow(/malformed/i);
+  await expect(send(response('replayed').data).result)
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'replayed' } });
+  await expect(send({ ...response().data, requestId: 'different-request' }).result)
+    .resolves.toMatchObject({ kind: 'error' });
+  await expect(send({ ...response().data, shuttleId: 'philia' }).result)
+    .resolves.toMatchObject({ kind: 'error' });
 });
 
-it('rejects malformed commands before calling the backend', async () => {
-  await expect(repairConsolesFromChacau({ ...command, systemIds: ['reactor', 'reactor'] }))
-    .rejects.toThrow(/invalid/i);
-  expect(mocks.call).not.toHaveBeenCalled();
+it('rejects malformed commands before calling the backend', () => {
+  expect(() => chacauRepairAction({ ...command, systemIds: ['reactor', 'reactor'] })).toThrow(/invalid/i);
 });
 
 
 const staleResponse = () => ({ data: {
-  status: 'stale', sessionId: 's1', requestId: command.requestId, shuttleId: 'chacau',
+  status: 'stale', sessionId: 's1', requestId, shuttleId: 'chacau',
   expectedHostShipId: 'refinery-124', systemIds: ['reactor', 'storage'],
   expectedControlRevision: 2, currentControlRevision: 3,
   expectedRepairRevision: 2, currentRepairRevision: 3,
@@ -98,27 +99,24 @@ const staleResponse = () => ({ data: {
 } });
 
 it('accepts only a minimal stale envelope bound to this Chacau request and selection', async () => {
-  mocks.call.mockResolvedValue(staleResponse());
-  await expect(repairConsolesFromChacau(command)).resolves.toMatchObject({
-    status: 'stale', sessionId: 's1', requestId: command.requestId, shuttleId: 'chacau',
+  await expect(send(staleResponse().data).result).resolves.toMatchObject({ kind: 'reply', reply: {
+    status: 'stale', sessionId: 's1', requestId, shuttleId: 'chacau',
     currentControlRevision: 3, currentRepairRevision: 3, currentCycle: 4,
-  });
-  mocks.call.mockResolvedValue({ data: { ...staleResponse().data, holderUid: 'holder' } });
-  await expect(repairConsolesFromChacau(command)).rejects.toThrow(/stale response was malformed/i);
-  mocks.call.mockResolvedValue({ data: { ...staleResponse().data, systemIds: ['jump-drive'] } });
-  await expect(repairConsolesFromChacau(command)).rejects.toThrow(/stale response was malformed/i);
-  mocks.call.mockResolvedValue({ data: {
-    ...staleResponse().data, currentControlRevision: 2, currentRepairRevision: 2,
   } });
-  await expect(repairConsolesFromChacau(command)).rejects.toThrow(/stale response was malformed/i);
+  await expect(send({ ...staleResponse().data, holderUid: 'holder' }).result)
+    .resolves.toMatchObject({ kind: 'error' });
+  await expect(send({ ...staleResponse().data, systemIds: ['jump-drive'] }).result)
+    .resolves.toMatchObject({ kind: 'error' });
+  await expect(send({
+    ...staleResponse().data, currentControlRevision: 2, currentRepairRevision: 2,
+  }).result).resolves.toMatchObject({ kind: 'error' });
 });
 
 it.each(['actor', 'session', 'assigned role', 'active console role', 'holder', 'fleet group', 'host', 'unique dock', 'Coordination'] as const)(
   'rejects a stale response after current %s authority changes while awaiting it',
   async changed => {
     let resolveResponse!: (value: unknown) => void;
-    mocks.call.mockImplementation(() => new Promise(resolve => { resolveResponse = resolve; }));
-    const pending = repairConsolesFromChacau(command);
+    const pending = send(() => new Promise(resolve => { resolveResponse = resolve; })).result;
     const state = useSessionStore.getState();
     if (changed === 'actor') {
       state.setIdentity({ ...state.session!, id: 's2' }, { ...state.me!, uid: 'another-player', sessionId: 's2' });
@@ -156,7 +154,7 @@ it.each(['actor', 'session', 'assigned role', 'active console role', 'holder', '
         turnPhase: { ...state.session!.turnPhase!, openAirspaceEndsAt: '2000-01-01T00:00:00.000Z' },
       } as never);
     }
-    resolveResponse(staleResponse());
-    await expect(pending).rejects.toThrow(/authority or Coordination changed/i);
+    resolveResponse(staleResponse().data);
+    await expect(pending).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
   },
 );

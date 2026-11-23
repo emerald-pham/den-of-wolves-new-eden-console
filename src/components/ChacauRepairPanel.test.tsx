@@ -1,16 +1,35 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ChacauRepairResult, ChacauRepairServiceResult } from '@/lib/chacauRepairService';
+import type { ReactNode } from 'react';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 
-const mocks = vi.hoisted(() => ({ repair: vi.fn() }));
-vi.mock('@/lib/chacauRepairService', async importOriginal => ({
-  ...(await importOriginal()),
-  repairConsolesFromChacau: mocks.repair,
-}));
-
 import ChacauRepairPanel from './ChacauRepairPanel';
+
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider>;
+}
+
+const sent = (index: number) => transport.calls[index]!.payload;
+
+/** The canonical committed wire reply the Chacau callable returns for a request. */
+function committed(payload: Readonly<Record<string, unknown>>, reply: Readonly<{
+  systemIds: readonly string[]; materialsRemaining: number; repairRevision: number;
+}>) {
+  return { status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId,
+    shuttleId: 'chacau', hostShipId: payload.expectedHostShipId, cycle: payload.expectedCycle, ...reply };
+}
+
+/** Answer each later command with the next of these replies. */
+function answerInOrder(...replies: ((payload: Readonly<Record<string, unknown>>) => unknown)[]) {
+  transport.handle((_callable, payload) => replies.shift()!(payload));
+}
 
 const control = {
   shuttleId: 'chacau', ownerRoleId: 'refinery-124-engineer', ownerUid: 'owner',
@@ -71,7 +90,8 @@ function renderRepair(
   fuelled = false,
   currentControl: ShuttleControlEntry = control,
 ) {
-  return render(<ChacauRepairPanel control={currentControl} docking={docking} fuelled={fuelled} />);
+  return render(<ChacauRepairPanel control={currentControl} docking={docking} fuelled={fuelled} />,
+    { wrapper: Commands });
 }
 
 function deferred<T>() {
@@ -85,7 +105,8 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
-  mocks.repair.mockReset();
+  transport = createInMemoryCommandTransport();
+  commands = createCommandClient(transport);
   generatedRequestId = 'chacau-repair-stable-id';
   vi.stubGlobal('crypto', { randomUUID: vi.fn(() => generatedRequestId) });
   installSession();
@@ -101,10 +122,9 @@ it('retains the two-host limit when prior repair hosts are outside the current g
 });
 
 it('uses the Refinery 124 Chacau control to submit the selected damaged consoles', async () => {
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'refinery-124', systemIds: ['reactor', 'storage'],
-    materialsRemaining: 4, cycle: 3, repairRevision: 1,
-  });
+  transport.handle((_callable, payload) => committed(payload, {
+    systemIds: ['reactor', 'storage'], materialsRemaining: 4, repairRevision: 1,
+  }));
   renderRepair();
   const repair = screen.getByRole('region', { name: 'Chacau console repair' });
   expect(within(repair).getByText(/4 materials per console.*up to 2 consoles.*fuelled Chacau.*second ship/i)).toBeInTheDocument();
@@ -113,11 +133,11 @@ it('uses the Refinery 124 Chacau control to submit the selected damaged consoles
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
 
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith({
-    requestId: 'chacau-repair-stable-id', systemIds: ['reactor', 'storage'],
+  await waitFor(() => expect(transport.calls).toEqual([{ callable: 'repairConsolesFromChacau', payload: {
+    sessionId: 's1', requestId: 'chacau-repair-stable-id', systemIds: ['reactor', 'storage'],
     expectedControlRevision: 2, expectedRepairRevision: 0,
     expectedCycle: 3, expectedHostShipId: 'refinery-124',
-  }));
+  } }]));
   expect(await within(repair).findByRole('status'))
     .toHaveTextContent('Repaired 2 consoles // 4 materials remain.');
 });
@@ -158,9 +178,9 @@ it('requires fuel for one second ship and blocks a third ship in the same cycle'
 it.each(['success', 'error'] as const)(
   'ignores an old-session %s callback after the member changes identity',
   async (oldOutcome) => {
-    const first = deferred<ChacauRepairResult>();
-    const second = deferred<ChacauRepairResult>();
-    mocks.repair.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    answerInOrder(() => first.promise, () => second.promise);
     const view = renderRepair();
     const repair = screen.getByRole('region', { name: 'Chacau console repair' });
     fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -181,14 +201,11 @@ it.each(['success', 'error'] as const)(
 
     fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
     fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-    expect(mocks.repair).toHaveBeenCalledTimes(2);
+    expect(transport.calls).toHaveLength(2);
 
     await act(async () => {
       if (oldOutcome === 'success') {
-        first.resolve({
-          status: 'committed', hostShipId: 'refinery-124', systemIds: ['reactor'],
-          materialsRemaining: 8, cycle: 3, repairRevision: 1,
-        });
+        first.resolve(committed(sent(0), { systemIds: ['reactor'], materialsRemaining: 8, repairRevision: 1 }));
       } else {
         first.reject(new Error('Old session failed.'));
       }
@@ -196,10 +213,8 @@ it.each(['success', 'error'] as const)(
     expect(within(repair).queryByRole('alert')).not.toBeInTheDocument();
     expect(within(repair).queryByRole('status')).not.toBeInTheDocument();
 
-    await act(async () => second.resolve({
-      status: 'committed', hostShipId: 'refinery-124', systemIds: ['reactor'],
-      materialsRemaining: 8, cycle: 3, repairRevision: 1,
-    }));
+    await act(async () => second.resolve(
+      committed(sent(1), { systemIds: ['reactor'], materialsRemaining: 8, repairRevision: 1 })));
     expect(await within(repair).findByRole('status'))
       .toHaveTextContent('Repaired 1 console // 8 materials remain.');
   },
@@ -232,7 +247,7 @@ it('fails closed when persisted repair history names a non-deck console', () => 
 });
 
 
-function staleReply(requestId: string): ChacauRepairServiceResult {
+function staleReply(requestId: string) {
   return {
     status: 'stale', sessionId: 's1', requestId, shuttleId: 'chacau',
     expectedHostShipId: 'refinery-124', systemIds: ['reactor'],
@@ -256,20 +271,19 @@ function advanceRepairProjection(): ShuttleControlEntry {
 }
 
 it('waits for a fresh live projection, keeps eligible selection, and retries with new CAS and request id', async () => {
-  const stale = deferred<ChacauRepairServiceResult>();
-  mocks.repair.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({
-    status: 'committed', hostShipId: 'refinery-124', systemIds: ['reactor'],
-    materialsRemaining: 8, cycle: 4, repairRevision: 2,
-  });
+  const stale = deferred<unknown>();
+  answerInOrder(() => stale.promise,
+    (payload) => committed(payload, { systemIds: ['reactor'], materialsRemaining: 8, repairRevision: 2 }));
   const view = renderRepair();
   const repair = screen.getByRole('region', { name: 'Chacau console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith({
-    requestId: 'chacau-repair-stable-id', systemIds: ['reactor'],
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
+  expect(sent(0)).toEqual({
+    sessionId: 's1', requestId: 'chacau-repair-stable-id', systemIds: ['reactor'],
     expectedControlRevision: 2, expectedRepairRevision: 0,
     expectedCycle: 3, expectedHostShipId: 'refinery-124',
-  }));
+  });
 
   await act(async () => stale.resolve(staleReply('chacau-repair-stable-id')));
   expect(await within(repair).findByRole('status')).toHaveTextContent(/state changed/i);
@@ -283,9 +297,9 @@ it('waits for a fresh live projection, keeps eligible selection, and retries wit
   await waitFor(() => expect(freshRetry).toBeEnabled());
   generatedRequestId = 'chacau-repair-fresh-id';
   fireEvent.click(freshRetry);
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-  expect(mocks.repair).toHaveBeenLastCalledWith({
-    requestId: 'chacau-repair-fresh-id', systemIds: ['reactor'],
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual({
+    sessionId: 's1', requestId: 'chacau-repair-fresh-id', systemIds: ['reactor'],
     expectedControlRevision: 3, expectedRepairRevision: 1,
     expectedCycle: 4, expectedHostShipId: 'refinery-124',
   });
@@ -293,11 +307,9 @@ it('waits for a fresh live projection, keeps eligible selection, and retries wit
 });
 
 it('allows a fresh retry when the live projection arrived before the stale response', async () => {
-  const stale = deferred<ChacauRepairServiceResult>();
-  mocks.repair.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({
-    status: 'committed', hostShipId: 'refinery-124', systemIds: ['reactor'],
-    materialsRemaining: 8, cycle: 4, repairRevision: 2,
-  });
+  const stale = deferred<unknown>();
+  answerInOrder(() => stale.promise,
+    (payload) => committed(payload, { systemIds: ['reactor'], materialsRemaining: 8, repairRevision: 2 }));
   const view = renderRepair();
   const repair = screen.getByRole('region', { name: 'Chacau console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -309,17 +321,17 @@ it('allows a fresh retry when the live projection arrived before the stale respo
   await waitFor(() => expect(freshRetry).toBeEnabled());
   generatedRequestId = 'chacau-repair-fresh-after-snapshot';
   fireEvent.click(freshRetry);
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
-  expect(mocks.repair).toHaveBeenLastCalledWith({
-    requestId: 'chacau-repair-fresh-after-snapshot', systemIds: ['reactor'],
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual({
+    sessionId: 's1', requestId: 'chacau-repair-fresh-after-snapshot', systemIds: ['reactor'],
     expectedControlRevision: 3, expectedRepairRevision: 1,
     expectedCycle: 4, expectedHostShipId: 'refinery-124',
   });
 });
 
 it('drops stale recovery when Chacau holder authority changes while the request is pending', async () => {
-  const stale = deferred<ChacauRepairServiceResult>();
-  mocks.repair.mockReturnValueOnce(stale.promise);
+  const stale = deferred<unknown>();
+  answerInOrder(() => stale.promise);
   const view = renderRepair();
   const repair = screen.getByRole('region', { name: 'Chacau console repair' });
   fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -333,5 +345,19 @@ it('drops stale recovery when Chacau holder authority changes while the request 
   await act(async () => stale.resolve(staleReply('chacau-repair-stable-id')));
   expect(await within(repair).findByRole('alert')).toHaveTextContent(/authority or Coordination changed/i);
   expect(within(repair).queryByRole('button', { name: 'Retry repair with current revision' })).not.toBeInTheDocument();
-  expect(mocks.repair).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
+});
+
+it('shows normalised copy instead of the server text when the Chacau repair is rejected', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: ledger revision 4 != 5'), { code: 'functions/permission-denied' });
+  });
+  renderRepair();
+  const repair = screen.getByRole('region', { name: 'Chacau console repair' });
+  fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+
+  expect(await within(repair).findByRole('alert'))
+    .toHaveTextContent('This command is not available to the current station.');
+  expect(within(repair).queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
