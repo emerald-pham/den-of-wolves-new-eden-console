@@ -173,6 +173,11 @@ export async function formatCargo(): Promise<number> {
       'functions/src/index.ts': `${index}export const crewLimit = 6;\n`,
     });
     expect(() => select(unknownExport)).toThrow(/Cannot safely attribute Functions source functions\/src\/index\.ts: .*crewLimit/);
+
+    const barrel = withChanges({
+      'functions/src/index.ts': index.replace("export { repairHull } from './repairCallable';", "export * from './repairCallable';"),
+    });
+    expect(() => select(barrel)).toThrow(/Cannot safely attribute Functions source functions\/src\/index\.ts: .*export \*/);
   });
 
   it('selects the consumers of a comment-only module edit without any audit or re-pin', () => {
