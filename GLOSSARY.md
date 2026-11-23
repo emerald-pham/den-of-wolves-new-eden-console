@@ -35,6 +35,14 @@ Wolf attack holds it and whether it needs the current revision. It records the
 action's behaviour; it does not enforce it.
 _Avoid_: Permission list, access rules
 
+**Command receipt**:
+The private server record of one game action's request id: the command's
+fingerprint and the reply it committed, replied stale or left unchanged. A retry
+with the same fingerprint replays that reply; any other reuse is refused. The
+command-receipt module runs the receipt, replay, audit and stale steps inside
+the action's own transaction.
+_Avoid_: Idempotency record, request log
+
 ### Facilitator
 
 **Facilitator feed**:
