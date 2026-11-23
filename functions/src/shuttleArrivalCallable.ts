@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { FieldValue, Timestamp, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { commandError } from './commandErrors';
@@ -18,7 +18,7 @@ import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { fleetGroupRecord } from './fleetGroups';
 import { isResourceShipId } from './resources';
 import { ROLE_IDS, recommendedRoleIds } from './roleConfiguration';
-import { isPresenceStale } from './sessionLifecycle';
+import { admitActor, requireSignedInUid } from './actor';
 import { parseShuttleControl } from './shuttleControl';
 import { parseShuttleArrivalVisitLog, completeShuttleArrival as applyShuttleArrival } from './shuttleArrival';
 import { parseShuttleTransitAuthority } from './shuttleTransit';
@@ -58,17 +58,6 @@ function activeRoleIds(session: DocumentSnapshot): readonly string[] | null {
     ? ROLE_IDS.filter((roleId) => stored.includes(roleId))
     : recommendedRoleIds(fallback);
   return configured.filter((roleId) => roleId !== 'press-officer');
-}
-
-function activePlayer(snapshot: DocumentSnapshot, now: number): boolean {
-  if (!snapshot.exists || snapshot.get('connected') !== true ||
-      snapshot.get('role') !== 'player' ||
-      snapshot.get('kickedAt') !== undefined && snapshot.get('kickedAt') !== null) return false;
-  const escapeState = snapshot.get('escapeState');
-  if (escapeState !== undefined && escapeState !== null) return false;
-  const lastSeenAt = snapshot.get('lastSeenAt');
-  if (lastSeenAt === undefined) return true;
-  return lastSeenAt instanceof Timestamp && !isPresenceStale(lastSeenAt.toDate(), new Date(now));
 }
 
 function isShuttleArrivalReply(
@@ -157,8 +146,7 @@ export function createCompleteShuttleArrivalCallable() {
   transitRequestId?: unknown;
   expectedControlRevision?: unknown;
   }>(async request => {
-  const uid = request.auth?.uid;
-  if (!uid) throw commandError('unauthenticated', 'Sign in before completing shuttle arrival.', 'unauthenticated');
+  const uid = requireSignedInUid(request.auth, 'Sign in before completing shuttle arrival.');
   const raw = request.data;
   const allowed = new Set(['sessionId', 'shuttleId', 'transitRequestId', 'expectedControlRevision']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) ||
@@ -197,7 +185,7 @@ export function createCompleteShuttleArrivalCallable() {
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const now = Date.now();
-    if (!activePlayer(actor, now)) {
+    if (!admitActor(['active-player', 'player-role', 'not-escaping'], { uid, player: actor, now: new Date(now) }).admitted) {
       throw new HttpsError('permission-denied', 'Only a connected shuttle holder may complete arrival.');
     }
     const eventId = receipt.exists ? receipt.get('eventId') : proposedEventId;

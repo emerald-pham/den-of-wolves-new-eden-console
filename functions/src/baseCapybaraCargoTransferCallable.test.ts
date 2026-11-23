@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { Timestamp } from 'firebase-admin/firestore';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { emptySmallShipState } from './smallShip';
 
@@ -397,4 +398,18 @@ it.each([
     code: 'invalid-argument',
   });
   expect(mock.db.runTransaction).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['an escaping base Capybara Captain', { escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'destroyed-1', revision: 2, fleeRequestId: 'flee-1' } }],
+  ['a kicked base Capybara Captain', { kickedAt: 'kicked' }],
+  ['a disconnected base Capybara Captain', { connected: false }],
+  ['a base Capybara Captain with stale presence', { lastSeenAt: new Timestamp(new Date(Date.now() - 60_000)) }],
+] as const)('refuses %s before writing', async (_label, change) => {
+  Object.assign(mock.documents.get('sessions/s1/players/captain')!, change);
+  const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+  await expect(transferBaseCapybaraCargo.run(request(command))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Only the connected current base Capybara Captain may transfer cargo.',
+  });
+  expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });
