@@ -176,6 +176,16 @@ alone does not require an application release; earlier undeployed changes can
 still affect a later main workflow. Verify its actual result or deployed
 behavior before reporting production success.
 
+Functions deploy by name. `scripts/deployment-targets.mjs` reads the sources
+at both ends of the range and selects each Function that uses, through
+top-level declarations and imports, something the range changes. It also
+selects an added or removed export, so the deploy creates or deletes it, and
+every Function when a statement run at start-up changes. A new callable or
+shared module needs no deployment edit, and a release needs no consumer audit.
+A source shape it cannot attribute, such as a dynamic `import()`, stops the run
+with an explanation. The pull request `deploy-targets` dry run prints why each
+Function was chosen.
+
 The [deployment setup handoff](docs/ci-deploy-setup.md) owns Workload Identity
 Federation and repository variables. GitHub Actions uses short-lived
 credentials. A manual deployment requires the Firebase CLI, an authenticated
