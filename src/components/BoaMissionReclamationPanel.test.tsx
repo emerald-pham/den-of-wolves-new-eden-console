@@ -206,3 +206,14 @@ it('retries an unconfirmed Boa choice with the same request id', async () => {
   expect(await within(panel).findByText(/selected L-1.*before the initial deal/i)).toBeInTheDocument();
   expect(choiceCalls().map(({ payload }) => payload.requestId)).toEqual(['boa-reclaim-first', 'boa-reclaim-first']);
 });
+
+it('offers no exact retry after the server confirms it rejected the Boa choice (C2)', async () => {
+  choiceReplies.push(() => {
+    throw Object.assign(new Error('raw server detail: choice revision 0 != 1'), { code: 'functions/failed-precondition' });
+  });
+  const panel = await chooseL1();
+  await within(panel).findByRole('alert');
+
+  expect(within(panel).queryByRole('button', { name: 'Retry exact Boa mission choice' })).not.toBeInTheDocument();
+  expect(within(panel).getByRole('button', { name: /Apply Boa reclamation to L-1/ })).toBeEnabled();
+});
