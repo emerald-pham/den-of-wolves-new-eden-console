@@ -120,3 +120,17 @@ export function createCommandClient(
     },
   };
 }
+
+/** The production transport. It loads the Functions SDK only when a command is first sent. */
+export const callableCommandTransport: CommandTransport = {
+  async call(callable, payload) {
+    const [{ httpsCallable }, { functions }] = await Promise.all([
+      import('firebase/functions'),
+      import('./firebase'),
+    ]);
+    return (await httpsCallable(functions(), callable)(payload)).data;
+  },
+};
+
+/** The client panels use unless a test supplies one built on the in-memory adapter. */
+export const defaultCommandClient: CommandClient = createCommandClient(callableCommandTransport);
