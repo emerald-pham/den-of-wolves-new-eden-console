@@ -320,7 +320,8 @@ describe('load-time statements outside start-up', () => {
 
 // A start-up module whose declarations run side effects as they initialize.
 const REGISTRY_TREE: SourceTree = withChanges({
-  'functions/src/index.ts': `import { readRegistry, registerDefaults } from './registry';
+  'functions/src/index.ts': `import { readRegistry } from './registry';
+import { registerDefaults } from './defaults';
 ${BASE_TREE['functions/src/index.ts'] ?? ''}
 const seeded = registerDefaults('alpha');
 export const registryRead = onCall(async () => readRegistry('a'));
@@ -329,10 +330,12 @@ export const registryRead = onCall(async () => readRegistry('a'));
 export function readRegistry(key: string): number | undefined {
   return registry.get(key);
 }
-export function registerDefaults(name: string): number {
-  return registry.set(name, 0).size;
-}
 export const registered = registry.set('a', 1);
+`,
+  'functions/src/defaults.ts': `const defaults = new Set<string>();
+export function registerDefaults(name: string): number {
+  return defaults.add(name).size;
+}
 `,
 });
 
