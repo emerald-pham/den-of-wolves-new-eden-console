@@ -5,6 +5,7 @@ import {
   type BoardingSecurityTeamLocationProjection,
 } from '@/lib/boardingSecurityTeamService';
 import BoardingSecurityTeamPanel, { type BoardingSecurityTeamLoadState } from './BoardingSecurityTeamPanel';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 export default function BoardingSecurityTeamWorkspace() {
   const session = useSessionStore((state) => state.session);
@@ -77,9 +78,7 @@ export default function BoardingSecurityTeamWorkspace() {
     } catch (cause) {
       if (requestSequence.current !== requestId) return;
       setProjection(null);
-      setError(cause instanceof Error
-        ? cause.message
-        : 'The current server location snapshot could not be loaded.');
+      setError(caughtErrorMessage(cause, 'The current server location snapshot could not be loaded.'));
       setLoadState('error');
     }
   }, [eligible]);

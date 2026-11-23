@@ -16,8 +16,8 @@ import {
   type Unsubscribe,
   type Firestore,
 } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
-import { app, functions } from './firebase';
+import { transportCallable } from './callableCommandTransport';
+import { app } from './firebase';
 import { emulatorPorts, useEmulators } from './firebaseConfig';
 import { parsePdfEscortWingMemberView } from './pdfEscortWingProjection';
 import { parsePresidentialElectionProjection, parsePresidentialOfficesProjection } from './presidentialElectionProjection';
@@ -4003,7 +4003,7 @@ export function subscribeSessionState(
     actor.fleetGroupId, actor.connectionGeneration ?? 1, actor.assignedRoleId ?? null, actor.activeConsoleRoleId ?? null,
   ]);
   const startMemberSessionFeed = (): Unsubscribe => {
-    const read = httpsCallable<{ readonly sessionId: string }, unknown>(functions(), 'getCurrentMemberSession');
+    const read = transportCallable<{ readonly sessionId: string }, unknown>('getCurrentMemberSession');
     let stopped = false;
     let pending = false;
     let wanted = false;
@@ -5443,8 +5443,7 @@ export function subscribeGmInstances(
       refreshQueued = true;
       return refreshInFlight;
     }
-    refreshInFlight = httpsCallable<{ sessionId: string }, { instances: GmInstance[] }>(
-      functions(), 'listGmInstances',
+    refreshInFlight = transportCallable<{ sessionId: string }, { instances: GmInstance[] }>('listGmInstances',
     )({ sessionId }).then((response) => {
       if (!alive()) return;
       onInstances(response.data.instances);

@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import './AwayMissionLifecyclePanel.css';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 interface PublicOpportunity {
   readonly id: string;
@@ -128,7 +129,7 @@ export default function AwayMissionLifecyclePanel({
     try {
       await operation();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'The away mission action could not be completed.');
+      setMessage(caughtErrorMessage(error, 'The away mission action could not be completed.'));
     } finally {
       setBusy(false);
     }

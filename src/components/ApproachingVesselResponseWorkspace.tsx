@@ -7,6 +7,7 @@ import {
   type ApproachingVesselResponseChoice,
   type ApproachingVesselResponseInput,
 } from '@/types/crisis';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 export interface ApproachingVesselResponseWorkspaceViewProps {
   readonly crisisId: string;
@@ -76,7 +77,7 @@ export function ApproachingVesselResponseWorkspaceView({
       }, projection?.revision ?? 0);
       setStatus('Private adjudication and public response instructions committed.');
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'The response was not recorded.');
+      setStatus(caughtErrorMessage(error, 'The response was not recorded.'));
     } finally { setPending(false); }
   }
 

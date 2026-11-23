@@ -10,6 +10,7 @@ import {
   useWolfAttackChoiceAuthority,
   wolfAttackChoiceAuthorityIsCurrent,
 } from '@/lib/wolfAttackChoiceController';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 function displayName(value: string): string {
   return value.split('-').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
@@ -75,7 +76,7 @@ export default function WolfCommanderRangeTargetDialPanel({
     }).catch((cause: unknown) => {
       if (!live || !wolfAttackChoiceAuthorityIsCurrent('wolf-commander', key, sessionId)) return;
       setView(null);
-      setError(cause instanceof Error ? cause.message : 'Commander range dial is unavailable.');
+      setError(caughtErrorMessage(cause, 'Commander range dial is unavailable.'));
     });
     return () => { live = false; };
   }, [authority.key, authority.ready, authority.sessionId, member, refreshToken]);
@@ -120,7 +121,7 @@ export default function WolfCommanderRangeTargetDialPanel({
     } catch (cause) {
       if (wolfAttackChoiceAuthorityIsCurrent('wolf-commander', authority.key, authority.sessionId)) {
         setView(null);
-        setError(cause instanceof Error ? cause.message : 'The Commander target adjustment was rejected. Refresh before retrying.');
+        setError(caughtErrorMessage(cause, 'The Commander target adjustment was rejected. Refresh before retrying.'));
       }
     } finally {
       setBusy(false);

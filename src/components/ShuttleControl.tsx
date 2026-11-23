@@ -31,7 +31,7 @@ import { findShip } from '@/data/ships';
 import { dockingForShuttle, SHUTTLECRAFT, shuttleDestinationIsAllowed } from '@/data/shuttles';
 import { RESOURCE_DEFINITIONS, type ResourceId } from '@/data/resources';
 import { SERVICE_SHUTTLE_IDS, serviceRechargeConsoleOptions } from '@/data/serviceShuttleRecharge';
-import { normalizeCommandError, type NormalizedCommandError } from '@/lib/commandErrors';
+import type { NormalizedCommandError } from '@/lib/commandErrors';
 import {
   captureBlacksmithRepairAuthority,
   hasCurrentBlacksmithRepairAuthority,
@@ -50,6 +50,7 @@ import {
   type SessionAuthorityCheckpoint,
 } from '@/lib/sessionMutationAuthority';
 import { readSessionDraft, writeSessionDraft, type SessionDraftScope } from '@/lib/sessionDraftStorage';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -1000,7 +1001,7 @@ export default function ShuttleControl({ control }: Props) {
       try {
         authority = captureServiceShuttleRechargeAuthority(liveSession, liveMe, command);
       } catch (cause) {
-        setStatus(cause instanceof Error ? cause.message : 'Refresh the live service-shuttle authority before recharging.');
+        setStatus(caughtErrorMessage(cause, 'Refresh the live service-shuttle authority before recharging.'));
         return;
       }
     }
@@ -1055,7 +1056,7 @@ export default function ShuttleControl({ control }: Props) {
     try {
       authority = captureBlacksmithRepairAuthority(session as GameSession, me as Player, command);
     } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Refresh the live Blacksmith authority before repairing.');
+      setStatus(caughtErrorMessage(cause, 'Refresh the live Blacksmith authority before repairing.'));
       return;
     }
     if (retry) setRepairRecovery(null);
@@ -1073,8 +1074,7 @@ export default function ShuttleControl({ control }: Props) {
         setRepairSystemIds([]);
       }
     } catch (cause) {
-      // The shared repair ability still calls its callable directly; show only normalised copy.
-      setStatus(normalizeCommandError(cause).message);
+      setStatus(caughtErrorMessage(cause, 'Blacksmith repair failed.'));
     } finally {
       setPending(false);
     }

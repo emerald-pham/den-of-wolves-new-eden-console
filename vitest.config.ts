@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
 
@@ -34,6 +34,8 @@ export default defineConfig({
           name: 'functions',
           environment: 'node',
           include: ['functions/src/**/*.test.ts'],
+          // Emulator-backed tables run through their own scripts.
+          exclude: [...configDefaults.exclude, 'functions/src/**/*.emulator.test.ts'],
           // Builds functions/lib inputs, or stops with one install instruction.
           globalSetup: ['./scripts/functions-test-setup.mjs'],
         },

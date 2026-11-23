@@ -10,6 +10,7 @@ import {
 import { useSessionStore } from '@/store/useSessionStore';
 import { PDF_ROLE_CONSOLE } from '@/data/pdfConsoles';
 import './PdfNewsRelayPanel.css';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 const PDF_COLONEL_ROLE_ID = PDF_ROLE_CONSOLE.roleId;
 const MAX_RELAY_LENGTH = 240;
@@ -97,7 +98,7 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
         : `Relayed to ${reply.groupId}. Not handed to the Press.`);
     } catch (cause) {
       if (activeKey.current !== key) return;
-      setError(cause instanceof Error ? cause.message : 'The P.D.F. news relay failed. Your draft is kept.');
+      setError(caughtErrorMessage(cause, 'The P.D.F. news relay failed. Your draft is kept.'));
     } finally {
       if (activeKey.current === key) setBusy(false);
     }

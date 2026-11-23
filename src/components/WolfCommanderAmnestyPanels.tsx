@@ -11,6 +11,7 @@ import {
 import { SHIPS } from '@/data/ships';
 import { useSessionStore } from '@/store/useSessionStore';
 import './WolfCommanderAmnestyPanels.css';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 const CONDITION_TEXT = 'Surrender by medium jump to 0101.';
 
@@ -36,7 +37,7 @@ function usePrivateAmnestyView(enabled: boolean) {
     }).catch((cause: unknown) => {
       const current = useSessionStore.getState();
       if (!live || current.session?.id !== sessionId || current.me?.uid !== uid) return;
-      setError(cause instanceof Error ? cause.message : 'The private amnesty view is unavailable.');
+      setError(caughtErrorMessage(cause, 'The private amnesty view is unavailable.'));
     }).finally(() => {
       if (live) setLoading(false);
     });
@@ -98,7 +99,7 @@ export function WolfCommanderAddressAmnestyPanel() {
       setLoadError(null);
       setNotice(`Fleet address published for 30 seconds // expires ${formatDeadline(result.expiresAt)}.`);
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : 'The fleet address could not be published.');
+      setActionError(caughtErrorMessage(cause, 'The fleet address could not be published.'));
     } finally {
       setBusy(false);
     }
@@ -122,7 +123,7 @@ export function WolfCommanderAddressAmnestyPanel() {
       } : current);
       setNotice('Amnesty offer sent to the target ship captain. The facilitator must rule on any consequence.');
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : 'The amnesty offer could not be sent.');
+      setActionError(caughtErrorMessage(cause, 'The amnesty offer could not be sent.'));
     } finally {
       setBusy(false);
     }
@@ -225,7 +226,7 @@ export function WolfAmnestyCaptainPanel({ shipId }: { readonly shipId: string })
         },
       } : current);
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : 'Your amnesty response could not be recorded.');
+      setActionError(caughtErrorMessage(cause, 'Your amnesty response could not be recorded.'));
     } finally {
       setBusy(false);
       setNow(Date.now());
@@ -296,7 +297,7 @@ export function GmWolfAmnestyPanel() {
         },
       } : current);
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : 'The facilitator consequence could not be saved.');
+      setActionError(caughtErrorMessage(cause, 'The facilitator consequence could not be saved.'));
     } finally {
       setBusy(false);
       setNow(Date.now());
