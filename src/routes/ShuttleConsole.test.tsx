@@ -2844,7 +2844,6 @@ it.each([
     }),
     /old recharge request cannot carry into this cycle/i,
   ],
-  ['an unclassified error', new Error('The recharge outcome could not be classified.'), /fleet service is temporarily unavailable/i],
 ])('does not offer exact replay after %s', async (_label, failure, expectedStatus) => {
   const user = userEvent.setup();
   const state = useSessionStore.getState();
@@ -2906,6 +2905,70 @@ it.each([
   expect(await screen.findByText(expectedStatus)).toBeVisible();
   expect(within(panel).queryByRole('button', { name: 'Retry exact recharge request' })).not.toBeInTheDocument();
   expect(within(panel).queryByRole('button', { name: 'Retry recharge with current revisions' })).not.toBeInTheDocument();
+});
+
+it('offers the exact recharge replay after an unclassified failure, whose outcome is unknown (C5)', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
+      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
+    shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
+    shuttleFuelled: { wobbly: true },
+    shuttleControl: { wobbly: {
+      shuttleId: 'wobbly', ownerRoleId: 'joint-engineering-quellon-refinery', ownerUid: 'u1',
+      holderUid: 'u1', revision: 4,
+    } },
+    maintenanceCycles: { 'refinery-124': {
+      step: 0, revision: 9, turn: 2, results: { '7': 'Maintenance cycle complete.' },
+      charges: ['jump-drive'], refuelled: ['wobbly'], completedAt: '2026-09-21T12:00:00.000Z',
+    } },
+    shipDamage: { 'refinery-124': { damagedSystemIds: [], destroyed: false } },
+    shipResources: { 'refinery-124': {
+      ore: 8, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2,
+    } },
+    serviceShuttleRecharges: {},
+  });
+  state.setMe({
+    ...state.me!, assignedRoleId: 'joint-engineering-quellon-refinery',
+    activeConsoleRoleId: 'joint-engineering-quellon-refinery', fleetGroupId: 'fleet-1',
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  answerShuttleCommands(() => {
+    const current = useSessionStore.getState().session!;
+    act(() => state.setSession({
+      ...current, currentTurn: 3,
+      turnPhase: {
+        turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
+        openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+      },
+      maintenanceCycles: { 'refinery-124': {
+        ...current.maintenanceCycles!['refinery-124']!, turn: 3, revision: 10,
+      } },
+    }));
+    throw new Error('The recharge outcome could not be classified.');
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/wobbly']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'fuel-refinery');
+  await user.clear(within(panel).getByLabelText('Service recharge ore to refine'));
+  await user.type(within(panel).getByLabelText('Service recharge ore to refine'), '4');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+
+  // A code-less failure may have committed, so the command module keeps its request id and the panel offers the replay.
+  await user.click(await within(panel).findByRole('button', { name: 'Retry exact recharge request' }));
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
 });
 
 it.each([
