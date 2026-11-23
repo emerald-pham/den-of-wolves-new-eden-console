@@ -41,3 +41,18 @@ it('builds an explicit demo- project with the emulators on, for local and emulat
   await expect(resolveBuild('VITE_USE_EMULATORS=1\nVITE_FIREBASE_PROJECT_ID=demo-local-proof\n'))
     .resolves.toBeDefined();
 });
+
+it('refuses a Hosting build of the live project without the casting flag that CI sets', async () => {
+  await expect(resolveBuild('VITE_USE_EMULATORS=0\n'))
+    .rejects.toThrow(/VITE_CASTING_ENABLED=1/);
+});
+
+it('accepts CI\'s production build, which exports the casting flag and leaves the emulators off', async () => {
+  process.env.VITE_CASTING_ENABLED = '1';
+  await expect(resolveBuild('')).resolves.toBeDefined();
+});
+
+it('leaves test builds outside the Hosting directory free of the casting requirement', async () => {
+  await expect(resolveBuild('', { outDir: join(envDir, 'dist') })).resolves.toBeDefined();
+  await expect(resolveBuild('', { write: false })).resolves.toBeDefined();
+});
