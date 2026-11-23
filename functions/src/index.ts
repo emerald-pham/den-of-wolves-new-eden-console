@@ -801,6 +801,12 @@ import {
   type CommandPayloadValue,
 } from './commandIdempotency';
 import {
+  legacyCommandPaths,
+  runCommandReceipt,
+  type CommandReplayAudit,
+  type CommandStepResult,
+} from './commandReceipt';
+import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
   FLEET_TICKER_PRIORITIES,
@@ -5141,38 +5147,33 @@ function ensureRepairAllShipDamageActionAuditForReplay(
   );
 }
 
-function ensureFighterConstructionActionAuditForReplay(
-  tx: Transaction,
-  auditSnapshot: DocumentSnapshot,
-  auditRef: DocumentReference,
-  sessionId: string,
+/**
+ * A fighter build receipt replays only for its own request, wing and revision.
+ * A stale reply was never audited; a committed one binds its original revision,
+ * role and phase. Construction is the printed Construction Bay rule applied to
+ * the Wing Commander's choice, whether a player or a GM console instance
+ * submits it.
+ */
+function fighterConstructionReplayAudit(
+  result: Record<string, unknown>,
   actorUid: string,
+  sessionId: string,
   requestId: string,
   wingId: string,
   expectedRevision: number,
-  result: Record<string, unknown>,
-): void {
-  const mismatch = () => commandError(
-    'failed-precondition',
-    'This fighter construction receipt does not match its standardized audit request.',
-    'conflict',
-  );
+): CommandReplayAudit {
   if (result.sessionId !== sessionId || result.requestId !== requestId ||
+      result.actorUid !== actorUid || result.idempotencyKey !== requestId ||
       result.vesselId !== 'aegis' || result.auditId !== `fighter-build-${requestId}` ||
       result.wingId !== wingId) {
-    throw mismatch();
+    return { kind: 'mismatch' };
   }
   if (result.status === 'stale') {
-    if (result.currentRevision !== result.revision || result.revision === expectedRevision) throw mismatch();
-  } else if (result.status !== 'committed' || result.revision !== expectedRevision + 1) {
-    throw mismatch();
+    return result.currentRevision === result.revision && result.revision !== expectedRevision
+      ? { kind: 'unaudited' } : { kind: 'mismatch' };
   }
-  // Construction is the printed Construction Bay rule applied to the Wing
-  // Commander's choice, whether a player or a GM console instance submits it.
-  ensureVesselActionAuditForReplay(
-    tx, auditSnapshot, auditRef, sessionId, actorUid,
-    'fighter-construction', requestId, result,
-  );
+  if (result.status !== 'committed' || result.revision !== expectedRevision + 1) return { kind: 'mismatch' };
+  return { kind: 'committed', revision: expectedRevision + 1, actorRoleId: result.actorRoleId, phase: result.phase };
 }
 
 function ensureFighterWingCountActionAuditForReplay(
@@ -5725,27 +5726,12 @@ function vesselActionReceiptReply(
 }
 
 /**
- * Before commandReceipts existed, M1 callables stored replay state in several
- * action-specific collections (or only in a public event). A request ID is a
- * single namespace across those actions, so a new callable must fail closed
- * when any foreign legacy record already owns it. The caller may allow its own
+ * A new callable must fail closed when a foreign legacy M1 record already owns
+ * its request id (see `legacyCommandPaths`). The caller may allow its own
  * legacy receipt/event so the retained, fully bound domain replay can run.
  */
 function legacyM1CommandRefs(sessionId: string, requestId: string): readonly DocumentReference[] {
-  return [
-    db.doc(`sessions/${sessionId}/setupMutationRequests/${requestId}`),
-    db.doc(`sessions/${sessionId}/gmResponsibilityRequests/${requestId}`),
-    db.doc(`sessions/${sessionId}/seatMutationRequests/${requestId}`),
-    db.doc(`sessions/${sessionId}/loyaltyAssignmentRequests/${requestId}`),
-    db.doc(`sessionStartRequests/${sessionId}_${requestId}`),
-    db.doc(`sessions/${sessionId}/events/setup-confirm-${requestId}`),
-    db.doc(`sessions/${sessionId}/events/gm-responsibility-${requestId}`),
-    db.doc(`sessions/${sessionId}/events/start-${requestId}`),
-    db.doc(`sessions/${sessionId}/events/seat-claim-${requestId}`),
-    db.doc(`sessions/${sessionId}/events/seat-release-${requestId}`),
-    db.doc(`sessions/${sessionId}/events/${requestId}`),
-    db.doc(`sessions/${sessionId}/events/press-availability-${requestId}`),
-  ];
+  return legacyCommandPaths(sessionId, requestId).map((path) => db.doc(path));
 }
 
 async function rejectForeignLegacyM1Command(
@@ -39305,13 +39291,11 @@ export const buildFighter = onCall<{
   const change = requireFighterBuildRequest(raw);
   const identity = requireVesselActionRequest(raw);
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'fighter-build', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     change.expectedRevision, { shipId: 'aegis', wingId: change.wingId },
   );
   const attackStateRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current`);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   return db.runTransaction(async tx => {
     const [player, session, attackState] = await Promise.all([
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
@@ -39324,130 +39308,131 @@ export const buildFighter = onCall<{
         (!isActivePlayer(player) || player.get('activeConsoleRoleId') !== 'wing-commander')) {
       throw new HttpsError('permission-denied', 'An active Wing Commander console is required.');
     }
-    const [prior, actionAudit] = await Promise.all([tx.get(receiptRef), tx.get(actionAuditRef)]);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'fighter construction');
-    if (replay) {
-      ensureFighterConstructionActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid, identity.requestId,
-        change.wingId, change.expectedRevision, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError(
-        'failed-precondition',
-        'This fighter construction request has a standardized audit without its bound receipt.',
-        'conflict',
-      );
-    }
-
-    requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
-    // A launched wing's strength is fixed at the combat table until the attack releases the fleet.
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError(
-        'failed-precondition',
-        'Replacement fighters cannot be built while a Wolf attack is active.',
-        'invalid-phase',
-      );
-    }
-
-    const currentRevision = vesselActionRevision(session, 'aegis');
-    const currentCounts = fighterWingCounts(session.get('fighterWingCounts'));
-    const currentWing = currentCounts[change.wingId];
-    const capacity = fighterWingCapacity(session.get('shipUpgrades'));
-    if (!currentWing) {
-      throw commandError(
-        'failed-precondition',
-        'Fighter-wing strength is unavailable; wait for a server snapshot before building replacements.',
-        'conflict',
-      );
-    }
-    if (change.expectedRevision !== currentRevision) {
-      const stale = {
-        status: 'stale' as const,
-        sessionId: change.sessionId,
-        requestId: identity.requestId,
-        wingId: change.wingId,
-        count: currentWing.count,
-        fighterWingRevision: currentWing.revision,
-        materials: shipResources(session.get('shipResources')).aegis?.materials ?? 0,
-        capacity,
-        currentRevision,
-        ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
-          identity.requestId, 'fighter-build'),
-      };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    if (currentWing.count >= capacity) {
-      throw commandError(
-        'failed-precondition',
-        `That wing is already at its current ${capacity}-fighter capacity.`,
-        'conflict',
-      );
-    }
-    const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
-    const cycle = parseMaintenanceCycle(cycles.aegis);
-    const currentTurn = sessionTurn(session.get('currentTurn'));
-    if (!cycle || cycle.turn !== currentTurn || !cycle.charges.includes('construction-bay')) {
-      throw commandError(
-        'failed-precondition',
-        'Charge the Construction Bay during this cycle before building replacement fighters.',
-        'invalid-phase',
-      );
-    }
-    const damage = shipDamage(session.get('shipDamage')).aegis;
-    if (damage?.destroyed === true || damage?.damagedSystemIds.includes('construction-bay')) {
-      throw commandError(
-        'failed-precondition',
-        damage.destroyed
-          ? 'AEGIS is destroyed and cannot build replacement fighters.'
-          : 'The Construction Bay is damaged and cannot build replacement fighters.',
-        'conflict',
-      );
-    }
-    const resources = shipResources(session.get('shipResources')).aegis;
-    if (!resources || resources.materials < 1) {
-      throw commandError(
-        'failed-precondition',
-        'AEGIS has no materials available for a replacement fighter.',
-        'conflict',
-      );
-    }
-    const revision = currentRevision + 1;
-    const nextCount = currentWing.count + 1;
-    const reply = {
-      status: 'committed' as const,
-      sessionId: change.sessionId,
-      requestId: identity.requestId,
-      wingId: change.wingId,
-      count: nextCount,
-      fighterWingRevision: currentWing.revision + 1,
-      materials: resources.materials - 1,
-      capacity,
-      ...vesselActionEnvelope(session, player, uid, 'aegis', revision,
-        identity.requestId, 'fighter-build'),
-    };
-    tx.update(sessionRef, {
-      [`fighterWingCounts.${change.wingId}`]: {
-        count: nextCount,
-        revision: currentWing.revision + 1,
-      },
-      'shipResources.aegis.materials': resources.materials - 1,
-      ...vesselActionRevisionPatch('aegis', revision),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    txSetIfSupported(tx, actionAuditRef, buildActionAuditRecord({
-      sessionId: change.sessionId, actorUid: uid, actorRoleId: reply.actorRoleId,
-      action: 'fighter-construction', phase: reply.phase, requestId: identity.requestId,
-      revision, outcome: 'committed', resolutionSource: 'server-rules',
+    const { reply } = await runCommandReceipt(tx, db, {
+      fingerprint,
+      label: 'fighter construction',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    writeActionAuditDetail(tx, {
-      sessionId: change.sessionId, actorUid: uid, action: 'fighter-construction',
-      requestId: identity.requestId, revision,
-    }, { choice: fingerprint.payload, result: reply });
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'fighter-construction',
+        classifyReplay: (result) => fighterConstructionReplayAudit(
+          result, uid, change.sessionId, identity.requestId, change.wingId, change.expectedRevision,
+        ),
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
+        // A launched wing's strength is fixed at the combat table until the attack releases the fleet.
+        if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
+          throw commandError(
+            'failed-precondition',
+            'Replacement fighters cannot be built while a Wolf attack is active.',
+            'invalid-phase',
+          );
+        }
+
+        const currentRevision = vesselActionRevision(session, 'aegis');
+        const currentCounts = fighterWingCounts(session.get('fighterWingCounts'));
+        const currentWing = currentCounts[change.wingId];
+        const capacity = fighterWingCapacity(session.get('shipUpgrades'));
+        if (!currentWing) {
+          throw commandError(
+            'failed-precondition',
+            'Fighter-wing strength is unavailable; wait for a server snapshot before building replacements.',
+            'conflict',
+          );
+        }
+        if (change.expectedRevision !== currentRevision) {
+          return {
+            kind: 'stale',
+            reply: {
+              status: 'stale' as const,
+              sessionId: change.sessionId,
+              requestId: identity.requestId,
+              wingId: change.wingId,
+              count: currentWing.count,
+              fighterWingRevision: currentWing.revision,
+              materials: shipResources(session.get('shipResources')).aegis?.materials ?? 0,
+              capacity,
+              currentRevision,
+              ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
+                identity.requestId, 'fighter-build'),
+            },
+          };
+        }
+        if (currentWing.count >= capacity) {
+          throw commandError(
+            'failed-precondition',
+            `That wing is already at its current ${capacity}-fighter capacity.`,
+            'conflict',
+          );
+        }
+        const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
+        const cycle = parseMaintenanceCycle(cycles.aegis);
+        const currentTurn = sessionTurn(session.get('currentTurn'));
+        if (!cycle || cycle.turn !== currentTurn || !cycle.charges.includes('construction-bay')) {
+          throw commandError(
+            'failed-precondition',
+            'Charge the Construction Bay during this cycle before building replacement fighters.',
+            'invalid-phase',
+          );
+        }
+        const damage = shipDamage(session.get('shipDamage')).aegis;
+        if (damage?.destroyed === true || damage?.damagedSystemIds.includes('construction-bay')) {
+          throw commandError(
+            'failed-precondition',
+            damage.destroyed
+              ? 'AEGIS is destroyed and cannot build replacement fighters.'
+              : 'The Construction Bay is damaged and cannot build replacement fighters.',
+            'conflict',
+          );
+        }
+        const resources = shipResources(session.get('shipResources')).aegis;
+        if (!resources || resources.materials < 1) {
+          throw commandError(
+            'failed-precondition',
+            'AEGIS has no materials available for a replacement fighter.',
+            'conflict',
+          );
+        }
+        const revision = currentRevision + 1;
+        const nextCount = currentWing.count + 1;
+        const committed = {
+          status: 'committed' as const,
+          sessionId: change.sessionId,
+          requestId: identity.requestId,
+          wingId: change.wingId,
+          count: nextCount,
+          fighterWingRevision: currentWing.revision + 1,
+          materials: resources.materials - 1,
+          capacity,
+          ...vesselActionEnvelope(session, player, uid, 'aegis', revision,
+            identity.requestId, 'fighter-build'),
+        };
+        return {
+          kind: 'commit',
+          reply: committed,
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              [`fighterWingCounts.${change.wingId}`]: {
+                count: nextCount,
+                revision: currentWing.revision + 1,
+              },
+              'shipResources.aegis.materials': resources.materials - 1,
+              ...vesselActionRevisionPatch('aegis', revision),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+          audit: {
+            revision,
+            actorRoleId: committed.actorRoleId,
+            phase: committed.phase,
+            detail: { choice: fingerprint.payload, result: committed },
+          },
+        };
+      },
+    });
     return reply;
   });
 });
