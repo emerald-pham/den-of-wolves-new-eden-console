@@ -48,3 +48,22 @@ it('saves the chosen starting host through the injected command client and repor
     sessionId: 's1', instanceId: 'bridge', requestId: 'host1', expectedSetupRevision: 4, craftId: 'wobbly', hostShipId: 'quellon',
   } }]);
 });
+it('shows the client guard copy when the setup cannot be chosen now, not a generic failure (C4)', async () => {
+  const user = userEvent.setup();
+  const transport = createInMemoryCommandTransport();
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({ id: 's1', name: 'Fleet', joinCode: '1234', phase: 'casting', currentTurn: 0,
+    ownerUid: 'gm', createdAt: '', updatedAt: '', setupConfirmed: true,
+    activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
+    shuttleDockings: [],
+  }, { uid: 'gm', sessionId: 's1', displayName: 'GM', role: 'gm', seatId: null, joinedAt: '' });
+  useSessionStore.getState().setGmInstance({ id: 'bridge', sessionId: 's1', uid: 'gm', name: 'Bridge', deviceLabel: 'Test browser', claimedAt: '' });
+  useSessionStore.getState().setConnection('live'); useSessionStore.getState().setSessionSnapshotFreshness('server');
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <UnionCraftStartingHostPanel />
+  </CommandClientContext.Provider>);
+  await user.selectOptions(screen.getByRole('combobox', { name: /wobbly starting host/i }), 'quellon');
+  await user.click(screen.getByRole('button', { name: /save wobbly starting host/i }));
+  expect(await screen.findByRole('status')).toHaveTextContent('The setup request is invalid.');
+  expect(transport.calls).toEqual([]);
+});
