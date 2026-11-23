@@ -1,15 +1,12 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport } from './inMemoryCommandTransport';
 import {
-  commitPdfFighterAceCombat,
-  getPdfFighterAceCombatView,
-  getPdfFighterAcePermissionView,
-  grantPdfFighterAcePermission,
+  pdfFighterAceCombatAction,
+  pdfFighterAceCombatRead,
+  pdfFighterAcePermissionAction,
+  pdfFighterAcePermissionRead,
 } from './pdfFighterAceService';
 
 const session = {
@@ -37,45 +34,41 @@ function setActor(role: 'source' | 'ace') {
   useSessionStore.getState().setSessionSnapshotFreshness('server');
 }
 
-beforeEach(() => {
-  mocks.call.mockReset();
-  mocks.callable.mockReset().mockReturnValue(mocks.call);
-});
+const permissionView = {
+  type: 'pdf-fighter-ace-permission-view', sessionId: 's1', attackId: 'attack-4',
+  turn: 4, revision: 7, range: 'medium', sourceId: 'fighter-wing-alpha',
+  sourceLabel: 'AEGIS Fighter Wing Alpha', status: 'ready', reason: null,
+  fighters: 4, availableFighterIndexes: [0, 1, 2, 3],
+};
 
 it('reads only the source officer’s current attack permission view', async () => {
   setActor('source');
-  mocks.call.mockResolvedValue({ data: {
-    type: 'pdf-fighter-ace-permission-view', sessionId: 's1', attackId: 'attack-4',
-    turn: 4, revision: 7, range: 'medium', sourceId: 'fighter-wing-alpha',
-    sourceLabel: 'AEGIS Fighter Wing Alpha', status: 'ready', reason: null,
-    fighters: 4, availableFighterIndexes: [0, 1, 2, 3],
-  } });
+  const transport = createInMemoryCommandTransport(() => permissionView);
 
-  await expect(getPdfFighterAcePermissionView('fighter-wing-alpha')).resolves.toMatchObject({
-    attackId: 'attack-4', revision: 7, availableFighterIndexes: [0, 1, 2, 3],
+  await expect(createCommandClient(transport).read(pdfFighterAcePermissionRead('fighter-wing-alpha'))).resolves.toMatchObject({
+    kind: 'reply', reply: { attackId: 'attack-4', revision: 7, availableFighterIndexes: [0, 1, 2, 3] },
   });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'getPdfFighterAcePermissionView');
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1', sourceId: 'fighter-wing-alpha' });
+  expect(transport.calls).toEqual([{ callable: 'getPdfFighterAcePermissionView',
+    payload: { sessionId: 's1', sourceId: 'fighter-wing-alpha' } }]);
 });
 
 it('submits an explicit source officer slot grant against the displayed attack revision', async () => {
   setActor('source');
-  mocks.call.mockImplementation(async (payload) => ({ data: {
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({
     status: 'committed', type: 'pdf-fighter-ace-permission', sessionId: 's1',
     requestId: payload.requestId, attackId: 'attack-4', turn: 4, revision: 8,
     sourceId: 'fighter-wing-alpha', fighterIndex: 2, permissionRevision: 1,
     actorRoleId: 'wing-commander',
-  } }));
+  }));
 
-  await expect(grantPdfFighterAcePermission({
+  await expect(createCommandClient(transport).send(pdfFighterAcePermissionAction({
     attackId: 'attack-4', expectedRevision: 7,
     sourceId: 'fighter-wing-alpha', fighterIndex: 2,
-  })).resolves.toMatchObject({ status: 'committed', sourceId: 'fighter-wing-alpha', fighterIndex: 2 });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'grantPdfFighterAcePermission');
-  expect(mocks.call.mock.calls[0]?.[0]).toMatchObject({
-    sessionId: 's1', attackId: 'attack-4', expectedRevision: 7,
+  }))).resolves.toMatchObject({ kind: 'reply', reply: { status: 'committed', sourceId: 'fighter-wing-alpha', fighterIndex: 2 } });
+  expect(transport.calls).toEqual([{ callable: 'grantPdfFighterAcePermission', payload: {
+    sessionId: 's1', requestId: expect.any(String), attackId: 'attack-4', expectedRevision: 7,
     sourceId: 'fighter-wing-alpha', fighterIndex: 2,
-  });
+  } }]);
 });
 
 it('commits only an opaque attack-scoped Ace action and rejects a hidden result payload', async () => {
@@ -86,38 +79,43 @@ it('commits only an opaque attack-scoped Ace action and rejects a hidden result 
     permissionRequestId: 'permission-1', permissionRevision: 1,
     targetId: 'contact-1', extraTargetId: 'contact-1',
   };
-  mocks.call.mockImplementation(async (payload) => ({ data: {
+  const result = (requestId: unknown) => ({
     status: 'committed', type: 'pdf-fighter-ace-combat', sessionId: 's1',
-    requestId: payload.requestId, attackId: 'attack-4', turn: 4, revision: 9,
+    requestId, attackId: 'attack-4', turn: 4, revision: 9,
     range: 'short', sourceId: 'fighter-wing-alpha', fighterIndex: 2,
     targetId: 'contact-1', damage: 2, targetDestroyed: true,
     results: [{ targetId: 'contact-1', damage: 2, destroyed: true }],
     fighterDestroyed: true, aceDied: false, escaped: true,
-  } }));
-  await expect(commitPdfFighterAceCombat(action)).resolves.toMatchObject({
+  });
+  const transport = createInMemoryCommandTransport((_callable, payload) => result(payload.requestId));
+  const client = createCommandClient(transport);
+  await expect(client.send(pdfFighterAceCombatAction(action))).resolves.toMatchObject({ kind: 'reply', reply: {
     status: 'committed', attackId: 'attack-4', range: 'short', escaped: true,
     results: [{ targetId: 'contact-1', damage: 2, destroyed: true }],
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'commitPdfFighterAceCombat');
-  expect(mocks.call.mock.calls[0]?.[0]).not.toHaveProperty('targetInstanceId');
+  } });
+  expect(transport.calls).toEqual([{ callable: 'commitPdfFighterAceCombat',
+    payload: { sessionId: 's1', requestId: expect.any(String), ...action } }]);
 
-  mocks.call.mockImplementationOnce(async (payload) => ({ data: {
-    status: 'committed', type: 'pdf-fighter-ace-combat', sessionId: 's1',
-    requestId: payload.requestId, attackId: 'attack-4', turn: 4, revision: 9,
-    range: 'short', sourceId: 'fighter-wing-alpha', fighterIndex: 2,
-    targetId: 'contact-1', damage: 2, targetDestroyed: true,
-    results: [{ targetId: 'contact-1', damage: 2, destroyed: true }],
-    fighterDestroyed: true, aceDied: false, escaped: true, targetShipId: 'wolf-cruiser',
-  } }));
-  await expect(commitPdfFighterAceCombat(action)).rejects.toThrow(/invalid|malformed/i);
+  transport.handle((_callable, payload) => ({ ...result(payload.requestId), targetShipId: 'wolf-cruiser' }));
+  await expect(client.send(pdfFighterAceCombatAction(action))).resolves.toMatchObject({ kind: 'error' });
 });
 
-it('rejects use when the current role does not authorize the source or Ace', async () => {
+it('rejects use when the current role does not authorize the source or Ace', () => {
   setActor('ace');
-  await expect(getPdfFighterAcePermissionView('fighter-wing-alpha')).rejects.toThrow(/active AEGIS Wing Commander/i);
-  expect(mocks.call).not.toHaveBeenCalled();
+  expect(() => pdfFighterAcePermissionRead('fighter-wing-alpha')).toThrow(/active AEGIS Wing Commander/i);
 
   setActor('source');
-  await expect(getPdfFighterAceCombatView()).rejects.toThrow(/current P.D.F. Fighter Ace/i);
-  expect(mocks.call).not.toHaveBeenCalled();
+  expect(() => pdfFighterAceCombatRead()).toThrow(/current P.D.F. Fighter Ace/i);
+});
+
+it('discards a combat view that arrives after the Ace seat changed', async () => {
+  setActor('ace');
+  const transport = createInMemoryCommandTransport(() => {
+    const current = useSessionStore.getState();
+    current.setMe({ ...current.me!, replacementStatus: 'awaiting-re-role' });
+    return { status: 'ready', type: 'pdf-fighter-ace-combat-view', sessionId: 's1', attackId: 'attack-4', turn: 4,
+      revision: 8, range: 'short', actionUsed: false, targets: [], fighterSources: [] };
+  });
+
+  await expect(createCommandClient(transport).read(pdfFighterAceCombatRead())).resolves.toMatchObject({ kind: 'error' });
 });

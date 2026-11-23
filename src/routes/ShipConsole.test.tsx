@@ -5,7 +5,19 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
 import ShipConsole from './ShipConsole';
 import type { Player, WolfAttackMemberView, WolfRangeActionChoiceView } from '@/types/game';
-import * as maintenanceService from '@/lib/maintenanceService';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
+
+/** An in-memory server that commits each maintenance request and echoes its identity. */
+function maintenanceServer() {
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({ status: 'committed', ...payload }));
+  const client = createCommandClient(transport);
+  const storageChecks = () => transport.calls.filter((call) => call.callable === 'runMaintenance');
+  return { client, storageChecks };
+}
+const executiveStorageCheck = { callable: 'runMaintenance', payload: { sessionId: 's1', shipId: 'aegis', action: 'storage',
+  expectedRevision: 7, consoleRoleId: 'executive-officer', requestId: expect.any(String) } };
 
 const dismantlingPanelMock = vi.hoisted(() => ({ render: vi.fn() }));
 vi.mock('@/components/PermissionedDismantlingPanel', () => ({
@@ -1200,11 +1212,11 @@ it('routes the held Executive Officer maintenance sequence to the current AEGIS 
     activeConsoleRoleId: 'executive-officer' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const command = vi.spyOn(maintenanceService, 'runMaintenance').mockResolvedValue({ status: 'committed' });
-  try {
-    render(<MemoryRouter initialEntries={['/ships/aegis/roles/executive-officer']}>
+  const server = maintenanceServer();
+  {
+    render(<CommandClientContext.Provider value={server.client}><MemoryRouter initialEntries={['/ships/aegis/roles/executive-officer']}>
       <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
-    </MemoryRouter>);
+    </MemoryRouter></CommandClientContext.Provider>);
     const workspace = within(screen.getByRole('region', { name: 'AEGIS Executive Officer console' }));
     await userEvent.setup().click(workspace.getByRole('button', { name: 'Maintenance' }));
     expect(workspace.getByRole('list', { name: 'AEGIS maintenance sequence' }))
@@ -1212,8 +1224,8 @@ it('routes the held Executive Officer maintenance sequence to the current AEGIS 
     expect(workspace.getByRole('table', { name: 'AEGIS ration schedule' }))
       .toHaveTextContent(/Food.*0.*3.*5.*8.*Water.*0.*2.*3.*6/i);
     await userEvent.setup().click(workspace.getByRole('button', { name: 'Check storage' }));
-    expect(command).toHaveBeenCalledExactlyOnceWith('aegis', 'storage', 7, {}, 'executive-officer');
-  } finally { command.mockRestore(); }
+    expect(server.storageChecks()).toEqual([executiveStorageCheck]);
+  }
 });
 
 it('keeps Executive Officer maintenance read-only for a foreign held station', async () => {
@@ -2619,13 +2631,13 @@ it.each(['player', 'foreign-role', 'gm-observer'] as const)(
     } }));
     await useSessionStore.persist.rehydrate();
     expect(useSessionStore.getState().sessionSnapshotFreshness).toBe('cache');
-    const command = vi.spyOn(maintenanceService, 'runMaintenance').mockResolvedValue({ status: 'committed' });
+    const server = maintenanceServer();
     const route = actor === 'gm-observer' ? '/ships/aegis/observer' : '/ships/aegis/roles/executive-officer';
-    const mount = () => render(<MemoryRouter initialEntries={[route]}><Routes>
+    const mount = () => render(<CommandClientContext.Provider value={server.client}><MemoryRouter initialEntries={[route]}><Routes>
       <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
       <Route path="/ships/:shipId/observer" element={<ShipConsole observer />} />
-    </Routes></MemoryRouter>);
-    try {
+    </Routes></MemoryRouter></CommandClientContext.Provider>);
+    {
       let view = mount();
       expect(screen.queryByRole('region', { name: 'ICN console lock' })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /icn console lock/i })).not.toBeInTheDocument();
@@ -2652,17 +2664,17 @@ it.each(['player', 'foreign-role', 'gm-observer'] as const)(
             expect(storage).toBeEnabled();
             storage.focus();
             await user.keyboard('{Enter}');
-            expect(command).toHaveBeenCalledTimes(entry + 1);
-            expect(command).toHaveBeenLastCalledWith('aegis', 'storage', 7, {}, 'executive-officer');
+            expect(server.storageChecks()).toHaveLength(entry + 1);
+            expect(server.storageChecks().at(-1)).toEqual(executiveStorageCheck);
           } else {
             expect(storage).toBeDisabled();
             await user.click(storage);
-            expect(command).not.toHaveBeenCalled();
+            expect(server.storageChecks()).toEqual([]);
           }
           // A fresh route mount exercises the startup path again with the legacy field still true.
           if (entry === 0) { view.unmount(); view = mount(); }
         }
       }
-    } finally { command.mockRestore(); }
+    }
   },
 );

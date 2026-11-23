@@ -1,12 +1,14 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render as renderView, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import MaintenanceSystems from './MaintenanceSystems';
 import DioneVipCards from './DioneVipCards';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Player } from '@/types/game';
-const rollback = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-const run = vi.hoisted(() => vi.fn());
+import type { ReactElement, ReactNode } from 'react';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 const assign = vi.hoisted(() => vi.fn());
 const repair = vi.hoisted(() => vi.fn());
 const vipReroll = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -19,7 +21,6 @@ const connectedPlayersSubscription = vi.hoisted(() => vi.fn((_sessionId: string,
   return () => undefined;
 }));
 vi.mock('@/lib/shipDamageService', () => ({ assignShipDamage: assign, repairAllShipDamage: repair }));
-vi.mock('@/lib/maintenanceService', () => ({ runMaintenance: run, rollbackMaintenance: rollback }));
 vi.mock('@/lib/vipCardService', () => ({
   drawVipCard: vi.fn(), transferVipCard: vi.fn(), rerollVipUnrest: vipReroll,
 }));
@@ -29,25 +30,47 @@ vi.mock('@/lib/firestore', () => ({
 }));
 const session: GameSession = { id: 's1', name: 'Test', joinCode: 'TEST', phase: 'active', ownerUid: 'u1', createdAt: '', updatedAt: '' };
 const me: Player = { uid: 'u1', sessionId: 's1', displayName: 'Engineer', role: 'player', seatId: null, activeConsoleRoleId: 'admiral', joinedAt: '' };
-beforeEach(() => { useSessionStore.setState({ session, me, connection: 'live' }); run.mockReset(); assign.mockResolvedValue(undefined); repair.mockResolvedValue(undefined); });
+let transport: InMemoryCommandTransport;
+let sentFrom = 0;
+function render(ui: ReactElement) {
+  const client = createCommandClient(transport);
+  return renderView(ui, { wrapper: ({ children }: { children: ReactNode }) =>
+    <CommandClientContext.Provider value={client}>{children}</CommandClientContext.Provider> });
+}
+/** Maintenance payloads that reached the in-memory server since the last clear. */
+function sentRuns() {
+  return transport.calls.slice(sentFrom).filter(call => call.callable === 'runMaintenance').map(call => call.payload);
+}
+function clearSent() { sentFrom = transport.calls.length; }
+function runPayload(shipId: string, action: string, expectedRevision: number, choices: Record<string, unknown> = {}, consoleRoleId?: string) {
+  return { sessionId: 's1', shipId, action, expectedRevision, requestId: expect.any(String), ...choices,
+    ...(consoleRoleId ? { consoleRoleId } : {}) };
+}
+beforeEach(() => {
+  useSessionStore.setState({ session, me, connection: 'live', sessionSnapshotFreshness: 'server', gmInstance: null });
+  // The in-memory server commits each maintenance request and echoes its identity.
+  transport = createInMemoryCommandTransport((_callable, payload) => ({ status: 'committed', ...payload }));
+  sentFrom = 0;
+  assign.mockResolvedValue(undefined); repair.mockResolvedValue(undefined);
+});
 it.each(['aegis', 'capybara'])('keeps %s controls visible and only unlocks the current step', async shipId => {
   render(<MaintenanceSystems name={shipId} shipId={shipId} systems={[]} renderSystem={() => null} rations={null} />);
   expect(screen.getByRole('button', { name: 'Check storage' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Proceed with rations' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'End maintenance cycle' })).toBeDisabled();
   await userEvent.click(screen.getByRole('button', { name: 'Begin Maintenance Cycle: Cycle 1' }));
-  expect(run).not.toHaveBeenCalled();
+  expect(sentRuns()).toEqual([]);
   const confirm = screen.getByRole('button', { name: 'ARE YOU SURE?' });
   expect(confirm).toHaveStyle({ color: 'var(--cic-danger)', borderColor: 'var(--cic-danger)' });
   await userEvent.click(confirm);
-  expect(run).toHaveBeenCalledWith(shipId, 'begin', 0, {}, undefined);
+  expect(sentRuns()).toContainEqual(runPayload(shipId, 'begin', 0, {}, undefined));
   act(() => useSessionStore.setState({ session: { ...session, maintenanceCycles: { [shipId]: { step: 1, revision: 1, results: {}, charges: [], refuelled: [] } } } }));
   expect(screen.getByRole('button', { name: 'Check storage' })).toBeEnabled();
   expect(screen.getByRole('button', { name: 'Begin Maintenance Cycle: Cycle 1' })).toBeDisabled();
   expect(screen.getByRole('combobox', { name: 'Food ration level' })).toBeDisabled();
-  run.mockClear();
+  clearSent();
   await userEvent.click(screen.getByRole('button', { name: 'Check storage' }));
-  expect(run).toHaveBeenCalledWith(shipId, 'storage', 1, {}, undefined);
+  expect(sentRuns()).toContainEqual(runPayload(shipId, 'storage', 1, {}, undefined));
 });
 it('keeps completed maintenance locked until the GM advances the turn', () => {
   useSessionStore.setState({ session: {
@@ -128,7 +151,7 @@ it('sends separate ration choices and displays server results across remounts', 
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Food ration level' }), '1');
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Water ration level' }), '2');
   await userEvent.click(screen.getByRole('button', { name: 'Proceed with rations' }));
-  expect(run).toHaveBeenCalledWith('aegis', 'rations', 2, { foodLevel: 1, waterLevel: 2 }, undefined);
+  expect(sentRuns()).toContainEqual(runPayload('aegis', 'rations', 2, { foodLevel: 1, waterLevel: 2 }, undefined));
 });
 
 it('keeps malformed Capybara survivor state rendered and locks ration submission', () => {
@@ -185,7 +208,7 @@ it('renders Dione production controls from live charges and resource state', asy
   expect(screen.getByRole('button', { name: 'Skip Hydroponics' })).toBeEnabled();
   expect(screen.getByRole('button', { name: 'Skip Water Reclamation' })).toBeDisabled();
   await userEvent.click(hydroponics);
-  expect(run).toHaveBeenCalledWith('dione', 'production', 3, { productionConsoleId: 'hydroponics' }, undefined);
+  expect(sentRuns()).toContainEqual(runPayload('dione', 'production', 3, { productionConsoleId: 'hydroponics' }, undefined));
 
   act(() => useSessionStore.setState({ session: {
     ...useSessionStore.getState().session!,
@@ -289,14 +312,14 @@ it('renders Capybara production controls with optional Scrap spending', async ()
   expect(screen.getByRole('checkbox', { name: 'Spend 1 Scrap on Advanced Hydroponics' })).toBeEnabled();
   await userEvent.click(screen.getByRole('checkbox', { name: 'Spend 1 Scrap on Advanced Hydroponics' }));
   await userEvent.click(screen.getByRole('button', { name: 'Skip Advanced Hydroponics' }));
-  expect(run).toHaveBeenCalledWith('capybara', 'production', 3, {
+  expect(sentRuns()).toContainEqual(runPayload('capybara', 'production', 3, {
     productionConsoleId: 'advanced-hydroponics', productionMode: 'skip',
-  }, undefined);
-  run.mockClear();
+  }, undefined));
+  clearSent();
   await userEvent.click(screen.getByRole('button', { name: 'Run Advanced Hydroponics' }));
-  expect(run).toHaveBeenCalledWith('capybara', 'production', 3, {
+  expect(sentRuns()).toContainEqual(runPayload('capybara', 'production', 3, {
     productionConsoleId: 'advanced-hydroponics', productionScrap: true,
-  }, undefined);
+  }, undefined));
 
   act(() => useSessionStore.setState({ session: {
     ...useSessionStore.getState().session!,
@@ -354,9 +377,9 @@ it('submits a bounded ore amount for each Refinery 124 Fuel Refinery', async () 
   await user.clear(firstAmount);
   await user.type(firstAmount, '10');
   await user.click(screen.getByRole('button', { name: 'Run Fuel Refinery' }));
-  expect(run).toHaveBeenCalledWith('refinery-124', 'production', 3, {
+  expect(sentRuns()).toContainEqual(runPayload('refinery-124', 'production', 3, {
     productionConsoleId: 'fuel-refinery', productionOreAmount: 10,
-  }, undefined);
+  }, undefined));
   expect(screen.getByRole('button', { name: 'Run Fuel Refinery II' })).toBeEnabled();
 });
 
@@ -382,7 +405,7 @@ it('renders Capybara\'s single bay with exactly the two docked shuttle choices',
   expect(within(refuelling).getByRole('option', { name: 'S.A.N.S. Boa' })).toBeVisible();
   await userEvent.selectOptions(refuelling, 'boa');
   await userEvent.click(screen.getByRole('button', { name: 'Proceed with refuelling' }));
-  expect(run).toHaveBeenCalledWith('capybara', 'bays', 3, { refuels: { 'shuttle-bay': 'boa' } }, undefined);
+  expect(sentRuns()).toContainEqual(runPayload('capybara', 'bays', 3, { refuels: { 'shuttle-bay': 'boa' } }, undefined));
 });
 
 it('explains a damaged ordinary bay while allowing maintenance to continue', async () => {
@@ -410,7 +433,7 @@ it('explains a damaged ordinary bay while allowing maintenance to continue', asy
   const proceed = screen.getByRole('button', { name: 'Proceed with refuelling' });
   expect(proceed).toBeEnabled();
   await userEvent.click(proceed);
-  expect(run).toHaveBeenCalledWith('dione', 'bays', 4, { refuels: {} }, undefined);
+  expect(sentRuns()).toContainEqual(runPayload('dione', 'bays', 4, { refuels: {} }, undefined));
 });
 
 it('offers AEGIS Shuttle Bay Zeta before Shuttle Bay Omega and clears the prior bay choice', async () => {
@@ -441,11 +464,11 @@ it('offers AEGIS Shuttle Bay Zeta before Shuttle Bay Omega and clears the prior 
   expect(lockedOmega).toBeDisabled();
   await userEvent.selectOptions(zeta, 'starlight');
   await userEvent.click(within(zeta.closest('fieldset')!).getByRole('button', { name: 'Proceed with refuelling' }));
-  expect(run).toHaveBeenCalledWith('aegis', 'bays', 3, {
+  expect(sentRuns()).toContainEqual(runPayload('aegis', 'bays', 3, {
     refuels: { 'shuttle-bay-zeta': 'starlight' },
-  }, undefined);
+  }, undefined));
 
-  run.mockClear();
+  clearSent();
   act(() => useSessionStore.setState({ session: {
     ...useSessionStore.getState().session!,
     shipResources: { aegis: { ore: 0, fuel: 3, food: 8, water: 6, materials: 1, securityTeams: 2 } },
@@ -463,9 +486,9 @@ it('offers AEGIS Shuttle Bay Zeta before Shuttle Bay Omega and clears the prior 
   expect(omega).toHaveValue('');
   await userEvent.selectOptions(omega, 'pallas');
   await userEvent.click(within(omega.closest('fieldset')!).getByRole('button', { name: 'Proceed with refuelling' }));
-  expect(run).toHaveBeenCalledWith('aegis', 'bays', 4, {
+  expect(sentRuns()).toContainEqual(runPayload('aegis', 'bays', 4, {
     refuels: { 'shuttle-bay-omega': 'pallas' },
-  }, undefined);
+  }, undefined));
 });
 
 it('renders Scrap Refinery generate and conversion choices without conflating skip', async () => {
@@ -484,18 +507,18 @@ it('renders Scrap Refinery generate and conversion choices without conflating sk
   expect(generate).toBeChecked();
   expect(spend).toBeEnabled();
   await userEvent.click(screen.getByRole('button', { name: 'Run Scrap Refinery' }));
-  expect(run).toHaveBeenCalledWith('capybara', 'production', 3, {
+  expect(sentRuns()).toContainEqual(runPayload('capybara', 'production', 3, {
     productionConsoleId: 'scrap-refinery',
-  }, undefined);
+  }, undefined));
 
-  run.mockClear();
+  clearSent();
   await userEvent.click(spend);
   expect(spend).toBeChecked();
   expect(screen.getByRole('button', { name: 'Skip Scrap Refinery' })).toBeDisabled();
   await userEvent.click(screen.getByRole('button', { name: 'Run Scrap Refinery' }));
-  expect(run).toHaveBeenCalledWith('capybara', 'production', 3, {
+  expect(sentRuns()).toContainEqual(runPayload('capybara', 'production', 3, {
     productionConsoleId: 'scrap-refinery', productionScrap: true,
-  }, undefined);
+  }, undefined));
 });
 
 it('disables damaged consoles before reactor charge while preserving the damaged Jump Drive control', () => {
@@ -532,17 +555,17 @@ function renderReactor() {
 
 it('summarizes Reactor replacement before confirmation and submits only once while pending', async () => {
   let finish!: () => void;
-  run.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  transport.handle((_callable, payload) => new Promise(resolve => { finish = () => resolve({ status: 'committed', ...payload }); }));
   renderReactor();
   await userEvent.click(screen.getByRole('checkbox', { name: /Jump Drive/ }));
   const power = screen.getByRole('button', { name: 'Power up reactor' });
   await userEvent.click(power);
-  expect(run).not.toHaveBeenCalled();
+  expect(sentRuns()).toEqual([]);
   expect(power).toHaveAccessibleName('ARE YOU SURE?');
   expect(power).toHaveAccessibleDescription('Charge: Jump Drive. Previous unused charges will be lost: Jump Drive.');
   expect(power).toHaveStyle({ color: 'var(--cic-danger)', borderColor: 'var(--cic-danger)' });
   await userEvent.dblClick(power);
-  expect(run).toHaveBeenCalledExactlyOnceWith('aegis', 'reactor', 5, { consoles: ['jump-drive'] }, undefined);
+  expect(sentRuns()).toEqual([runPayload('aegis', 'reactor', 5, { consoles: ['jump-drive'] }, undefined)]);
   expect(power).toBeDisabled();
   await act(async () => finish());
 });
@@ -565,7 +588,7 @@ it('cancels Reactor confirmation with Cancel, Escape or blur without losing the 
   await userEvent.tab({ shift: true });
   expect(power).toHaveAccessibleName('Power up reactor');
   expect(selected).toBeChecked();
-  expect(run).not.toHaveBeenCalled();
+  expect(sentRuns()).toEqual([]);
 });
 
 it('invalidates Reactor confirmation after a live revision change or route remount', async () => {
@@ -581,7 +604,7 @@ it('invalidates Reactor confirmation after a live revision change or route remou
   view.unmount();
   renderReactor();
   expect(screen.queryByRole('button', { name: 'ARE YOU SURE?' })).not.toBeInTheDocument();
-  expect(run).not.toHaveBeenCalled();
+  expect(sentRuns()).toEqual([]);
 });
 
 it.each(['aegis', 'capybara'])('lets only a GM assign damage beneath %s maintenance', async shipId => {
@@ -706,14 +729,15 @@ it('offers rollback only to the GM and sends the current revision', async () => 
   useSessionStore.setState({ session: { ...session, currentTurn: 1, turnPhase: coordinationPhase, maintenanceCycles: { aegis: { step: 2, revision: 2, results: {}, charges: [], refuelled: [] } } } });
   render(<MaintenanceSystems name="AEGIS" shipId="aegis" systems={[]} renderSystem={() => null} rations={null} />);
   expect(screen.queryByRole('button', { name: 'Roll back maintenance step' })).not.toBeInTheDocument();
-  act(() => useSessionStore.setState({ me: { ...me, role: 'gm' } }));
+  act(() => useSessionStore.setState({ me: { ...me, role: 'gm' }, gmInstance: { id: 'gm1', uid: 'u1', sessionId: 's1', name: 'GM', deviceLabel: '', claimedAt: '' } }));
   const rollbackButton = screen.getByRole('button', { name: 'Roll back maintenance step' });
   expect(rollbackButton).toBeDisabled();
   expect(rollbackButton).toHaveAccessibleDescription('Roll back maintenance step is available only during Team Phase.');
   act(() => useSessionStore.setState({ session: { ...useSessionStore.getState().session!, turnPhase: teamPhase } }));
   expect(rollbackButton).toBeEnabled();
   await userEvent.click(rollbackButton);
-  expect(rollback).toHaveBeenCalledWith('aegis', 2);
+  expect(transport.calls).toContainEqual({ callable: 'rollbackMaintenance',
+    payload: { sessionId: 's1', shipId: 'aegis', expectedRevision: 2, instanceId: 'gm1', requestId: expect.any(String) } });
 });
 
 it('resets start confirmation when the ship or turn changes and on blur', async () => {
@@ -728,7 +752,7 @@ it('resets start confirmation when the ship or turn changes and on blur', async 
   await userEvent.click(screen.getByRole('button', { name: /Begin Maintenance/ }));
   await userEvent.tab();
   expect(screen.queryByRole('button', { name: 'ARE YOU SURE?' })).not.toBeInTheDocument();
-  expect(run).not.toHaveBeenCalled();
+  expect(sentRuns()).toEqual([]);
 });
 
 it('keeps rations available for exact rescued-survivor counts between printed markers', () => {
@@ -747,7 +771,7 @@ it('identifies maintenance checks as console-owned rolls and outcomes', () => {
   expect(screen.getByRole('button', { name: 'Run riot check' })).toHaveAccessibleDescription(
     /console rolls.*applies.*records/i,
   );
-  expect(run).not.toHaveBeenCalled();
+  expect(sentRuns()).toEqual([]);
 });
 
 
@@ -767,7 +791,7 @@ it('collapses the complete operations reference while contextual maintenance gui
   expect(reference).toHaveTextContent(/shuttle fuel.*next cycle/i);
   await userEvent.click(toggle);
   expect(reference).not.toBeVisible();
-  expect(run).not.toHaveBeenCalled();
+  expect(sentRuns()).toEqual([]);
 });
 
 it('keeps reference access available offline and before gameplay begins', async () => {
@@ -779,7 +803,7 @@ it('keeps reference access available offline and before gameplay begins', async 
   expect(screen.getByRole('status')).toHaveTextContent('Maintenance begins on Cycle 1');
   await userEvent.click(toggle);
   expect(screen.getByRole('complementary', { name: 'Dione maintenance reference' })).toBeVisible();
-  expect(run).not.toHaveBeenCalled();
+  expect(sentRuns()).toEqual([]);
 });
 
 it('updates reference facts without collapsing, but returns to closed for a different ship or session', async () => {
@@ -794,4 +818,17 @@ it('updates reference facts without collapsing, but returns to closed for a diff
   await userEvent.click(screen.getByRole('button', { name: 'Operations reference' }));
   act(() => useSessionStore.setState({ session: { ...session, id: 'new-session' } }));
   expect(screen.getByRole('button', { name: 'Operations reference' })).toHaveAttribute('aria-expanded', 'false');
+});
+
+it('shows normalised copy instead of the server text when a maintenance step is rejected', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: revision 1 != 2'), { code: 'functions/permission-denied' });
+  });
+  useSessionStore.setState({ session: { ...session, maintenanceCycles: { aegis: { step: 1, revision: 1, results: {}, charges: [], refuelled: [] } } } });
+  render(<MaintenanceSystems name="AEGIS" shipId="aegis" systems={[]} renderSystem={() => null} rations={null} />);
+
+  await userEvent.click(screen.getByRole('button', { name: 'Check storage' }));
+
+  expect(await screen.findByText('This command is not available to the current station.')).toBeVisible();
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });

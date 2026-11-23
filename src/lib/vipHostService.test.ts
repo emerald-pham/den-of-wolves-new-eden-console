@@ -7,7 +7,9 @@ vi.mock('firebase/firestore', () => ({ doc: mocks.doc, onSnapshot: mocks.onSnaps
 vi.mock('./firebase', () => ({ functions: () => 'functions' }));
 vi.mock('./firestore', () => ({ db: () => 'firestore' }));
 
-import { attestVipHostVisit, rerollHostedShipMaintenance } from './vipHostService';
+import { attestVipHostVisit, hostedShipMaintenanceRerollAction } from './vipHostService';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport } from './inMemoryCommandTransport';
 
 const session = {
   id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active' as const,
@@ -58,20 +60,39 @@ it('requires a current GM instance and attests only a physical visit to another 
   });
 });
 
+const rerollInput = {
+  shipId: 'aegis', expectedCycle: 4, expectedGrantRevision: 1,
+  expectedMaintenanceRevision: 7, dieIndex: 1, consoleRoleId: 'aegis-engineer',
+} as const;
+
+function rerollServer(overrides: Record<string, unknown> = {}) {
+  return createInMemoryCommandTransport((_callable, payload) => ({
+    status: 'committed', type: 'vip-host-maintenance-reroll', sessionId: payload.sessionId,
+    requestId: payload.requestId, shipId: 'aegis', cycle: 4,
+    grantRevision: 2, maintenanceRevision: 8, unrest: 3, ...overrides,
+  }));
+}
+
 it('consumes the member-safe hosted grant for one selected die during the open unrest reroll step', async () => {
   setOfficer();
-  mocks.call.mockImplementation(async (payload) => ({ data: {
-    status: 'committed', type: 'vip-host-maintenance-reroll', sessionId: 's1',
-    requestId: payload.requestId, shipId: 'aegis', cycle: 4,
-    grantRevision: 2, maintenanceRevision: 8, unrest: 3,
-  } }));
-  await expect(rerollHostedShipMaintenance({
-    shipId: 'aegis', expectedCycle: 4, expectedGrantRevision: 1,
+  const transport = rerollServer();
+  await expect(createCommandClient(transport).send(hostedShipMaintenanceRerollAction(rerollInput)))
+    .resolves.toMatchObject({ kind: 'reply', reply: { shipId: 'aegis', grantRevision: 2, maintenanceRevision: 8 } });
+  expect(transport.calls).toEqual([{ callable: 'rerollHostedShipMaintenance', payload: {
+    sessionId: 's1', requestId: expect.any(String), shipId: 'aegis', expectedCycle: 4, expectedGrantRevision: 1,
     expectedMaintenanceRevision: 7, dieIndex: 1, consoleRoleId: 'aegis-engineer',
-  })).resolves.toMatchObject({ shipId: 'aegis', grantRevision: 2, maintenanceRevision: 8 });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'rerollHostedShipMaintenance');
-  expect(mocks.call.mock.calls[0]?.[0]).toMatchObject({
-    sessionId: 's1', shipId: 'aegis', expectedCycle: 4, expectedGrantRevision: 1,
-    expectedMaintenanceRevision: 7, dieIndex: 1, consoleRoleId: 'aegis-engineer',
-  });
+  } }]);
+});
+
+it('rejects a hosted reroll receipt that does not advance the grant revision', async () => {
+  setOfficer();
+  const result = await createCommandClient(rerollServer({ grantRevision: 1 }))
+    .send(hostedShipMaintenanceRerollAction(rerollInput));
+  expect(result).toMatchObject({ kind: 'error' });
+});
+
+it('refuses a hosted reroll outside the open unrest step before sending', () => {
+  setOfficer();
+  expect(() => hostedShipMaintenanceRerollAction({ ...rerollInput, expectedMaintenanceRevision: 6 }))
+    .toThrow('The hosted reroll is available only during the open unrest step.');
 });
