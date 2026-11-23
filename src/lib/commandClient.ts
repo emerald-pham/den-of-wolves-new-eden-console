@@ -59,6 +59,12 @@ export type CommandResult<Reply> =
 
 export interface CommandClient {
   send<Reply>(spec: ActionSpec<Reply>): Promise<CommandResult<Reply>>;
+  /**
+   * The port this client sends through, for action modules that still keep
+   * their own retry ledger or send reads. They share the client's transport so
+   * tests inject one in-memory adapter for the whole panel.
+   */
+  readonly transport: CommandTransport;
 }
 
 /** Rejections that prove the server did not commit; any other failure may have. */
@@ -102,6 +108,7 @@ export function createCommandClient(
   const inFlight = new Set<string>();
 
   return {
+    transport,
     async send<Reply>(spec: ActionSpec<Reply>): Promise<CommandResult<Reply>> {
       const { session, me } = useSessionStore.getState();
       if (!session || !hasFreshSessionAuthority()) return { kind: 'error', error: STALE_SESSION_ERROR };

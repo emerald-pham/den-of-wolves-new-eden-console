@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createCurrentFleetGroupActions } from '@/lib/fleetGroupService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
   clearSessionDraft,
   readSessionDraft,
@@ -51,9 +52,10 @@ export default function PdfNewsRelayPanel({ enabled }: Readonly<{ enabled: boole
   const draftScope = draftSessionId && draftUid ? relayDraftScope(draftSessionId, draftUid, groupId) : null;
   const draftKey = draftScope ? JSON.stringify(draftScope) : null;
   // A new audience gets fresh actions, so an uncertain attempt never retries into another group.
+  const { transport } = useCommandClient();
   const actionsFor = useRef<{ key: string | null; actions: ReturnType<typeof createCurrentFleetGroupActions> } | null>(null);
   if (actionsFor.current?.key !== draftKey) {
-    actionsFor.current = { key: draftKey, actions: createCurrentFleetGroupActions() };
+    actionsFor.current = { key: draftKey, actions: createCurrentFleetGroupActions(transport) };
   }
   const actions = actionsFor.current.actions;
   const activeKey = useRef(draftKey);

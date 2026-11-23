@@ -1,6 +1,7 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {useSessionStore} from '@/store/useSessionStore';
 import {readFleetGroupNavigation} from './fleetGroupService';
+import {CommandFailure} from './commandClient';
 import {captureSessionAuthority,isCurrentSessionAuthority} from './sessionMutationAuthority';
 import type {LocalDradisNavigation} from '@/components/localDradisContacts';
 const SAMPLE_INTERVAL_MS=5000;
@@ -11,8 +12,8 @@ const SAMPLE_INTERVAL_MS=5000;
  * server's 180/min budget. A new audience (or a return from cache) is never delayed.
  */
 const UPDATE_REFRESH_SPACING_MS=3000;
-const isRateLimited=(error:unknown)=>typeof error==='object'&&error!==null&&
- (error as {code?:unknown}).code==='functions/resource-exhausted';
+const isRateLimited=(error:unknown)=>error instanceof CommandFailure?error.error.code==='resource-exhausted':
+ typeof error==='object'&&error!==null&&(error as {code?:unknown}).code==='functions/resource-exhausted';
 /** One current-audience sample stream; a changed audience or cached snapshot removes every old contact. */
 export function useFleetGroupNavigation(enabled:boolean,gmViewerShipId?:string):LocalDradisNavigation|undefined{
  const session=useSessionStore(s=>s.session),me=useSessionStore(s=>s.me);
