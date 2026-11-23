@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
 import ArrestPosseCalculator from './ArrestPosseCalculator';
+import { CommandFailure } from '@/lib/commandClient';
 import type { ArrestCase, ArrestPosseCalculation } from '@/types/game';
 
 const result: ArrestPosseCalculation = {
@@ -178,4 +179,29 @@ it('requires a reason for facilitator resolution after the deadline', async () =
   await waitFor(() => expect(onDisposition).toHaveBeenCalledWith(
     'u2', 'facilitator-resolution', 5, 1, 'The table confirms the missed deadline.',
   ));
+});
+
+it('shows the ruling failure copy the command module chose, never the server text', async () => {
+  const user = userEvent.setup();
+  const onDisposition = vi.fn()
+    .mockRejectedValueOnce(new CommandFailure({ kind: 'stale-revision', code: 'failed-precondition',
+      message: 'The facilitator authority changed before the prisoner ruling arrived.' }))
+    .mockRejectedValueOnce(Object.assign(new Error('raw server detail: case rev 1 != 2'), { code: 'functions/permission-denied' }));
+  render(<ArrestPosseCalculator
+    targetOptions={[{ uid: 'u2', label: 'Rae (u2)' }]}
+    censusRevision={9}
+    expectedRevision={1}
+    calculation={result}
+    caseRecord={pendingCase}
+    currentCycle={4}
+    deadlineTeamPhaseOpen
+    onCalculate={vi.fn()}
+    onDisposition={onDisposition}
+  />);
+
+  await user.click(screen.getByRole('button', { name: 'Release prisoner' }));
+  expect(await screen.findByText('The facilitator authority changed before the prisoner ruling arrived.')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Release prisoner' }));
+  expect(await screen.findByText('This command is not available to the current station.')).toBeInTheDocument();
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
