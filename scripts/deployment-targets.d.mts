@@ -52,6 +52,8 @@ export function deploymentSelector(options: {
   readonly sourceAtRevision?: (revision: string, filePath: string) => string | null | undefined;
   readonly isAncestor?: (ancestor: string, descendant: string) => boolean;
   readonly filesSinceBaseline?: readonly string[];
+  /** Both revisions of firebase.json when it changed; when absent the selector reads them itself. */
+  readonly firebaseJsonChange?: { readonly beforeFirebase: unknown; readonly afterFirebase: unknown };
   /** Receives each selected Function with one reason it was selected. */
   readonly explain?: (functionName: string, reason: string) => void;
 }): string;

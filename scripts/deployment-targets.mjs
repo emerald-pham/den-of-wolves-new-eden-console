@@ -293,16 +293,17 @@ export function classifyDeploymentRange({
   }
   const files = changedFiles ?? filesFromGit(before, after, cwd);
   const metadataOnly = versionMetadataOnly ?? versionMetadataOnlyForRange(before, after, files, cwd);
+  const firebaseJsonChange = files.includes('firebase.json') ? {
+    beforeFirebase: jsonAtRevision(before, 'firebase.json', cwd),
+    afterFirebase: jsonAtRevision(after, 'firebase.json', cwd),
+  } : undefined;
   const classification = classifyChangedFiles(files, {
     versionMetadataOnly: metadataOnly,
     packageJsonChange: files.includes('package.json') ? {
       beforePackage: jsonAtRevision(before, 'package.json', cwd),
       afterPackage: jsonAtRevision(after, 'package.json', cwd),
     } : undefined,
-    firebaseJsonChange: files.includes('firebase.json') ? {
-      beforeFirebase: jsonAtRevision(before, 'firebase.json', cwd),
-      afterFirebase: jsonAtRevision(after, 'firebase.json', cwd),
-    } : undefined,
+    firebaseJsonChange,
   });
   const verificationBaselineAncestry = Boolean(
     verificationBefore && isAncestor(verificationBefore, after),
@@ -328,7 +329,7 @@ export function classifyDeploymentRange({
   if (classification.targets.includes('functions') && !classification.targets.includes('hosting')) {
     classification.targets = ['hosting', ...classification.targets];
   }
-  const deployOnly = deploymentSelector({ before, after, files, targets: classification.targets, cwd, explain });
+  const deployOnly = deploymentSelector({ before, after, files, targets: classification.targets, cwd, firebaseJsonChange, explain });
   return {
     ...classification,
     deployOnly,
@@ -1274,8 +1275,14 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   const previous = analyzeFunctionsAt(before, read);
   const current = analyzeFunctionsAt(after, read);
   const analyses = [previous, current];
-  const changedFiles = [...new Set(files.map(normalizeFile).filter(Boolean))]
-    .filter(file => analyses.some(analysis => analysis.graph.modules.has(file))).sort();
+  const normalized = [...new Set(files.map(normalizeFile).filter(Boolean))].sort();
+  const changedFiles = normalized.filter(file => analyses.some(analysis => analysis.graph.modules.has(file)));
+  for (const file of normalized) {
+    if (changedFiles.includes(file) || !file.startsWith('functions/')) continue;
+    if (isDocumentation(file) || isTestFile(file)) continue;
+    if (file.startsWith('functions/src/') && PARSED_SOURCE.test(file)) continue;
+    throw needsFullFunctionsDeploy(file);
+  }
   const starts = new Map();
   for (const file of changedFiles) {
     for (const key of changedParts(file, previous, current)) {
@@ -1323,10 +1330,35 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   return names;
 }
 
-export function deploymentSelector({ before, after, files, targets, cwd = process.cwd(), manual = false, sourceAtRevision = null, isAncestor = (ancestor, descendant) => revisionIsAncestor(ancestor, descendant, cwd), filesSinceBaseline, explain = null } = {}) {
+/**
+ * A changed file every Function is built or configured from, which no import
+ * graph attributes: the Functions package, lockfile and compiler settings, any
+ * other non-source file under functions/, and the firebase.json functions
+ * section. Deploying only the changed sources' consumers would leave every
+ * other Function on the old inputs, so the automatic selector refuses.
+ */
+function needsFullFunctionsDeploy(file) {
+  return new Error(`Functions changed but no named callable deployment could be proven: ${file} is an input ` +
+    'of every Function, so this range needs a full batched Functions deploy (the manual Deploy dispatch).');
+}
+
+function firebaseJsonFromSources(before, after, cwd, sourceAtRevision) {
+  const read = functionsSourceReader(cwd, sourceAtRevision);
+  const parse = (revision) => {
+    try { return JSON.parse(read(revision, 'firebase.json') ?? ''); } catch { return undefined; }
+  };
+  return { beforeFirebase: parse(before), afterFirebase: parse(after) };
+}
+
+export function deploymentSelector({ before, after, files, targets, cwd = process.cwd(), manual = false, sourceAtRevision = null, isAncestor = (ancestor, descendant) => revisionIsAncestor(ancestor, descendant, cwd), filesSinceBaseline, firebaseJsonChange, explain = null } = {}) {
   if (!targets?.includes('functions')) return (targets ?? []).join(',');
   if (manual) throw new Error('Manual deployment with Functions requires an audited named-function selector.');
   if (!before || !after) throw new Error('Functions deployment requires a known successful deployment baseline.');
+  if ((files ?? []).map(normalizeFile).includes('firebase.json')) {
+    // An unreadable comparison cannot prove the functions section unchanged.
+    const sections = firebaseJsonSectionTargets(firebaseJsonChange ?? firebaseJsonFromSources(before, after, cwd, sourceAtRevision));
+    if (!sections || sections.has('functions')) throw needsFullFunctionsDeploy('firebase.json');
+  }
   let callableBaseline = before;
   for (const receipt of VERIFIED_LIVE_FUNCTION_BASELINES) {
     if (receipt.sha === before || !isAncestor(before, receipt.sha) || !isAncestor(receipt.sha, after)) continue;
