@@ -259,6 +259,88 @@ test('site access gate renders, rejects, unlocks and continues on the built cand
     await context.close();
   });
 
+  await t.test('the unlocked landing keeps its readouts and top line clear at wide, phone and short sizes', async () => {
+    const cases = [
+      { width: 1440, height: 900, rootFont: '16px' },
+      { width: 1440, height: 900, rootFont: '32px' },
+      { width: 1920, height: 1080, rootFont: '32px' },
+      { width: 320, height: 640, rootFont: '32px' },
+      { width: 390, height: 844, rootFont: '32px' },
+      { width: 568, height: 320, rootFont: '16px' },
+      { width: 568, height: 320, rootFont: '32px' },
+      { width: 667, height: 320, rootFont: '16px' },
+      { width: 667, height: 320, rootFont: '32px' },
+      { width: 768, height: 1024, rootFont: '32px' },
+    ];
+    const context = await openContext(browser, { ...cases[0], motion: 'reduce' });
+    const page = await context.newPage();
+    await page.goto(`${origin}/#/`, { waitUntil: 'networkidle' });
+    await page.getByLabel('Site password').fill(TEST_PASSWORD);
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: /create a session/i }).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const failures = [];
+    for (const { width, height, rootFont } of cases) {
+      const name = `${width}x${height} at ${rootFont === '32px' ? '200%' : 'normal'} text`;
+      await page.setViewportSize({ width, height });
+      await page.evaluate((size) => { document.documentElement.style.fontSize = size; }, rootFont);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const landing = await page.evaluate(() => {
+        const box = (element) => {
+          const { left, right, top, bottom } = element.getBoundingClientRect();
+          return { left, right, top, bottom };
+        };
+        return {
+          overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          readouts: [...document.querySelectorAll('.arrival-readout')].map((panel) => {
+            // The label's rendered text, not its box: an unbreakable word can overflow the box.
+            const text = document.createRange();
+            text.selectNodeContents(panel.querySelector('.arrival-readout__label'));
+            return {
+              label: panel.querySelector('.arrival-readout__label')?.textContent?.trim(),
+              panel: box(panel),
+              value: box(panel.querySelector('.arrival-readout__value > span')),
+              labelText: box(text),
+            };
+          }),
+          topline: [...document.querySelectorAll('.arrival-topline > span')]
+            .filter((span) => getComputedStyle(span).display !== 'none').map(box),
+          toplineFont: Number.parseFloat(getComputedStyle(document.querySelector('.arrival-topline')).fontSize),
+          chrome: [...document.querySelectorAll('.app-header .indicator, .app-header .settings-button')]
+            .map((element) => ({ label: element.getAttribute('aria-label') || element.textContent?.trim(), ...box(element) })),
+        };
+      });
+      await shot(page, `landing-${width}x${height}-${rootFont === '32px' ? '200' : 'normal'}`);
+      assert.equal(landing.readouts.length, 4, `${name}: the arrival readouts were not found`);
+      assert.ok(landing.topline.length >= 1 && landing.chrome.length === 2, `${name}: the top line or chrome is missing`);
+      if (landing.overflowX > 0) failures.push(`${name}: the landing scrolls sideways by ${landing.overflowX}px`);
+      for (const { label, panel, value, labelText } of landing.readouts) {
+        for (const [part, extent] of [['value', value], ['label', labelText]]) {
+          if (extent.left < panel.left - 0.5 || extent.right > panel.right + 0.5) {
+            failures.push(`${name}: the "${label}" ${part} spans ${Math.round(extent.left)}-${Math.round(extent.right)}px, `
+              + `outside its panel at ${Math.round(panel.left)}-${Math.round(panel.right)}px`);
+          }
+        }
+      }
+      // Side by side, the two top-line labels need a gap clearly wider than a word space
+      // (two character cells), or they read as one run of text.
+      const [lead, status] = landing.topline;
+      if (status && lead.top < status.bottom && status.top < lead.bottom
+        && status.left - lead.right < 2 * landing.toplineFont) {
+        failures.push(`${name}: the top-line labels run together, ${Math.round(status.left - lead.right)}px apart`);
+      }
+      for (const line of landing.topline) {
+        for (const control of landing.chrome) {
+          if (line.left < control.right && control.left < line.right && line.top < control.bottom && control.top < line.bottom) {
+            failures.push(`${name}: the ${control.label} control covers the Operation New Eden top line`);
+          }
+        }
+      }
+    }
+    assert.deepEqual(failures, [], `the landing layout faults:\n${failures.join('\n')}`);
+    await context.close();
+  });
+
   await t.test('a published review page shows only the gate in the console typography', async () => {
     const viewport = VIEWPORTS[0];
     const context = await openContext(browser, viewport);

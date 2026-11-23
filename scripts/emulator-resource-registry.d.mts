@@ -257,6 +257,30 @@ export function parseCoordinationState(content: string): CoordinationState;
 export function readCoordinationState(filePath?: string): Promise<CoordinationState>;
 export function coordinationStateChanged(previous: unknown, next: unknown): boolean;
 export function formatCoordinationState(state: CoordinationState, options?: { readonly includeHistory?: boolean }): string;
+/** A ledger entry that lacks the ownership fields closeout relies on. */
+export interface MalformedCoordinationEntry {
+  readonly index: number;
+  readonly location: string;
+  readonly id: string | null;
+  readonly status: string | null;
+  readonly branchName: string | null;
+  readonly worktree: string | null;
+  readonly repositoryIdentity: string | null;
+  readonly repositoryRoot: string | null;
+  readonly detachedHead: boolean;
+  readonly problems: readonly string[];
+  readonly repairHint: string;
+}
+export function findMalformedCoordinationEntries(payload: unknown, filePath: string): MalformedCoordinationEntry[];
+export function describeMalformedCoordinationEntry(entry: MalformedCoordinationEntry): {
+  readonly location: string;
+  readonly task: string;
+  readonly branch: string;
+  readonly worktree: string;
+  readonly repository: string;
+  readonly problems: string;
+};
+export function formatMalformedCoordinationEntries(malformedEntries: readonly MalformedCoordinationEntry[]): string;
 export function findCoordinationConflict(options?: {
   readonly activeEntries?: readonly CoordinationEntry[];
   readonly repositoryIdentity?: string;

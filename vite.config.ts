@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { localGmAccessConfiguration, localGmAccessPlugin } from './scripts/local-gm-access.mjs';
 import { castingCompanionRoutePlugin } from './scripts/casting-companion-route.mjs';
+import { SITE_ACCESS_CHUNK, SITE_ACCESS_SOURCE } from './scripts/verify-deployment.mjs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -152,6 +153,8 @@ export default defineConfig(({ mode, command }) => {
               './src/components/Starmap.tsx',
             ],
             'session-runtime': ['./src/lib/sessionService.ts', './src/lib/firestore.ts'],
+            // Deploy verification finds the site gate by this chunk's name.
+            [SITE_ACCESS_CHUNK]: [`./${SITE_ACCESS_SOURCE}`],
             'react-vendor': ['react', 'react-dom', 'react-router-dom', 'zustand'],
             'firebase-app': ['firebase/app'],
             'firebase-auth': ['firebase/auth'],

@@ -2,7 +2,11 @@
 
 Every fleet role uses the same ship console base. Every shuttle uses the same
 shuttle console base. A vessel configuration modifies its base; it does not
-copy it. This applies to future consoles as well as the current fleet.
+copy it. This applies to future consoles as well as the current fleet. Use
+shared shells and role templates; put real exceptions in typed configuration or
+modules instead of copying routes or scattering vessel-ID branches. Shuttle
+branding, docking, and equipment are opt-in configuration, never accidental SNN
+defaults.
 
 ## Where changes belong
 
@@ -154,8 +158,10 @@ otherwise cleared by server authority.
 
 ## Validation and authority
 
-Follow the test-first policy in `CLAUDE.md`. Template tests exercise a second
-shuttle with distinct identity, transit state and opt-in equipment; route tests
+Follow the test-first policy in `CLAUDE.md`. Test the reference vessel and a
+materially different configuration while preserving route guards, role
+ownership, return navigation, and server authority. Template tests exercise a
+second shuttle with distinct identity, transit state and opt-in equipment; route tests
 cover the real fleet roles, role ownership and navigation. Keep those checks
 when extending either base, including narrow, wide and short viewport checks
 for layout changes.

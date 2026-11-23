@@ -2,7 +2,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { assessTickerGeometry } from './ticker-browser-geometry.mjs';
+import {
+  assessTickerGeometry,
+  findTickerGroupOverlaps,
+  formatTickerGeometryFailureSummary,
+  heldStartSummarySnapshot,
+  lifecycleSummarySnapshot,
+} from './ticker-browser-geometry.mjs';
 import { resolveTickerSmokePlan } from './ticker-smoke-shards.mjs';
 import { createTickerSmokeRuntime } from './ticker-smoke-runtime.mjs';
 
@@ -341,6 +347,62 @@ async function assertTicker(page, label, fontMode, reducedMotion, expectedText) 
   }
 }
 
+// A slow runner can paint a frame whose CSS clock is still just below 0
+// (refs #507). Hold every physical group in that before-phase, then require each
+// to paint at its configured start rather than stacked at the track origin.
+async function assertNegativeClockPaint(page, label) {
+  const held = await page.evaluate(async () => {
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const frame = document.querySelector('.fleet-ticker__window');
+    const groups = [...(frame?.querySelectorAll('.fleet-ticker__group') ?? [])];
+    // Seeking from the active to the before phase dispatches animationend.
+    // Keep that synthetic end away from the ticker so it does not retire the
+    // held group; the original start time is restored below.
+    window.__tickerSmokeSwallowAnimationEnd = (event) => event.stopImmediatePropagation();
+    window.addEventListener('animationend', window.__tickerSmokeSwallowAnimationEnd, true);
+    window.__tickerSmokeHeldClocks = groups.flatMap((group) => {
+      const animation = group.getAnimations()[0];
+      return animation ? [{ group, animation, startTime: animation.startTime }] : [];
+    });
+    for (const { animation } of window.__tickerSmokeHeldClocks) {
+      animation.startTime = document.timeline.currentTime + 60_000;
+    }
+    await nextFrame();
+    await nextFrame();
+    const frameLeft = frame?.getBoundingClientRect().left ?? 0;
+    return {
+      groupCount: groups.length,
+      positions: window.__tickerSmokeHeldClocks.map(({ group, animation }) => ({
+        id: group.getAttribute('data-instance-id') ?? '',
+        currentTime: animation.currentTime,
+        left: group.getBoundingClientRect().left - frameLeft,
+        startX: Number.parseFloat(group.style.getPropertyValue('--fleet-ticker-start-x')),
+      })),
+    };
+  });
+  await mkdir(artifactDirectory, { recursive: true });
+  const artifactName = label.replaceAll('/', '-');
+  await page.screenshot({ path: path.join(artifactDirectory, `${artifactName}.png`), fullPage: false });
+  await page.evaluate(async () => {
+    for (const { animation, startTime } of window.__tickerSmokeHeldClocks ?? []) animation.startTime = startTime;
+    window.__tickerSmokeHeldClocks = undefined;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    window.removeEventListener('animationend', window.__tickerSmokeSwallowAnimationEnd, true);
+    window.__tickerSmokeSwallowAnimationEnd = undefined;
+  });
+  await writeFile(path.join(artifactDirectory, `${artifactName}.json`), `${JSON.stringify(held, null, 2)}\n`);
+
+  const misplaced = held.positions.filter((position) => (
+    typeof position.currentTime !== 'number' || position.currentTime >= 0 ||
+    !Number.isFinite(position.startX) || Math.abs(position.left - position.startX) > 1
+  ));
+  if (held.groupCount === 0 || misplaced.length > 0) {
+    throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'held-start', snapshot: heldStartSummarySnapshot(held) })}\n` +
+      `${label}: ticker groups did not paint at their configured start before the CSS clock started: ${JSON.stringify(held)}`);
+  }
+}
+
 async function assertTickerGeometry(page, label, reducedMotion) {
   if (reducedMotion) {
     await page.waitForFunction(() => Boolean(
@@ -370,27 +432,13 @@ async function assertTickerGeometry(page, label, reducedMotion) {
     const samples = Array.isArray(window.__tickerSmokeGeometrySamples)
       ? window.__tickerSmokeGeometrySamples
       : [];
-    const overlap = [];
     const stablePhysicalInstances = samples.every((sample) => sample.groups.every((group) => (
       group.id.length > 0 && group.copyIds.every((copyId) => typeof copyId === 'string' && copyId.length > 0)
     )));
-    for (const sample of samples) {
-      const ordered = sample.groups.filter((group) => (
-        group.left < sample.frame.right && group.right > sample.frame.left
-      )).sort((left, right) => left.left - right.left);
-      for (let index = 1; index < ordered.length; index += 1) {
-        const previous = ordered[index - 1];
-        const current = ordered[index];
-        if (current.left < previous.right - 1) {
-          overlap.push({ previous, current });
-        }
-      }
-    }
 
     return {
       reduced,
       sampleCount: samples.length,
-      overlap,
       stablePhysicalInstances,
       initialPositions,
       samples,
@@ -398,6 +446,7 @@ async function assertTickerGeometry(page, label, reducedMotion) {
   }, { reduced: reducedMotion });
 
   if (!reducedMotion) {
+    snapshot.overlap = findTickerGroupOverlaps(snapshot.samples);
     const initialPosition = [...snapshot.initialPositions]
       .sort((left, right) => left.startX - right.startX)[0] ?? null;
     snapshot.motionAssessment = assessTickerGeometry({
@@ -415,13 +464,20 @@ async function assertTickerGeometry(page, label, reducedMotion) {
     `${JSON.stringify(snapshot, null, 2)}\n`,
   );
 
-  if (snapshot.error) throw new Error(`${label}: ${snapshot.error}`);
+  if (snapshot.error) {
+    throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'error', detail: snapshot.error, snapshot })}\n` +
+      `${label}: ${snapshot.error}`);
+  }
   if (reducedMotion) {
-    if (!snapshot.stationary) throw new Error(`${label}: reduced ticker is not stationary and readable: ${JSON.stringify(snapshot)}`);
+    if (!snapshot.stationary) {
+      throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'reduced-motion', snapshot })}\n` +
+        `${label}: reduced ticker is not stationary and readable: ${JSON.stringify(snapshot)}`);
+    }
     return;
   }
   if (snapshot.overlap.length > 0) {
-    throw new Error(`${label}: ticker groups overlap during rAF geometry sampling: ${JSON.stringify(snapshot.overlap[0])}`);
+    throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'overlap', snapshot })}\n` +
+      `${label}: ticker groups overlap during rAF geometry sampling: ${JSON.stringify(snapshot.overlap[0])}`);
   }
   if (!snapshot.stablePhysicalInstances) {
     throw new Error(`${label}: ticker did not expose stable physical group and copy identities`);
@@ -430,7 +486,8 @@ async function assertTickerGeometry(page, label, reducedMotion) {
   if (!assessment?.initialEdgeValid || !assessment.initialSampleEdgeValid ||
       !assessment.movedTowardViewport ||
       !assessment.entryTransitionObserved || !assessment.speedStable) {
-    throw new Error(`${label}: ticker did not maintain a measurable constant linear track: ${JSON.stringify(snapshot)}`);
+    throw new Error(`${formatTickerGeometryFailureSummary({ label, kind: 'track', snapshot })}\n` +
+      `${label}: ticker did not maintain a measurable constant linear track: ${JSON.stringify(snapshot)}`);
   }
 }
 
@@ -718,18 +775,38 @@ async function runTickerLifecycleCase() {
       path.join(artifactDirectory, `ticker-lifecycle-${label}.json`),
       `${JSON.stringify(result, null, 2)}\n`,
     );
-    if (result.error) throw new Error(`lifecycle/${label}: ${result.error}`);
+    // Each failure prints the shared summary before its full detail.
+    const fail = (kind, detail, message) => {
+      throw new Error(`${formatTickerGeometryFailureSummary({
+        label: `lifecycle/${label}`, kind, detail, snapshot: lifecycleSummarySnapshot(result),
+      })}\nlifecycle/${label}: ${message}`);
+    };
+    if (result.error) fail('error', result.error, result.error);
     if (result.textRangeMeasurementFailureCount > 0) {
-      throw new Error(`lifecycle/${label}: could not measure ${result.textRangeMeasurementFailureCount} painted text ranges: ${JSON.stringify(result.textRangeMeasurementFailures)}`);
+      fail('text-range', `could not measure ${result.textRangeMeasurementFailureCount} painted text ranges`,
+        `could not measure ${result.textRangeMeasurementFailureCount} painted text ranges: ${JSON.stringify(result.textRangeMeasurementFailures)}`);
     }
-    if (result.targetSamples < 8 || result.targetInstances.length < result.requiredExits) throw new Error(`lifecycle/${label}: target was not sampled across its full physical instances: ${JSON.stringify(result)}`);
-    if (result.targetExitCount < result.requiredExits) throw new Error(`lifecycle/${label}: target did not prove ${result.requiredExits} complete left exits: ${JSON.stringify(result)}`);
-    if (!result.endpointValid) throw new Error(`lifecycle/${label}: target endpoints did not begin beyond the right edge and finish beyond the left edge: ${JSON.stringify(result.targetInstances)}`);
-    if (handoffId && !result.handoff?.enteredBeforeSecondExit) throw new Error(`lifecycle/${label}: ${handoffId} did not enter behind the second target tail before that tail exited: ${JSON.stringify(result.handoff)}`);
-    if (result.overlap.length > 0) throw new Error(`lifecycle/${label}: groups overlap: ${JSON.stringify(result.overlap[0])}`);
+    if (result.targetSamples < 8 || result.targetInstances.length < result.requiredExits) {
+      fail('sampling', 'target was not sampled across its full physical instances',
+        `target was not sampled across its full physical instances: ${JSON.stringify(result)}`);
+    }
+    if (result.targetExitCount < result.requiredExits) {
+      fail('exits', `target did not prove ${result.requiredExits} complete left exits`,
+        `target did not prove ${result.requiredExits} complete left exits: ${JSON.stringify(result)}`);
+    }
+    if (!result.endpointValid) {
+      fail('endpoints', 'target endpoints did not begin beyond the right edge and finish beyond the left edge',
+        `target endpoints did not begin beyond the right edge and finish beyond the left edge: ${JSON.stringify(result.targetInstances)}`);
+    }
+    if (handoffId && !result.handoff?.enteredBeforeSecondExit) {
+      fail('handoff', `${handoffId} did not enter behind the second target tail before that tail exited`,
+        `${handoffId} did not enter behind the second target tail before that tail exited: ${JSON.stringify(result.handoff)}`);
+    }
+    if (result.overlap.length > 0) fail('overlap', 'groups overlap', `groups overlap: ${JSON.stringify(result.overlap[0])}`);
     if (result.velocitySamples.length < 8 || result.velocitySamples.some((speed) => speed < -64 || speed > -32)) {
       const speeds = result.velocitySamples;
-      throw new Error(`lifecycle/${label}: movement was not normalized to the 48px/s track: samples=${speeds.length}, min=${Math.min(...speeds)}, max=${Math.max(...speeds)}`);
+      fail('speed', 'movement was not normalized to the 48px/s track',
+        `movement was not normalized to the 48px/s track: samples=${speeds.length}, min=${Math.min(...speeds)}, max=${Math.max(...speeds)}`);
     }
   };
 
@@ -1161,6 +1238,7 @@ async function runCase(fontMode, reducedMotion, viewport, scenario = 'press') {
   try {
     await page.goto(`${appUrl}${scenario === 'turn-zero' ? '#/roles' : '#/ships/aegis'}`, { waitUntil: 'domcontentloaded' });
     await assertTickerGeometry(page, `${label}/initial-geometry`, reducedMotion);
+    if (!reducedMotion) await assertNegativeClockPaint(page, `${label}/negative-clock-paint`);
     await assertTicker(page, `${label}/initial`, fontMode, reducedMotion, expectedText);
     if (scenario === 'press') {
       await page.evaluate(() => sessionStorage.setItem('ticker-smoke-transition', 'short-press'));

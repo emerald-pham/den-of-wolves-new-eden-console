@@ -4,20 +4,22 @@
   align-content: center;
   place-content: initial;
   gap: clamp(1.5rem, 4vh, 3rem);
-  padding: max(5rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right)) max(2rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  /* Clear the shared header; this only exceeds 5rem when enlarged text wraps it onto a second row. */
+  padding: max(5rem, calc(max(0.75rem, env(safe-area-inset-top)) + var(--app-header-height, 0px) + 0.75rem)) max(1.25rem, env(safe-area-inset-right)) max(2rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
   z-index: 1;
   text-align: left;
 }
 /* Everything except the intrusion overlay is a column of console panels. */
 .landing > :not(.intrusion) { width: min(1100px, 100%); margin-inline: auto; }
-.arrival-topline { display: flex; justify-content: space-between; border-bottom: 1px solid var(--cic-rule); padding-bottom: 0.75rem; }
+/* With enlarged text the two labels wrap rather than run together; at ordinary sizes they sit far apart. */
+.arrival-topline { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 2em; border-bottom: 1px solid var(--cic-rule); padding-bottom: 0.75rem; }
 .arrival-topline::after { content: ""; position: absolute; left: 0; right: 0; bottom: -5px; height: 4px; background: repeating-linear-gradient(90deg, var(--cic-amber) 0 3px, transparent 3px 8px); opacity: 0.45; }
 .landing__title { gap: 0.65rem; }
 /* The 16vw cap only bites with enlarged text on a narrow screen, where the longest
    title word would otherwise push the page sideways; any word that still cannot fit wraps. */
 .landing__title-line { font-family: var(--cic-display); font-weight: 400; font-size: min(clamp(2.5rem, 6vw, 5.5rem), 16vw); overflow-wrap: anywhere; text-transform: uppercase; letter-spacing: 0.015em; color: var(--cic-ink); text-shadow: 0 0 28px var(--cic-void), 0 0 10px var(--cic-void); }
 .landing__title-sub { font: 0.7rem/1.6 var(--cic-mono); letter-spacing: 0.25em; color: var(--cic-amber); text-shadow: 0 0 18px var(--cic-void); }
-.arrival-manifest { border: 1px solid var(--cic-rule); background: #04070aa6; }
+.arrival-manifest { border: 1px solid var(--cic-rule); background: #04070aa6; container-type: inline-size; }
 .arrival-manifest__grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr) auto; }
 .arrival-readout { display: grid; grid-row: span 2; grid-template-rows: subgrid; min-width: 0; }
 .arrival-readout__label { grid-row: 2; align-self: start; justify-self: center; padding: 0 0.75rem clamp(1rem, 3vw, 2rem); font: 0.75rem/1.5 var(--cic-mono); letter-spacing: 0.16em; text-align: center; color: var(--cic-amber); }
@@ -25,6 +27,13 @@
 .arrival-readout__value { grid-row: 1; align-self: center; justify-self: center; padding: clamp(1rem, 3vw, 2rem) 0.5rem 0.75rem; font: clamp(5rem, 12vw, 10rem)/1.2 var(--cic-display); font-variant-numeric: tabular-nums; color: var(--cic-cyan); text-shadow: 0 0 32px #46c8de40; }
 .arrival-readout:nth-child(3) .arrival-readout__value { color: var(--cic-amber); text-shadow: 0 0 32px #e8892b40; }
 .arrival-readout--population .arrival-readout__value { font-size: clamp(3.5rem, 7vw, 5rem); }
+/* Each value must fit its column: two monospace digits, or the estimate's seven characters.
+   The value spans the column (a container here, not on the subgridded readout, so the shared
+   rows still align) and the caps only bite where a value would otherwise cross its panel's
+   edge: wide desktop columns and enlarged text. Elsewhere every value keeps its size. */
+.arrival-readout > .arrival-readout__value { justify-self: stretch; text-align: center; container-type: inline-size; }
+.arrival-readout__value > span { font-size: min(1em, 100cqi / 1.2); }
+.arrival-readout--population .arrival-readout__value > span { font-size: min(1em, 100cqi / 4.4); }
 .arrival-digit { display: inline-block; animation: cic-resolve 1100ms ease-out both; }
 .landing__actions { position: relative; z-index: 6; display: flex; flex-wrap: wrap; align-items: end; gap: 1.25rem; padding: 1.5rem; background: var(--cic-void); }
 .landing__join { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
@@ -37,6 +46,14 @@
 .landing__error { position: relative; z-index: 6; background: var(--cic-void); padding: 1rem; }
 .arrival-bottomline { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; border-top: 1px solid var(--cic-rule); padding-top: 0.75rem; }
 @keyframes cic-resolve { from { opacity: 0.65; filter: blur(1px); } to { opacity: 1; filter: blur(0); } }
+/* Four columns need about 30rem for the longest label word and the two-digit values. Only
+   enlarged text makes a wider-than-phone manifest that narrow, so it switches to a 2x2 grid;
+   at ordinary sizes the manifest never is below 600px, where the single column rule below wins. */
+@container (max-width: 30rem) {
+  .arrival-manifest__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .arrival-readout:nth-child(3) { border-left: 0; }
+  .arrival-readout:nth-child(n + 3) { border-top: 1px solid var(--cic-rule); }
+}
 @media (max-width: 600px) {
   .arrival-topline span:last-child { display: none; }
   .arrival-manifest__grid { grid-template-columns: 1fr; grid-template-rows: none; }

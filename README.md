@@ -76,9 +76,9 @@ tests/rules/           emulator-backed security assertions
 
 Shared vessel composition belongs in [Console Architecture](docs/CONSOLE_ARCHITECTURE.md).
 The [ship](docs/SHIP_TEMPLATE.md) and [shuttle](docs/SHUTTLE_TEMPLATE.md) templates
-specify their respective surfaces. Printed sources stay outside this public
-repository; [CLAUDE.md](CLAUDE.md#private-source-boundary) records the private
-locator and routing rules. Preserve the
+specify their respective surfaces. Printed sources stay outside this private
+repository; [private source routing](docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing)
+records the private locators and routing rules. Preserve the
 [rollback anchor](docs/PRESERVED_IN_AMBER.md).
 
 ## Quick start
@@ -135,6 +135,32 @@ transactions; Firestore rules deny privileged client writes. Never commit a
 service-account key or App Check debug token. Production App Check, monitoring
 and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTION_HANDOFF.md).
 
+## Session lifecycle
+
+- Zustand holds local, per-browser view state only; Firestore holds shared
+  authority. Snapshots land in the store and mutations go through callables.
+- Persisted session snapshots render immediately, then `resumeSession` refreshes
+  them from the server. Transient network failures keep the snapshot offline;
+  `not-found`, `permission-denied`, and `failed-precondition` clear stale data.
+- Presence heartbeats refresh every 10 seconds; the server expires a device
+  after 45 seconds and releases only a seat still owned by that stale UID.
+  Reconnect may reclaim an open seat, but must not overwrite a seat another
+  player took.
+- GM and Console are device modes, not freely selectable Firestore roles. Only
+  a server-authorized `gm` may enter GM mode; Console is available to session
+  members; GM Observer is read-only until its explicit write control is used.
+- Disconnect queues or sends the server-aware presence update, clears local
+  session/mode/route state, and returns to `/`. The visible Settings action uses
+  the documented danger-red two-step confirmation.
+- The authoritative session root is readable by current GMs and is never
+  listable. Ordinary players and Press receive the actor-derived current-member
+  callable projection; raw root reads cannot redact foreign group fields.
+  Joining, resuming, seat claims, and releases remain callable and transactional.
+
+Keep Firestore wiring in `src/lib/firestore.ts`; lazy imports protect the landing
+bundle. Preserve the one-seat-per-player pointer checks, live shared snapshots,
+outbox reconciliation, and bundle/dependency audits when changing this flow.
+
 ## Deployment
 
 CI runs once for each pull request commit and never for a branch push, so a
@@ -169,8 +195,14 @@ label is added, when a draft is marked ready, and whenever CI or PR body
 finishes, so the label can go on before or after the checks. It skips drafts
 and any pull request with a failed, pending or missing required check.
 
-The label is only for pull requests into `main`. The owner merges these by hand
-in the GitHub web UI, because the label never merges them:
+Before opening a pull request or editing its text, run `npm run pr:preflight -- --title TEXT --body-file PATH --base origin/BASE`, which applies the `closing-keywords` rules to the title, body file and branch commits.
+Before opening a pull request or rerunning CI, run `npm run ci:minutes` for the Actions minutes left this month.
+
+The label is only for pull requests into `main`, and it never merges the pull
+requests below. Once their checks pass, the owner merges them in the GitHub web
+UI, or says yes in chat for that pull request and an agent merges it with
+`gh pr merge --merge` using the owner's own GitHub login, which may change
+workflow files:
 
 - a pull request into any other branch. Retargeting one to `main` keeps the
   `verify` it ran against the old base, so remove the label before retargeting;
@@ -180,8 +212,8 @@ in the GitHub web UI, because the label never merges them:
   because the workflow token cannot be given the Workflows permission.
 
 Never land a change by pushing to `main` directly. On GitHub Free a private
-repository, as this one is or is about to be, enforces no required checks, so
-the label and the owner's web merge are the only landing paths.
+repository, as this one is, enforces no required checks, so
+the label and an owner merge are the only landing paths.
 
 A merge made by the workflow's token starts no push workflows, so Automerge then
 dispatches Deploy with `after_automerge`. That run deploys like a push to `main`,
@@ -198,9 +230,17 @@ runs, for one day.
 
 The plan includes 2,000 Actions minutes a month for a private repository. The
 Actions spending limit stays at the default $0, so Actions pauses instead of
-billing when the minutes run out. The typography gate is mandatory for every
+billing when the minutes run out. A private repository also gets smaller hosted
+runners than a public one, so pull request `verify` can run past 30 minutes and
+has a 60-minute limit. Deploy skips its own verification of the merged commit
+only when the pull request's CI run tested the identical tree and passed every
+gate the release needs (`scripts/verification-reuse.mjs`; the log names the
+reused run); otherwise, as after a manual dispatch or when `main` moved, each
+merged pull request spends verification minutes twice. The typography gate is mandatory for every
 player-facing deployment and a local run cannot replace it, so player-facing
 releases wait for the monthly reset.
+
+Before opening a pull request or rerunning CI, `npm run ci:minutes` reports the minutes used and left this month; without the token's `user` scope it names the owner's `gh auth refresh -h github.com -s user` step instead.
 
 Only an urgent repair that changes nothing players see may be deployed by hand
 in the meantime, and only the surfaces it touches. The owner works from a clean

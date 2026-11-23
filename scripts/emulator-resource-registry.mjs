@@ -675,6 +675,77 @@ export function formatCoordinationState(state, { includeHistory = false } = {}) 
   return `${lines.join('\n')}\n`;
 }
 
+const COORDINATION_ENTRY_STATUSES = Object.freeze(['active', 'parked', 'complete']);
+
+function knownText(value) {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+/**
+ * Lists ledger entries that lack the ownership fields closeout relies on,
+ * keeping whatever identifying fields they do carry and a repair hint.
+ */
+export function findMalformedCoordinationEntries(payload, filePath) {
+  const entries = Array.isArray(payload?.entries) ? payload.entries : [];
+  return entries.flatMap((entry, index) => {
+    const record = entry !== null && typeof entry === 'object' && !Array.isArray(entry);
+    const problems = [];
+    if (!record) problems.push('entry is not an object');
+    else {
+      if (!knownText(entry.id)) problems.push('missing id');
+      if (!COORDINATION_ENTRY_STATUSES.includes(entry.status)) problems.push('status is not active, parked or complete');
+      if (!knownText(entry.branchName)) problems.push(entry.detachedHead === true ? 'missing branchName (detached checkout)' : 'missing branchName');
+      if (!knownText(entry.worktree)) problems.push('missing worktree');
+      for (const key of ['repositoryIdentity', 'repositoryRoot']) {
+        if (entry[key] !== undefined && !knownText(entry[key])) problems.push(`malformed ${key}`);
+      }
+    }
+    if (!problems.length) return [];
+    const field = (key) => (record ? knownText(entry[key]) : null);
+    const id = field('id');
+    const repairHint = `Repair: while no coordination command is running, edit entries[${index}]${id ? ` (id ${id})` : ''} in ${filePath} to fix: ${problems.join('; ')}. If its task is finished and its checkout no longer exists, remove the entry instead.`;
+    return [{
+      index,
+      location: `${filePath} entries[${index}]`,
+      id,
+      status: record && typeof entry.status === 'string' ? entry.status : null,
+      branchName: field('branchName'),
+      worktree: field('worktree'),
+      repositoryIdentity: field('repositoryIdentity'),
+      repositoryRoot: field('repositoryRoot'),
+      detachedHead: record && entry.detachedHead === true,
+      problems,
+      repairHint,
+    }];
+  });
+}
+
+/** The identifying fields of a malformed entry, with `unknown` for each one it lacks. */
+export function describeMalformedCoordinationEntry(entry) {
+  return {
+    location: entry.location,
+    task: entry.id ? `task ${entry.id}` : 'id unknown',
+    branch: entry.branchName ?? 'unknown',
+    worktree: entry.worktree ?? 'unknown',
+    repository: entry.repositoryIdentity ?? entry.repositoryRoot ?? 'unknown',
+    problems: entry.problems.join('; '),
+  };
+}
+
+export function formatMalformedCoordinationEntries(malformedEntries) {
+  const lines = ['## Malformed ledger entries'];
+  if (!malformedEntries.length) lines.push('- none');
+  for (const entry of malformedEntries) {
+    const described = describeMalformedCoordinationEntry(entry);
+    lines.push(
+      `- ${described.location} — ${described.task} — ${described.problems}`,
+      `  branch: ${described.branch} | worktree: ${described.worktree} | repository: ${described.repository}`,
+      `  repair: ${entry.repairHint.replace(/^Repair: /, '')}`,
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 function formatEntry(entry) {
   const resources = parseList(entry.resources);
   const ownership = `scopes ${parseList(entry.scopes).join(', ') || 'none'} | claims ${parseList(entry.claims).join(', ') || 'none'}`;
@@ -1346,6 +1417,9 @@ function parseOptions(args) {
 
 async function status(filePath, includeHistory) {
   const state = await readCoordinationState(filePath); console.log(`Coordination file: ${filePath}`); console.log(formatCoordinationState(state, { includeHistory }));
+  let payload = null;
+  try { payload = JSON.parse(await readFile(filePath, 'utf8')); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  console.log(formatMalformedCoordinationEntries(findMalformedCoordinationEntries(payload, filePath)));
 }
 
 async function main() {
