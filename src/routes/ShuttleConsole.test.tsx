@@ -9,6 +9,7 @@ import { consoleRoleRoute } from '@/lib/consoleRole';
 import { recommendedRoleIds } from '@/data/rolePresets';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
+import { defaultCommandClient } from '@/lib/commandClient';
 import type * as ShuttleEvacuationServiceModule from '@/lib/shuttleEvacuationService';
 import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairService';
 import type * as ServiceShuttleRechargeServiceModule from '@/lib/serviceShuttleRechargeService';
@@ -1976,9 +1977,10 @@ it.each([
   await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
   await user.click(within(controls).getByRole('button', { name: 'Record request' }));
 
+  // The panel records the request through its command client's transport.
   await waitFor(() => expect(requestScout).toHaveBeenCalledWith(expect.objectContaining({
     entitlementId: shuttleId, targetCoordinate: '5143', requestId: expect.any(String),
-  })));
+  }), defaultCommandClient.transport));
   expect(await within(controls).findByText(/request recorded\. your private scouting report will arrive automatically/i)).toBeVisible();
 });
 
