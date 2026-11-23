@@ -7,6 +7,7 @@ import { SHUTTLECRAFT } from '@/data/shuttles';
 import { findConsoleRole } from '@/data/roles';
 import { consoleRoleRoute } from '@/lib/consoleRole';
 import { recommendedRoleIds } from '@/data/rolePresets';
+import type * as FirebaseModule from '@/lib/firebase';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
 import type * as ShuttleEvacuationServiceModule from '@/lib/shuttleEvacuationService';
@@ -34,11 +35,17 @@ vi.mock('@/lib/endeavourResearchService', () => ({
   readEndeavourResearchWorkspace: endeavourResearchMocks.read,
   advanceEndeavourResearchTrack: endeavourResearchMocks.advance,
 }));
-vi.mock('@/lib/endeavourEcmDeviceService', () => ({
-  readEndeavourEcmDeviceWorkspace: endeavourEcmMocks.read,
-  createEndeavourEcmDeviceAttempt: vi.fn(),
-  activateEndeavourEcmDevice: endeavourEcmMocks.activate,
-  retryEndeavourEcmDeviceAttempt: endeavourEcmMocks.activate,
+// The Endeavour callable boundary: the real ECM Device specs and command module answer from these replies.
+vi.mock('firebase/functions', () => ({
+  httpsCallable: (_functions: unknown, name: string) => async (data: Record<string, unknown>) => {
+    if (name === 'readEndeavourEcmDeviceWorkspace') return { data: await endeavourEcmMocks.read(data) };
+    if (name === 'activateEndeavourEcmDevice') return { data: await endeavourEcmMocks.activate(data) };
+    throw Object.assign(new Error(`Unexpected callable ${name}`), { code: 'functions/unimplemented' });
+  },
+}));
+vi.mock('@/lib/firebase', async (importOriginal) => ({
+  ...(await importOriginal<typeof FirebaseModule>()),
+  functions: vi.fn(() => ({ kind: 'functions' })),
 }));
 vi.mock('@/lib/sessionService', () => ({
   getWolfBoardingDefenceChoice: vi.fn(async () => null),
@@ -1413,6 +1420,9 @@ it('opens Endeavour for the Shepherd Scientist with every printed registration f
   });
   state.setMe({ ...state.me!, assignedRoleId: 'shepherd-scientist',
     activeConsoleRoleId: 'shepherd-scientist', fleetGroupId: 'fleet-1' });
+  // The Endeavour reads go through the command module, which needs the live server snapshot.
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
 
   // The ECM use panel is mounted only once the server reports the ECM Device
   // as built (S1, commit 9b6ce5f0); construction is a separate panel.

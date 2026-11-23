@@ -23,8 +23,6 @@ vi.mock('@/lib/firestore', async (importOriginal) =>
   (await import('@/test/stationLossReconnect')).stationLossMocks.firestore(await importOriginal()));
 vi.mock('@/lib/versionUpgrade', async () =>
   (await import('@/test/stationLossReconnect')).stationLossMocks.versionUpgrade());
-vi.mock('@/lib/endeavourEcmDeviceService', async () =>
-  (await import('@/test/stationLossReconnect')).stationLossMocks.endeavourEcmDevice());
 
 const { subscribeSessionState } = await import('@/lib/firestore');
 

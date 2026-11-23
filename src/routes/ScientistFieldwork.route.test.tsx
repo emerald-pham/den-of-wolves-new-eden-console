@@ -34,6 +34,10 @@ const server = vi.hoisted(() => {
   });
   const handlers: Record<string, (data: Record<string, unknown>) => unknown> = {
     readEndeavourResearchWorkspace: () => workspace(),
+    readEndeavourEcmDeviceWorkspace: () => ({
+      status: 'ready', sessionId: 's1', cycle: 3, controlRevision: 4,
+      researchComplete: false, device: { status: 'ready', revision: 0 }, pursuit: { groupId: 'fleet-1', current: 8 },
+    }),
     advanceEndeavourResearchTrack: (data) => {
       const requestId = data.requestId as string;
       state.delivered.push({ name: 'advance', requestId });
@@ -116,15 +120,6 @@ vi.mock('@/lib/firestore', async (importOriginal) => ({
 }));
 // The scout request form is proven by its own component and emulator checks; keep this route to research and devices.
 vi.mock('@/components/ScoutRequestControls', () => ({ default: () => null }));
-vi.mock('@/lib/endeavourEcmDeviceService', () => ({
-  readEndeavourEcmDeviceWorkspace: vi.fn(async () => ({
-    status: 'ready', sessionId: 's1', cycle: 3, controlRevision: 4,
-    researchComplete: false, device: { status: 'ready', revision: 0 }, pursuit: { groupId: 'fleet-1', current: 8 },
-  })),
-  createEndeavourEcmDeviceAttempt: vi.fn(),
-  activateEndeavourEcmDevice: vi.fn(),
-  retryEndeavourEcmDeviceAttempt: vi.fn(),
-}));
 
 const scientist: Player = {
   uid: 'u1', sessionId: 's1', displayName: 'Scientist', role: 'player', seatId: 'shepherd-scientist',
