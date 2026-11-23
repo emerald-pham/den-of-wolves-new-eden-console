@@ -16,6 +16,8 @@ import {
   type EndeavourResearchAttempt,
   type EndeavourResearchWorkspace,
 } from './endeavourResearchService';
+import { endeavourScienceDeviceBuildCost } from '../../functions/src/endeavourScienceDevices';
+import { ENDEAVOUR_RESEARCH_TRACKS } from '../../functions/src/endeavourResearch';
 
 const deviceAttempt = {
   sessionId: 's1', requestId: 'device-1', expectedControlRevision: 4,
@@ -344,5 +346,36 @@ it('fails closed on malformed server projections', async () => {
   ]) {
     mocks.call.mockResolvedValueOnce({ data });
     await expect(readEndeavourResearchWorkspace()).rejects.toThrow(/invalid Endeavour research data/i);
+  }
+});
+
+it('accepts exactly the construction prices the server can charge for each science device', async () => {
+  // The server price is the authority: collect every quote it produces across
+  // all research progress, then require the client to accept those and only those.
+  for (const deviceId of ['ecm-device', 'wolf-agent-detector'] as const) {
+    const serverPrices = new Set<number>();
+    const totalBoxes = ENDEAVOUR_RESEARCH_TRACKS[deviceId].materialCosts.length;
+    for (let crossed = 0; crossed <= totalBoxes; crossed += 1) {
+      const price = endeavourScienceDeviceBuildCost({ [deviceId]: crossed }, deviceId);
+      if (price !== null) serverPrices.add(price);
+    }
+    expect(serverPrices.size).toBeGreaterThan(0);
+    for (let candidate = 0; candidate <= 25; candidate += 1) {
+      const quoted: EndeavourResearchWorkspace = {
+        ...workspace,
+        scienceDevices: { ...workspace.scienceDevices!, buildCosts: {
+          'ecm-device': null, 'wolf-agent-detector': null, [deviceId]: candidate,
+        } },
+      };
+      const accepted = serverPrices.has(candidate);
+      mocks.call.mockResolvedValueOnce({ data: quoted });
+      const quote = expect(readEndeavourResearchWorkspace(), `${deviceId} quote ${candidate}`);
+      if (accepted) await quote.resolves.toEqual(quoted);
+      else await quote.rejects.toThrow(/invalid Endeavour research data/i);
+      mocks.call.mockResolvedValueOnce({ data: { ...deviceReply, deviceId, materialCost: candidate } });
+      const charge = expect(buildEndeavourScienceDevice({ ...deviceAttempt, deviceId }), `${deviceId} charge ${candidate}`);
+      if (accepted) await charge.resolves.toMatchObject({ materialCost: candidate });
+      else await charge.rejects.toThrow(/invalid Endeavour science device result/i);
+    }
   }
 });
