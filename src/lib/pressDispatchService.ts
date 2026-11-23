@@ -1,39 +1,24 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
 import { normalizePressDispatch } from './pressDispatchState';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
+import { defaultCommandClient, expectReply, type ActionSpec, type CommandClient } from './commandClient';
 
-function commandId(): string {
-  return window.crypto.randomUUID();
-}
+/** The server answers with the dispatch collection; the desk waits for the session projection. */
+type PressDispatchReply = Readonly<Record<string, unknown>>;
 
-function activeSession(): { sessionId: string; revision: number } {
-  const { session } = useSessionStore.getState();
-  if (!session) {
-    throw new Error('Reconnect before changing a press dispatch.');
-  }
-  requireFreshSessionAuthority();
+function pressAction(callable: string, payload: Readonly<Record<string, unknown>>): ActionSpec<PressDispatchReply> {
   return {
-    sessionId: session.id,
-    revision: normalizePressDispatch(session.pressDispatch).revision,
+    callable,
+    payload: { ...payload, expectedRevision: normalizePressDispatch(useSessionStore.getState().session?.pressDispatch).revision },
+    offline: 'fail-fast',
+    replyEchoesRequest: false,
+    parseReply: (data) => typeof data === 'object' && data !== null ? data as PressDispatchReply : undefined,
   };
 }
 
-export async function publishPressDispatch(text: string): Promise<void> {
-  const { sessionId, revision } = activeSession();
-  await httpsCallable(functions(), 'publishPressDispatch')({
-    sessionId, requestId: commandId(),
-    text,
-    expectedRevision: revision,
-  });
+export async function publishPressDispatch(text: string, commands: CommandClient = defaultCommandClient): Promise<void> {
+  await expectReply(commands.send(pressAction('publishPressDispatch', { text })));
 }
 
-export async function dismissPressDispatch(dispatchId: string): Promise<void> {
-  const { sessionId, revision } = activeSession();
-  await httpsCallable(functions(), 'dismissPressDispatch')({
-    sessionId, requestId: commandId(),
-    dispatchId,
-    expectedRevision: revision,
-  });
+export async function dismissPressDispatch(dispatchId: string, commands: CommandClient = defaultCommandClient): Promise<void> {
+  await expectReply(commands.send(pressAction('dismissPressDispatch', { dispatchId })));
 }

@@ -3,7 +3,8 @@ import type { Shuttlecraft } from '@/data/shuttles';
 import { dismissPressDispatch, publishPressDispatch } from '@/lib/pressDispatchService';
 import { normalizePressDispatch } from '@/lib/pressDispatchState';
 import { useSessionStore } from '@/store/useSessionStore';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { commandFailureMessage } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 import PressEventLog from './PressEventLog';
 import { PressDispatchDesk } from './PressDispatchDesk';
 
@@ -13,6 +14,7 @@ export default function PressDispatch({ shuttle }: {
   const me = useSessionStore((state) => state.me);
   const session = useSessionStore((state) => state.session);
   const connection = useSessionStore((state) => state.connection);
+  const commands = useCommandClient();
   const dispatchState = session?.pressDispatch;
   const current = normalizePressDispatch(dispatchState).dispatches;
   const [text, setText] = useState('');
@@ -31,11 +33,11 @@ export default function PressDispatch({ shuttle }: {
     setSending(true);
     setNotice('');
     try {
-      await publishPressDispatch(dispatch);
+      await publishPressDispatch(dispatch, commands);
       setText('');
       setNotice('Dispatch transmitted');
     } catch (cause) {
-      setNotice(normalizeCommandError(cause).message);
+      setNotice(commandFailureMessage(cause));
     } finally {
       setSending(false);
     }
@@ -46,10 +48,10 @@ export default function PressDispatch({ shuttle }: {
     setDismissing(dispatchId);
     setNotice('');
     try {
-      await dismissPressDispatch(dispatchId);
+      await dismissPressDispatch(dispatchId, commands);
       setNotice('Dispatch dismissed');
     } catch (cause) {
-      setNotice(normalizeCommandError(cause).message);
+      setNotice(commandFailureMessage(cause));
     } finally {
       setDismissing(null);
     }

@@ -1,50 +1,55 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
+import {
+  CommandFailure,
+  defaultCommandClient,
+  expectReply,
+  type ActionSpec,
+  type CommandClient,
+} from './commandClient';
 import type { PoliticalCapitalAction, PresidentActionKind } from '@/types/game';
 
-export async function recordPresidentAction(kind: PresidentActionKind, text: string): Promise<void> {
-  const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before recording a President action.');
-  requireFreshSessionAuthority();
-  await httpsCallable(functions(), 'recordPresidentActionCommand')({
-    sessionId: session.id,
-    requestId: window.crypto.randomUUID(),
-    kind,
-    text: text.trim(),
-    expectedRevision: session.presidentWorkspace?.revision ?? 0,
-    ...(gmInstance ? { instanceId: gmInstance.id } : {}),
-  });
+/** The server answers with the new workspace or ledger state; panels wait for the session projection. */
+type ProjectionReply = Readonly<Record<string, unknown>>;
+
+function presidentAction(callable: string, payload: Readonly<Record<string, unknown>>): ActionSpec<ProjectionReply> {
+  const { gmInstance } = useSessionStore.getState();
+  return {
+    callable,
+    payload: { ...payload, ...(gmInstance ? { instanceId: gmInstance.id } : {}) },
+    offline: 'fail-fast',
+    replyEchoesRequest: false,
+    parseReply: (data) => typeof data === 'object' && data !== null ? data as ProjectionReply : undefined,
+  };
 }
 
-export async function updatePoliticalCapital(action: PoliticalCapitalAction): Promise<void> {
-  const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before updating political capital.');
-  requireFreshSessionAuthority();
-  const crisis = session.resolvedCrisisOutcome;
-  if (!crisis) throw new Error('A resolved crisis outcome is required.');
-  await httpsCallable(functions(), 'updatePoliticalCapital')({
-    sessionId: session.id,
-    requestId: window.crypto.randomUUID(),
-    action,
-    crisisId: crisis.crisisId,
-    crisisRevision: crisis.revision,
-    expectedRevision: session.politicalCapital?.revision ?? 0,
-    ...(gmInstance ? { instanceId: gmInstance.id } : {}),
-  });
+export async function recordPresidentAction(kind: PresidentActionKind, text: string,
+  commands: CommandClient = defaultCommandClient): Promise<void> {
+  const { session } = useSessionStore.getState();
+  await expectReply(commands.send(presidentAction('recordPresidentActionCommand', {
+    kind, text: text.trim(), expectedRevision: session?.presidentWorkspace?.revision ?? 0,
+  })));
 }
 
-export async function recordPresidentialVisit(shipId: string): Promise<void> {
-  const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before recording a presidential visit.');
-  requireFreshSessionAuthority();
-  await httpsCallable(functions(), 'recordPresidentialVisit')({
-    sessionId: session.id,
-    requestId: window.crypto.randomUUID(),
+export async function updatePoliticalCapital(action: PoliticalCapitalAction,
+  commands: CommandClient = defaultCommandClient): Promise<void> {
+  const { session } = useSessionStore.getState();
+  const crisis = session?.resolvedCrisisOutcome;
+  if (!crisis) {
+    throw new CommandFailure({ kind: 'invalid-phase', code: 'failed-precondition',
+      message: 'A resolved crisis outcome is required.' });
+  }
+  await expectReply(commands.send(presidentAction('updatePoliticalCapital', {
+    action, crisisId: crisis.crisisId, crisisRevision: crisis.revision,
+    expectedRevision: session?.politicalCapital?.revision ?? 0,
+  })));
+}
+
+export async function recordPresidentialVisit(shipId: string,
+  commands: CommandClient = defaultCommandClient): Promise<void> {
+  const { session } = useSessionStore.getState();
+  await expectReply(commands.send(presidentAction('recordPresidentialVisit', {
     shipId,
-    expectedCapitalRevision: session.politicalCapital?.revision ?? 0,
-    expectedVesselRevision: session.vesselActionRevisions?.[shipId] ?? 0,
-    ...(gmInstance ? { instanceId: gmInstance.id } : {}),
-  });
+    expectedCapitalRevision: session?.politicalCapital?.revision ?? 0,
+    expectedVesselRevision: session?.vesselActionRevisions?.[shipId] ?? 0,
+  })));
 }

@@ -3,6 +3,8 @@ import { recordPresidentAction, recordPresidentialVisit, updatePoliticalCapital 
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, PoliticalCapitalAction, PresidentActionKind } from '@/types/game';
 import { ALL_VESSEL_DEFINITIONS } from '@/data/ships';
+import { commandFailureMessage } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 const LABELS: Readonly<Record<PresidentActionKind, string>> = {
   'fleet-policy': 'Fleet policy',
@@ -59,7 +61,7 @@ export function PresidentWorkspaceView({
       setText('');
       setStatus(`${LABELS[kind]} recorded.`);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'President action was not recorded.');
+      setStatus(commandFailureMessage(error));
     } finally {
       setPending(false);
     }
@@ -73,7 +75,7 @@ export function PresidentWorkspaceView({
       await onChangePoliticalCapital(action);
       setStatus(`Political capital ${action === 'gain' ? 'gained' : 'spent'}.`);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Political capital was not updated.');
+      setStatus(commandFailureMessage(error));
     } finally {
       setCapitalPending(false);
     }
@@ -88,7 +90,7 @@ export function PresidentWorkspaceView({
       const name = ALL_VESSEL_DEFINITIONS.find((ship) => ship.id === visitShipId)?.name ?? visitShipId;
       setStatus(`Visit committed // ${name} unrest reduced by 1; political capital spent.`);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'The presidential visit was not recorded.');
+      setStatus(commandFailureMessage(error));
     } finally {
       setVisitPending(false);
     }
@@ -188,9 +190,10 @@ export default function PresidentWorkspace({ writable, consoleLocked = false }: 
   const session = useSessionStore((state) => state.session);
   const connection = useSessionStore((state) => state.connection);
   const freshness = useSessionStore((state) => state.sessionSnapshotFreshness);
+  const commands = useCommandClient();
   const live = writable && connection === 'live' && freshness === 'server' && !consoleLocked;
   return <PresidentWorkspaceView session={session ?? null} live={live}
-    onRecordPresidentAction={recordPresidentAction}
-    onChangePoliticalCapital={updatePoliticalCapital}
-    onPresidentialVisit={recordPresidentialVisit} />;
+    onRecordPresidentAction={(kind, text) => recordPresidentAction(kind, text, commands)}
+    onChangePoliticalCapital={(action) => updatePoliticalCapital(action, commands)}
+    onPresidentialVisit={(shipId) => recordPresidentialVisit(shipId, commands)} />;
 }
