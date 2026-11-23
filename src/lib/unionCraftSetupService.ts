@@ -1,5 +1,4 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
+import { transportCallable } from './callableCommandTransport';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { UnionCraftStartingHostReply } from '../../functions/src/unionCraftSetupCallable';
@@ -28,7 +27,7 @@ export async function setUnionCraftStartingHost(
   if (!Number.isSafeInteger(revision) || (revision as number) < 0 || !Number.isSafeInteger((revision as number) + 1) ||
       !/^[\w-]{1,128}$/.test(requestId)) throw Error('The setup request is invalid.');
   const payload = { sessionId: session.id, instanceId: gmInstance.id, requestId, expectedSetupRevision: revision as number, craftId, hostShipId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'setUnionCraftStartingHost');
+  const call = transportCallable<typeof payload, unknown>('setUnionCraftStartingHost');
   const { data } = await call(payload);
   const current = useSessionStore.getState();
   requireFreshSessionAuthority();

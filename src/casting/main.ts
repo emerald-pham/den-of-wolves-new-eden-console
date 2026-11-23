@@ -1,6 +1,6 @@
 import { onAuthStateChanged, signInAnonymously } from 'firebase/auth';
-import { httpsCallable } from 'firebase/functions';
-import { auth, functions } from '../lib/firebase';
+import { auth } from '../lib/firebase';
+import { callableCommandTransport } from '../lib/callableCommandTransport';
 import { firebaseConfig, useEmulators } from '../lib/firebaseConfig';
 import { createCastingFirebaseAdapter } from './adapter';
 import { mountCasting } from '../../companion/ui.mjs';
@@ -17,7 +17,7 @@ async function start(root:HTMLElement) {
  let signIn:Promise<unknown>|undefined;const ensureIdentity=async()=>{if(!identity.currentUser){signIn??=signInAnonymously(identity).finally(()=>{signIn=undefined;});await signIn;}};
  if(!location.hash.startsWith('#dossier/'))await ensureIdentity();
  const initialWorkspace=location.hash.startsWith('#workspace/')?location.hash.slice(11):'';
- const adapter=createCastingFirebaseAdapter({workspace:initialWorkspace,ensureIdentity,call:async(name,payload)=>(await httpsCallable(functions(),name)(payload)).data,onBinding:workspace=>history.replaceState(null,'',`#workspace/${workspace}`)});
+ const adapter=createCastingFirebaseAdapter({workspace:initialWorkspace,ensureIdentity,call:(name,payload)=>callableCommandTransport.call(name,payload),onBinding:workspace=>history.replaceState(null,'',`#workspace/${workspace}`)});
  let mounted:ReturnType<typeof mountCasting>|undefined,uid=identity.currentUser?.uid,mountGeneration=0;
  async function mount(){const generation=++mountGeneration;const[kind,handle]=location.hash.slice(1).split('/');const route=(kind==='form'||kind==='dossier')&&handle?{name:kind,handle}:{name:'owner'};if(route.name!=='dossier')await ensureIdentity();if(generation!==mountGeneration)return;uid=identity.currentUser?.uid;mounted?.dispose();let introSeen=false;try{introSeen=localStorage.getItem('dow-casting-intro-seen')==='yes';}catch{/* Optional preference only. */}mounted=mountCasting(root,{adapter,route,introSeen,motionReduced:matchMedia('(prefers-reduced-motion: reduce)').matches,rememberIntro:()=>{try{localStorage.setItem('dow-casting-intro-seen','yes');}catch{/* No private data storage. */}}});}
  const stopAuth=onAuthStateChanged(identity,user=>{if(user?.uid!==uid){uid=user?.uid;void adapter.resetAuthority();mounted?.invalidateSession();}});

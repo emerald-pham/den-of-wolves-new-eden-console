@@ -2,7 +2,8 @@ import type { AegisEnrichedWarheadView, AegisEnrichedWarheadResult } from '@/typ
 import { commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
 import { signInAnonymously } from 'firebase/auth';
 import { auth } from './firebase';
-import { callableCommandTransport, causeOutcomeUnknown, type CommandTransport } from './commandClient';
+import { causeOutcomeUnknown } from './commandClient';
+import { callableCommandTransport, transportCallable, type CommandTransport } from './callableCommandTransport';
 import {
   isCleanupCommand, selectGmAccessAuthenticated, selectHasLiveServerSnapshot, useSessionStore,
 } from '@/store/useSessionStore';
@@ -348,13 +349,11 @@ export function setSessionCommandTransport(transport: CommandTransport): () => v
   return () => { sessionCommandTransport = previous; };
 }
 
-/** A named callable on the session transport, in the `{ data }` reply shape its call sites read. */
+/** A named callable on the session transport, read when the call is made. */
 function commandCallable<Payload, Reply = unknown>(
   callable: string,
 ): (payload: Payload) => Promise<{ readonly data: Reply }> {
-  return async (payload) => ({
-    data: await sessionCommandTransport.call(callable, payload as Readonly<Record<string, unknown>>) as Reply,
-  });
+  return transportCallable<Payload, Reply>(callable, sessionCommandTransport);
 }
 
 function commandId(): string {

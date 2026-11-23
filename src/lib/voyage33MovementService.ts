@@ -1,4 +1,4 @@
-import { httpsCallable } from 'firebase/functions';
+import { transportCallable } from './callableCommandTransport';
 import { SHIPS } from '@/data/ships';
 import { STAR_CHART_SYSTEMS } from '@/data/starChartTopology';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -11,7 +11,6 @@ import {
   parseVoyage33MaintenanceState,
 } from '../../functions/src/voyage33Maintenance';
 import { voyage33JumpFuelCost } from '../../functions/src/voyage33Movement';
-import { functions } from './firebase';
 import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { phaseForSession, turnPhaseReadout } from './turnPhase';
 
@@ -386,8 +385,7 @@ async function send(attempt: Attempt): Promise<Voyage33MovementReceipt> {
   };
   let response: { readonly data: unknown };
   try {
-    response = await httpsCallable<typeof payload, unknown>(
-      functions(), command.action === 'dock' ? 'dockVoyage33' : 'jumpVoyage33',
+    response = await transportCallable<typeof payload, unknown>(command.action === 'dock' ? 'dockVoyage33' : 'jumpVoyage33',
     )(payload);
   } catch (cause) {
     if (confirmedRejection(cause)) {

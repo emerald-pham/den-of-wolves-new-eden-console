@@ -1,7 +1,6 @@
-import { httpsCallable } from 'firebase/functions';
+import { transportCallable } from './callableCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, GmInstance, Player } from '@/types/game';
-import { functions } from './firebase';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -221,8 +220,7 @@ export async function getBoardingSecurityTeamLocations(): Promise<BoardingSecuri
   }
   const checkpoint = captureSessionAuthority(expected.session.id, expected.me.uid);
   const payload = { sessionId: expected.session.id, instanceId: expected.instance.id };
-  const value = (await httpsCallable<typeof payload, unknown>(
-    functions(), 'getBoardingSecurityTeamLocations',
+  const value = (await transportCallable<typeof payload, unknown>('getBoardingSecurityTeamLocations',
   )(payload)).data;
   if (!isCurrentSessionAuthority(checkpoint) || !sameGmContext(expected)) {
     throw new Error('GM authority changed while security-team locations were loading. Refresh.');

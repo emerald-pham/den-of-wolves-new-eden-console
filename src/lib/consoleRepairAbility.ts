@@ -1,5 +1,4 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
+import { transportCallable } from './callableCommandTransport';
 import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { turnPhaseState } from './turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -298,7 +297,7 @@ export async function repairConsolesWithShuttle<ShuttleId extends string>(
     expectedCycle: command.expectedCycle,
     expectedHostShipId: command.expectedHostShipId,
   };
-  const response = await httpsCallable<typeof payload, unknown>(functions(), profile.callable)(payload);
+  const response = await transportCallable<typeof payload, unknown>(profile.callable)(payload);
   const value = response.data;
   if (isRecord(value) && value.status === 'stale') {
     const stale = parseStaleReply(shuttleId, value, sessionId, command);
