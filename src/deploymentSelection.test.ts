@@ -232,14 +232,24 @@ export class CastingService {
 const DICE_CHANGE = { 'functions/src/dice.ts': 'export function rollDie(): number {\n  return 5;\n}\n' } as const;
 
 describe('Functions inputs outside the import graph', () => {
-  it('refuses a range that changes an input every Function is built from, even beside a source change', () => {
-    for (const file of ['functions/package.json', 'functions/package-lock.json', 'functions/tsconfig.json', 'functions/.npmrc']) {
-      expect(() => select(withChanges({ ...DICE_CHANGE, [file]: '{ "changed": true }\n' })), file)
-        .toThrow(/needs a full batched Functions deploy/);
+  // Every Function is built from these files, so a change to one redeploys
+  // every Function by name, which the deploy then batches ten at a time.
+  const EVERY_FUNCTION = 'hosting,functions:loadCargo,functions:repairHull,functions:rollDice';
+
+  it('selects every Function by name when an input every Function is built from changes, even beside a source change', () => {
+    for (const file of ['functions/package.json', 'functions/package-lock.json', 'functions/tsconfig.json',
+      'functions/.npmrc', 'functions/.gitignore']) {
+      expect(select(withChanges({ ...DICE_CHANGE, [file]: '{ "changed": true }\n' })).deployOnly, file).toBe(EVERY_FUNCTION);
+      expect(select(withChanges({ [file]: '{ "changed": true }\n' })).deployOnly, file).toBe(EVERY_FUNCTION);
     }
   });
 
-  it('refuses a firebase.json Functions section change beside a source change, but not a Hosting one', () => {
+  it('still refuses a changed Functions file whose role it does not know', () => {
+    expect(() => select(withChanges({ ...DICE_CHANGE, 'functions/schema.bin': 'binary\n' })))
+      .toThrow(/Cannot safely attribute.*functions\/schema\.bin/);
+  });
+
+  it('selects every Function for a firebase.json Functions section change, but only the source\'s for a Hosting one', () => {
     const files = ['firebase.json', 'functions/src/dice.ts'];
     const tree = withChanges(DICE_CHANGE);
     const selectWith = (firebaseJsonChange?: { beforeFirebase: unknown; afterFirebase: unknown }) => deploymentSelector({
@@ -250,9 +260,9 @@ describe('Functions inputs outside the import graph', () => {
     });
     const before = { hosting: { public: 'dist' }, functions: { source: 'functions' } };
 
-    expect(() => selectWith({ beforeFirebase: before, afterFirebase: { ...before, functions: { source: 'other' } } }))
-      .toThrow(/needs a full batched Functions deploy/);
-    expect(() => selectWith()).toThrow(/needs a full batched Functions deploy/);
+    expect(selectWith({ beforeFirebase: before, afterFirebase: { ...before, functions: { source: 'other' } } }))
+      .toBe(EVERY_FUNCTION);
+    expect(selectWith()).toBe(EVERY_FUNCTION);
     expect(selectWith({ beforeFirebase: before, afterFirebase: { ...before, hosting: { public: 'site' } } }))
       .toBe('hosting,functions:rollDice');
   });

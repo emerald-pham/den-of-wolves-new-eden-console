@@ -37041,11 +37041,11 @@ async function requireConsoleAuthority(
     if (!instanceId) {
       throw new HttpsError('permission-denied', 'Active GM instance required.');
     }
-    if (!actorAdmitted) {
-      const instance = await tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`));
-      if (!isLiveGmInstance(instance, player, player.id)) {
-        throw new HttpsError('permission-denied', 'Active GM instance required.');
-      }
+    // Kept even for an admitted actor: a GM record must hold a live instance
+    // whichever declared path admitted it.
+    const instance = await tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`));
+    if (!isLiveGmInstance(instance, player, player.id)) {
+      throw new HttpsError('permission-denied', 'Active GM instance required.');
     }
     const targetShip = shipForRole(targetRole);
     const grant = await tx.get(gmShipConsoleWriteGrantRef(sessionId, instanceId));
@@ -37076,9 +37076,9 @@ async function requireConsoleAuthority(
 
 /**
  * The console checks an admission row cannot express, for an action whose
- * declared actor path already refused an escaping player and verified the
- * live GM instance: a pending replacement, a mutinous ship, the replacement
- * and active-role rules, and a GM's scoped ship write grant.
+ * declared actor path already refused an escaping player: a pending
+ * replacement, a mutinous ship, the replacement and active-role rules, and a
+ * GM's live instance and scoped ship write grant.
  */
 function requireConsoleSpecificAuthority(
   tx: Transaction, sessionId: string, player: DocumentSnapshot, targetRole: string, instanceId?: string,
