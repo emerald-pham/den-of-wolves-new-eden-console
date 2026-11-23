@@ -1,14 +1,20 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, GmInstance, Player } from '@/types/game';
 import { INITIAL_SHIP_RESOURCES } from '@/data/resources';
-import { getBoardingSecurityTeamLocations } from '@/lib/boardingSecurityTeamService';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import BoardingSecurityTeamWorkspace from './BoardingSecurityTeamWorkspace';
 
-vi.mock('@/lib/boardingSecurityTeamService', () => ({
-  getBoardingSecurityTeamLocations: vi.fn(),
-}));
+let transport: InMemoryCommandTransport;
+
+function renderWorkspace() {
+  return render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <BoardingSecurityTeamWorkspace />
+  </CommandClientContext.Provider>);
+}
 
 const session = {
   id: 'security-workspace-session', name: 'GM test', joinCode: '4821', phase: 'active', currentTurn: 4,
@@ -59,14 +65,13 @@ function installGm(freshness: 'server' | 'cache' = 'server') {
 }
 
 beforeEach(() => {
-  vi.mocked(getBoardingSecurityTeamLocations).mockReset();
-  vi.mocked(getBoardingSecurityTeamLocations).mockResolvedValue(projection as never);
+  transport = createInMemoryCommandTransport(() => projection);
   installGm();
 });
 
 describe('read-only boarding-security location workspace', () => {
   it('shows server counters, docked and undocked shuttle locations, and no combat resolution', async () => {
-    render(<BoardingSecurityTeamWorkspace />);
+    renderWorkspace();
 
     const region = await screen.findByRole('region', { name: 'Security team locations' });
     expect(region).toHaveTextContent('5');
@@ -83,21 +88,22 @@ describe('read-only boarding-security location workspace', () => {
   });
 
   it('refreshes an authoritative snapshot on demand', async () => {
-    render(<BoardingSecurityTeamWorkspace />);
+    renderWorkspace();
     await screen.findByRole('region', { name: 'Security team locations' });
 
     fireEvent.click(screen.getByRole('button', { name: /refresh locations/i }));
-    await waitFor(() => expect(getBoardingSecurityTeamLocations).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(transport.calls).toHaveLength(2));
+    expect(transport.calls[1]).toEqual({ callable: 'getBoardingSecurityTeamLocations', payload: {
+      sessionId: session.id, instanceId: instance.id,
+    } });
   });
 
   it('clears old location counts and reloads after shared resource or docking authority changes', async () => {
     let resolveNext: ((value: typeof projection) => void) | undefined;
-    vi.mocked(getBoardingSecurityTeamLocations)
-      .mockResolvedValueOnce(projection as never)
-      .mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve; }) as never);
-    render(<BoardingSecurityTeamWorkspace />);
+    renderWorkspace();
     const region = await screen.findByRole('region', { name: 'Security team locations' });
     expect(region).toHaveTextContent('7');
+    transport.handle(() => new Promise((resolve) => { resolveNext = resolve; }));
 
     act(() => useSessionStore.getState().setSession({
       ...session,
@@ -106,7 +112,7 @@ describe('read-only boarding-security location workspace', () => {
         dione: { ...INITIAL_SHIP_RESOURCES.dione, securityTeams: 1 },
       },
     } as GameSession));
-    await waitFor(() => expect(getBoardingSecurityTeamLocations).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(transport.calls).toHaveLength(2));
     expect(region).toHaveTextContent(/refreshing|loading/i);
     expect(region).not.toHaveTextContent('boarding eligible total // 7');
 
@@ -115,9 +121,9 @@ describe('read-only boarding-security location workspace', () => {
 
   it('does not request or retain locations from a cached session snapshot', async () => {
     installGm('cache');
-    render(<BoardingSecurityTeamWorkspace />);
+    renderWorkspace();
 
     expect(await screen.findByRole('status')).toHaveTextContent(/live, server-backed active GM session/i);
-    expect(getBoardingSecurityTeamLocations).not.toHaveBeenCalled();
+    expect(transport.calls).toEqual([]);
   });
 });
