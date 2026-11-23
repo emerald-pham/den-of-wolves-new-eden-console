@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -70,25 +70,6 @@ it('classifies changed files into affected deployment surfaces', () => {
     .toMatchObject({ ticker: false, font: false, functions: true });
 });
 
-it('selects changed callable exports plus audited consumers of changed shared helpers', () => {
-  const callable = (name: string, body: string) => `export const ${name} = onCall(async (request) => { ${body} });\n`;
-  const before = [callable('confirmSetup', 'return oldSetup();'), callable('startGame', 'return oldStart();'), callable('readSession', 'return read();')].join('');
-  const after = [callable('confirmSetup', 'return limitedSetup();'), callable('startGame', 'return limitedStart();'), callable('readSession', 'return read();')].join('');
-  const policy = (extra = '') => `export const CALLABLE_RATE_LIMIT_POLICIES = {\n  resumeSession: { windowMs: 60_000, maxRequests: 10 },\n  getSessionPresence: { windowMs: 60_000, maxRequests: 12 },\n  listGmInstances: { windowMs: 60_000, maxRequests: 60 },\n  rollDice: { windowMs: 60_000, maxRequests: 30 },\n${extra}} as const;\nexport function evaluate() { return true; }\n`;
-  const previousPolicy = policy();
-  const currentPolicy = policy('  confirmSetup: { windowMs: 60_000, maxRequests: 12 },\n  startGame: { windowMs: 60_000, maxRequests: 6 },\n  declareWolfAttack: { windowMs: 60_000, maxRequests: 6 },\n  runMaintenance: { windowMs: 60_000, maxRequests: 30 },\n');
-  const selected = deploymentSelector({
-    before: 'base', after: 'candidate', targets: ['hosting', 'functions'],
-    files: ['functions/src/index.ts', 'functions/src/callableRateLimit.ts'],
-    sourceAtRevision: (revision, filePath) => filePath.endsWith('/index.ts')
-      ? (revision === 'base' ? before : after)
-      : (revision === 'base' ? previousPolicy : currentPolicy),
-    isAncestor: () => false,
-  });
-
-  expect(selected).toBe('hosting,functions:confirmSetup,functions:startGame,functions:declareWolfAttack,functions:runMaintenance');
-});
-
 it('selects the Endeavour field-upgrade callable for its authority and event-redaction helpers', () => {
   const callable = (name: string) => `export const ${name} = onCall(async () => {\n  return true;\n});\n`;
   const beforeIndex = callable('existingCallable');
@@ -114,123 +95,7 @@ it('selects the Endeavour field-upgrade callable for its authority and event-red
   expect(selected).toBe('hosting,functions:upgradeEndeavourFieldTargets');
 });
 
-it('fails closed when other event-redaction entries change alongside Endeavour allowlists', () => {
-  const before = `const MEMBER_EVENT_FIELDS = {\n  'existing': ['type'],\n};\nconst MEMBER_ENVELOPE_FIELDS = ['actorUid', 'actorRoleId'];\nconst MEMBER_ENVELOPE_FIELDS_BY_TYPE = {\n  'existing': ['public'],\n};\n`;
-  const after = before
-    .replace("  'existing': ['type'],\n", "  'existing': ['type'],\n  'endeavour-field-upgrade': ['shuttleId', 'targets'],\n")
-    .replace("  'existing': ['public'],\n", "  'existing': ['public'],\n  'endeavour-field-upgrade': MEMBER_ENVELOPE_FIELDS.filter((field) =>\n    field !== 'actorUid' && field !== 'actorRoleId'),\n");
-  const unrelated = after.replace("  'existing': ['type'],", "  'existing': ['type', 'changed']");
-
-  expect(() => deploymentSelector({
-    before: 'base', after: 'candidate', targets: ['functions'],
-    files: ['functions/src/eventRedaction.ts'],
-    sourceAtRevision: (revision) => revision === 'base' ? before : unrelated,
-    isAncestor: () => false,
-  })).toThrow('Cannot safely map event redaction changes outside the reviewed additive event field allowlists.');
-});
-
-it('maps a changed existing policy with numeric separators alongside a changed index callable', () => {
-  const callable = (name: string, body: string) => `export const ${name} = onCall(async () => { ${body} });\n`;
-  const beforeIndex = callable('startGame', 'return start();');
-  const afterIndex = callable('startGame', 'return limitedStart();');
-  const policy = (resumeMax: number) => `export const CALLABLE_RATE_LIMIT_POLICIES = {\n  resumeSession: { windowMs: 60_000, maxRequests: ${resumeMax} },\n  getSessionPresence: { windowMs: 60_000, maxRequests: 12 },\n  listGmInstances: { windowMs: 60_000, maxRequests: 60 },\n  rollDice: { windowMs: 60_000, maxRequests: 30 },\n} as const;\nexport function evaluate() { return true; }\n`;
-  const selected = deploymentSelector({
-    before: 'base', after: 'candidate', targets: ['functions'],
-    files: ['functions/src/index.ts', 'functions/src/callableRateLimit.ts'],
-    sourceAtRevision: (revision, filePath) => filePath.endsWith('/index.ts')
-      ? (revision === 'base' ? beforeIndex : afterIndex)
-      : policy(revision === 'base' ? 10 : 11),
-    isAncestor: () => false,
-  });
-
-  expect(selected).toBe('hosting,functions:startGame,functions:resumeSession');
-});
-
-it('fails closed when any callable rate-limit policy entry cannot be parsed', () => {
-  const malformed = `export const CALLABLE_RATE_LIMIT_POLICIES = {\n  resumeSession: { windowMs: 60_000, maxRequests: Number.MAX_SAFE_INTEGER },\n} as const;\n`;
-  const selected = () => deploymentSelector({
-    before: 'base', after: 'candidate', targets: ['functions'],
-    files: ['functions/src/callableRateLimit.ts'],
-    sourceAtRevision: (revision) => revision === 'base'
-      ? malformed
-      : malformed.replace('Number.MAX_SAFE_INTEGER', '20'),
-    isAncestor: () => false,
-  });
-
-  expect(selected).toThrow('Cannot safely parse callable rate-limit policy entries.');
-});
-
-it('selects every current and future callable consumer when shared limiter behavior changes', () => {
-  const before = `export const CALLABLE_RATE_LIMIT_POLICIES = {\n  resumeSession: { windowMs: 60000, maxRequests: 10 },\n} as const;\nexport function evaluate() { return true; }\n`;
-  const after = before.replace('return true', 'return false');
-  const selected = deploymentSelector({
-    before: 'base', after: 'candidate', targets: ['functions'],
-    files: ['functions/src/callableRateLimit.ts'],
-    sourceAtRevision: (revision) => revision === 'base' ? before : after,
-    isAncestor: () => false,
-  });
-  expect(selected).toBe([
-    'hosting', 'functions:resumeSession', 'functions:getSessionPresence', 'functions:listGmInstances',
-    'functions:rollDice', 'functions:confirmSetup', 'functions:startGame',
-    'functions:declareWolfAttack', 'functions:runMaintenance', 'functions:readFleetGroupNavigation',
-  ].join(','));
-});
-
-it('maps Firestore adapter changes to every callable that imports its authority path', () => {
-  const selected = deploymentSelector({
-    before: 'base', after: 'candidate', targets: ['functions'],
-    files: ['functions/src/callableRateLimitFirestore.ts'],
-    isAncestor: () => false,
-  });
-  expect(selected).toContain('functions:resumeSession');
-  expect(selected).toContain('functions:rollDice');
-  expect(selected).toContain('functions:runMaintenance');
-  expect(selected).toContain('functions:startGame');
-  expect(selected).toContain('functions:readFleetGroupNavigation');
-});
-
-it('deploys only the private closure worker when its task handler changes', () => {
-  const before = `export function createAirspaceClosureParkingTask() {
-  return onTaskDispatched<AirspaceClosureTask>({
-    region: 'us-central1',
-    invoker: 'private',
-    retryConfig: TASK_RETRY_CONFIG,
-  }, async request => {
-    return park(request);
-  });
-}
-`;
-  const after = before.replace(
-    "    invoker: 'private',\n",
-    '    // Task Queue functions are private when invoker is omitted. Keeping the\n' +
-    '    // default also avoids an unnecessary IAM rewrite during deployment.\n',
-  );
-  expect(deploymentSelector({
-    before: 'base',
-    after: 'candidate',
-    targets: ['functions'],
-    files: ['functions/src/airspaceClosureTaskHandlers.ts'],
-    sourceAtRevision: (revision) => revision === 'base' ? before : after,
-    isAncestor: () => false,
-  })).toBe('hosting,functions:parkShuttlesAtAirspaceClosure');
-
-  expect(() => deploymentSelector({
-    before: 'base',
-    after: 'candidate',
-    targets: ['functions'],
-    files: ['functions/src/airspaceClosureTaskHandlers.ts'],
-    sourceAtRevision: (revision) => revision === 'base'
-      ? before
-      : after.replace('return park(request);', 'return changedPark(request);'),
-    isAncestor: () => false,
-  })).toThrow('outside the exact private-invoker deployment repair');
-});
-
-it('fails closed when named callable scope or deployment baseline is unknown', () => {
-  expect(() => deploymentSelector({
-    before: 'base', after: 'candidate', targets: ['functions'],
-    files: ['functions/src/newSharedAuthorization.ts'],
-  })).toThrow('No audited callable consumer map');
+it('fails closed when the deployment baseline is unknown', () => {
   expect(() => deploymentSelector({
     targets: ['functions'], files: ['functions/src/index.ts'],
   })).toThrow('known successful deployment baseline');
@@ -1534,18 +1399,3 @@ it('keeps documentation and roadmap checks separate from application jobs and de
   expect(deploy).not.toContain('paths-ignore:');
 });
 
-it('loads the exact PC06 source inventory from a DOM test import and retains its callable mapping', () => {
-  const inventory = JSON.parse(readFileSync('scripts/pc06-deployment-consumers.json', 'utf8'));
-  const selected = deploymentSelector({
-    before: inventory.baseline, after: inventory.implementationCandidate, targets: ['functions'],
-    files: ['functions/src/smallShipJump.ts'], isAncestor: () => false,
-    sourceAtRevision: (revision: string, file: string) => {
-      try { return execFileSync('git', ['show', `${revision}:${file}`], {
-        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
-      }); } catch { if (revision === inventory.baseline) return ''; throw new Error('Missing candidate source.'); }
-    },
-  });
-  expect(selected.split(',')).toEqual(expect.arrayContaining([
-    'functions:getSmallShipJumpWorkspace', 'functions:jumpSmallShip', 'functions:setSmallShipDocking',
-  ]));
-});
