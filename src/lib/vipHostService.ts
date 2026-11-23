@@ -163,7 +163,6 @@ export async function attestVipHostVisit(shipId: string,
   const reply = await expectReply(commands.send({
     callable: 'attestVipHostVisit',
     payload: { instanceId: actor.instanceId, expectedCycle: actor.cycle, shipId },
-    offline: 'fail-fast',
     parseReply: (data, request) => parseVisitResult(data,
       { sessionId: actor.sessionId, requestId: request.requestId, shipId, cycle: actor.cycle }) ?? undefined,
   }));
@@ -212,8 +211,6 @@ export function hostedShipMaintenanceRerollAction(input: Readonly<{
   return {
     callable: 'rerollHostedShipMaintenance',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     // A reply that arrives after this console's authority changed is not accepted.
     parseReply: (data, request) => hasFreshSessionAuthority() && isCurrentSessionAuthority(checkpoint) &&
       useSessionStore.getState().me?.uid === me.uid

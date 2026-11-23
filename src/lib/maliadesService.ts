@@ -243,7 +243,6 @@ export function maliadesRepairAction(
   return {
     callable: 'repairMaliades',
     payload,
-    offline: 'fail-fast',
     parseReply: (rawValue, request) => {
       if (record(rawValue)?.status === 'stale') {
         const stale = parseStaleReply(rawValue, { ...request, ...payload });

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ClientGuardError } from '@/lib/clientGuardError';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -440,7 +441,7 @@ describe('PDF Escort Wing reference', () => {
     mocks.read.mockResolvedValueOnce({
       type: 'pdf-escort-wing-launch-view', sessionId: 's1', turn: 2,
       revision: 5, wingRevision: 3, launched: false, eligible: true,
-    }).mockRejectedValueOnce(new Error('Refresh failed.'));
+    }).mockRejectedValueOnce(new ClientGuardError('Refresh failed.'));
 
     render(<PdfEscortWingReference writable />);
     const launch = await screen.findByRole('button', { name: 'Launch PDF Escort Wing' });

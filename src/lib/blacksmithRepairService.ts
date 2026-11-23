@@ -1,7 +1,7 @@
 import {
   captureConsoleRepairAuthority,
+  consoleRepairAction,
   hasCurrentConsoleRepairAuthority,
-  repairConsolesWithShuttle,
 } from './consoleRepairAbility';
 import type {
   ConsoleRepairAuthorityBinding,
@@ -9,6 +9,7 @@ import type {
   ConsoleRepairResult,
   ConsoleRepairStaleResult,
 } from './consoleRepairAbility';
+import type { ActionSpec } from './commandClient';
 import type { GameSession, Player } from '@/types/game';
 
 /** Blacksmith binding of the shared console-repair ability; its values live in `src/data/vessels/blacksmith.ts`. */
@@ -31,8 +32,7 @@ export function captureBlacksmithRepairAuthority(
   return captureConsoleRepairAuthority('blacksmith', session, me, command);
 }
 
-export function repairConsolesFromBlacksmith(
-  command: BlacksmithRepairCommand,
-): Promise<BlacksmithRepairServiceResult> {
-  return repairConsolesWithShuttle('blacksmith', command);
+/** One Blacksmith console repair, sent through the command module. */
+export function blacksmithRepairAction(command: BlacksmithRepairCommand): ActionSpec<BlacksmithRepairServiceResult> {
+  return consoleRepairAction('blacksmith', command);
 }

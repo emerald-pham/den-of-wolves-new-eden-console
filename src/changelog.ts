@@ -32,6 +32,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       'The same plain-language guidance now replaces internal server messages when a fleet alert, Admiral directive, fleet group note, P.D.F. news relay, loyalty card action, Wolf action, escort range choice, President or election action, Press dispatch, scouting request, away mission step, or facilitator VIP Host, arrest posse or Approaching Vessel ruling cannot be recorded.',
       'Wolf Commander targeting, dials and amnesty, Dione Maliades and P.D.F. escort wing launches, Fighter Ace choices, AEGIS Command and Control, Philia, Warrior, Gorgoneion and Blacksmith repairs, service-shuttle recharges, Union starting hosts, Voyage 33-0 movement and boarding-security locations now also give plain-language guidance instead of an internal server message when they cannot be completed.',
       'GM damage and repairs, VIP cards, permissioned dismantling, shuttle transit and arrival, the small-craft Jump Drive charge, the Press airspace exception, clearing the cycle briefing and prisoner rulings now do the same.',
+      'A second tap while an action is still being sent now says so instead of reporting success. A panel offers to retry the exact same request only while the first result is unknown; once the server has refused it, the panel shows why and the next try starts fresh.',
       '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
     ],
   },

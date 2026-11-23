@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { useSessionStore } from '@/store/useSessionStore';
 import type {
   PdfFighterAceCombatResult,
@@ -61,20 +62,20 @@ function currentActor(kind: 'source' | 'ace', sourceId?: PdfFighterAceSourceId) 
   if (!session || session.phase !== 'active' || !me?.uid || me.role !== 'player' ||
       me.sessionId !== session.id || store.connection !== 'live' ||
       !Number.isSafeInteger(currentTurn) || (currentTurn as number) < 1) {
-    throw new Error('Reconnect to the active fleet before using Fighter Ace controls.');
+    throw new ClientGuardError('Reconnect to the active fleet before using Fighter Ace controls.');
   }
   if (kind === 'source') {
     if (!roleId || !session.activeRoleIds?.includes(roleId) || me.assignedRoleId !== roleId ||
         me.activeConsoleRoleId !== roleId || me.replacementStatus != null) {
-      throw new Error(`Only the active ${sourceId ? sourceRoleLabel(sourceId) : 'source commander'} can use Fighter Ace controls.`);
+      throw new ClientGuardError(`Only the active ${sourceId ? sourceRoleLabel(sourceId) : 'source commander'} can use Fighter Ace controls.`);
     }
   } else if (me.replacementRoleId !== 'pdf-fighter-ace' || me.replacementStatus != null ||
       me.activeConsoleRoleId !== null) {
-    throw new Error('Reconnect as the current P.D.F. Fighter Ace.');
+    throw new ClientGuardError('Reconnect as the current P.D.F. Fighter Ace.');
   }
   requireFreshSessionAuthority('Reconnect before using Fighter Ace controls.');
   const checkpoint = captureSessionAuthority(session.id, me.uid);
-  if (!checkpoint) throw new Error('Reconnect before using Fighter Ace controls.');
+  if (!checkpoint) throw new ClientGuardError('Reconnect before using Fighter Ace controls.');
   return { sessionId: session.id, uid: me.uid, cycle: currentTurn as number, checkpoint };
 }
 
@@ -229,14 +230,12 @@ export function pdfFighterAcePermissionAction(input: Readonly<{
   const actor = currentActor('source', input.sourceId);
   if (!canonical(input.attackId) || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1 ||
       !Number.isSafeInteger(input.fighterIndex) || input.fighterIndex < 0) {
-    throw new Error('Refresh the current Fighter Ace attack and choose an available fighter slot.');
+    throw new ClientGuardError('Refresh the current Fighter Ace attack and choose an available fighter slot.');
   }
   const payload = { ...input };
   return {
     callable: 'grantPdfFighterAcePermission',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => request.sessionId === actor.sessionId && stillCurrent(actor, 'source', input.sourceId)
       ? parsePermissionResult(data, {
         sessionId: actor.sessionId, requestId: request.requestId, attackId: input.attackId,
@@ -267,14 +266,12 @@ export function pdfFighterAceCombatAction(input: PdfFighterAceCommitInput): Acti
       (input.range !== 'medium' && input.targetShift !== undefined) ||
       (input.targetShift !== undefined && input.targetShift !== -1 && input.targetShift !== 1) ||
       (input.extraTargetId !== undefined && (input.range !== 'short' || !/^contact-[1-9]\d*$/.test(input.extraTargetId)))) {
-    throw new Error('Refresh the current attack and choose a printed Fighter Ace action.');
+    throw new ClientGuardError('Refresh the current attack and choose a printed Fighter Ace action.');
   }
   const payload = { ...input };
   return {
     callable: 'commitPdfFighterAceCombat',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => request.sessionId === actor.sessionId && stillCurrent(actor, 'ace')
       ? parseCombatResult(data, {
         sessionId: actor.sessionId, requestId: request.requestId, attackId: input.attackId,

@@ -23,7 +23,6 @@ export function requestShuttleDepartureAction(
     callable: 'requestShuttleDeparture',
     payload: { shuttleId, destinationShipId, expectedControlRevision, expectedCycle },
     retryIdentity: JSON.stringify([shuttleId, destinationShipId, expectedControlRevision, expectedCycle]),
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (typeof data !== 'object' || data === null) return undefined;
       const reply = data as ShuttleDepartureReply;
@@ -65,7 +64,6 @@ export function beginShuttleTransitAction(
   return {
     callable: 'beginShuttleTransit',
     payload: { shuttleId, expectedDepartureRequestId, expectedControlRevision, expectedCycle },
-    offline: 'fail-fast',
     replyEchoesRequest: false,
     parseReply: (data, request) => {
       const reply = transitReply(data, request.sessionId, shuttleId);
@@ -89,7 +87,6 @@ export function retargetShuttleTransitAction(
   return {
     callable: 'retargetShuttleTransit',
     payload: { shuttleId, transitRequestId, destinationShipId, expectedControlRevision, expectedCycle },
-    offline: 'fail-fast',
     replyEchoesRequest: false,
     parseReply: (data, request) => {
       const reply = transitReply(data, request.sessionId, shuttleId);
@@ -114,7 +111,6 @@ export function completeShuttleArrivalAction(
   return {
     callable: 'completeShuttleArrival',
     payload: { shuttleId, transitRequestId, expectedControlRevision },
-    offline: 'fail-fast',
     sendsRequestId: false,
     parseReply: (data, request) => isRecord(data) && (data.status === 'arrived' || data.status === 'replayed') &&
       data.sessionId === request.sessionId && data.shuttleId === shuttleId &&

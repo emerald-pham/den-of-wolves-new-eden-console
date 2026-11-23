@@ -60,7 +60,6 @@ export function evacuateShuttleSurvivorsAction(
     retryIdentity: JSON.stringify([
       shuttleId, destinationShipId, amount, expectedControlRevision, expectedCycle, expectedEvacuationRevision,
     ]),
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (typeof data !== 'object' || data === null) return undefined;
       const reply = data as ShuttleEvacuationReply;

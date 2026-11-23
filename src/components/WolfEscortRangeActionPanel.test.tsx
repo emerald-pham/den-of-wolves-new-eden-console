@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({ subscribe: vi.fn(), fighterRead: vi.fn(), figh
 vi.mock('@/lib/firestore', () => ({ subscribeWolfAttackMemberView: mocks.subscribe }));
 vi.mock('@/lib/sessionService', () => ({ getWolfFighterRangeActionChoice: mocks.fighterRead, commitWolfFighterRangeActionChoice: mocks.fighterCommit,
   getAegisEnrichedWarheadChoice: mocks.enrichedRead, commitAegisEnrichedWarheadChoice: mocks.enrichedCommit }));
+import { wolfEscortRangeAction, type WolfEscortChoiceView } from '@/lib/wolfEscortRangeService';
 import WolfEscortRangeActionPanel from './WolfEscortRangeActionPanel';
 import WolfFighterRangeActionPanel from './WolfFighterRangeActionPanel';
 import AegisEnrichedWarheadPanel from './AegisEnrichedWarheadPanel';
@@ -141,4 +142,25 @@ it('shows normalised copy instead of the server text when the escort choice is r
 
   expect(await screen.findByText('This command is not available to the current station.')).toBeVisible();
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+it('does not report the escort choice as committed when the same choice is already being sent (C3)', async () => {
+  connect('dione-engineer');
+  const view = { ...common, type: 'dione-maliades-range-action-view', damage: 2, destroyed: false };
+  escortView = view;
+  let reads = 0;
+  // The earlier send never answers; hold the refresh after the click so the panel keeps its notice.
+  transport.handle((callable, payload) => callable === 'commitWolfEscortRangeActionChoice' || reads++ > 0
+    ? new Promise(() => undefined) : escortServer(callable, payload));
+  const commands = createCommandClient(transport);
+  void commands.send(wolfEscortRangeAction(view as unknown as WolfEscortChoiceView, 'maliades', []));
+  renderBase(<CommandClientContext.Provider value={commands}>
+    <WolfEscortRangeActionPanel sourceId="maliades" range="medium-range" />
+  </CommandClientContext.Provider>);
+  act(() => publish(member));
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Pass Maliades Medium Range' }));
+
+  expect(await screen.findByText('This command is already being sent. Wait for its result.')).toBeVisible();
+  expect(commits()).toHaveLength(1);
 });

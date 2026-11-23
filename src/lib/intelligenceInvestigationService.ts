@@ -23,7 +23,6 @@ export function intelligenceInvestigationAction(targetUid: string): ActionSpec<I
   return {
     callable: 'investigateAsIntelligenceAgent',
     payload: { expectedCycle: cycle as number, targetUid },
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       const reply = data as IntelligenceInvestigationReply;
       return reply.status === 'committed' && reply.type === 'intelligence-investigation' &&

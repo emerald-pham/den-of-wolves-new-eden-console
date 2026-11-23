@@ -124,7 +124,6 @@ export function shuttleCargoTransferAction(
     retryIdentity: JSON.stringify([
       choice.shuttleId, choice.hostShipId, resourceId, direction, amount, choice.expectedControlRevision,
     ]),
-    offline: 'fail-fast',
     parseReply: (data, request) => parseReply(data, choice, request),
   };
 }

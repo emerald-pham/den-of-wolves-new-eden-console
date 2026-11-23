@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-import { CommandFailure, commandOutcomeUnknown, createCommandClient, expectReply, type ActionSpec, type ReadSpec } from './commandClient';
+import { causeOutcomeUnknown, CommandFailure, commandOutcomeUnknown, createCommandClient, expectReply, type ActionSpec, type ReadSpec } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 
 interface EchoReply { readonly status: 'committed'; readonly requestId: string; readonly value: number }
@@ -8,7 +8,6 @@ interface EchoReply { readonly status: 'committed'; readonly requestId: string; 
 const spec: ActionSpec<EchoReply> = {
   callable: 'recordValue',
   payload: { value: 4 },
-  offline: 'fail-fast',
   parseReply: (data) => typeof data === 'object' && data !== null &&
     (data as Record<string, unknown>).status === 'committed' &&
     typeof (data as Record<string, unknown>).value === 'number' ? data as EchoReply : undefined,
@@ -81,6 +80,22 @@ it('starts a confirmed rejection fresh with a new request id', async () => {
   expect(next).not.toBe(first);
 });
 
+it('keeps the request id of an unknown outcome when a retry of it is refused, until a reply settles it', async () => {
+  const client = createCommandClient(transport);
+  transport.handle(() => { throw serverError('deadline-exceeded', 'deadline'); });
+  await client.send(spec);
+  transport.handle(() => { throw serverError('failed-precondition', 'rejected'); });
+  await client.send(spec);
+  transport.handle((_callable, payload) => ({ status: 'committed', ...payload }));
+
+  await client.send(spec);
+  await client.send(spec);
+
+  const [first, refusedRetry, settled, next] = requestIds(transport);
+  expect([refusedRetry, settled]).toEqual([first, first]);
+  expect(next).not.toBe(first);
+});
+
 it('blocks a stale session before sending, with the shared freshness message', async () => {
   const client = createCommandClient(transport);
   useSessionStore.getState().setConnection('offline');
@@ -90,6 +105,15 @@ it('blocks a stale session before sending, with the shared freshness message', a
   expect(transport.calls).toEqual([]);
   expect(result).toMatchObject({ kind: 'error',
     error: { message: 'Reconnect until the live session state returns before changing gameplay.' } });
+});
+
+it('reports a send it blocked on a stale session as never sent, so no panel claims it may have committed (C5)', async () => {
+  const client = createCommandClient(transport);
+  useSessionStore.getState().setConnection('offline');
+
+  const result = await client.send(spec);
+
+  expect(result.kind === 'error' && commandOutcomeUnknown(result.error)).toBe(false);
 });
 
 it('rejects a reply that echoes another request id', async () => {
@@ -241,12 +265,16 @@ it('throws normalised copy, not the server text, for a caller that expects a rep
   expect((failure as Error).message).toBe('This command is not available to the current station.');
 });
 
-it('resolves no reply for a caller that expects one when its duplicate was dropped', async () => {
+it('throws "already being sent" copy, not a silent success, for a caller that expects a reply when its duplicate was dropped (C3)', async () => {
   const client = createCommandClient(transport);
   transport.handle(() => new Promise(() => undefined));
   void client.send(spec);
 
-  await expect(expectReply(client.send(spec))).resolves.toBeUndefined();
+  const failure = await expectReply(client.send(spec)).catch((cause: unknown) => cause);
+
+  expect(failure).toBeInstanceOf(CommandFailure);
+  expect((failure as CommandFailure).message).toBe('This command is already being sent. Wait for its result.');
+  expect(commandOutcomeUnknown((failure as CommandFailure).error)).toBe(false);
 });
 
 it('keeps the server failure as the cause, so a caller can read its structured details, while the message stays normalised', async () => {
@@ -262,11 +290,50 @@ it('keeps the server failure as the cause, so a caller can read its structured d
 });
 
 it('gives a panel normalised copy for a server failure, but keeps client guard copy and its own fallback (#487)', async () => {
-  const { caughtErrorMessage } = await import('./commandClient');
+  const { caughtErrorMessage, ClientGuardError } = await import('./commandClient');
 
   expect(caughtErrorMessage(serverError('permission-denied', 'raw: uid lacks seat'), 'Fallback.'))
     .toBe('This command is not available to the current station.');
-  expect(caughtErrorMessage(new Error('Claim GM before changing ship availability.'), 'Fallback.'))
+  expect(caughtErrorMessage(new ClientGuardError('Claim GM before changing ship availability.'), 'Fallback.'))
     .toBe('Claim GM before changing ship availability.');
   expect(caughtErrorMessage('not an error', 'Fallback.')).toBe('Fallback.');
+});
+
+it('gives a code-less engine error the panel fallback instead of its text (C4)', async () => {
+  const { caughtErrorMessage } = await import('./commandClient');
+
+  expect(caughtErrorMessage(new TypeError("Cannot read properties of undefined (reading 'holderUid')"), 'Fallback.'))
+    .toBe('Fallback.');
+  expect(caughtErrorMessage(new Error('internal assertion: ledger rev 7'), 'Fallback.')).toBe('Fallback.');
+});
+
+it('treats a refusal kind the server declared as known even under a transport code, and starts the next send fresh', async () => {
+  const client = createCommandClient(transport);
+  const declared = Object.assign(serverError('unavailable', 'cycle changed'), { details: { commandError: 'stale-revision' } });
+  transport.handle(() => { throw declared; });
+  const result = await client.send(spec);
+  transport.handle((_callable, payload) => ({ status: 'committed', ...payload }));
+
+  await client.send(spec);
+
+  expect(result.kind === 'error' && commandOutcomeUnknown(result.error)).toBe(false);
+  const [first, next] = requestIds(transport);
+  expect(next).not.toBe(first);
+});
+
+it('answers the retry rule the same way for a raw cause and its normalised error (one source for the outbox and panels)', async () => {
+  const { normalizeCommandError } = await import('./commandErrors');
+  const causes = [
+    serverError('deadline-exceeded', 'x'),
+    serverError('aborted', 'x'),
+    serverError('failed-precondition', 'x'),
+    Object.assign(serverError('unavailable', 'x'), { details: { commandError: 'stale-revision' } }),
+    Object.assign(serverError('resource-exhausted', 'x'), { details: { kind: 'rate-limited' } }),
+    Object.assign(serverError('resource-exhausted', 'x'), { details: { commandError: 'rate-limited' } }),
+    serverError('resource-exhausted', 'x'),
+    new Error('code-less'),
+  ];
+
+  expect(causes.map(causeOutcomeUnknown)).toEqual(causes.map((cause) => commandOutcomeUnknown(normalizeCommandError(cause))));
+  expect(causes.map(causeOutcomeUnknown)).toEqual([true, true, false, false, false, false, true, true]);
 });

@@ -240,8 +240,6 @@ export function highwallMiningAction(attempt: HighwallMiningExactRetry): ActionS
   return {
     callable: 'runHighwallMining',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     // A reply that returns after the holder authority changed is not applied.
     parseReply: (data, request) => currentAuthorityMatches(attempt.authority)
       ? parseReply(data, attempt, request) : undefined,

@@ -17,7 +17,6 @@ export function fleetRedAlertAction(active: boolean, text?: string): ActionSpec<
       active, expectedRevision: session?.fleetRedAlert?.revision ?? 0,
       ...(gmInstance ? { instanceId: gmInstance.id } : {}),
     },
-    offline: 'fail-fast',
     replyEchoesRequest: false,
     parseReply: objectReply,
   };

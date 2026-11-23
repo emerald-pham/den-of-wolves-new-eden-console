@@ -42,14 +42,8 @@ export async function resolveArrestPosse(
   const outcome = await expectReply(commands.send<ArrestPosseOutcome>({
     callable: 'resolveArrestPosse',
     payload,
-    offline: 'fail-fast',
     parseReply: (result, request) => validPosseOutcome(result, request.requestId) ? result as ArrestPosseOutcome : undefined,
-  }));
-  // The facilitator console expects one outcome per call; a duplicate tap reports the attempt still in flight.
-  if (!outcome) {
-    throw new CommandFailure({ kind: 'conflict', code: 'aborted',
-      message: 'This posse resolution is already being sent. Wait for its result.' });
-  }
+  }), 'This posse resolution is already being sent. Wait for its result.');
   const current = useSessionStore.getState();
   if (!isCurrentSessionAuthority(checkpoint) || current.session?.currentTurn !== expectedCycle ||
       current.gmInstance?.id !== payload.instanceId) {

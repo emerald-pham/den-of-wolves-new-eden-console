@@ -33,9 +33,9 @@ import { RESOURCE_DEFINITIONS, type ResourceId } from '@/data/resources';
 import { SERVICE_SHUTTLE_IDS, serviceRechargeConsoleOptions } from '@/data/serviceShuttleRecharge';
 import type { NormalizedCommandError } from '@/lib/commandErrors';
 import {
+  blacksmithRepairAction,
   captureBlacksmithRepairAuthority,
   hasCurrentBlacksmithRepairAuthority,
-  repairConsolesFromBlacksmith,
 } from '@/lib/blacksmithRepairService';
 import type {
   BlacksmithRepairAuthorityBinding,
@@ -50,7 +50,7 @@ import {
   type SessionAuthorityCheckpoint,
 } from '@/lib/sessionMutationAuthority';
 import { readSessionDraft, writeSessionDraft, type SessionDraftScope } from '@/lib/sessionDraftStorage';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -153,21 +153,6 @@ const MOVEMENT_CONFLICT_MESSAGE = 'Shuttle movement changed; the current server 
 
 function movementErrorMessage(error: NormalizedCommandError): string {
   return error.kind === 'conflict' ? MOVEMENT_CONFLICT_MESSAGE : error.message;
-}
-
-/** Transport codes that can describe a dropped response rather than a server decision. */
-const UNCERTAIN_TRANSPORT_CODES = new Set(['cancelled', 'deadline-exceeded', 'internal', 'unavailable']);
-
-/**
- * Whether a failed send may still have committed, so the panel offers an exact
- * retry. The command module keeps the request id for such a choice, so the
- * retry reads the original receipt. A server-classified rejection (an explicit
- * kind such as stale-revision) never qualifies, nor does an unclassified error.
- */
-function commandOutcomeUncertain(error: NormalizedCommandError): boolean {
-  if (error.kind === 'unknown' && error.code === 'unknown') return true;
-  return (error.kind === 'unavailable-service' || error.kind === 'unknown') &&
-    UNCERTAIN_TRANSPORT_CODES.has(error.code);
 }
 
 function captureCargoAttemptAuthority(
@@ -843,7 +828,7 @@ export default function ShuttleControl({ control }: Props) {
       ));
       if (outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
-        if (commandOutcomeUncertain(outcome.error)) {
+        if (commandOutcomeUnknown(outcome.error)) {
           rememberUncertainCargoAttempt(attempt);
           setCargoStatusForAuthority(attempt.authority, exactAttempt
             ? 'The exact cargo request is retained because its server outcome remains unconfirmed. Restore the same live holder authority before retrying.'
@@ -1012,7 +997,7 @@ export default function ShuttleControl({ control }: Props) {
       const outcome = await commands.send(serviceShuttleRechargeAction(command, authority));
       if (outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
-        if (!commandOutcomeUncertain(outcome.error)) {
+        if (!commandOutcomeUnknown(outcome.error)) {
           setRechargeRecovery(null);
           setStatus(outcome.error.kind === 'stale-revision'
             ? 'The Coordination cycle changed before this request could be accepted. The old recharge request cannot carry into this cycle; change the selection before starting a new request.'
@@ -1045,15 +1030,17 @@ export default function ShuttleControl({ control }: Props) {
         !Number.isSafeInteger(session.currentTurn) || !repairSelectionEligible ||
         (retry ? !repairRetryReady : repairRecovery !== null)) return;
     const command = {
-      requestId: window.crypto.randomUUID(),
       systemIds: [...repairSystemIds],
       expectedControlRevision: control.revision,
       expectedRepairRevision: blacksmithRepairRevision,
       expectedCycle: session.currentTurn as number,
       expectedHostShipId: docking.shipId,
     };
+    let action: ReturnType<typeof blacksmithRepairAction>;
     let authority: BlacksmithRepairAuthorityBinding;
     try {
+      // The builder refuses a selection or holder that cannot repair now, before anything is sent.
+      action = blacksmithRepairAction(command);
       authority = captureBlacksmithRepairAuthority(session as GameSession, me as Player, command);
     } catch (cause) {
       setStatus(caughtErrorMessage(cause, 'Refresh the live Blacksmith authority before repairing.'));
@@ -1063,7 +1050,18 @@ export default function ShuttleControl({ control }: Props) {
     setPending(true);
     setStatus('');
     try {
-      const result = await repairConsolesFromBlacksmith(command);
+      const outcome = await commands.send(action);
+      if (outcome.kind === 'dropped') return;
+      if (!hasCurrentBlacksmithRepairAuthority(authority)) {
+        setRepairRecovery(null);
+        setStatus('Blacksmith repair authority changed. Refresh the live console before retrying.');
+        return;
+      }
+      if (outcome.kind === 'error') {
+        setStatus(outcome.error.message);
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         setRepairRecovery({ stale: result, authority });
         setRepairSystemIds([...command.systemIds]);
@@ -1073,8 +1071,6 @@ export default function ShuttleControl({ control }: Props) {
         setStatus(`Repaired ${result.systemIds.length} console${result.systemIds.length === 1 ? '' : 's'} // ${result.materialsRemaining} materials remain.`);
         setRepairSystemIds([]);
       }
-    } catch (cause) {
-      setStatus(caughtErrorMessage(cause, 'Blacksmith repair failed.'));
     } finally {
       setPending(false);
     }

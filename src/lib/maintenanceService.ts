@@ -67,7 +67,6 @@ export function maintenanceAction(
     },
     retryIdentity: JSON.stringify([instanceId ?? null, shipId, action, expectedRevision,
       maintenanceChoicesFingerprint(choices), consoleRoleId ?? null]),
-    offline: 'fail-fast',
     parseReply: (data, request) => boundReply(data, request, shipId, action),
   };
 }
@@ -82,7 +81,6 @@ export function maintenanceRollbackAction(shipId: string, expectedRevision: numb
     callable: 'rollbackMaintenance',
     payload: { shipId, expectedRevision, instanceId: gmInstance.id },
     retryIdentity: JSON.stringify([gmInstance.id, shipId, expectedRevision]),
-    offline: 'fail-fast',
     parseReply: (data, request) => boundReply(data, request, shipId),
   };
 }

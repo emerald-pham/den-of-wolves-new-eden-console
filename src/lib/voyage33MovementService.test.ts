@@ -1,14 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { httpsCallable } from 'firebase/functions';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { INITIAL_SHIP_RESOURCES } from '@/data/resources';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Voyage33Admission, Voyage33MaintenanceState, Voyage33MovementState } from '@/types/game';
 import { emptyVoyage33MaintenanceState } from '../../functions/src/voyage33Maintenance';
 import { VOYAGE_33_ID } from '../../functions/src/voyageAdmission';
+import { createCommandClient, type CommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 import { dockVoyage33Movement, jumpVoyage33Movement } from './voyage33MovementService';
-
-vi.mock('firebase/functions', () => ({ httpsCallable: vi.fn() }));
-vi.mock('@/lib/firebase', () => ({ functions: vi.fn(() => ({ name: 'test-functions' })) }));
 
 const admission = (sessionId: string): Voyage33Admission => ({
   type: 'voyage-admission',
@@ -170,8 +168,17 @@ function jumpReply(sessionId: string, requestId: string) {
   };
 }
 
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+let minted = 0;
+
+const lostResponse = () => Object.assign(new Error('response lost'), { code: 'functions/unavailable' });
+const sentRequestIds = () => transport.calls.map((call) => call.payload.requestId);
+
 beforeEach(() => {
-  vi.mocked(httpsCallable).mockReset();
+  transport = createInMemoryCommandTransport();
+  minted = 0;
+  commands = createCommandClient(transport, () => `voyage-request-${++minted}`);
   Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
 });
 
@@ -180,26 +187,20 @@ describe('authenticated Voyage 33-0 movement service', () => {
     const session = sessionFixture();
     installGm(session);
     expect(useSessionStore.getState().voyage33MovementProjectionFresh).toBe(true);
-    expect(useSessionStore.getState().session?.voyage33Movement).toBeUndefined();
-    const call = vi.fn(async (payload: { requestId: string }) => ({
-      data: dockReply(session.id, payload.requestId),
-    }));
-    vi.mocked(httpsCallable).mockReturnValue(call as never);
+    transport.handle((_callable, payload) => dockReply(session.id, payload.requestId as string));
 
-    await expect(dockVoyage33Movement('aegis')).resolves.toMatchObject({ status: 'committed' });
+    await expect(dockVoyage33Movement(commands, 'aegis')).resolves.toMatchObject({ status: 'committed' });
     expect(useSessionStore.getState().session?.voyage33Movement).toBeUndefined();
 
-    expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'dockVoyage33');
-    const payload = call.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(payload).toEqual({
+    expect(transport.calls).toEqual([{ callable: 'dockVoyage33', payload: {
       sessionId: session.id,
       shipId: VOYAGE_33_ID,
       hostShipId: 'aegis',
       instanceId: 'gm-instance-1',
-      requestId: expect.stringMatching(/^[A-Za-z0-9_-]{1,128}$/),
+      requestId: 'voyage-request-1',
       expectedMovementRevision: 0,
       expectedDockingRevision: 0,
-    });
+    } }]);
   });
 
   it('sends a currently projected jump without a Jump Drive charge and accepts the host-fuel receipt', async () => {
@@ -210,26 +211,22 @@ describe('authenticated Voyage 33-0 movement service', () => {
       voyage33Maintenance: maintenanceState('aegis', 7),
     });
     installGm(session);
-    const call = vi.fn(async (payload: { requestId: string }) => ({
-      data: jumpReply(sessionId, payload.requestId),
-    }));
-    vi.mocked(httpsCallable).mockReturnValue(call as never);
+    transport.handle((_callable, payload) => jumpReply(sessionId, payload.requestId as string));
 
-    await expect(jumpVoyage33Movement('5143')).resolves.toMatchObject({ status: 'jumped', fuelSpent: 1 });
-    expect(useSessionStore.getState().session?.voyage33Movement).toEqual(movementState('0000', 5));
+    await expect(jumpVoyage33Movement(commands, '5143')).resolves.toMatchObject({ status: 'jumped', fuelSpent: 1 });
     // A receipt alone must not replace the authorized private listener state.
+    expect(useSessionStore.getState().session?.voyage33Movement).toEqual(movementState('0000', 5));
 
-    expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'jumpVoyage33');
-    expect(call.mock.calls[0]?.[0]).toEqual({
+    expect(transport.calls).toEqual([{ callable: 'jumpVoyage33', payload: {
       sessionId,
       shipId: VOYAGE_33_ID,
       hostShipId: 'aegis',
       destination: '5143',
       instanceId: 'gm-instance-1',
-      requestId: expect.stringMatching(/^[A-Za-z0-9_-]{1,128}$/),
+      requestId: 'voyage-request-1',
       expectedMovementRevision: 5,
       expectedDockingRevision: 7,
-    });
+    } }]);
   });
 
   it('requires a fresh private view after public-header hydration before sending a movement command', async () => {
@@ -241,13 +238,9 @@ describe('authenticated Voyage 33-0 movement service', () => {
     useSessionStore.getState().setIdentity(session, actor);
     expect(useSessionStore.getState().session?.voyage33Movement).toBeUndefined();
     expect(useSessionStore.getState().voyage33MovementProjectionFresh).toBe(false);
-    const call = vi.fn(async (payload: { requestId: string }) => ({
-      data: dockReply(session.id, payload.requestId),
-    }));
-    vi.mocked(httpsCallable).mockReturnValue(call as never);
 
-    await expect(dockVoyage33Movement('aegis')).rejects.toThrow(/private.*projection|projection.*fresh/i);
-    expect(httpsCallable).not.toHaveBeenCalled();
+    await expect(dockVoyage33Movement(commands, 'aegis')).rejects.toThrow(/private.*projection|projection.*fresh/i);
+    expect(transport.calls).toEqual([]);
   });
 
   it.each([
@@ -271,110 +264,122 @@ describe('authenticated Voyage 33-0 movement service', () => {
       // readiness independently of the still-fresh public session snapshot.
       useSessionStore.getState().setVoyage33MovementProjectionFresh(false);
     }
-    const call = vi.fn(async (payload: { requestId: string }) => ({
-      data: action === 'dock' ? dockReply(session.id, payload.requestId, 0, 7)
-        : jumpReply(session.id, payload.requestId),
-    }));
-    vi.mocked(httpsCallable).mockReturnValue(call as never);
-    await expect(action === 'dock' ? dockVoyage33Movement('aegis') : jumpVoyage33Movement('5143'))
+    transport.handle((_callable, payload) => action === 'dock'
+      ? dockReply(session.id, payload.requestId as string, 0, 7)
+      : jumpReply(session.id, payload.requestId as string));
+    await expect(action === 'dock' ? dockVoyage33Movement(commands, 'aegis') : jumpVoyage33Movement(commands, '5143'))
       .rejects.toThrow(reason === 'cache' ? /live|reconnect/i : /private.*projection|projection.*fresh/i);
-    expect(httpsCallable).not.toHaveBeenCalled();
+    expect(transport.calls).toEqual([]);
   });
 
-  it('blocks non-GM or cached-session commands before calling Firebase', async () => {
+  it('blocks non-GM or cached-session commands before sending', async () => {
     const session = sessionFixture('voyage-session-stale');
     installGm(session, 'player');
-    await expect(dockVoyage33Movement('aegis')).rejects.toThrow();
+    await expect(dockVoyage33Movement(commands, 'aegis')).rejects.toThrow();
     useSessionStore.getState().setIdentity(session, {
       uid: 'gm-user', sessionId: session.id, displayName: 'Facilitator', role: 'gm', seatId: null,
       joinedAt: '2026-01-01T00:00:00.000Z',
     });
     useSessionStore.getState().setSessionSnapshotFreshness('cache');
-    await expect(dockVoyage33Movement('aegis')).rejects.toThrow(/server snapshot|reconnect|live/i);
-    expect(httpsCallable).not.toHaveBeenCalled();
+    await expect(dockVoyage33Movement(commands, 'aegis')).rejects.toThrow(/server snapshot|reconnect|live/i);
+    expect(transport.calls).toEqual([]);
   });
 
   it('keeps one request id for the exact same command after an ambiguous transport failure', async () => {
     const session = sessionFixture('voyage-session-retry');
     installGm(session);
-    const call = vi.fn()
-      .mockRejectedValueOnce(Object.assign(new Error('response lost'), { code: 'functions/unavailable' }))
-      .mockImplementationOnce(async (payload: { requestId: string }) => ({
-        data: dockReply(session.id, payload.requestId),
-      }));
-    vi.mocked(httpsCallable).mockReturnValue(call as never);
+    transport.handle(() => { throw lostResponse(); });
 
-    await expect(dockVoyage33Movement('aegis')).rejects.toMatchObject({
+    await expect(dockVoyage33Movement(commands, 'aegis')).rejects.toMatchObject({
       name: 'Voyage33MovementUncertainError',
     });
-    await expect(dockVoyage33Movement('aegis')).resolves.toMatchObject({ status: 'committed' });
+    transport.handle((_callable, payload) => dockReply(session.id, payload.requestId as string));
+    await expect(dockVoyage33Movement(commands, 'aegis')).resolves.toMatchObject({ status: 'committed' });
 
-    const first = call.mock.calls[0]?.[0] as { requestId: string };
-    const second = call.mock.calls[1]?.[0] as { requestId: string };
-    expect(first.requestId).toBe(second.requestId);
+    expect(sentRequestIds()).toEqual(['voyage-request-1', 'voyage-request-1']);
   });
 
   it('reports a confirmed rejection with normalised copy instead of the server text (#487)', async () => {
     const session = sessionFixture('voyage-session-rejected-copy');
     installGm(session);
-    vi.mocked(httpsCallable).mockReturnValue(vi.fn().mockRejectedValueOnce(
-      Object.assign(new Error('dockVoyage33: host aegis docking revision 4 != 3'), { code: 'functions/permission-denied' }),
-    ) as never);
+    transport.handle(() => {
+      throw Object.assign(new Error('dockVoyage33: host aegis docking revision 4 != 3'), { code: 'functions/permission-denied' });
+    });
 
-    await expect(dockVoyage33Movement('aegis')).rejects.toMatchObject({
+    await expect(dockVoyage33Movement(commands, 'aegis')).rejects.toMatchObject({
       name: 'Voyage33MovementRejectedError',
       message: 'This command is not available to the current station.',
     });
+  });
+
+  it('reports uncertainty whenever the command outcome is unknown, even for a failure that carries details', async () => {
+    const session = sessionFixture('voyage-session-internal-details');
+    installGm(session);
+    transport.handle(() => {
+      throw Object.assign(new Error('dockVoyage33 crashed after commit'), { code: 'functions/internal', details: { stage: 'write' } });
+    });
+
+    await expect(dockVoyage33Movement(commands, 'aegis')).rejects.toMatchObject({
+      name: 'Voyage33MovementUncertainError',
+      message: expect.stringMatching(/retry the exact action/i),
+    });
+  });
+
+  it('sends a duplicate of an in-flight command once and resolves the duplicate to no receipt', async () => {
+    const session = sessionFixture('voyage-session-duplicate');
+    installGm(session);
+    let release!: () => void;
+    transport.handle((_callable, payload) => new Promise((resolve) => {
+      release = () => resolve(dockReply(session.id, payload.requestId as string));
+    }));
+
+    const first = dockVoyage33Movement(commands, 'aegis');
+    await expect(dockVoyage33Movement(commands, 'aegis')).resolves.toBeNull();
+    release();
+    await expect(first).resolves.toMatchObject({ status: 'committed' });
+    expect(transport.calls).toHaveLength(1);
   });
 
   it('does not accept a late receipt after the GM instance changes and reuses its id after recovery', async () => {
     const session = sessionFixture('voyage-session-context-switch');
     installGm(session);
     const originalInstance = useSessionStore.getState().gmInstance!;
-    const call = vi.fn()
-      .mockImplementationOnce(async (payload: { requestId: string }) => {
-        useSessionStore.getState().setGmInstance({
-          ...originalInstance,
-          id: 'replacement-instance',
-        });
-        return { data: dockReply(session.id, payload.requestId) };
-      })
-      .mockImplementationOnce(async (payload: { requestId: string }) => ({
-        data: dockReply(session.id, payload.requestId),
-      }));
-    vi.mocked(httpsCallable).mockReturnValue(call as never);
+    transport.handle((_callable, payload) => {
+      useSessionStore.getState().setGmInstance({
+        ...originalInstance,
+        id: 'replacement-instance',
+      });
+      return dockReply(session.id, payload.requestId as string);
+    });
 
-    await expect(dockVoyage33Movement('aegis')).rejects.toMatchObject({
+    await expect(dockVoyage33Movement(commands, 'aegis')).rejects.toMatchObject({
       name: 'Voyage33MovementUncertainError',
+      message: expect.stringMatching(/GM instance or live session context changed/i),
     });
     useSessionStore.getState().setGmInstance(originalInstance);
     // Recovery requires the replacement private listener's server callback.
     useSessionStore.getState().setVoyage33MovementProjection(undefined, true);
-    await expect(dockVoyage33Movement('aegis')).resolves.toMatchObject({ status: 'committed' });
+    transport.handle((_callable, payload) => dockReply(session.id, payload.requestId as string));
+    await expect(dockVoyage33Movement(commands, 'aegis')).resolves.toMatchObject({ status: 'committed' });
 
-    const first = call.mock.calls[0]?.[0] as { requestId: string };
-    const second = call.mock.calls[1]?.[0] as { requestId: string };
-    expect(first.requestId).toBe(second.requestId);
+    expect(sentRequestIds()).toEqual(['voyage-request-1', 'voyage-request-1']);
   });
 
   it('returns a stale receipt without treating it as a committed docking command', async () => {
     const session = sessionFixture('voyage-session-stale-receipt');
     installGm(session);
-    const call = vi.fn(async (payload: { requestId: string }) => ({
-      data: {
-        status: 'stale',
-        sessionId: session.id,
-        requestId: payload.requestId,
-        shipId: VOYAGE_33_ID,
-        expectedMovementRevision: 0,
-        currentMovementRevision: 1,
-        expectedDockingRevision: 0,
-        currentDockingRevision: 0,
-      },
+    transport.handle((_callable, payload) => ({
+      status: 'stale',
+      sessionId: session.id,
+      requestId: payload.requestId,
+      shipId: VOYAGE_33_ID,
+      expectedMovementRevision: 0,
+      currentMovementRevision: 1,
+      expectedDockingRevision: 0,
+      currentDockingRevision: 0,
     }));
-    vi.mocked(httpsCallable).mockReturnValue(call as never);
 
-    await expect(dockVoyage33Movement('aegis')).resolves.toMatchObject({
+    await expect(dockVoyage33Movement(commands, 'aegis')).resolves.toMatchObject({
       status: 'stale',
       currentMovementRevision: 1,
     });
@@ -388,7 +393,7 @@ describe('authenticated Voyage 33-0 movement service', () => {
     });
     installGm(session);
 
-    await expect(jumpVoyage33Movement('4888')).rejects.toThrow(/current.*navigation|projected|known/i);
-    expect(httpsCallable).not.toHaveBeenCalled();
+    await expect(jumpVoyage33Movement(commands, '4888')).rejects.toThrow(/current.*navigation|projected|known/i);
+    expect(transport.calls).toEqual([]);
   });
 });

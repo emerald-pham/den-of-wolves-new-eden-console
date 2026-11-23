@@ -1,5 +1,6 @@
-import { transportCallable } from './callableCommandTransport';
-import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec, CommandRequest } from './commandClient';
+import { ClientGuardError } from './clientGuardError';
+import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { turnPhaseState } from './turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import { CONSOLE_ROLES, findConsoleRole } from '@/data/roles';
@@ -11,7 +12,8 @@ import { memberConsoleRepairLedger } from '../../functions/src/memberSession';
 /**
  * The shared client side of the printed engineering-shuttle console Repair
  * operation. Each craft opts in through `consoleRepair` in its vessel
- * definition; the callable remains the only authority for the repair.
+ * definition; the callable remains the only authority for the repair, and
+ * the command module sends it and mints its request id.
  */
 
 const knownRoleIds = new Set(CONSOLE_ROLES.map(({ id }) => id));
@@ -47,8 +49,8 @@ function requireProfile(shuttleId: string): ConsoleRepairAbilityProfile {
   return profile;
 }
 
+/** One console-repair choice; the command module adds the session and request id. */
 export interface ConsoleRepairCommand {
-  readonly requestId: string;
   readonly systemIds: readonly string[];
   readonly expectedControlRevision: number;
   readonly expectedRepairRevision: number;
@@ -220,7 +222,7 @@ export function captureConsoleRepairAuthority(
   const fleetGroupId = me.fleetGroupId;
   if (!control || typeof control.ownerUid !== 'string' || !control.ownerUid.trim() ||
       typeof fleetGroupId !== 'string' || !fleetGroupId.trim()) {
-    throw new Error(`The current ${profile.shortName} holder, fleet group, or dock is unavailable.`);
+    throw new ClientGuardError(`The current ${profile.shortName} holder, fleet group, or dock is unavailable.`);
   }
   const binding: ConsoleRepairAuthorityBinding = {
     sessionId: session.id, uid: me.uid, role: me.role,
@@ -230,14 +232,14 @@ export function captureConsoleRepairAuthority(
     expectedRepairRevision: command.expectedRepairRevision,
     expectedCycle: command.expectedCycle,
   };
-  if (!hasCurrentConsoleRepairAuthority(shuttleId, binding)) throw new Error(profile.authorityRefusal);
+  if (!hasCurrentConsoleRepairAuthority(shuttleId, binding)) throw new ClientGuardError(profile.authorityRefusal);
   return binding;
 }
 
 function parseStaleReply<ShuttleId extends string>(
   shuttleId: ShuttleId,
   value: unknown,
-  sessionId: string,
+  { sessionId, requestId }: CommandRequest,
   command: ConsoleRepairCommand,
 ): ConsoleRepairStaleResult<ShuttleId> | undefined {
   if (!isRecord(value)) return undefined;
@@ -248,7 +250,7 @@ function parseStaleReply<ShuttleId extends string>(
   ];
   const expectedSystemIds = [...command.systemIds].sort();
   if (Object.keys(value).length !== keys.length || keys.some((key) => !Object.hasOwn(value, key)) ||
-      value.status !== 'stale' || value.sessionId !== sessionId || value.requestId !== command.requestId ||
+      value.status !== 'stale' || value.sessionId !== sessionId || value.requestId !== requestId ||
       value.shuttleId !== shuttleId || value.expectedHostShipId !== command.expectedHostShipId ||
       !Array.isArray(value.systemIds) || value.systemIds.length !== expectedSystemIds.length ||
       value.systemIds.some((id, index) => id !== expectedSystemIds[index]) ||
@@ -267,49 +269,12 @@ function parseStaleReply<ShuttleId extends string>(
   return value as unknown as ConsoleRepairStaleResult<ShuttleId>;
 }
 
-/** Ask the craft's callable to repair consoles on its current docked host. */
-export async function repairConsolesWithShuttle<ShuttleId extends string>(
+function parseCommittedReply<ShuttleId extends string>(
   shuttleId: ShuttleId,
+  value: unknown,
+  { sessionId, requestId }: CommandRequest,
   command: ConsoleRepairCommand,
-): Promise<ConsoleRepairServiceResult<ShuttleId>> {
-  const profile = requireProfile(shuttleId);
-  const name = profile.shortName;
-  const { session, me } = useSessionStore.getState();
-  if (!session || !me) throw new Error(`Reconnect before repairing consoles with ${name}.`);
-  requireFreshSessionAuthority();
-  if (!/^[\w-]{1,128}$/.test(command.requestId) ||
-      !isSafeCounter(command.expectedControlRevision) ||
-      !Number.isSafeInteger(command.expectedRepairRevision) || command.expectedRepairRevision < 0 ||
-      command.expectedRepairRevision >= Number.MAX_SAFE_INTEGER ||
-      !Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
-      !/^[\w-]{1,128}$/.test(command.expectedHostShipId) || command.systemIds.length < 1 ||
-      command.systemIds.length > profile.maxConsolesPerShip ||
-      command.systemIds.some((id) => !/^[\w-]{1,128}$/.test(id)) ||
-      new Set(command.systemIds).size !== command.systemIds.length) {
-    throw new Error(`The ${name} repair selection is invalid. Refresh the console and try again.`);
-  }
-  const sessionId = session.id;
-  const authority = captureConsoleRepairAuthority(shuttleId, session as GameSession, me, command);
-  const payload = {
-    sessionId, requestId: command.requestId, systemIds: [...command.systemIds],
-    expectedControlRevision: command.expectedControlRevision,
-    expectedRepairRevision: command.expectedRepairRevision,
-    expectedCycle: command.expectedCycle,
-    expectedHostShipId: command.expectedHostShipId,
-  };
-  const response = await transportCallable<typeof payload, unknown>(profile.callable)(payload);
-  const value = response.data;
-  if (isRecord(value) && value.status === 'stale') {
-    const stale = parseStaleReply(shuttleId, value, sessionId, command);
-    if (!stale) throw new Error(`The ${name} repair stale response was malformed or mismatched.`);
-    if (!hasCurrentConsoleRepairAuthority(shuttleId, authority)) {
-      throw new Error(`${name} repair authority or Coordination changed while the request was pending.`);
-    }
-    return stale;
-  }
-  if (!hasCurrentConsoleRepairAuthority(shuttleId, authority)) {
-    throw new Error(`${name} repair authority changed while the request was pending.`);
-  }
+): ConsoleRepairResult | undefined {
   const keys = [
     'status', 'sessionId', 'requestId', 'shuttleId', 'hostShipId',
     'systemIds', 'materialsRemaining', 'cycle', 'repairRevision',
@@ -318,15 +283,13 @@ export async function repairConsolesWithShuttle<ShuttleId extends string>(
   if (!isRecord(value) || Object.keys(value).length !== keys.length ||
       keys.some((key) => !Object.hasOwn(value, key)) ||
       (value.status !== 'committed' && value.status !== 'replayed') ||
-      value.sessionId !== sessionId || value.requestId !== command.requestId ||
+      value.sessionId !== sessionId || value.requestId !== requestId ||
       value.shuttleId !== shuttleId || value.hostShipId !== command.expectedHostShipId ||
       !Array.isArray(value.systemIds) || value.systemIds.length !== expectedSystemIds.length ||
       value.systemIds.some((id, index) => id !== expectedSystemIds[index]) ||
       !isSafeCounter(value.materialsRemaining) || value.cycle !== command.expectedCycle ||
       !Number.isSafeInteger(value.repairRevision) ||
-      value.repairRevision !== command.expectedRepairRevision + 1) {
-    throw new Error(`The ${name} repair response was malformed.`);
-  }
+      value.repairRevision !== command.expectedRepairRevision + 1) return undefined;
   return {
     status: value.status,
     hostShipId: value.hostShipId as string,
@@ -334,5 +297,48 @@ export async function repairConsolesWithShuttle<ShuttleId extends string>(
     materialsRemaining: value.materialsRemaining as number,
     cycle: value.cycle as number,
     repairRevision: value.repairRevision as number,
+  };
+}
+
+/**
+ * One console repair on the craft's current docked host, sent through the
+ * command module. It refuses, before sending, a selection or player that cannot
+ * repair now, and accepts only a reply bound to this request while the same
+ * holder still has authority (a stale reply included).
+ */
+export function consoleRepairAction<ShuttleId extends string>(
+  shuttleId: ShuttleId,
+  command: ConsoleRepairCommand,
+): ActionSpec<ConsoleRepairServiceResult<ShuttleId>> {
+  const profile = requireProfile(shuttleId);
+  const name = profile.shortName;
+  const { session, me } = useSessionStore.getState();
+  if (!session || !me) throw new ClientGuardError(`Reconnect before repairing consoles with ${name}.`);
+  if (!isSafeCounter(command.expectedControlRevision) ||
+      !Number.isSafeInteger(command.expectedRepairRevision) || command.expectedRepairRevision < 0 ||
+      command.expectedRepairRevision >= Number.MAX_SAFE_INTEGER ||
+      !Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
+      !/^[\w-]{1,128}$/.test(command.expectedHostShipId) || command.systemIds.length < 1 ||
+      command.systemIds.length > profile.maxConsolesPerShip ||
+      command.systemIds.some((id) => !/^[\w-]{1,128}$/.test(id)) ||
+      new Set(command.systemIds).size !== command.systemIds.length) {
+    throw new ClientGuardError(`The ${name} repair selection is invalid. Refresh the console and try again.`);
+  }
+  const authority = captureConsoleRepairAuthority(shuttleId, session as GameSession, me, command);
+  return {
+    callable: profile.callable,
+    payload: {
+      systemIds: [...command.systemIds],
+      expectedControlRevision: command.expectedControlRevision,
+      expectedRepairRevision: command.expectedRepairRevision,
+      expectedCycle: command.expectedCycle,
+      expectedHostShipId: command.expectedHostShipId,
+    },
+    parseReply: (data, request) => {
+      const reply = isRecord(data) && data.status === 'stale'
+        ? parseStaleReply(shuttleId, data, request, command)
+        : parseCommittedReply(shuttleId, data, request, command);
+      return reply && hasCurrentConsoleRepairAuthority(shuttleId, authority) ? reply : undefined;
+    },
   };
 }

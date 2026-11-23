@@ -203,7 +203,6 @@ export function macawRepairAction(command: MacawRepairCommand): ActionSpec<Macaw
       expectedCycle: command.expectedCycle,
       expectedHostShipId: command.expectedHostShipId,
     },
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (typeof data === 'object' && data !== null && !Array.isArray(data) &&
           (data as Record<string, unknown>).status === 'stale') {

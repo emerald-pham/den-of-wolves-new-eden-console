@@ -105,7 +105,6 @@ vi.mock('@/lib/sameTableTradeService', () => ({
   acceptSameTableTradeOffer: vi.fn(),
 }));
 
-vi.mock('@/lib/fleetAlertService', () => ({ setFleetRedAlert: vi.fn() }));
 
 const { popShipConfetti } = await import('@/lib/sessionService');
 const { selectConsoleRole } = await import('@/lib/sessionService');

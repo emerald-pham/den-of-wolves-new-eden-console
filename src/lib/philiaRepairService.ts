@@ -1,7 +1,7 @@
 import {
   captureConsoleRepairAuthority,
+  consoleRepairAction,
   hasCurrentConsoleRepairAuthority,
-  repairConsolesWithShuttle,
 } from './consoleRepairAbility';
 import type {
   ConsoleRepairAuthorityBinding,
@@ -9,6 +9,7 @@ import type {
   ConsoleRepairResult,
   ConsoleRepairStaleResult,
 } from './consoleRepairAbility';
+import type { ActionSpec } from './commandClient';
 import type { GameSession, Player } from '@/types/game';
 
 /** Philia binding of the shared console-repair ability; its values live in `src/data/vessels/philia.ts`. */
@@ -31,8 +32,7 @@ export function capturePhiliaRepairAuthority(
   return captureConsoleRepairAuthority('philia', session, me, command);
 }
 
-export function repairConsolesFromPhilia(
-  command: PhiliaRepairCommand,
-): Promise<PhiliaRepairServiceResult> {
-  return repairConsolesWithShuttle('philia', command);
+/** One Philia console repair, sent through the command module. */
+export function philiaRepairAction(command: PhiliaRepairCommand): ActionSpec<PhiliaRepairServiceResult> {
+  return consoleRepairAction('philia', command);
 }

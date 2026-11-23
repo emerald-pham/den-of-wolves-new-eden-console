@@ -383,8 +383,6 @@ function scienceDeviceSpec(
   return {
     callable: 'buildEndeavourScienceDevice',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => request.sessionId === attempt.sessionId && isCurrentScientist(
       attempt.sessionId, uid,
       exactRetry ? undefined : attempt.expectedControlRevision,
@@ -525,8 +523,6 @@ function researchSpec(
   return {
     callable: 'advanceEndeavourResearchTrack',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (request.sessionId !== attempt.sessionId || !isCurrentScientist(attempt.sessionId, uid)) return undefined;
       const bound = { ...attempt, ...request };

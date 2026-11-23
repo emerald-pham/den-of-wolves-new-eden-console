@@ -35,7 +35,6 @@ export function wolfAttackAftermathAction(
     callable: 'resolveWolfAttackAftermath',
     payload: { attackId, ...choice },
     retryIdentity: JSON.stringify([attackId, choice]),
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (typeof data !== 'object' || data === null) return undefined;
       const reply = data as WolfAttackAftermathReply;

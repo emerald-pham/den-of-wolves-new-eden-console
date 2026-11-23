@@ -1,24 +1,55 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
-import type { WarriorRepairDronesResult } from '@/lib/warriorRepairDronesService';
 import type { GameSession } from '@/types/game';
-
-const mocks = vi.hoisted(() => ({ repair: vi.fn() }));
-vi.mock('@/lib/warriorRepairDronesService', () => ({ repairWithWarriorDrones: mocks.repair }));
 
 import WarriorRepairDronesPanel from './WarriorRepairDronesPanel';
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((complete) => { resolve = complete; });
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider>;
+}
+
+function renderPanel() {
+  return render(<WarriorRepairDronesPanel />, { wrapper: Commands });
+}
+
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>((complete) => { resolve = complete; });
   return { promise, resolve };
 }
 
-function staleResult(repairCycle = 1, repairRevision = 1): WarriorRepairDronesResult {
+type Payload = Readonly<Record<string, unknown>>;
+const sent = (index: number) => transport.calls[index]?.payload;
+const lastSent = () => transport.calls[transport.calls.length - 1]?.payload;
+
+/** The canonical committed wire reply the Warrior callable returns for a request. */
+function committedReply(payload: Payload) {
   return {
-    status: 'stale', hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
-    cycle: 3, repairCycle, repairRevision,
+    status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, smallShipId: 'warrior',
+    hostShipId: payload.expectedHostShipId, systemIds: payload.systemIds, materialsSpent: 6,
+    materialsRemaining: 3, cycle: payload.expectedCycle,
+    repairRevision: (payload.expectedRepairRevision as number) + 1,
+  };
+}
+
+/** The canonical stale wire reply bound to the request, with the server's current repair cycle and revision. */
+function staleReply(payload: Payload, repairCycle = 1, repairRevision = 1) {
+  return {
+    status: 'stale', sessionId: payload.sessionId, requestId: payload.requestId,
+    actorUid: 'captain', actorRoleId: 'warrior-captain', smallShipId: 'warrior',
+    hostShipId: payload.expectedHostShipId, systemIds: payload.systemIds,
+    expectedCycle: payload.expectedCycle, cycle: payload.expectedCycle,
+    expectedRepairRevision: payload.expectedRepairRevision, repairRevision,
+    expectedDockingRevision: payload.expectedDockingRevision, dockingRevision: payload.expectedDockingRevision,
+    repairCycle,
   };
 }
 
@@ -62,7 +93,8 @@ function installSession(overrides: Partial<GameSession> = {}): void {
 }
 
 beforeEach(() => {
-  mocks.repair.mockReset();
+  transport = createInMemoryCommandTransport();
+  commands = createCommandClient(transport);
   vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'warrior-repair-stable-id') });
   installSession();
 });
@@ -71,17 +103,14 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('keeps current-cycle use consumed when previous foreign host details are withheld', () => {
   installSession({ warriorRepairDrones: { cycle: 3, revision: 1, redacted: true } } as Partial<GameSession>);
-  render(<WarriorRepairDronesPanel />);
+  renderPanel();
   expect(screen.getByText(/already been used this cycle/i)).toBeVisible();
   expect(screen.getByRole('button', { name: 'Repair selected consoles' })).toBeDisabled();
 });
 
 it('exposes the charged repair and submits one or two selected current-host consoles', async () => {
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
-    materialsSpent: 6, materialsRemaining: 3, cycle: 3, repairRevision: 1,
-  } satisfies WarriorRepairDronesResult);
-  render(<WarriorRepairDronesPanel />);
+  transport.handle((_callable, payload) => committedReply(payload));
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
   expect(within(panel).getByText(/spend exactly 6 materials.*repair one or two damaged consoles.*once per cycle/i))
     .toBeInTheDocument();
@@ -95,11 +124,11 @@ it('exposes the charged repair and submits one or two selected current-host cons
   fireEvent.click(choices[1]!);
   expect(button).toBeEnabled();
   fireEvent.click(button);
-  await waitFor(() => expect(mocks.repair).toHaveBeenCalledWith({
-    requestId: 'warrior-repair-stable-id', expectedCycle: 3,
+  await waitFor(() => expect(transport.calls).toEqual([{ callable: 'repairWarriorWithDrones', payload: {
+    sessionId: 's1', requestId: 'warrior-repair-stable-id', expectedCycle: 3,
     expectedRepairRevision: 0, expectedDockingRevision: 2,
     expectedHostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
-  }));
+  } }]));
   expect(await within(panel).findByText(/Repaired .* on Icebreaker \/\/ 3 materials remain/))
     .toBeInTheDocument();
   expect(within(panel).getByText(/already been used this cycle/i)).toBeInTheDocument();
@@ -121,7 +150,7 @@ it('keeps a current-cycle charge usable after Team maintenance closes', () => {
     },
   } as GameSession);
 
-  render(<WarriorRepairDronesPanel />);
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
   fireEvent.click(within(panel).getAllByRole('checkbox')[0]!);
   expect(within(panel).queryByText(/Finish current-cycle Warrior Team maintenance/i)).toBeNull();
@@ -139,7 +168,7 @@ it('blocks uncharged, spent, historical-role, and non-canonical-roster authority
       },
     },
   } as GameSession));
-  const view = render(<WarriorRepairDronesPanel />);
+  const view = renderPanel();
   let panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
   expect(within(panel).getByRole('button', { name: 'Repair selected consoles' })).toBeDisabled();
 
@@ -164,48 +193,45 @@ it('blocks uncharged, spent, historical-role, and non-canonical-roster authority
   panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
   expect(within(panel).getByText(/current Warrior Captain replacement role/i)).toBeInTheDocument();
   expect(within(panel).getByRole('button', { name: 'Repair selected consoles' })).toBeDisabled();
-  expect(mocks.repair).not.toHaveBeenCalled();
+  expect(transport.calls).toEqual([]);
 });
 
 it('uses a newer snapshot CAS that arrives before the stale result and preserves both consoles', async () => {
   vi.stubGlobal('crypto', { randomUUID: vi.fn().mockReturnValueOnce('initial-warrior-id').mockReturnValueOnce('fresh-warrior-id') });
-  const pending = deferred<WarriorRepairDronesResult>();
-  mocks.repair.mockReturnValue(pending.promise);
-  render(<WarriorRepairDronesPanel />);
+  const pending = deferred();
+  transport.handle(() => pending.promise);
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
   const choices = within(panel).getAllByRole('checkbox');
   fireEvent.click(choices[0]!);
   fireEvent.click(choices[1]!);
   fireEvent.click(within(panel).getByRole('button', { name: 'Repair selected consoles' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
 
   act(() => useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
     warriorRepairDrones: { cycle: 2, revision: 2, hostShipId: 'icebreaker', systemIds: ['storage'] },
   } as GameSession));
-  await act(async () => pending.resolve(staleResult(1, 1)));
+  await act(async () => pending.resolve(staleReply(sent(0)!, 1, 1)));
 
   expect(choices[0]).toBeChecked();
   expect(choices[1]).toBeChecked();
   expect(await within(panel).findByRole('button', { name: 'Retry repair with current revision' }))
     .toBeEnabled();
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
-    materialsSpent: 6, materialsRemaining: 3, cycle: 3, repairRevision: 3,
-  });
+  transport.handle((_callable, payload) => committedReply(payload));
   fireEvent.click(within(panel).getByRole('button', { name: 'Retry repair with current revision' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenLastCalledWith({
-    requestId: 'fresh-warrior-id', expectedCycle: 3, expectedRepairRevision: 2,
+  await waitFor(() => expect(lastSent()).toEqual({
+    sessionId: 's1', requestId: 'fresh-warrior-id', expectedCycle: 3, expectedRepairRevision: 2,
     expectedDockingRevision: 2, expectedHostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
   }));
 });
 
 it('advances a prepared stale retry when a newer snapshot arrives later', async () => {
   vi.stubGlobal('crypto', {
-    randomUUID: vi.fn().mockReturnValueOnce('initial-warrior-id')
-      .mockReturnValueOnce('stale-retry-id').mockReturnValueOnce('newer-retry-id'),
+    randomUUID: vi.fn().mockReturnValueOnce('initial-warrior-id').mockReturnValueOnce('newer-retry-id'),
   });
-  mocks.repair.mockResolvedValueOnce(staleResult(1, 1));
-  render(<WarriorRepairDronesPanel />);
+  transport.handle((_callable, payload) => staleReply(payload, 1, 1));
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
   const choices = within(panel).getAllByRole('checkbox');
   fireEvent.click(choices[0]!);
@@ -222,39 +248,37 @@ it('advances a prepared stale retry when a newer snapshot arrives later', async 
   expect(choices[0]).toBeChecked();
   expect(choices[1]).toBeChecked();
 
-  mocks.repair.mockResolvedValue({
-    status: 'committed', hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
-    materialsSpent: 6, materialsRemaining: 3, cycle: 3, repairRevision: 3,
-  });
+  transport.handle((_callable, payload) => committedReply(payload));
   fireEvent.click(within(panel).getByRole('button', { name: 'Retry repair with current revision' }));
-  await waitFor(() => expect(mocks.repair).toHaveBeenLastCalledWith({
-    requestId: 'newer-retry-id', expectedCycle: 3, expectedRepairRevision: 2,
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual({
+    sessionId: 's1', requestId: 'newer-retry-id', expectedCycle: 3, expectedRepairRevision: 2,
     expectedDockingRevision: 2, expectedHostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
-  }));
-  expect(mocks.repair).toHaveBeenCalledTimes(2);
+  });
 });
 
 it('ignores a stale result after the Captain authority changes while it is pending', async () => {
-  const pending = deferred<WarriorRepairDronesResult>();
-  mocks.repair.mockReturnValue(pending.promise);
-  render(<WarriorRepairDronesPanel />);
+  const pending = deferred();
+  transport.handle(() => pending.promise);
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
   const choices = within(panel).getAllByRole('checkbox');
   fireEvent.click(choices[0]!);
   fireEvent.click(within(panel).getByRole('button', { name: 'Repair selected consoles' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(1));
   act(() => useSessionStore.getState().setIdentity(useSessionStore.getState().session!, {
     ...useSessionStore.getState().me!, replacementRoleId: null,
   }));
-  await act(async () => pending.resolve(staleResult(1, 1)));
+  await act(async () => pending.resolve(staleReply(sent(0)!, 1, 1)));
 
   expect(within(panel).queryByRole('button', { name: 'Retry repair with current revision' })).toBeNull();
   expect(within(panel).queryByText(/repair state changed/i)).toBeNull();
-  expect(mocks.repair).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
 });
 
 it('preserves the selections but blocks retry when the stale repair already used this cycle', async () => {
-  mocks.repair.mockResolvedValueOnce(staleResult(3, 1));
-  render(<WarriorRepairDronesPanel />);
+  transport.handle((_callable, payload) => staleReply(payload, 3, 1));
+  renderPanel();
   const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
   const choices = within(panel).getAllByRole('checkbox');
   fireEvent.click(choices[0]!);
@@ -265,4 +289,29 @@ it('preserves the selections but blocks retry when the stale repair already used
   expect(choices[0]).toBeChecked();
   expect(choices[1]).toBeChecked();
   expect(within(panel).queryByRole('button', { name: 'Retry repair with current revision' })).toBeNull();
+});
+
+it('offers an exact retry with the same request id only while the outcome is unknown', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/deadline-exceeded' });
+  });
+  renderPanel();
+  const panel = screen.getByRole('region', { name: 'Warrior Repair Drones' });
+  const choices = within(panel).getAllByRole('checkbox');
+  fireEvent.click(choices[0]!);
+  fireEvent.click(choices[1]!);
+  fireEvent.click(within(panel).getByRole('button', { name: 'Repair selected consoles' }));
+
+  const retry = await within(panel).findByRole('button', { name: 'Retry exact repair request' });
+  expect(within(panel).getByText(/original request id/i)).toBeInTheDocument();
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' });
+  });
+  fireEvent.click(retry);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual(sent(0));
+
+  expect(await within(panel).findByRole('button', { name: 'Repair selected consoles' })).toBeInTheDocument();
+  expect(within(panel).queryByText(/original request id/i)).toBeNull();
+  expect(within(panel).queryByText(/raw server detail/)).toBeNull();
 });

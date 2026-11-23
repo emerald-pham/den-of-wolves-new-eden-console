@@ -14,7 +14,6 @@ export function androidProofAction(): ActionSpec<AndroidProofReply> {
   return {
     callable: 'revealAndroidProof',
     payload: {},
-    offline: 'fail-fast',
     // The server answers with the disclosure flag, which carries no request id.
     replyEchoesRequest: false,
     parseReply: (data) => typeof data === 'object' && data !== null &&

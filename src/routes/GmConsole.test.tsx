@@ -15,7 +15,9 @@ import {
   SESSION_WAIVER_RESET_EVENT,
   SESSION_WAIVER_STORAGE_KEY,
 } from '@/lib/sessionWaiver';
-import { getBoardingSecurityTeamLocations } from '@/lib/boardingSecurityTeamService';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import type { FacilitatorFeedListeners } from '@/lib/facilitatorFeed';
 import GmConsole from './GmConsole';
 
@@ -95,10 +97,6 @@ vi.mock('@/lib/smallShipService', () => ({
   setSmallShipDocking: vi.fn(),
 }));
 
-vi.mock('@/lib/boardingSecurityTeamService', () => ({
-  getBoardingSecurityTeamLocations: vi.fn(),
-}));
-
 vi.mock('@/lib/sameTableTradeService', () => ({
   attestPlayerHeldTokenBaseline: vi.fn(),
 }));
@@ -170,13 +168,16 @@ it('mounts security-team locations only for a live, fresh GM in an active sessio
   useSessionStore.getState().setConnection('live');
   useSessionStore.getState().setSessionSnapshotFreshness('server');
   streamInstances([local]);
-  vi.mocked(getBoardingSecurityTeamLocations).mockResolvedValue({
-    status: 'ready', sessionId: 's1', actorUid: 'u1', gmInstanceId: 'local-1', cycle: 1,
-    ships: [], shuttles: [], totals: {
-      shipStoredSecurityTeams: 0, aboardDockedShuttleSecurityTeams: 0,
-      boardingEligibleTotal: 0, shuttleCount: 0,
-    },
-  } as never);
+  commandTransport.handle((callable) => {
+    if (callable !== 'getBoardingSecurityTeamLocations') throw new Error(`No in-memory reply for ${callable}.`);
+    return {
+      status: 'ready', sessionId: 's1', actorUid: 'u1', gmInstanceId: 'local-1', cycle: 1,
+      ships: [], shuttles: [], totals: {
+        shipStoredSecurityTeams: 0, aboardDockedShuttleSecurityTeams: 0,
+        boardingEligibleTotal: 0, shuttleCount: 0,
+      },
+    };
+  });
 
   await act(async () => {
     renderConsole();
@@ -191,7 +192,7 @@ it('mounts security-team locations only for a live, fresh GM in an active sessio
     ]);
   });
   expect(screen.getByRole('region', { name: 'Security team locations' })).toBeInTheDocument();
-  expect(getBoardingSecurityTeamLocations).toHaveBeenCalledTimes(1);
+  expect(securityLocationReads()).toHaveLength(1);
 });
 
 it('does not mount security-team locations from a cached GM session', () => {
@@ -205,24 +206,31 @@ it('does not mount security-team locations from a cached GM session', () => {
 
   renderConsole();
   expect(screen.queryByRole('region', { name: 'Security team locations' })).not.toBeInTheDocument();
-  expect(getBoardingSecurityTeamLocations).not.toHaveBeenCalled();
+  expect(securityLocationReads()).toEqual([]);
 });
+
+let commandTransport: InMemoryCommandTransport;
+const securityLocationReads = () =>
+  commandTransport.calls.filter((call) => call.callable === 'getBoardingSecurityTeamLocations');
 
 function renderConsole() {
   return render(
-    <MemoryRouter initialEntries={['/gm']}>
-      <Routes>
-        <Route
-          path="/console"
-          element={<><p>Role selection route</p><Link to="/gm">Return to GM console</Link></>}
-        />
-        <Route path="/gm" element={<GmConsole loadFacilitatorFeedListeners={loadFakeFacilitatorFeedListeners} />} />
-      </Routes>
-    </MemoryRouter>,
+    <CommandClientContext.Provider value={createCommandClient(commandTransport)}>
+      <MemoryRouter initialEntries={['/gm']}>
+        <Routes>
+          <Route
+            path="/console"
+            element={<><p>Role selection route</p><Link to="/gm">Return to GM console</Link></>}
+          />
+          <Route path="/gm" element={<GmConsole loadFacilitatorFeedListeners={loadFakeFacilitatorFeedListeners} />} />
+        </Routes>
+      </MemoryRouter>
+    </CommandClientContext.Provider>,
   );
 }
 
 beforeEach(() => {
+  commandTransport = createInMemoryCommandTransport();
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity(
     {

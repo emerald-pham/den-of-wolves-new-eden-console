@@ -3,7 +3,7 @@ import { findShip } from '@/data/ships';
 import { damageSystemIdsForShip } from '@/lib/chacauRepairLedger';
 import { parseWarriorRepairDronesLedger } from '@/lib/warriorRepairDronesLedger';
 import {
-  repairWithWarriorDrones,
+  warriorRepairDronesAction,
   type WarriorRepairDronesCommand,
 } from '@/lib/warriorRepairDronesService';
 import {
@@ -14,7 +14,8 @@ import {
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 const ROLE_ID = 'warrior-captain';
 
@@ -62,6 +63,7 @@ export default function WarriorRepairDronesPanel() {
     checkpoint: SessionAuthorityCheckpoint;
     command: WarriorRepairDronesCommand;
   } | null>(null);
+  const commands = useCommandClient();
   const retryRef = useRef(retry);
   retryRef.current = retry;
   const identity = JSON.stringify([
@@ -143,7 +145,7 @@ export default function WarriorRepairDronesPanel() {
           latest.revision > activeRetry.command.expectedRepairRevision) {
         setRetry({
           ...activeRetry,
-          command: { ...activeRetry.command, requestId: window.crypto.randomUUID(), expectedRepairRevision: latest.revision },
+          command: { ...activeRetry.command, expectedRepairRevision: latest.revision },
         });
       }
       return;
@@ -195,7 +197,6 @@ export default function WarriorRepairDronesPanel() {
       ? repairCommandAuthorityIsCurrent(retry.checkpoint, retry.command)
       : isCurrentSessionAuthority(retry.checkpoint)) ? retry : null;
     const command: WarriorRepairDronesCommand = activeRetry?.command ?? {
-      requestId: window.crypto.randomUUID(),
       expectedCycle: currentCycle,
       expectedRepairRevision: repairRevision,
       expectedDockingRevision: warrior?.dockingRevision ?? -1,
@@ -210,7 +211,16 @@ export default function WarriorRepairDronesPanel() {
     setError(null);
     setStatus(null);
     try {
-      const result = await repairWithWarriorDrones(command);
+      const outcome = await commands.send(warriorRepairDronesAction(command));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        if (!isCurrentSessionAuthority(checkpoint)) return;
+        // Only an unknown outcome keeps the exact retry: the command client resends its request id.
+        if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
+        setError({ checkpoint, message: outcome.error.message });
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         if (!repairCommandAuthorityIsCurrent(checkpoint, command)) return;
         recoveryRef.current = { checkpoint, command };
@@ -238,7 +248,7 @@ export default function WarriorRepairDronesPanel() {
         setRetry({
           checkpoint,
           stale: true,
-          command: { ...command, requestId: window.crypto.randomUUID(), expectedRepairRevision },
+          command: { ...command, expectedRepairRevision },
         });
         setStatus({ checkpoint, message: 'Repair state changed. Review the selected consoles, then explicitly retry with the current revision.' });
         return;
@@ -257,6 +267,8 @@ export default function WarriorRepairDronesPanel() {
       setRetry(null);
       setSystemIds([]);
     } catch (cause) {
+      // Only the client-side action builder throws: nothing was sent, so there is no exact retry.
+      setRetry(null);
       if (!isCurrentSessionAuthority(checkpoint)) return;
       setError({
         checkpoint,

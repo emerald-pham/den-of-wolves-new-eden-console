@@ -22,6 +22,7 @@ vi.mock('@/lib/firestore', async (importOriginal) => {
   };
 });
 
+import { wolfAgentDetectorTestAction } from '@/lib/wolfAgentDetectorService';
 import EndeavourResearchPanel from './EndeavourResearchPanel';
 
 // The in-memory server answers each callable the panels send through the command module.
@@ -826,4 +827,62 @@ it('ignores a delayed stale reply after the Scientist loses Endeavour authority'
   });
   expect(screen.queryByRole('button', { name: 'Retry choice with current revisions' })).not.toBeInTheDocument();
   expect(screen.queryByText(/research changed while this choice was being checked/i)).not.toBeInTheDocument();
+});
+
+it('does not treat a detector test that is already being sent as recorded (C3)', async () => {
+  const user = userEvent.setup();
+  mocks.read.mockResolvedValue({
+    ...workspace,
+    tracks: [...workspace.tracks, {
+      trackId: 'wolf-agent-detector', name: 'Wolf Agent Detector', crossedBoxes: 4,
+      totalBoxes: 4, currentMaterialCost: null, complete: true,
+    }],
+    progress: { ...workspace.progress, 'wolf-agent-detector': 4 },
+    scienceDevices: {
+      revision: 1, ecmBuilt: false, detectorBuilt: true, ecmUsed: false, shepherdMaterials: 20,
+      buildCosts: { 'ecm-device': 18, 'wolf-agent-detector': 10 },
+    },
+  });
+  mocks.detectorState.mockImplementation((_sessionId, _uid, onState) => {
+    onState({ cycle: 3, revision: 2, testsUsed: 1 });
+    return vi.fn();
+  });
+  mocks.runDetector.mockImplementation(() => new Promise(() => undefined));
+  void client.send(wolfAgentDetectorTestAction('target', 2));
+
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  await user.selectOptions(await screen.findByLabelText('Player to test'), 'target');
+  await user.click(screen.getByRole('button', { name: 'Run detector test' }));
+
+  expect(await screen.findByText('The detector test could not be recorded. Refresh the console and try again.')).toBeVisible();
+  expect(mocks.runDetector).toHaveBeenCalledTimes(1);
+});
+
+it('offers no exact research retry after a rate-limited refusal, which proves nothing committed (C5)', async () => {
+  const user = userEvent.setup();
+  mocks.advance.mockRejectedValueOnce(Object.assign(new Error('limiter bucket 9 for uid scientist'), {
+    code: 'functions/resource-exhausted', details: { commandError: 'rate-limited', retryAfterSeconds: 5 } }));
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
+
+  // The refusal settles the attempt and the panel reloads, so the next choice starts fresh.
+  await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(2));
+  expect(await screen.findByRole('button', { name: 'Advance standard research' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: 'Retry same research request' })).not.toBeInTheDocument();
+});
+
+it('offers no exact device purchase retry after a rate-limited refusal (C5)', async () => {
+  const user = userEvent.setup();
+  mocks.read.mockResolvedValue({ ...workspace, scienceDevices: {
+    ...workspace.scienceDevices, buildCosts: { 'ecm-device': 18, 'wolf-agent-detector': null },
+  } });
+  mocks.buildDevice.mockRejectedValueOnce(Object.assign(new Error('limiter bucket 9 for uid scientist'), {
+    code: 'functions/resource-exhausted', details: { commandError: 'rate-limited', retryAfterSeconds: 5 } }));
+  render(wrap(<EndeavourResearchPanel control={control} />));
+
+  const devices = await screen.findByRole('region', { name: 'Science device construction controls' });
+  await user.click(within(devices).getByRole('button', { name: 'Build ECM Device for 18 materials' }));
+
+  expect(await within(devices).findByRole('alert')).toHaveTextContent(/too many requests/i);
+  expect(within(devices).queryByRole('button', { name: 'Retry same science device purchase' })).not.toBeInTheDocument();
 });

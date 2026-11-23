@@ -250,7 +250,6 @@ export function chacauRepairAction(command: ChacauRepairCommand): ActionSpec<Cha
       expectedCycle: command.expectedCycle,
       expectedHostShipId: command.expectedHostShipId,
     },
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (isRecord(data) && data.status === 'stale') {
         return isBoundStaleResult(data, request, command) && hasCurrentChacauHolderAuthority(binding, true)

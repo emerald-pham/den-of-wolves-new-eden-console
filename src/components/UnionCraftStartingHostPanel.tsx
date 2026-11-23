@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { findShip } from '@/data/ships';
 import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
-import { setUnionCraftStartingHost, UNION_CRAFT_STARTING_HOSTS } from '@/lib/unionCraftSetupService';
+import { unionCraftStartingHostAction, UNION_CRAFT_STARTING_HOSTS } from '@/lib/unionCraftSetupService';
 import { useSessionStore } from '@/store/useSessionStore';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 interface ViewProps {
   craftId: 'wobbly' | 'ally';
@@ -39,6 +40,7 @@ export default function UnionCraftStartingHostPanel() {
   const instance = useSessionStore(state => state.gmInstance);
   const connection = useSessionStore(state => state.connection);
   const freshness = useSessionStore(state => state.sessionSnapshotFreshness);
+  const commands = useCommandClient();
   const [busy, setBusy] = useState(false), [status, setStatus] = useState('');
   const scope = `${session?.id}:${me?.uid}:${instance?.id}`;
   const scopeRef = useRef(scope); scopeRef.current = scope;
@@ -52,9 +54,13 @@ export default function UnionCraftStartingHostPanel() {
     const binding = scope;
     setBusy(true); setStatus('');
     try {
-      await setUnionCraftStartingHost(craftId, hostShipId);
-      if (scopeRef.current === binding) setStatus('Starting host saved. Check the live docking list before starting play.');
+      const outcome = await commands.send(unionCraftStartingHostAction(craftId, hostShipId));
+      if (outcome.kind === 'dropped' || scopeRef.current !== binding) return;
+      setStatus(outcome.kind === 'reply'
+        ? 'Starting host saved. Check the live docking list before starting play.'
+        : outcome.error.message);
     } catch (error) {
+      // Only the client-side action builder throws: the facilitator or setup changed before sending.
       if (scopeRef.current === binding) setStatus(caughtErrorMessage(error, 'Starting host could not be saved. Review setup and try again.'));
     } finally { if (scopeRef.current === binding) setBusy(false); }
   }

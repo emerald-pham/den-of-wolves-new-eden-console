@@ -4,6 +4,7 @@ import type { WolfAttackMemberView } from '@/types/game';
 import { useWolfAttackChoiceAuthority, useWolfAttackChoiceController } from '@/lib/wolfAttackChoiceController';
 import { wolfEscortRangeAction, wolfEscortRangeRead,
   type WolfEscortRange, type WolfEscortSourceId, type WolfEscortChoiceView } from '@/lib/wolfEscortRangeService';
+import { CommandFailure, expectReply } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { WolfFighterRangeActionPanelView } from './WolfFighterRangeActionPanel';
 import { DioneMaliadesRangeActionPanelView } from './DioneMaliadesRangeActions';
@@ -22,12 +23,11 @@ export default function WolfEscortRangeActionPanel({ sourceId, range }: Readonly
   // The choice controller shows a thrown error's text, so only normalised or client-authored copy is thrown.
   const read = useCallback(async () => {
     const outcome = await commands.read(wolfEscortRangeRead(range, sourceId));
-    if (outcome.kind === 'error') throw new Error(outcome.error.message);
+    if (outcome.kind === 'error') throw new CommandFailure(outcome.error);
     return outcome.reply;
   }, [commands, range, sourceId]);
   const commit = useCallback(async (view: WolfEscortChoiceView, choices: Parameters<typeof wolfEscortRangeAction>[2]) => {
-    const outcome = await commands.send(wolfEscortRangeAction(view, sourceId, choices));
-    if (outcome.kind === 'error') throw new Error(outcome.error.message);
+    await expectReply(commands.send(wolfEscortRangeAction(view, sourceId, choices)));
   }, [commands, sourceId]);
   const expectedStep = useCallback((member: WolfAttackMemberView) => member.currentStep === range, [range]);
   const readMatches = useCallback((value: WolfEscortChoiceView, member: WolfAttackMemberView) =>

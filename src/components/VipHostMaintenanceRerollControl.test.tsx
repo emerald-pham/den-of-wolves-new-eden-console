@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({ onSnapshot: vi.fn() }));
 vi.mock('firebase/firestore', () => ({ doc: () => 'benefit-doc', onSnapshot: mocks.onSnapshot }));
 vi.mock('@/lib/firestore', () => ({ db: () => 'firestore' }));
 
+import { hostedShipMaintenanceRerollAction } from '@/lib/vipHostService';
 import VipHostMaintenanceRerollControl from './VipHostMaintenanceRerollControl';
 
 const maintenanceCycle = { turn: 4, step: 4, revision: 7, results: {}, charges: [], refuelled: [],
@@ -88,4 +89,21 @@ it('shows static copy instead of the listener text when the hosted benefit canno
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'The hosted maintenance benefit is unavailable. Refresh the ship console and try again.');
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+it('does not report the reroll as recorded when the same reroll is already being sent (C3)', async () => {
+  transport.handle(() => new Promise(() => undefined));
+  const commands = createCommandClient(transport);
+  void commands.send(hostedShipMaintenanceRerollAction({ shipId: 'aegis', expectedCycle: 4, expectedGrantRevision: 1,
+    expectedMaintenanceRevision: 7, dieIndex: 0, consoleRoleId: 'aegis-engineer' }));
+  render(<CommandClientContext.Provider value={commands}>
+    <VipHostMaintenanceRerollControl shipId="aegis" shipLabel="AEGIS" cycle={4}
+      maintenanceCycle={maintenanceCycle} canUseGrant consoleRoleId="aegis-engineer" />
+  </CommandClientContext.Provider>);
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Reroll one maintenance die' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'The hosted maintenance reroll could not be recorded. Refresh the ship console and try again.');
+  expect(transport.calls).toHaveLength(1);
 });

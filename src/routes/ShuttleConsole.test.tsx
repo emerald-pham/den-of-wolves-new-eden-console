@@ -10,7 +10,6 @@ import { consoleRoleRoute } from '@/lib/consoleRole';
 import { recommendedRoleIds } from '@/data/rolePresets';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
-import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
@@ -177,18 +176,10 @@ vi.mock('@/lib/firestore', async (importOriginal) => ({
     return vi.fn();
   }),
 }));
-vi.mock('@/lib/blacksmithRepairService', async (importOriginal) => ({
-  ...(await importOriginal<typeof BlacksmithRepairServiceModule>()),
-  repairConsolesFromBlacksmith: vi.fn().mockResolvedValue({
-    status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
-    materialsRemaining: 4, cycle: 3, repairRevision: 1,
-  }),
-}));
 const { dismissPressDispatch, publishPressDispatch } = await import('@/lib/pressDispatchService');
 const { releaseConsoleRole, selectConsoleRole } = await import('@/lib/sessionService');
 const { subscribeConnectedPlayers } = await import('@/lib/firestore');
 const { subscribeShuttleDeparture } = await import('@/lib/firestore');
-const { repairConsolesFromBlacksmith } = await import('@/lib/blacksmithRepairService');
 const { requestScout } = await import('@/lib/scoutRequestService');
 
 function deferred<T>() {
@@ -256,14 +247,36 @@ function prepareBlacksmithRepairState() {
   return useSessionStore.getState();
 }
 
-function staleBlacksmithReply(requestId: string) {
+/** The wire stale reply for this exact Blacksmith repair request. */
+function staleBlacksmithReply(payload: CommandPayload) {
   return {
-    status: 'stale' as const, sessionId: 's1', requestId, shuttleId: 'blacksmith' as const,
-    expectedHostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
+    status: 'stale', sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: 'blacksmith',
+    expectedHostShipId: 'icebreaker', systemIds: [...(payload.systemIds as string[])].sort(),
     expectedControlRevision: 2, currentControlRevision: 3,
     expectedRepairRevision: 0, currentRepairRevision: 0,
     expectedCycle: 3, currentCycle: 3,
   };
+}
+
+/** The wire reply for a committed Blacksmith repair of this exact request. */
+const blacksmithRepairReply = (patch: Readonly<Record<string, unknown>> = {}) => (payload: CommandPayload) => ({
+  status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: 'blacksmith',
+  hostShipId: 'icebreaker', systemIds: [...(payload.systemIds as string[])].sort(), materialsRemaining: 4,
+  cycle: payload.expectedCycle, repairRevision: (payload.expectedRepairRevision as number) + 1, ...patch,
+});
+
+/** The Blacksmith repair commands the console sent. */
+const blacksmithRepairCalls = () =>
+  shuttleCommands.calls.filter(({ callable }) => callable === 'repairConsolesFromBlacksmith');
+
+/** Answer the next Blacksmith repairs in order; every other shuttle command keeps its committed reply. */
+function answerBlacksmithRepairs(...answers: ((payload: CommandPayload) => unknown)[]): void {
+  shuttleCommands.handle((callable, payload) => {
+    if (callable !== 'repairConsolesFromBlacksmith') return committedShuttleReply(callable, payload);
+    const answer = answers.shift();
+    if (!answer) throw new Error('No Blacksmith repair reply left.');
+    return answer(payload);
+  });
 }
 
 beforeEach(() => {
@@ -311,11 +324,6 @@ beforeEach(() => {
   movementServer.completeShuttleArrival.mockReset();
   movementServer.completeShuttleArrival.mockResolvedValue({
     hostShipId: 'icebreaker', arrivedAt: '2026-09-22T12:00:00.000Z',
-  });
-  vi.mocked(repairConsolesFromBlacksmith).mockReset();
-  vi.mocked(repairConsolesFromBlacksmith).mockResolvedValue({
-    status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
-    materialsRemaining: 4, cycle: 3, repairRevision: 1,
   });
   sessionStorage.clear();
   useSessionStore.getState().reset();
@@ -1669,6 +1677,7 @@ it('repairs selected Icebreaker consoles through the live Blacksmith control', a
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
 
+  answerBlacksmithRepairs(blacksmithRepairReply());
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}>
     <Routes><Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} /></Routes>
   </MemoryRouter>);
@@ -1678,13 +1687,11 @@ it('repairs selected Icebreaker consoles through the live Blacksmith control', a
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledWith(
-    expect.objectContaining({
-      requestId: expect.any(String), systemIds: ['reactor', 'storage'],
-      expectedControlRevision: 2, expectedRepairRevision: 0, expectedCycle: 3,
-      expectedHostShipId: 'icebreaker',
-    }),
-  ));
+  await waitFor(() => expect(blacksmithRepairCalls()).toEqual([{ callable: 'repairConsolesFromBlacksmith', payload: {
+    sessionId: 's1', requestId: expect.any(String), systemIds: ['reactor', 'storage'],
+    expectedControlRevision: 2, expectedRepairRevision: 0, expectedCycle: 3,
+    expectedHostShipId: 'icebreaker',
+  } }]));
   expect(await screen.findByText(/repaired 2 consoles.*4 materials remain/i)).toHaveAttribute('role', 'status');
 
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
@@ -1707,8 +1714,9 @@ it('repairs selected Icebreaker consoles through the live Blacksmith control', a
 
 it('shows normalised copy, not server text, when a Blacksmith repair is rejected', async () => {
   const user = userEvent.setup();
-  vi.mocked(repairConsolesFromBlacksmith).mockRejectedValueOnce(Object.assign(
-    new Error('raw server detail: repair ledger rev 0 != 1'), { code: 'functions/permission-denied' }));
+  answerBlacksmithRepairs(() => {
+    throw Object.assign(new Error('raw server detail: repair ledger rev 0 != 1'), { code: 'functions/permission-denied' });
+  });
   const state = useSessionStore.getState();
   state.setSession({
     ...state.session!, phase: 'active', currentTurn: 3,
@@ -1752,8 +1760,8 @@ it('shows normalised copy, not server text, when a Blacksmith repair is rejected
 it('keeps an eligible Blacksmith selection and waits for the newer live projection before explicit retry', async () => {
   const user = userEvent.setup();
   const state = prepareBlacksmithRepairState();
-  const response = deferred<Awaited<ReturnType<typeof repairConsolesFromBlacksmith>>>();
-  vi.mocked(repairConsolesFromBlacksmith).mockReturnValueOnce(response.promise);
+  const response = deferred<unknown>();
+  answerBlacksmithRepairs(() => response.promise, blacksmithRepairReply());
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1762,9 +1770,9 @@ it('keeps an eligible Blacksmith selection and waits for the newer live projecti
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(repairConsolesFromBlacksmith).mock.calls[0]![0];
-  await act(async () => response.resolve(staleBlacksmithReply(original.requestId)));
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(1));
+  const original = blacksmithRepairCalls()[0]!.payload;
+  await act(async () => response.resolve(staleBlacksmithReply(original)));
 
   expect(await within(repair).findByText(/waiting for the current live projection before retrying/i))
     .toBeInTheDocument();
@@ -1772,7 +1780,7 @@ it('keeps an eligible Blacksmith selection and waits for the newer live projecti
   expect(within(repair).getByRole('checkbox', { name: 'Storage' })).toBeChecked();
   expect(within(repair).queryByRole('button', { name: 'Retry repair with current revisions' }))
     .not.toBeInTheDocument();
-  expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1);
+  expect(blacksmithRepairCalls()).toHaveLength(1);
 
   const current = useSessionStore.getState().session!;
   act(() => state.setSession({
@@ -1781,8 +1789,8 @@ it('keeps an eligible Blacksmith selection and waits for the newer live projecti
   }));
   const retry = await within(repair).findByRole('button', { name: 'Retry repair with current revisions' });
   await user.click(retry);
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(2));
-  const retried = vi.mocked(repairConsolesFromBlacksmith).mock.calls[1]![0];
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(2));
+  const retried = blacksmithRepairCalls()[1]!.payload;
   expect(retried).toMatchObject({
     systemIds: ['reactor', 'storage'], expectedControlRevision: 3,
     expectedRepairRevision: 0, expectedCycle: 3, expectedHostShipId: 'icebreaker',
@@ -1795,8 +1803,8 @@ it('keeps an eligible Blacksmith selection and waits for the newer live projecti
 it('does not offer Blacksmith retry from a future-cycle repair ledger', async () => {
   const user = userEvent.setup();
   const state = prepareBlacksmithRepairState();
-  const response = deferred<Awaited<ReturnType<typeof repairConsolesFromBlacksmith>>>();
-  vi.mocked(repairConsolesFromBlacksmith).mockReturnValueOnce(response.promise);
+  const response = deferred<unknown>();
+  answerBlacksmithRepairs(() => response.promise, blacksmithRepairReply());
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1804,8 +1812,8 @@ it('does not offer Blacksmith retry from a future-cycle repair ledger', async ()
   const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(repairConsolesFromBlacksmith).mock.calls[0]![0];
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(1));
+  const original = blacksmithRepairCalls()[0]!.payload;
   const current = state.session!;
   act(() => state.setSession({
     ...current,
@@ -1814,12 +1822,12 @@ it('does not offer Blacksmith retry from a future-cycle repair ledger', async ()
       cycle: 4, revision: 3, hosts: [{ shipId: 'aegis', systemIds: ['reactor'] }],
     },
   }));
-  await act(async () => response.resolve(staleBlacksmithReply(original.requestId)));
+  await act(async () => response.resolve(staleBlacksmithReply(original)));
 
   expect(await screen.findByText(/Blacksmith repair authority changed/i)).toBeInTheDocument();
   expect(within(repair).queryByRole('button', { name: 'Retry repair with current revisions' }))
     .not.toBeInTheDocument();
-  expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1);
+  expect(blacksmithRepairCalls()).toHaveLength(1);
 });
 
 it('allows a connected fleet-group player holding handed-off Blacksmith to repair under their role', async () => {
@@ -1831,10 +1839,7 @@ it('allows a connected fleet-group player holding handed-off Blacksmith to repai
     shuttleControl: { blacksmith: { ...current.shuttleControl!.blacksmith!, ownerUid: 'engineer-owner' } },
   }));
   state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-captain', activeConsoleRoleId: 'icebreaker-captain' });
-  vi.mocked(repairConsolesFromBlacksmith).mockResolvedValueOnce({
-    status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor'],
-    materialsRemaining: 8, cycle: 3, repairRevision: 1,
-  });
+  answerBlacksmithRepairs(blacksmithRepairReply({ materialsRemaining: 8 }));
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1842,20 +1847,18 @@ it('allows a connected fleet-group player holding handed-off Blacksmith to repai
   const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledWith(
-    expect.objectContaining({
-      requestId: expect.any(String), systemIds: ['reactor'], expectedControlRevision: 2,
-      expectedRepairRevision: 0, expectedCycle: 3, expectedHostShipId: 'icebreaker',
-    }),
-  ));
+  await waitFor(() => expect(blacksmithRepairCalls()).toEqual([{ callable: 'repairConsolesFromBlacksmith', payload: {
+    sessionId: 's1', requestId: expect.any(String), systemIds: ['reactor'], expectedControlRevision: 2,
+    expectedRepairRevision: 0, expectedCycle: 3, expectedHostShipId: 'icebreaker',
+  } }]));
   expect(await screen.findByText(/repaired 1 console.*8 materials remain/i)).toHaveAttribute('role', 'status');
 });
 
 it('uses a live Blacksmith projection that arrived before its stale response', async () => {
   const user = userEvent.setup();
   const state = prepareBlacksmithRepairState();
-  const response = deferred<Awaited<ReturnType<typeof repairConsolesFromBlacksmith>>>();
-  vi.mocked(repairConsolesFromBlacksmith).mockReturnValueOnce(response.promise);
+  const response = deferred<unknown>();
+  answerBlacksmithRepairs(() => response.promise, blacksmithRepairReply());
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1864,21 +1867,21 @@ it('uses a live Blacksmith projection that arrived before its stale response', a
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('checkbox', { name: 'Storage' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(repairConsolesFromBlacksmith).mock.calls[0]![0];
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(1));
+  const original = blacksmithRepairCalls()[0]!.payload;
   const current = state.session!;
   act(() => state.setSession({
     ...current,
     shuttleControl: { blacksmith: { ...current.shuttleControl!.blacksmith!, revision: 3 } },
   }));
-  await act(async () => response.resolve(staleBlacksmithReply(original.requestId)));
+  await act(async () => response.resolve(staleBlacksmithReply(original)));
 
   const retry = await within(repair).findByRole('button', { name: 'Retry repair with current revisions' });
   expect(retry).toBeEnabled();
   expect(within(repair).getByRole('checkbox', { name: 'Reactor' })).toBeChecked();
   await user.click(retry);
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(2));
-  const retried = vi.mocked(repairConsolesFromBlacksmith).mock.calls[1]![0];
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(2));
+  const retried = blacksmithRepairCalls()[1]!.payload;
   expect(retried.expectedControlRevision).toBe(3);
   expect(retried.requestId).not.toBe(original.requestId);
 });
@@ -1886,8 +1889,8 @@ it('uses a live Blacksmith projection that arrived before its stale response', a
 it('drops Blacksmith stale recovery when holder authority changes while the request is pending', async () => {
   const user = userEvent.setup();
   const state = prepareBlacksmithRepairState();
-  const response = deferred<Awaited<ReturnType<typeof repairConsolesFromBlacksmith>>>();
-  vi.mocked(repairConsolesFromBlacksmith).mockReturnValueOnce(response.promise);
+  const response = deferred<unknown>();
+  answerBlacksmithRepairs(() => response.promise, blacksmithRepairReply());
   render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1895,19 +1898,19 @@ it('drops Blacksmith stale recovery when holder authority changes while the requ
   const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
   await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
   await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
-  await waitFor(() => expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(repairConsolesFromBlacksmith).mock.calls[0]![0];
+  await waitFor(() => expect(blacksmithRepairCalls()).toHaveLength(1));
+  const original = blacksmithRepairCalls()[0]!.payload;
   const current = state.session!;
   act(() => state.setSession({
     ...current,
     shuttleControl: { blacksmith: { ...current.shuttleControl!.blacksmith!, holderUid: 'other', revision: 3 } },
   }));
-  await act(async () => response.resolve(staleBlacksmithReply(original.requestId)));
+  await act(async () => response.resolve(staleBlacksmithReply(original)));
 
   await waitFor(() => expect(within(repair).queryByRole('button', {
     name: 'Retry repair with current revisions',
   })).not.toBeInTheDocument());
-  expect(repairConsolesFromBlacksmith).toHaveBeenCalledTimes(1);
+  expect(blacksmithRepairCalls()).toHaveLength(1);
 });
 
 it('opens Black Sheep on its Shepherd Engineer route with the owned recharge envelope', async () => {
@@ -2841,7 +2844,6 @@ it.each([
     }),
     /old recharge request cannot carry into this cycle/i,
   ],
-  ['an unclassified error', new Error('The recharge outcome could not be classified.'), /fleet service is temporarily unavailable/i],
 ])('does not offer exact replay after %s', async (_label, failure, expectedStatus) => {
   const user = userEvent.setup();
   const state = useSessionStore.getState();
@@ -2903,6 +2905,70 @@ it.each([
   expect(await screen.findByText(expectedStatus)).toBeVisible();
   expect(within(panel).queryByRole('button', { name: 'Retry exact recharge request' })).not.toBeInTheDocument();
   expect(within(panel).queryByRole('button', { name: 'Retry recharge with current revisions' })).not.toBeInTheDocument();
+});
+
+it('offers the exact recharge replay after an unclassified failure, whose outcome is unknown (C5)', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
+      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
+    shuttleDockings: [{ shuttleId: 'wobbly', shipId: 'refinery-124', dockedAt: 'now' }],
+    shuttleFuelled: { wobbly: true },
+    shuttleControl: { wobbly: {
+      shuttleId: 'wobbly', ownerRoleId: 'joint-engineering-quellon-refinery', ownerUid: 'u1',
+      holderUid: 'u1', revision: 4,
+    } },
+    maintenanceCycles: { 'refinery-124': {
+      step: 0, revision: 9, turn: 2, results: { '7': 'Maintenance cycle complete.' },
+      charges: ['jump-drive'], refuelled: ['wobbly'], completedAt: '2026-09-21T12:00:00.000Z',
+    } },
+    shipDamage: { 'refinery-124': { damagedSystemIds: [], destroyed: false } },
+    shipResources: { 'refinery-124': {
+      ore: 8, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2,
+    } },
+    serviceShuttleRecharges: {},
+  });
+  state.setMe({
+    ...state.me!, assignedRoleId: 'joint-engineering-quellon-refinery',
+    activeConsoleRoleId: 'joint-engineering-quellon-refinery', fleetGroupId: 'fleet-1',
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  answerShuttleCommands(() => {
+    const current = useSessionStore.getState().session!;
+    act(() => state.setSession({
+      ...current, currentTurn: 3,
+      turnPhase: {
+        turn: 3, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
+        openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+      },
+      maintenanceCycles: { 'refinery-124': {
+        ...current.maintenanceCycles!['refinery-124']!, turn: 3, revision: 10,
+      } },
+    }));
+    throw new Error('The recharge outcome could not be classified.');
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/wobbly']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'fuel-refinery');
+  await user.clear(within(panel).getByLabelText('Service recharge ore to refine'));
+  await user.type(within(panel).getByLabelText('Service recharge ore to refine'), '4');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+
+  // A code-less failure may have committed, so the command module keeps its request id and the panel offers the replay.
+  await user.click(await within(panel).findByRole('button', { name: 'Retry exact recharge request' }));
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
 });
 
 it.each([
@@ -3607,4 +3673,37 @@ it('ignores a deferred manual retry after identity changes and preserves the new
     hostShipId: 'icebreaker', arrivedAt: '2026-09-22T12:01:00.000Z',
   }));
   expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Shuttle arrived at Icebreaker.');
+});
+
+it('offers the exact cargo retry for every outcome the command module keeps unsettled, such as an aborted transaction (C5)', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', ...cargoPhase('lifted'), activeRoleIds: ['quellon-explorer'], activeVesselIds: ['quellon'],
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    shuttleCargo: { hummingbird: { food: 1, water: 2 } },
+    shuttleDockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'SESSION START' }],
+    shuttleControl: { hummingbird: {
+      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'u1',
+      holderUid: 'u1', revision: 3,
+    } },
+  });
+  state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  answerShuttleCommands(() => { throw Object.assign(new Error('transaction 7 aborted'), { code: 'functions/aborted' }); },
+    (payload) => cargoReply(payload, 'replayed'));
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.clear(within(cargo).getByLabelText('Amount'));
+  await user.type(within(cargo).getByLabelText('Amount'), '2');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+
+  await user.click(await within(cargo).findByRole('button', { name: 'Retry exact cargo request' }));
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
 });

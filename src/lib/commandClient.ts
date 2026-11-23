@@ -1,22 +1,23 @@
 import { useSessionStore } from '@/store/useSessionStore';
 import {
-  commandErrorCode,
   commandErrorGuidance,
-  isRateLimitedCommandError,
   normalizeCommandError,
   type NormalizedCommandError,
 } from './commandErrors';
 import { FRESH_SERVER_AUTHORITY_MESSAGE, hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { callableCommandTransport, type CommandTransport } from './callableCommandTransport';
+import { ClientGuardError } from './clientGuardError';
 
-export { callableCommandTransport, type CommandTransport };
+export { callableCommandTransport, ClientGuardError, type CommandTransport };
 
 /**
  * The client command module: one way to send a game action to the server.
  *
- * A caller supplies an action spec. The module checks session freshness,
- * mints the request id (reusing it only while an earlier attempt's outcome is
- * unknown), binds the reply to the request, and returns the parsed reply or a
+ * A caller supplies an action spec. The module checks session freshness (an
+ * action sent here fails fast while the session is not fresh; actions that
+ * queue offline stay on the session outbox), mints the request id (reusing it
+ * while an earlier attempt's outcome is unknown, until a reply settles it),
+ * binds the reply to the request, and returns the parsed reply or a
  * normalised, player-safe error. Server authority is unchanged: the server
  * re-authorizes every command, and this module adds no client write.
  */
@@ -49,11 +50,6 @@ export interface ActionSpec<Reply> {
    * to `parseReply`, and `request.requestId` there names nothing sent.
    */
   readonly sendsRequestId?: false;
-  /**
-   * Actions sent through this module fail fast while the session is not fresh.
-   * Actions that queue offline stay on the session outbox for now.
-   */
-  readonly offline: 'fail-fast';
 }
 
 export type CommandResult<Reply> =
@@ -98,30 +94,46 @@ const CONFIRMED_REJECTION_CODES = new Set([
 ]);
 
 /**
- * The shared retry rule for a raw server failure: only a confirmed rejection
- * (or a rate limit, which runs before any mutation) proves nothing committed.
- * The session outbox and its attempt ledgers use the same rule.
+ * Refusal kinds that only a server decision produces (or a confirmed code maps
+ * to). A server that declared one of these reached a decision and did not
+ * commit, whatever transport code carried it. `conflict`, `unavailable-service`
+ * and `unknown` are not here: they also describe a lost or contended attempt.
  */
-export function causeOutcomeUnknown(cause: unknown): boolean {
-  const code = commandErrorCode(cause);
-  return !CONFIRMED_REJECTION_CODES.has(code) &&
-    !(code === 'resource-exhausted' && isRateLimitedCommandError(cause));
-}
+const REFUSAL_KINDS = new Set<NormalizedCommandError['kind']>([
+  'unauthenticated',
+  'unauthorized',
+  'invalid-phase',
+  'stale-revision',
+  'malformed-input',
+  'rate-limited',
+  'terminal-session',
+  'station-selection-required',
+]);
 
 /**
  * Whether a failed send may still have committed. While it may, the module keeps
- * the request id, so resending the same action is an exact retry; after a
- * confirmed rejection the next send starts fresh.
+ * the request id, so resending the same action is an exact retry. A confirmed
+ * rejection (by code or by a server-declared refusal kind) of a first attempt
+ * starts the next send fresh; a confirmed rejection of a retry keeps the earlier
+ * unknown attempt's id until a reply settles it. A send the module never made
+ * (`notSent`) is known. This is the one retry rule: the session outbox, its
+ * attempt ledgers and every panel use it, through `causeOutcomeUnknown` for a
+ * raw server failure.
  */
 export function commandOutcomeUnknown(error: NormalizedCommandError): boolean {
-  return !CONFIRMED_REJECTION_CODES.has(error.code) &&
-    !(error.code === 'resource-exhausted' && error.kind === 'rate-limited');
+  return error.notSent !== true && !CONFIRMED_REJECTION_CODES.has(error.code) && !REFUSAL_KINDS.has(error.kind);
+}
+
+/** The shared retry rule for a raw server failure: `commandOutcomeUnknown` of its normalised error. */
+export function causeOutcomeUnknown(cause: unknown): boolean {
+  return commandOutcomeUnknown(normalizeCommandError(cause));
 }
 
 const STALE_SESSION_ERROR: NormalizedCommandError = {
   kind: 'unavailable-service',
   code: 'unavailable',
   message: FRESH_SERVER_AUTHORITY_MESSAGE,
+  notSent: true,
 };
 
 const STALE_READ_ERROR: NormalizedCommandError = {
@@ -145,9 +157,19 @@ export function createCommandClient(
   transport: CommandTransport,
   mintRequestId: () => string = () => window.crypto.randomUUID(),
 ): CommandClient {
-  /** Request ids whose outcome is unknown, by retry key. */
+  /** The request id each retry key reuses, until a reply or a first-attempt rejection settles it. */
   const unsettled = new Map<string, string>();
+  /**
+   * Retry keys whose request id has had an unknown outcome. Such an id may have
+   * committed, so only a reply drops it: a refused retry or reconciliation
+   * probe proves nothing about the earlier attempt.
+   */
+  const uncertain = new Set<string>();
   const inFlight = new Set<string>();
+  const settle = (key: string) => {
+    unsettled.delete(key);
+    uncertain.delete(key);
+  };
 
   return {
     transport,
@@ -167,11 +189,15 @@ export function createCommandClient(
           : { sessionId, ...spec.payload });
         const bound = !sendsRequestId || spec.replyEchoesRequest === false || echoesRequest(data, requestId);
         const reply = bound ? spec.parseReply(data, { sessionId, requestId }) : undefined;
-        if (reply === undefined) return { kind: 'error', error: UNBOUND_REPLY_ERROR };
-        unsettled.delete(key);
+        if (reply === undefined) {
+          uncertain.add(key);
+          return { kind: 'error', error: UNBOUND_REPLY_ERROR };
+        }
+        settle(key);
         return { kind: 'reply', reply };
       } catch (cause) {
-        if (!causeOutcomeUnknown(cause)) unsettled.delete(key);
+        if (causeOutcomeUnknown(cause)) uncertain.add(key);
+        else if (!uncertain.has(key)) settle(key);
         return { kind: 'error', error: normalizeCommandError(cause), cause };
       } finally {
         inFlight.delete(key);
@@ -200,33 +226,44 @@ export class CommandFailure extends Error {
   }
 }
 
+export const DUPLICATE_COMMAND_MESSAGE = 'This command is already being sent. Wait for its result.';
+
 /**
  * For callers that expect a reply or a thrown error: the reply, or a thrown
- * CommandFailure. A dropped duplicate resolves undefined because the first send
- * still reports its own outcome.
+ * CommandFailure. A dropped duplicate throws `droppedMessage` (nothing was sent
+ * by this call), so a caller never shows success for it; the first send still
+ * reports its own outcome.
  */
-export async function expectReply<Reply>(pending: Promise<CommandResult<Reply>>): Promise<Reply | undefined> {
+export async function expectReply<Reply>(
+  pending: Promise<CommandResult<Reply>>,
+  droppedMessage: string = DUPLICATE_COMMAND_MESSAGE,
+): Promise<Reply> {
   const result = await pending;
   if (result.kind === 'error') throw new CommandFailure(result.error, { cause: result.cause });
-  return result.kind === 'reply' ? result.reply : undefined;
+  if (result.kind === 'dropped') {
+    throw new CommandFailure({ kind: 'conflict', code: 'aborted', message: droppedMessage, notSent: true });
+  }
+  return result.reply;
 }
 
-/** Player copy for any failure a command caller catches: a CommandFailure keeps its own copy. */
+/** Player copy for any failure a command caller catches: a CommandFailure or client guard keeps its own copy. */
 export function commandFailureMessage(cause: unknown): string {
-  return cause instanceof CommandFailure ? cause.message : normalizeCommandError(cause).message;
+  return cause instanceof CommandFailure || cause instanceof ClientGuardError
+    ? cause.message
+    : normalizeCommandError(cause).message;
 }
 
 /**
- * Player copy for any failure a panel catches, with the panel's own copy for a
- * value that is not an Error. A CommandFailure keeps its normalised copy; a
- * client-authored guard (an Error with no transport code, which never came
- * from the server) keeps its own copy; any server failure becomes normalised
- * copy, so server text never reaches the player.
+ * Player copy for any failure a panel catches. A CommandFailure keeps its
+ * normalised copy and a ClientGuardError its client-authored copy; a failure
+ * that carries a transport code becomes normalised copy, so server text never
+ * reaches the player; anything else (an engine TypeError, a plain Error, a
+ * value that is not an Error) gets the panel's own fallback.
  */
 export function caughtErrorMessage(cause: unknown, fallback: string): string {
-  if (cause instanceof CommandFailure) return cause.message;
-  if (!(cause instanceof Error)) return fallback;
-  return 'code' in cause ? normalizeCommandError(cause).message : cause.message;
+  if (cause instanceof CommandFailure || cause instanceof ClientGuardError) return cause.message;
+  if (typeof cause === 'object' && cause !== null && 'code' in cause) return normalizeCommandError(cause).message;
+  return fallback;
 }
 
 /** The client panels use unless a test supplies one built on the in-memory adapter. */

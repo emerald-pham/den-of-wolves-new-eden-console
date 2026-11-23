@@ -1,5 +1,5 @@
-import { transportCallable } from './callableCommandTransport';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec } from './commandClient';
+import { ClientGuardError } from './clientGuardError';
 import { useSessionStore } from '@/store/useSessionStore';
 import { SMALL_SHIPS } from '@/data/ships';
 import { REPLACEMENT_ROLE_CATALOG } from '@/data/replacementRoles';
@@ -8,7 +8,8 @@ import type { RepairDronesAbility } from '@/data/vessels/templates';
 /**
  * The shared client side of the printed small-ship Repair Drones system. Each
  * small ship opts in through `repairDrones` in its vessel definition; the
- * callable remains the only authority for the repair.
+ * callable remains the only authority for the repair, and the command module
+ * sends it.
  */
 
 /** A small ship's Repair Drones configuration resolved against the vessel registry. */
@@ -33,8 +34,8 @@ export function repairDronesAbilityFor(vesselId: string): RepairDronesAbilityPro
   return PROFILES.get(vesselId);
 }
 
+/** One Repair Drones choice; the command module adds the session and request id. */
 export interface RepairDronesCommand {
-  readonly requestId: string;
   readonly expectedCycle: number;
   readonly expectedRepairRevision: number;
   readonly expectedDockingRevision: number;
@@ -94,19 +95,22 @@ function replySelection(profile: RepairDronesAbilityProfile, value: Record<strin
   return profile.maxConsoles === 1 ? [value.systemId as string] : [...value.systemIds as string[]];
 }
 
-/** Ask the small ship's callable to repair consoles on its current docked host. */
-export async function repairWithDrones(
+/**
+ * One small-ship Repair Drones request, as an action spec for the command
+ * module, which adds the session and request id and owns exact retries. It
+ * refuses, before sending, a selection that cannot repair, and accepts only a
+ * reply bound to this request; a stale reply also needs the same Captain.
+ */
+export function repairDronesAction(
   vesselId: string,
   command: RepairDronesCommand,
-): Promise<RepairDronesResult> {
+): ActionSpec<RepairDronesResult> {
   const profile = PROFILES.get(vesselId);
   if (!profile) throw new Error(`The ${vesselId} vessel has no Repair Drones.`);
   const { captainRoleId, materialsSpent } = profile;
   const { session, me } = useSessionStore.getState();
-  if (!session) throw new Error(`Reconnect before using ${profile.name} Repair Drones.`);
-  requireFreshSessionAuthority();
-  if (!/^[\w-]{1,128}$/.test(command.requestId) ||
-      !Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
+  if (!session) throw new ClientGuardError(`Reconnect before using ${profile.name} Repair Drones.`);
+  if (!Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
       !Number.isSafeInteger(command.expectedRepairRevision) || command.expectedRepairRevision < 0 ||
       command.expectedRepairRevision >= Number.MAX_SAFE_INTEGER ||
       !Number.isSafeInteger(command.expectedDockingRevision) || command.expectedDockingRevision < 0 ||
@@ -115,67 +119,66 @@ export async function repairWithDrones(
       command.systemIds.length > profile.maxConsoles ||
       command.systemIds.some((id) => typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id)) ||
       new Set(command.systemIds).size !== command.systemIds.length) {
-    throw new Error('The Repair Drones selection is invalid. Refresh the console and try again.');
+    throw new ClientGuardError('The Repair Drones selection is invalid. Refresh the console and try again.');
   }
   const { systemIds, ...rest } = command;
-  const payload = { sessionId: session.id, ...rest, ...wireSelection(profile, systemIds) };
-  const response = await transportCallable<typeof payload, unknown>(profile.callable)(payload);
-  const result = response.data;
-  if (!record(result)) {
-    throw new Error('The Repair Drones response was malformed.');
-  }
-  const value = result;
-  if (value.status === 'stale') {
-    if (!currentCaptainAuthorityMatches(captainRoleId, session.id, me?.uid)) {
-      throw new Error('The Repair Drones authority changed while the request was pending.');
-    }
-    const keys = [
-      'status', 'sessionId', 'requestId', 'actorUid', 'actorRoleId', 'smallShipId',
-      'hostShipId', profile.maxConsoles === 1 ? 'systemId' : 'systemIds', 'expectedCycle', 'cycle',
-      'expectedRepairRevision', 'repairRevision', 'expectedDockingRevision', 'dockingRevision', 'repairCycle',
-    ];
-    if (!hasExactKeys(value, keys) || me?.role !== 'player' ||
-        me.replacementRoleId !== captainRoleId || me.activeConsoleRoleId !== null || me.seatId !== null ||
-        value.sessionId !== session.id || value.requestId !== command.requestId ||
-        value.actorUid !== me.uid || value.actorRoleId !== me.replacementRoleId ||
-        value.smallShipId !== vesselId || value.hostShipId !== command.expectedHostShipId ||
-        !selectionMatches(profile, value, systemIds) ||
-        value.expectedCycle !== command.expectedCycle || value.cycle !== command.expectedCycle ||
-        value.expectedRepairRevision !== command.expectedRepairRevision ||
-        !Number.isSafeInteger(value.repairRevision) || (value.repairRevision as number) <= command.expectedRepairRevision ||
-        value.expectedDockingRevision !== command.expectedDockingRevision ||
-        value.dockingRevision !== command.expectedDockingRevision ||
-        !Number.isSafeInteger(value.repairCycle) || (value.repairCycle as number) < 0 ||
-        (value.repairCycle as number) > command.expectedCycle ||
-        (value.repairRevision as number) > (value.repairCycle as number) ||
-        (value.repairRevision as number) > command.expectedCycle) {
-      throw new Error('The Repair Drones response was malformed.');
-    }
-    return {
-      status: 'stale',
-      hostShipId: value.hostShipId as string,
-      systemIds: replySelection(profile, value),
-      cycle: value.cycle as number,
-      repairCycle: value.repairCycle as number,
-      repairRevision: value.repairRevision as number,
-    };
-  }
-  if ((value.status !== 'committed' && value.status !== 'replayed') ||
-      value.sessionId !== session.id || value.requestId !== command.requestId ||
-      value.smallShipId !== vesselId || value.hostShipId !== command.expectedHostShipId ||
-      !selectionMatches(profile, value, systemIds) || value.materialsSpent !== materialsSpent ||
-      !Number.isSafeInteger(value.materialsRemaining) || (value.materialsRemaining as number) < 0 ||
-      value.cycle !== command.expectedCycle || !Number.isSafeInteger(value.repairRevision) ||
-      value.repairRevision !== command.expectedRepairRevision + 1) {
-    throw new Error('The Repair Drones response was malformed.');
-  }
   return {
-    status: value.status,
-    hostShipId: value.hostShipId as string,
-    systemIds: replySelection(profile, value),
-    materialsSpent,
-    materialsRemaining: value.materialsRemaining as number,
-    cycle: value.cycle as number,
-    repairRevision: value.repairRevision as number,
+    callable: profile.callable,
+    payload: { ...rest, ...wireSelection(profile, systemIds) },
+    parseReply: (data, request) => {
+      if (!record(data)) return undefined;
+      const value = data;
+      if (value.status === 'stale') {
+        if (!currentCaptainAuthorityMatches(captainRoleId, request.sessionId, me?.uid)) return undefined;
+        const keys = [
+          'status', 'sessionId', 'requestId', 'actorUid', 'actorRoleId', 'smallShipId',
+          'hostShipId', profile.maxConsoles === 1 ? 'systemId' : 'systemIds', 'expectedCycle', 'cycle',
+          'expectedRepairRevision', 'repairRevision', 'expectedDockingRevision', 'dockingRevision', 'repairCycle',
+        ];
+        if (!hasExactKeys(value, keys) || me?.role !== 'player' ||
+            me.replacementRoleId !== captainRoleId || me.activeConsoleRoleId !== null || me.seatId !== null ||
+            value.sessionId !== request.sessionId || value.requestId !== request.requestId ||
+            value.actorUid !== me.uid || value.actorRoleId !== me.replacementRoleId ||
+            value.smallShipId !== vesselId || value.hostShipId !== command.expectedHostShipId ||
+            !selectionMatches(profile, value, systemIds) ||
+            value.expectedCycle !== command.expectedCycle || value.cycle !== command.expectedCycle ||
+            value.expectedRepairRevision !== command.expectedRepairRevision ||
+            !Number.isSafeInteger(value.repairRevision) || (value.repairRevision as number) <= command.expectedRepairRevision ||
+            value.expectedDockingRevision !== command.expectedDockingRevision ||
+            value.dockingRevision !== command.expectedDockingRevision ||
+            !Number.isSafeInteger(value.repairCycle) || (value.repairCycle as number) < 0 ||
+            (value.repairCycle as number) > command.expectedCycle ||
+            (value.repairRevision as number) > (value.repairCycle as number) ||
+            (value.repairRevision as number) > command.expectedCycle) {
+          return undefined;
+        }
+        return {
+          status: 'stale',
+          hostShipId: value.hostShipId as string,
+          systemIds: replySelection(profile, value),
+          cycle: value.cycle as number,
+          repairCycle: value.repairCycle as number,
+          repairRevision: value.repairRevision as number,
+        };
+      }
+      if ((value.status !== 'committed' && value.status !== 'replayed') ||
+          value.sessionId !== request.sessionId || value.requestId !== request.requestId ||
+          value.smallShipId !== vesselId || value.hostShipId !== command.expectedHostShipId ||
+          !selectionMatches(profile, value, systemIds) || value.materialsSpent !== materialsSpent ||
+          !Number.isSafeInteger(value.materialsRemaining) || (value.materialsRemaining as number) < 0 ||
+          value.cycle !== command.expectedCycle || !Number.isSafeInteger(value.repairRevision) ||
+          value.repairRevision !== command.expectedRepairRevision + 1) {
+        return undefined;
+      }
+      return {
+        status: value.status,
+        hostShipId: value.hostShipId as string,
+        systemIds: replySelection(profile, value),
+        materialsSpent,
+        materialsRemaining: value.materialsRemaining as number,
+        cycle: value.cycle as number,
+        repairRevision: value.repairRevision as number,
+      };
+    },
   };
 }

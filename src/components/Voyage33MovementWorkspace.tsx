@@ -16,7 +16,6 @@ import {
   type Voyage33MaintenanceState as Voyage33MaintenanceRuntimeState,
 } from '../../functions/src/voyage33Maintenance';
 import {
-  Voyage33MovementRejectedError,
   Voyage33MovementUncertainError,
   dockVoyage33Movement,
   jumpVoyage33Movement,
@@ -30,6 +29,9 @@ import Voyage33MovementPanel, {
 } from './Voyage33MovementPanel';
 import Voyage33MaintenancePanel from './Voyage33MaintenancePanel';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
+
+const UNCERTAIN_FALLBACK = 'The Voyage 33-0 result is uncertain. Retry the exact action.';
 
 type Outcome = Voyage33MovementPanelProps['outcome'];
 type Notice = Readonly<{ role: 'status' | 'alert'; message: string }>;
@@ -107,6 +109,7 @@ export default function Voyage33MovementWorkspace() {
   const connection = useSessionStore((state) => state.connection);
   const snapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const voyageMovementProjectionFresh = useSessionStore((state) => state.voyage33MovementProjectionFresh);
+  const commands = useCommandClient();
   const [outcome, setOutcome] = useState<Outcome>({ status: 'idle' });
   const [notice, setNotice] = useState<Notice | null>(null);
   const [uncertainAction, setUncertainAction] = useState<UncertainAction | null>(null);
@@ -272,7 +275,9 @@ export default function Voyage33MovementWorkspace() {
     setNotice(null);
     setOutcome({ status: 'pending', message: 'Waiting for the authenticated docking command receipt.' });
     try {
-      const receipt = await dockVoyage33Movement(hostShipId);
+      const receipt = await dockVoyage33Movement(commands, hostShipId);
+      // The same docking is already in flight; that send reports its own outcome.
+      if (!receipt) return;
       if (receipt.status === 'stale') {
         setUncertainAction(null);
         setProjectionGuard({
@@ -304,13 +309,11 @@ export default function Voyage33MovementWorkspace() {
         setOutcome({ status: 'pending', message: 'The command result is uncertain. Retry only the exact action below.' });
         setNotice({
           role: 'alert',
-          message: `UNCERTAIN // ${error.message}`,
+          message: `UNCERTAIN // ${caughtErrorMessage(error, UNCERTAIN_FALLBACK)}`,
         });
       } else {
         setUncertainAction(null);
-        const message = error instanceof Voyage33MovementRejectedError
-          ? error.message
-          : caughtErrorMessage(error, 'The docking command was rejected.');
+        const message = caughtErrorMessage(error, 'The docking command was rejected.');
         setOutcome({ status: 'denied', message });
       }
     }
@@ -320,7 +323,9 @@ export default function Voyage33MovementWorkspace() {
     setNotice(null);
     setOutcome({ status: 'pending', message: 'Waiting for the authenticated jump command receipt.' });
     try {
-      const receipt = await jumpVoyage33Movement(destination);
+      const receipt = await jumpVoyage33Movement(commands, destination);
+      // The same jump is already in flight; that send reports its own outcome.
+      if (!receipt) return;
       if (receipt.status === 'stale') {
         setUncertainAction(null);
         setProjectionGuard({
@@ -360,13 +365,11 @@ export default function Voyage33MovementWorkspace() {
         setOutcome({ status: 'pending', message: 'The command result is uncertain. Retry only the exact action below.' });
         setNotice({
           role: 'alert',
-          message: `UNCERTAIN // ${error.message}`,
+          message: `UNCERTAIN // ${caughtErrorMessage(error, UNCERTAIN_FALLBACK)}`,
         });
       } else {
         setUncertainAction(null);
-        const message = error instanceof Voyage33MovementRejectedError
-          ? error.message
-          : caughtErrorMessage(error, 'The jump command was rejected.');
+        const message = caughtErrorMessage(error, 'The jump command was rejected.');
         setOutcome({ status: 'denied', message });
       }
     }

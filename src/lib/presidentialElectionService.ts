@@ -25,7 +25,6 @@ function electionAction(callable: string, payload: Readonly<Record<string, unkno
       expectedRevision: session?.presidentialElection?.revision ?? 0,
       ...payload,
     },
-    offline: 'fail-fast',
     replyEchoesRequest: false,
     parseReply: (data) => typeof data === 'object' && data !== null ? data as ElectionReply : undefined,
   };

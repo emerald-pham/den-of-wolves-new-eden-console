@@ -1,4 +1,5 @@
-import { repairWithDrones } from './repairDronesAbility';
+import { repairDronesAction } from './repairDronesAbility';
+import type { ActionSpec } from './commandClient';
 import type { RepairDronesCommand } from './repairDronesAbility';
 
 /** Gorgoneion binding of the shared Repair Drones ability; its values live in `src/data/vessels/gorgoneion.ts`. */
@@ -30,10 +31,19 @@ export type GorgoneionRepairDronesResult =
   | GorgoneionRepairDronesCommittedResult
   | GorgoneionRepairDronesStaleResult;
 
-export async function repairWithGorgoneionDrones(
+/** One Gorgoneion Repair Drones request for the command module; its single console travels on `systemId`. */
+export function gorgoneionRepairDronesAction(
   command: GorgoneionRepairDronesCommand,
-): Promise<GorgoneionRepairDronesResult> {
+): ActionSpec<GorgoneionRepairDronesResult> {
   const { systemId, ...rest } = command;
-  const { systemIds, ...result } = await repairWithDrones('gorgoneion', { ...rest, systemIds: [systemId] });
-  return { ...result, systemId: systemIds[0] as string } as GorgoneionRepairDronesResult;
+  const spec = repairDronesAction('gorgoneion', { ...rest, systemIds: [systemId] });
+  return {
+    ...spec,
+    parseReply: (data, request) => {
+      const reply = spec.parseReply(data, request);
+      if (!reply) return undefined;
+      const { systemIds, ...result } = reply;
+      return { ...result, systemId: systemIds[0] as string } as GorgoneionRepairDronesResult;
+    },
+  };
 }

@@ -125,8 +125,6 @@ export function baseCapybaraCargoTransferAction(
   return {
     callable: 'transferBaseCapybaraCargo',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => parseTransferReply(data, request, command),
   };
 }

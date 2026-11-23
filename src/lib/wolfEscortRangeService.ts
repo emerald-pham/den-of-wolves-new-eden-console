@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { useSessionStore } from '@/store/useSessionStore';
 import { CommandFailure, type ActionSpec, type ReadSpec } from './commandClient';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
@@ -30,7 +31,7 @@ function escortAuthority(sourceId: WolfEscortSourceId): { sessionId: string; tur
       me.connected === false || me.replacementStatus != null || !me.fleetGroupId || me.activeConsoleRoleId !== roleId ||
       (me.assignedRoleId !== roleId && me.seatId !== roleId) || !positive(session.currentTurn) ||
       (sourceId === 'maliades' && (!control || control.holderUid !== me.uid || control.ownerRoleId !== roleId))) {
-    throw new Error('The current escort owner and custody are required.');
+    throw new ClientGuardError('The current escort owner and custody are required.');
   }
   return { sessionId: session.id, turn: session.currentTurn,
     key: JSON.stringify([sourceId, session.id, session.currentTurn, me.uid, me.connectionGeneration,
@@ -118,7 +119,6 @@ export function wolfEscortRangeAction(view: WolfEscortChoiceView, sourceId: Wolf
     callable: 'commitWolfEscortRangeActionChoice',
     payload,
     retryIdentity: JSON.stringify([view.attackId, payload]),
-    offline: 'fail-fast',
     // Accept only this attack's next-revision receipt, and only while the same escort authority holds.
     parseReply: (raw, request) => record(raw) && exact(raw, ['type', 'status', 'sessionId', 'requestId', 'attackId', 'turn', 'revision', 'range', 'sourceId', 'choiceStatus', 'actionCount']) &&
       raw.type === 'wolf-escort-range-action-choice' && (raw.status === 'committed' || raw.status === 'replayed') &&

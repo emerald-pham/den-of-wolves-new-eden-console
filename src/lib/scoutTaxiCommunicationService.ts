@@ -61,7 +61,6 @@ export function createScoutTaxiCommunicationActions(getContext: () => ScoutTaxiC
       payload: reconciling ? { ...attempt.fields, reconcileOnly: true } : attempt.fields,
       // A reconciliation retries the uncertain delivery, so it keeps that request id.
       retryIdentity: JSON.stringify(attempt.fields),
-      offline: 'fail-fast',
       parseReply: (reply, request) => {
         if (!record(reply) || Object.keys(reply).some(k => !REPLY_KEYS.includes(k)) ||
             !(reconciling ? ['replayed', 'not-delivered'] : ['committed', 'replayed']).includes(String(reply.status)) ||

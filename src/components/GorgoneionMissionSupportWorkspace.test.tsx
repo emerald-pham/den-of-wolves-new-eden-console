@@ -149,3 +149,36 @@ it('clears the inspected cards with static copy when the server refuses the appl
   expect(within(panel).queryByRole('group', { name: 'Card 1 — Queen of clubs' })).not.toBeInTheDocument();
   expect(within(panel).queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
+
+it('shows normalised copy, not exact-retry copy, when the server confirms it rejected the apply (C2)', async () => {
+  render(<GorgoneionMissionSupportWorkspace />);
+  const panel = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
+  await within(panel).findByRole('group', { name: 'Card 1 — Queen of clubs' });
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: dealt count 1'), { code: 'functions/failed-precondition' });
+  });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Apply deck support' }));
+
+  await waitFor(() => expect(within(panel).getByRole('status'))
+    .toHaveTextContent('The command could not be completed. Refresh the live state and try again.'));
+  expect(within(panel).queryByText(/reuse its request receipt/i)).not.toBeInTheDocument();
+});
+
+it('offers no exact retry when the client refuses to build the apply (C2)', async () => {
+  render(<GorgoneionMissionSupportWorkspace />);
+  const panel = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
+  await within(panel).findByRole('group', { name: 'Card 1 — Queen of clubs' });
+  // The panel accepts an absent console role, but the builder requires an explicit null.
+  act(() => {
+    const state = useSessionStore.getState();
+    const me: Record<string, unknown> = { ...state.me! };
+    delete me.activeConsoleRoleId;
+    state.setMe(me as unknown as NonNullable<typeof state.me>);
+  });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Apply deck support' }));
+
+  await waitFor(() => expect(within(panel).getByRole('status'))
+    .toHaveTextContent('Only the current Gorgoneion Captain may inspect mission support.'));
+  expect(within(panel).queryByText(/reuse its request receipt/i)).not.toBeInTheDocument();
+  expect(callsTo('applyGorgoneionMissionSupport')).toEqual([]);
+});

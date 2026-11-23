@@ -17,7 +17,6 @@ export async function recordApproachingVesselResponse(
     callable: 'recordApproachingVesselResponse',
     payload: { instanceId: gmInstance.id, expectedCrisisRevision: gmCrisisState.revision, expectedResponseRevision,
       crisisId: gmCrisisState.crisisId, ...response },
-    offline: 'fail-fast',
     // The recorded ruling is read back from the facilitator projection; the reply is only an acknowledgement.
     replyEchoesRequest: false,
     parseReply: (data) => typeof data === 'object' && data !== null ? data : undefined,

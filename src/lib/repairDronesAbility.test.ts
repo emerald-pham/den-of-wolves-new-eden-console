@@ -1,11 +1,8 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
-import { repairDronesAbilityFor, repairWithDrones } from './repairDronesAbility';
+import { ClientGuardError, createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport } from './inMemoryCommandTransport';
+import { repairDronesAbilityFor, repairDronesAction } from './repairDronesAbility';
 
 function seatCaptain(replacementRoleId: string) {
   const store = useSessionStore.getState();
@@ -22,12 +19,8 @@ function seatCaptain(replacementRoleId: string) {
 }
 
 const command = (systemIds: readonly string[]) => ({
-  requestId: 'drones-1', expectedCycle: 3, expectedRepairRevision: 0,
+  expectedCycle: 3, expectedRepairRevision: 0,
   expectedDockingRevision: 2, expectedHostShipId: 'icebreaker', systemIds,
-});
-
-beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
 });
 
 it('reads each drone vessel captain, cost and console limit from the vessel registry', () => {
@@ -44,39 +37,48 @@ it('reads each drone vessel captain, cost and console limit from the vessel regi
 
 it('sends the reference Warrior two-console repair and validates its six-material reply', async () => {
   seatCaptain('warrior-captain');
-  mocks.call.mockResolvedValue({ data: {
-    status: 'committed', sessionId: 's1', requestId: 'drones-1', smallShipId: 'warrior',
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({
+    status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, smallShipId: 'warrior',
     hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'], materialsSpent: 6,
     materialsRemaining: 3, cycle: 3, repairRevision: 1,
-  } });
-  await expect(repairWithDrones('warrior', command(['storage', 'reactor']))).resolves.toEqual({
+  }));
+
+  const result = await createCommandClient(transport, () => 'drones-1')
+    .send(repairDronesAction('warrior', command(['storage', 'reactor'])));
+
+  expect(transport.calls).toEqual([{ callable: 'repairWarriorWithDrones', payload: {
+    sessionId: 's1', requestId: 'drones-1', ...command(['storage', 'reactor']),
+  } }]);
+  expect(result).toEqual({ kind: 'reply', reply: {
     status: 'committed', hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
     materialsSpent: 6, materialsRemaining: 3, cycle: 3, repairRevision: 1,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'repairWarriorWithDrones');
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1', ...command(['storage', 'reactor']) });
+  } });
 });
 
 it('sends the single Gorgoneion console on its own wire field and validates its three-material reply', async () => {
   seatCaptain('gorgoneion-captain');
-  mocks.call.mockResolvedValue({ data: {
-    status: 'committed', sessionId: 's1', requestId: 'drones-1', smallShipId: 'gorgoneion',
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({
+    status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, smallShipId: 'gorgoneion',
     hostShipId: 'icebreaker', systemId: 'reactor', materialsSpent: 3,
     materialsRemaining: 2, cycle: 3, repairRevision: 1,
-  } });
-  await expect(repairWithDrones('gorgoneion', command(['reactor']))).resolves.toEqual({
-    status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor'],
-    materialsSpent: 3, materialsRemaining: 2, cycle: 3, repairRevision: 1,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'repairGorgoneionWithDrones');
-  expect(mocks.call).toHaveBeenCalledWith({
+  }));
+
+  const result = await createCommandClient(transport, () => 'drones-1')
+    .send(repairDronesAction('gorgoneion', command(['reactor'])));
+
+  expect(transport.calls).toEqual([{ callable: 'repairGorgoneionWithDrones', payload: {
     sessionId: 's1', requestId: 'drones-1', expectedCycle: 3, expectedRepairRevision: 0,
     expectedDockingRevision: 2, expectedHostShipId: 'icebreaker', systemId: 'reactor',
-  });
+  } }]);
+  expect(result).toEqual({ kind: 'reply', reply: {
+    status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor'],
+    materialsSpent: 3, materialsRemaining: 2, cycle: 3, repairRevision: 1,
+  } });
 });
 
-it('refuses a second Gorgoneion console before calling the backend', async () => {
+it('refuses a second Gorgoneion console with player-visible guard copy before sending', () => {
   seatCaptain('gorgoneion-captain');
-  await expect(repairWithDrones('gorgoneion', command(['storage', 'reactor']))).rejects.toThrow(/invalid/i);
-  expect(mocks.call).not.toHaveBeenCalled();
+  const build = () => repairDronesAction('gorgoneion', command(['storage', 'reactor']));
+  expect(build).toThrow(ClientGuardError);
+  expect(build).toThrow(/invalid/i);
 });

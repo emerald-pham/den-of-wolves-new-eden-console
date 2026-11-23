@@ -13,6 +13,7 @@ import {
   boaMissionReclamationWorkspaceRead,
   type BoaMissionReclamationChoiceCommand,
 } from '@/lib/boaMissionReclamationService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   halvedBoaReclamationDifficulty,
@@ -140,7 +141,10 @@ export default function BoaMissionReclamationPanel({ control, docking }: Props) 
       const outcome = await commands.send(boaMissionReclamationChoiceAction(command));
       if (outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
-        if (isCurrentSessionAuthority(checkpoint)) setError(outcome.error.message);
+        if (isCurrentSessionAuthority(checkpoint)) {
+          if (!commandOutcomeUnknown(outcome.error)) setPendingChoice(null);
+          setError(outcome.error.message);
+        }
         return;
       }
       const result = outcome.reply;

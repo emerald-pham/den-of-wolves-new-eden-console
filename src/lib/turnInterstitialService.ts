@@ -36,7 +36,6 @@ export async function clearTurnAdvanceInterstitial(
   const outcome = await commands.send<ClearCycleBriefingReply>({
     callable: 'clearTurnAdvanceInterstitial',
     payload: { expectedCycle: request.expectedCycle, expectedPausedAt: request.expectedPausedAt },
-    offline: 'fail-fast',
     replyEchoesRequest: false,
     parseReply: (data) => isRecord(data) && data.status === 'cleared' && data.cycle === request.expectedCycle &&
       data.pausedAt === request.expectedPausedAt ? data as ClearCycleBriefingReply : undefined,

@@ -1,36 +1,35 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
-import { repairWithWarriorDrones } from './warriorRepairDronesService';
+import { ClientGuardError, createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type CommandHandler } from './inMemoryCommandTransport';
+import { warriorRepairDronesAction } from './warriorRepairDronesService';
 
 const command = {
-  requestId: 'warrior-repair-1', expectedCycle: 3, expectedRepairRevision: 0,
+  expectedCycle: 3, expectedRepairRevision: 0,
   expectedDockingRevision: 2, expectedHostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
 };
+const requestId = 'warrior-repair-1';
 const reply = (status: 'committed' | 'replayed' = 'committed') => ({
-  data: {
-    status, sessionId: 's1', requestId: command.requestId, smallShipId: 'warrior',
-    hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'], materialsSpent: 6,
-    materialsRemaining: 3, cycle: 3, repairRevision: 1,
-  },
+  status, sessionId: 's1', requestId, smallShipId: 'warrior',
+  hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'], materialsSpent: 6,
+  materialsRemaining: 3, cycle: 3, repairRevision: 1,
 });
 const staleReply = (overrides: Record<string, unknown> = {}) => ({
-  data: {
-    status: 'stale', sessionId: 's1', requestId: command.requestId,
-    actorUid: 'captain', actorRoleId: 'warrior-captain', smallShipId: 'warrior',
-    hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
-    expectedCycle: 3, cycle: 3, expectedRepairRevision: 0, repairRevision: 1,
-    expectedDockingRevision: 2, dockingRevision: 2, repairCycle: 2,
-    ...overrides,
-  },
+  status: 'stale', sessionId: 's1', requestId,
+  actorUid: 'captain', actorRoleId: 'warrior-captain', smallShipId: 'warrior',
+  hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
+  expectedCycle: 3, cycle: 3, expectedRepairRevision: 0, repairRevision: 1,
+  expectedDockingRevision: 2, dockingRevision: 2, repairCycle: 2,
+  ...overrides,
 });
 
+function send(handler: CommandHandler, sent = command) {
+  const transport = createInMemoryCommandTransport(handler);
+  const result = createCommandClient(transport, () => requestId).send(warriorRepairDronesAction(sent));
+  return { transport, result };
+}
+
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner',
@@ -45,28 +44,28 @@ beforeEach(() => {
 });
 
 it('sends the exact one or two-console revision-bound command and validates the committed result', async () => {
-  mocks.call.mockResolvedValue(reply());
-  await expect(repairWithWarriorDrones(command)).resolves.toEqual({
+  const { transport, result } = send(() => reply());
+  await expect(result).resolves.toEqual({ kind: 'reply', reply: {
     status: 'committed', hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
     materialsSpent: 6, materialsRemaining: 3, cycle: 3, repairRevision: 1,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'repairWarriorWithDrones');
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1', ...command });
+  } });
+  expect(transport.calls).toEqual([{ callable: 'repairWarriorWithDrones', payload: {
+    sessionId: 's1', requestId, ...command,
+  } }]);
 });
 
 it('accepts exact replays and rejects a response bound to another repair', async () => {
-  mocks.call.mockResolvedValue(reply('replayed'));
-  await expect(repairWithWarriorDrones(command)).resolves.toMatchObject({ status: 'replayed' });
-  mocks.call.mockResolvedValue({ data: { ...reply().data, systemIds: ['reactor', 'storage'] } });
-  await expect(repairWithWarriorDrones(command)).rejects.toThrow(/malformed/i);
+  await expect(send(() => reply('replayed')).result)
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'replayed' } });
+  await expect(send(() => ({ ...reply(), systemIds: ['reactor', 'storage'] })).result)
+    .resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
 
 it('accepts only a stale reply bound to this actor, role, targets, host, cycle, and both revisions', async () => {
-  mocks.call.mockResolvedValue(staleReply());
-  await expect(repairWithWarriorDrones(command)).resolves.toEqual({
+  await expect(send(() => staleReply()).result).resolves.toEqual({ kind: 'reply', reply: {
     status: 'stale', hostShipId: 'icebreaker', systemIds: ['storage', 'reactor'],
     cycle: 3, repairCycle: 2, repairRevision: 1,
-  });
+  } });
 
   for (const mismatch of [
     { requestId: 'another-request' },
@@ -85,35 +84,36 @@ it('accepts only a stale reply bound to this actor, role, targets, host, cycle, 
     { repairCycle: 0 },
     { extraAuthority: 'mixed' },
   ]) {
-    mocks.call.mockResolvedValue(staleReply(mismatch));
-    await expect(repairWithWarriorDrones(command)).rejects.toThrow(/malformed/i);
+    await expect(send(() => staleReply(mismatch)).result)
+      .resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
   }
 });
 
 it('rejects a stale reply after the Warrior Captain role is lost while pending', async () => {
-  let resolve!: (value: ReturnType<typeof staleReply>) => void;
-  mocks.call.mockReturnValue(new Promise((complete) => { resolve = complete; }));
-  const pending = repairWithWarriorDrones(command);
+  let resolve!: (value: unknown) => void;
+  const { result } = send(() => new Promise((complete) => { resolve = complete; }));
   const current = useSessionStore.getState();
   useSessionStore.getState().setIdentity(current.session!, { ...current.me!, replacementRoleId: null });
   resolve(staleReply());
-  await expect(pending).rejects.toThrow(/authority changed while the request was pending/i);
+  await expect(result).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
 
 it('rejects a stale reply after the Warrior player identity changes while pending', async () => {
-  let resolve!: (value: ReturnType<typeof staleReply>) => void;
-  mocks.call.mockReturnValue(new Promise((complete) => { resolve = complete; }));
-  const pending = repairWithWarriorDrones(command);
+  let resolve!: (value: unknown) => void;
+  const { result } = send(() => new Promise((complete) => { resolve = complete; }));
   const current = useSessionStore.getState();
   useSessionStore.getState().setIdentity(current.session!, { ...current.me!, uid: 'another-captain' });
   resolve(staleReply());
-  await expect(pending).rejects.toThrow(/authority changed while the request was pending/i);
+  await expect(result).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
 
 it('rejects malformed commands and cache-backed session authority before calling the backend', async () => {
-  await expect(repairWithWarriorDrones({ ...command, systemIds: ['reactor', 'reactor'] }))
-    .rejects.toThrow(/invalid/i);
+  expect(() => warriorRepairDronesAction({ ...command, systemIds: ['reactor', 'reactor'] }))
+    .toThrow(ClientGuardError);
   useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(repairWithWarriorDrones(command)).rejects.toThrow(/live session state/i);
-  expect(mocks.call).not.toHaveBeenCalled();
+  const { transport, result } = send(() => reply());
+  await expect(result).resolves.toMatchObject({
+    kind: 'error', error: { notSent: true, message: expect.stringMatching(/live session state/i) },
+  });
+  expect(transport.calls).toEqual([]);
 });

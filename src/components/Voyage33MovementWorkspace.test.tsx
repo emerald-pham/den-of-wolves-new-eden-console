@@ -3,39 +3,60 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { INITIAL_SHIP_RESOURCES } from '@/data/resources';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Voyage33Admission, Voyage33MaintenanceState, Voyage33MovementState } from '@/types/game';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { advanceVoyage33Maintenance, emptyVoyage33MaintenanceState } from '../../functions/src/voyage33Maintenance';
 import { VOYAGE_33_ID } from '../../functions/src/voyageAdmission';
 import Voyage33MovementWorkspace from './Voyage33MovementWorkspace';
-import { dockVoyage33Movement, jumpVoyage33Movement } from '@/lib/voyage33MovementService';
 
 const { runVoyage33Maintenance } = vi.hoisted(() => ({
   runVoyage33Maintenance: vi.fn(),
 }));
 
-vi.mock('@/lib/voyage33MovementService', () => {
-  class MockUncertainError extends Error {
-    constructor(readonly attempt: Record<string, unknown>, message = 'connection result unavailable') {
-      super(message);
-      this.name = 'Voyage33MovementUncertainError';
-    }
-  }
-  class MockRejectedError extends Error {
-    constructor(readonly attempt: Record<string, unknown>, message = 'movement rejected') {
-      super(message);
-      this.name = 'Voyage33MovementRejectedError';
-    }
-  }
-  return {
-    Voyage33MovementUncertainError: MockUncertainError,
-    Voyage33MovementRejectedError: MockRejectedError,
-    dockVoyage33Movement: vi.fn(),
-    jumpVoyage33Movement: vi.fn(),
-  };
-});
-
 vi.mock('@/lib/smallShipService', () => ({ runVoyage33Maintenance }));
 
-const movementService = await import('@/lib/voyage33MovementService');
+let transport: InMemoryCommandTransport;
+let minted = 0;
+
+/** Render the workspace with movement commands sent through the in-memory transport. */
+function renderWorkspace() {
+  return render(
+    <CommandClientContext.Provider value={createCommandClient(transport, () => `voyage-request-${++minted}`)}>
+      <Voyage33MovementWorkspace />
+    </CommandClientContext.Provider>,
+  );
+}
+
+const lostResponse = () => Object.assign(new Error('response lost'), { code: 'functions/unavailable' });
+
+/** The committed wire receipt dockVoyage33 returns for a request. */
+function dockReceipt(payload: Readonly<Record<string, unknown>>) {
+  const expectedDockingRevision = payload.expectedDockingRevision as number;
+  return {
+    status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, shipId: VOYAGE_33_ID,
+    hostShipId: payload.hostShipId, expectedMovementRevision: payload.expectedMovementRevision,
+    committedMovementRevision: payload.expectedMovementRevision, expectedDockingRevision,
+    currentDockingRevision: expectedDockingRevision + 1,
+    movementState: movementState('0000', payload.expectedMovementRevision as number),
+    maintenanceState: maintenanceState(payload.hostShipId as string, expectedDockingRevision + 1),
+  };
+}
+
+/** The committed wire receipt jumpVoyage33 returns for a short jump from 0000 to 5143. */
+function jumpReceipt(payload: Readonly<Record<string, unknown>>) {
+  return {
+    status: 'jumped', sessionId: payload.sessionId, requestId: payload.requestId, shipId: VOYAGE_33_ID,
+    previousHostShipId: 'aegis', expectedMovementRevision: 5, committedMovementRevision: 6,
+    expectedDockingRevision: 7, currentDockingRevision: 8,
+    movementState: movementState('5143', 6, 1), maintenanceState: maintenanceState(null, 8),
+    transition: {
+      id: `voyage-jump-${payload.requestId as string}`, shipId: VOYAGE_33_ID,
+      origin: '0000', destination: '5143', occurredAt: '2026-01-01T00:00:00.000Z',
+    },
+    fuelSpent: 1,
+  };
+}
 
 const admission = (sessionId: string): Voyage33Admission => ({
   type: 'voyage-admission',
@@ -182,8 +203,8 @@ function installGm(session: GameSession, freshness: 'server' | 'cache' = 'server
 }
 
 beforeEach(() => {
-  vi.mocked(dockVoyage33Movement).mockReset();
-  vi.mocked(jumpVoyage33Movement).mockReset();
+  transport = createInMemoryCommandTransport();
+  minted = 0;
   runVoyage33Maintenance.mockReset();
   Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
 });
@@ -195,12 +216,12 @@ describe('Voyage 33-0 movement workspace', () => {
     });
     installGm(session);
     useSessionStore.getState().setVoyage33MovementProjection(undefined, false);
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
     expect(within(workspace).queryAllByRole('button', { name: /dock with/i })).toHaveLength(0);
     expect(within(workspace).getByText(/private Voyage movement projection/i)).toBeInTheDocument();
-    expect(dockVoyage33Movement).not.toHaveBeenCalled();
+    expect(transport.calls).toEqual([]);
 
     // A fresh valid private view with no movement is the genuine initial state.
     act(() => useSessionStore.getState().setVoyage33MovementProjection(undefined, true));
@@ -214,12 +235,8 @@ describe('Voyage 33-0 movement workspace', () => {
       shipDamage: { dione: { damagedSystemIds: [], destroyed: true } },
     });
     installGm(session);
-    vi.mocked(dockVoyage33Movement).mockResolvedValue({
-      status: 'committed',
-      movementState: movementState('0000', 0),
-      maintenanceState: maintenanceState('aegis', 1),
-    } as never);
-    render(<Voyage33MovementWorkspace />);
+    transport.handle((_callable, payload) => dockReceipt(payload));
+    renderWorkspace();
 
     const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
     expect(within(workspace).getByText(/origin will be set by the selected host/i)).toBeInTheDocument();
@@ -228,8 +245,11 @@ describe('Voyage 33-0 movement workspace', () => {
     expect(within(workspace).queryByRole('button', { name: /dock with.*voyage/i })).not.toBeInTheDocument();
 
     fireEvent.click(within(workspace).getByRole('button', { name: /dock with.*aegis/i }));
-    expect(dockVoyage33Movement).toHaveBeenCalledWith('aegis');
     expect(await within(workspace).findByText(/COMMITTED.*Waiting for live movement revision 0 and docking revision 1/i)).toBeInTheDocument();
+    expect(transport.calls).toEqual([{ callable: 'dockVoyage33', payload: {
+      sessionId: session.id, shipId: VOYAGE_33_ID, hostShipId: 'aegis', instanceId: 'gm-instance-1',
+      requestId: 'voyage-request-1', expectedMovementRevision: 0, expectedDockingRevision: 0,
+    } }]);
     expect(within(workspace).queryByRole('button', { name: /dock with/i })).not.toBeInTheDocument();
     expect(within(workspace).queryByText('Current location')).not.toBeInTheDocument();
   });
@@ -241,7 +261,7 @@ describe('Voyage 33-0 movement workspace', () => {
       shipDamage: {},
     });
     installGm(session);
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
     expect(within(workspace).getAllByRole('button', { name: /dock with/i })).toHaveLength(1);
@@ -249,7 +269,7 @@ describe('Voyage 33-0 movement workspace', () => {
     expect(within(workspace).queryByRole('button', { name: /dock with.*dione/i })).not.toBeInTheDocument();
   });
 
-  it('uses only GM-projected destinations, displays 1/1/2 host fuel, and sends jumps through the service', async () => {
+  it('uses only GM-projected destinations, displays 1/1/2 host fuel, and sends jumps through the command client', async () => {
     const session = sessionFixture('voyage-workspace-jump', {
       turnPhase: phase('coordination'),
       voyage33Movement: movementState('0000', 5),
@@ -257,13 +277,8 @@ describe('Voyage 33-0 movement workspace', () => {
       shipDamage: { aegis: { damagedSystemIds: ['engine'], destroyed: false } },
     });
     installGm(session);
-    vi.mocked(jumpVoyage33Movement).mockResolvedValue({
-      status: 'jumped',
-      movementState: movementState('5143', 6, 1),
-      maintenanceState: maintenanceState(null, 8),
-      fuelSpent: 1,
-    } as never);
-    render(<Voyage33MovementWorkspace />);
+    transport.handle((_callable, payload) => jumpReceipt(payload));
+    renderWorkspace();
 
     const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
     expect(within(workspace).getByRole('button', { name: 'Jump to Known nearby site // short // 1 host fuel' })).toBeInTheDocument();
@@ -280,8 +295,12 @@ describe('Voyage 33-0 movement workspace', () => {
       fireEvent.click(within(workspace).getByRole('button', { name: /Jump to Known nearby site/i }));
     });
 
-    expect(jumpVoyage33Movement).toHaveBeenCalledWith('5143');
     expect(await within(workspace).findByText(/COMMITTED.*Waiting for live movement revision 6 and docking revision 8/i)).toBeInTheDocument();
+    expect(transport.calls).toEqual([{ callable: 'jumpVoyage33', payload: {
+      sessionId: session.id, shipId: VOYAGE_33_ID, hostShipId: 'aegis', destination: '5143',
+      instanceId: 'gm-instance-1', requestId: 'voyage-request-1',
+      expectedMovementRevision: 5, expectedDockingRevision: 7,
+    } }]);
     expect(within(workspace).queryByText('Current location')).not.toBeInTheDocument();
   });
 
@@ -293,24 +312,8 @@ describe('Voyage 33-0 movement workspace', () => {
       voyage33Maintenance: maintenanceState('aegis', 7),
     });
     installGm(session);
-    const uncertain = new movementService.Voyage33MovementUncertainError({
-      action: 'jump',
-      sessionId,
-      instanceId: 'gm-instance-1',
-      hostShipId: 'aegis',
-      destination: '5143',
-      expectedMovementRevision: 5,
-      expectedDockingRevision: 7,
-    } as never);
-    vi.mocked(jumpVoyage33Movement)
-      .mockRejectedValueOnce(uncertain)
-      .mockResolvedValueOnce({
-        status: 'jumped',
-        movementState: movementState('5143', 6, 1),
-        maintenanceState: maintenanceState(null, 8),
-        fuelSpent: 1,
-      } as never);
-    render(<Voyage33MovementWorkspace />);
+    transport.handle(() => { throw lostResponse(); });
+    renderWorkspace();
 
     const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
     fireEvent.click(within(workspace).getByRole('button', { name: /Jump to Known nearby site/i }));
@@ -318,9 +321,34 @@ describe('Voyage 33-0 movement workspace', () => {
     expect(within(workspace).getByRole('button', { name: 'Retry exact jump // 5143' })).toBeInTheDocument();
     expect(within(workspace).getByRole('button', { name: /Jump to 9997/i })).toBeDisabled();
 
+    transport.handle((_callable, payload) => jumpReceipt(payload));
     fireEvent.click(within(workspace).getByRole('button', { name: 'Retry exact jump // 5143' }));
-    expect(jumpVoyage33Movement).toHaveBeenCalledTimes(2);
     expect(await within(workspace).findByText(/COMMITTED.*Waiting for live movement revision 6 and docking revision 8/i)).toBeInTheDocument();
+    expect(transport.calls.map((call) => call.payload.requestId)).toEqual(['voyage-request-1', 'voyage-request-1']);
+  });
+
+  it('drops the exact retry and its uncertain copy when the retry is confirmed rejected', async () => {
+    const session = sessionFixture('voyage-workspace-retry-rejected', {
+      turnPhase: phase('coordination'),
+      voyage33Movement: movementState('0000', 5),
+      voyage33Maintenance: maintenanceState('aegis', 7),
+    });
+    installGm(session);
+    transport.handle(() => { throw lostResponse(); });
+    renderWorkspace();
+
+    const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
+    fireEvent.click(within(workspace).getByRole('button', { name: /Jump to Known nearby site/i }));
+    await within(workspace).findByRole('button', { name: 'Retry exact jump // 5143' });
+
+    transport.handle(() => {
+      throw Object.assign(new Error('jumpVoyage33: host aegis fuel 0 < 1'), { code: 'functions/permission-denied' });
+    });
+    fireEvent.click(within(workspace).getByRole('button', { name: 'Retry exact jump // 5143' }));
+
+    expect(await within(workspace).findByText('DENIED // This command is not available to the current station.')).toBeInTheDocument();
+    expect(within(workspace).queryByRole('button', { name: /Retry exact/i })).not.toBeInTheDocument();
+    expect(workspace).not.toHaveTextContent(/UNCERTAIN|fuel 0 < 1/);
   });
 
   it('holds movement actions after a stale receipt until the live revisions catch up', async () => {
@@ -331,12 +359,12 @@ describe('Voyage 33-0 movement workspace', () => {
       voyage33Maintenance: maintenanceState('aegis', 7),
     });
     installGm(session);
-    vi.mocked(jumpVoyage33Movement).mockResolvedValue({
-      status: 'stale',
-      currentMovementRevision: 6,
-      currentDockingRevision: 8,
-    });
-    render(<Voyage33MovementWorkspace />);
+    transport.handle((_callable, payload) => ({
+      status: 'stale', sessionId: payload.sessionId, requestId: payload.requestId, shipId: VOYAGE_33_ID,
+      expectedMovementRevision: 5, currentMovementRevision: 6,
+      expectedDockingRevision: 7, currentDockingRevision: 8,
+    }));
+    renderWorkspace();
 
     const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
     fireEvent.click(within(workspace).getByRole('button', { name: /Jump to Known nearby site/i }));
@@ -1104,16 +1132,16 @@ describe('Voyage 33-0 movement workspace', () => {
       voyage33Maintenance: maintenanceState('aegis', 3),
     });
     installGm(uncharged);
-    const { unmount } = render(<Voyage33MovementWorkspace />);
+    const { unmount } = renderWorkspace();
     expect(screen.queryByText(/charge the voyage.*jump drive|jump drive charge.*current/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Jump to Known nearby site/i })).toBeEnabled();
 
     const stale = sessionFixture('voyage-workspace-stale');
     unmount();
     installGm(stale, 'cache');
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
     expect(screen.getByRole('status')).toHaveTextContent(/waiting for a current live server snapshot/i);
     expect(screen.queryByRole('button', { name: /dock with|jump to/i })).not.toBeInTheDocument();
-    expect(movementService.jumpVoyage33Movement).not.toHaveBeenCalled();
+    expect(transport.calls).toEqual([]);
   });
 });

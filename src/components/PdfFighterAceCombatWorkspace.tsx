@@ -1,10 +1,11 @@
+import { ClientGuardError } from '@/lib/clientGuardError';
 import { useCallback, useEffect, useState } from 'react';
 import { pdfFighterAceCombatAction, pdfFighterAceCombatRead } from '@/lib/pdfFighterAceService';
 import { useCommandClient } from '@/lib/commandClientContext';
 import type { PdfFighterAceCombatView } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
 import { PdfFighterAcePanel } from './Pc09SpecialistPresenters';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
 
 export default function PdfFighterAceCombatWorkspace() {
   const session = useSessionStore((state) => state.session);
@@ -74,7 +75,7 @@ export default function PdfFighterAceCombatWorkspace() {
       fighterSources={sources} targets={targets}
       onCommit={async (action) => {
         const source = view.fighterSources.find((entry) => entry.id === action.sourceId);
-        if (!source) throw new Error('The authorized fighter source is no longer available.');
+        if (!source) throw new ClientGuardError('The authorized fighter source is no longer available.');
         const sent = await commands.send(pdfFighterAceCombatAction({
           attackId: view.attackId!, expectedRevision: view.revision, range: view.range!,
           sourceId: source.id, fighterIndex: source.fighterIndex,
@@ -84,7 +85,7 @@ export default function PdfFighterAceCombatWorkspace() {
           ...(action.extraTargetId === undefined ? {} : { extraTargetId: action.extraTargetId }),
         }));
         // The presenter shows its own static copy for a refused or duplicate action.
-        if (sent.kind !== 'reply') throw new Error(sent.kind === 'error' ? sent.error.message : 'Already sending.');
+        if (sent.kind !== 'reply') throw sent.kind === 'error' ? new CommandFailure(sent.error) : new ClientGuardError('Already sending.');
         const result = sent.reply;
         setRefreshKey((key) => key + 1);
         const outcome = result.aceDied ? 'pilot lost'

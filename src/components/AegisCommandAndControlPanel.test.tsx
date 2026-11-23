@@ -301,3 +301,14 @@ it('does not render for a non-player with a stale Executive Officer role field',
   expect(container).toBeEmptyDOMElement();
   expect(mocks.get).not.toHaveBeenCalled();
 });
+
+it('shows only the normalised copy for a server refusal of the redirect, never a doubled wrapper (ST copy)', async () => {
+  mocks.redirect.mockRejectedValueOnce(Object.assign(new Error('redirect rev 5 != 6 for uid eo'), { code: 'functions/failed-precondition' }));
+  const user = userEvent.setup();
+  render(<AegisCommandAndControlPanel />);
+
+  await user.click(await screen.findByRole('radio', { name: 'Wolf Cruiser' }));
+  await user.click(screen.getByRole('button', { name: /redirect selected ship/i }));
+
+  expect(await screen.findByText('The command could not be completed. Refresh the live state and try again.')).toBeVisible();
+});

@@ -421,8 +421,6 @@ export function endeavourFieldUpgradeAction(
   return {
     callable: 'upgradeEndeavourFieldTargets',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (request.sessionId !== attempt.sessionId) return undefined;
       if (record(data)?.status === 'stale') {

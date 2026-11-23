@@ -241,7 +241,6 @@ export function allyRepairAction(command: AllyRepairCommand): ActionSpec<AllyRep
       expectedCycle: command.expectedCycle,
       expectedHostShipId: command.expectedHostShipId,
     },
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (isRecord(data) && data.status === 'stale') {
         return isBoundStaleResult(data, request, command) && hasCurrentAllyHolderAuthority(binding, true)

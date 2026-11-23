@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { doc, getDocFromServer, onSnapshot, type Unsubscribe } from 'firebase/firestore';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { ActionSpec, ReadSpec } from './commandClient';
@@ -111,7 +112,7 @@ function captureMissionSupportAuthority(): MissionSupportAuthority {
   if (!session || !me || me.role !== 'player' || me.sessionId !== session.id || !me.uid ||
       me.replacementRoleId !== ROLE_ID || me.replacementStatus != null ||
       me.activeConsoleRoleId !== null || me.seatId !== null) {
-    throw new Error('Only the current Gorgoneion Captain may inspect mission support.');
+    throw new ClientGuardError('Only the current Gorgoneion Captain may inspect mission support.');
   }
   requireFreshSessionAuthority();
   const smallShip = session.smallShipStates?.gorgoneion;
@@ -120,10 +121,10 @@ function captureMissionSupportAuthority(): MissionSupportAuthority {
   if (session.phase !== 'active' || typeof hostShipId !== 'string' ||
       !session.activeVesselIds?.includes(hostShipId) ||
       !Number.isSafeInteger(dockingRevision) || (dockingRevision as number) < 1) {
-    throw new Error('Gorgoneion mission support requires active gameplay and a current docked host.');
+    throw new ClientGuardError('Gorgoneion mission support requires active gameplay and a current docked host.');
   }
   const checkpoint = captureSessionAuthority(session.id, me.uid);
-  if (!checkpoint) throw new Error('Reconnect to the current Gorgoneion Captain session.');
+  if (!checkpoint) throw new ClientGuardError('Reconnect to the current Gorgoneion Captain session.');
   return { sessionId: session.id, actorUid: me.uid, hostShipId, dockingRevision: dockingRevision as number, checkpoint };
 }
 
@@ -184,18 +185,18 @@ export async function confirmGorgoneionMissionSupportProjection(
 ): Promise<GorgoneionMissionSupportProjection> {
   const authority = captureMissionSupportAuthority();
   if (!projectionMatchesAuthority(projection, authority)) {
-    throw new Error('The mission-support projection no longer matches current authority.');
+    throw new ClientGuardError('The mission-support projection no longer matches current authority.');
   }
   const serverView = await getDocFromServer(doc(
     db(), `sessions/${authority.sessionId}/gorgoneionMissionSupportViews/${authority.actorUid}`,
   ));
   if (!authorityIsCurrent(authority)) {
-    throw new Error('Gorgoneion Captain or docking authority changed while confirming mission support.');
+    throw new ClientGuardError('Gorgoneion Captain or docking authority changed while confirming mission support.');
   }
   const currentView = serverView.exists() ? parseProjection(serverView.data()) : null;
   if (!currentView || !projectionMatchesAuthority(currentView, authority) ||
       JSON.stringify(currentView) !== JSON.stringify(projection)) {
-    throw new Error('The private mission-support view expired before it could be displayed.');
+    throw new ClientGuardError('The private mission-support view expired before it could be displayed.');
   }
   return currentView;
 }
@@ -208,7 +209,7 @@ export function gorgoneionMissionSupportAction(
   const projection = parseProjection(input.projection);
   if (!projection || !projectionMatchesAuthority(projection, authority) ||
       !exactSourceOrderPartition(projection, input.topCardIds, input.bottomCardIds)) {
-    throw new Error('Refresh the exact inspected five-card partition before applying mission support.');
+    throw new ClientGuardError('Refresh the exact inspected five-card partition before applying mission support.');
   }
   const payload = {
     actorUid: projection.actorUid,
@@ -222,8 +223,6 @@ export function gorgoneionMissionSupportAction(
   return {
     callable: 'applyGorgoneionMissionSupport',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     // A receipt that returns after the Captain or docking authority changed is not applied.
     parseReply: (data, request) => request.sessionId === projection.sessionId && authorityIsCurrent(authority)
       ? parseApplyReply(data, request.sessionId, request.requestId) ?? undefined

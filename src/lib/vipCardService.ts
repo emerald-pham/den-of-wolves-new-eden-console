@@ -19,7 +19,6 @@ function vipCardAction(callable: string, vesselId: string, payload: Readonly<Rec
   return {
     callable,
     payload,
-    offline: 'fail-fast',
     replyEchoesRequest: false,
     parseReply: (data, request) => isRecord(data) &&
       (data.status === 'committed' || data.status === 'replayed' || data.status === 'stale') &&
