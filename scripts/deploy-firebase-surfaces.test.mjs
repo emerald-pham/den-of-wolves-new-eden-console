@@ -91,18 +91,21 @@ test('the existing explicit manual full-deployment path remains available withou
   assert.match(workflow, /npx --yes firebase-tools@15\.29\.0 deploy/);
 });
 
-// Builds the real Casting entry the way `npm run build` does, with only the
-// casting flag varied, so the check reads genuine built output.
-async function castingDist(directory, castingFlag) {
+// Builds the real Casting entry the way `npm run build` does, for the project
+// the release deploys to, with only the casting flag (and, when asked, the
+// project or the emulators) varied, so each check reads genuine built output.
+async function castingDist(directory, castingFlag, { projectId = project, emulators } = {}) {
   const root = fileURLToPath(new URL('..', import.meta.url));
-  const saved = { casting: process.env.VITE_CASTING_ENABLED, emulators: process.env.VITE_USE_EMULATORS };
+  const names = ['VITE_CASTING_ENABLED', 'VITE_USE_EMULATORS', 'VITE_FIREBASE_PROJECT_ID'];
+  const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
   process.env.VITE_CASTING_ENABLED = castingFlag;
-  delete process.env.VITE_USE_EMULATORS;
+  process.env.VITE_FIREBASE_PROJECT_ID = projectId;
+  if (emulators === undefined) delete process.env.VITE_USE_EMULATORS; else process.env.VITE_USE_EMULATORS = emulators;
   try {
     await build({ root, envDir: directory, logLevel: 'silent', build: { outDir: join(directory, 'dist'),
       emptyOutDir: true, rollupOptions: { input: join(root, 'casting/index.html') } } });
   } finally {
-    for (const [name, value] of [['VITE_CASTING_ENABLED', saved.casting], ['VITE_USE_EMULATORS', saved.emulators]]) {
+    for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
   }
