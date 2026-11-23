@@ -216,15 +216,24 @@ export class CommandFailure extends Error {
   }
 }
 
+export const DUPLICATE_COMMAND_MESSAGE = 'This command is already being sent. Wait for its result.';
+
 /**
  * For callers that expect a reply or a thrown error: the reply, or a thrown
- * CommandFailure. A dropped duplicate resolves undefined because the first send
- * still reports its own outcome.
+ * CommandFailure. A dropped duplicate throws `droppedMessage` (nothing was sent
+ * by this call), so a caller never shows success for it; the first send still
+ * reports its own outcome.
  */
-export async function expectReply<Reply>(pending: Promise<CommandResult<Reply>>): Promise<Reply | undefined> {
+export async function expectReply<Reply>(
+  pending: Promise<CommandResult<Reply>>,
+  droppedMessage: string = DUPLICATE_COMMAND_MESSAGE,
+): Promise<Reply> {
   const result = await pending;
   if (result.kind === 'error') throw new CommandFailure(result.error, { cause: result.cause });
-  return result.kind === 'reply' ? result.reply : undefined;
+  if (result.kind === 'dropped') {
+    throw new CommandFailure({ kind: 'conflict', code: 'aborted', message: droppedMessage, notSent: true });
+  }
+  return result.reply;
 }
 
 /** Player copy for any failure a command caller catches: a CommandFailure keeps its own copy. */

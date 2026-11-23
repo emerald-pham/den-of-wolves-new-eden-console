@@ -62,12 +62,7 @@ export async function resolveArrestCaseDisposition(
     offline: 'fail-fast',
     parseReply: (data, request) => validRuling(data, request.requestId)
       ? data as unknown as ArrestCaseDispositionResult : undefined,
-  }));
-  // The facilitator console expects one ruling per call; a duplicate tap reports the attempt still in flight.
-  if (!reply) {
-    throw new CommandFailure({ kind: 'conflict', code: 'aborted',
-      message: 'This prisoner ruling is already being sent. Wait for its result.' });
-  }
+  }), 'This prisoner ruling is already being sent. Wait for its result.');
   const current = useSessionStore.getState();
   const observedSetupRevision = current.session?.setupRevision ?? 0;
   if (!hasFreshSessionAuthority() || current.session?.id !== sessionId || current.session.currentTurn !== input.expectedCycle ||

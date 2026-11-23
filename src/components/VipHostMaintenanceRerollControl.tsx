@@ -3,6 +3,7 @@ import type { MaintenanceCycle } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
 import { subscribeVipHostMaintenanceBenefit, hostedShipMaintenanceRerollAction,
   type VipHostMaintenanceBenefitView } from '@/lib/vipHostService';
+import { expectReply } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { VipHostMaintenanceRerollPanel } from './Pc09SpecialistPresenters';
 
@@ -60,12 +61,11 @@ export default function VipHostMaintenanceRerollControl({
     shipLabel={shipLabel} unrestRolls={maintenanceCycle.unrestRolls}
     grantStatus={benefit.status} canUseGrant={canUseGrant}
     onReroll={async (dieIndex) => {
-      const outcome = await commands.send(hostedShipMaintenanceRerollAction({
+      await expectReply(commands.send(hostedShipMaintenanceRerollAction({
         shipId, expectedCycle: cycle, expectedGrantRevision: benefit.revision,
         expectedMaintenanceRevision: maintenanceCycle.revision, dieIndex,
         ...(consoleRoleId ? { consoleRoleId } : {}),
-      }));
-      // The presenter shows its own static copy for a rejected reroll.
-      if (outcome.kind === 'error') throw new Error(outcome.error.message);
+      })));
+      // The presenter shows its own static copy for a rejected or duplicate reroll.
     }} />;
 }

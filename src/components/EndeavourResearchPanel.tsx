@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { expectReply } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourResearchAttempt,
@@ -426,8 +427,7 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       } : null}
       onTest={async (targetUid) => {
         // The presenter shows its own static copy for any failure, never the server text.
-        const outcome = await commands.send(wolfAgentDetectorTestAction(targetUid, currentDetectorState.revision));
-        if (outcome.kind === 'error') throw new Error(outcome.error.message);
+        await expectReply(commands.send(wolfAgentDetectorTestAction(targetUid, currentDetectorState.revision)));
       }}
     />}
     {workspace && <Suspense fallback={<p className="console-workspace__status" role="status">
