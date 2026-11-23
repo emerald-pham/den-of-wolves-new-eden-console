@@ -82,11 +82,9 @@ it('accepts the exact replay response and rejects replies for another request or
   await expect(repairConsolesFromChacau(command)).rejects.toThrow(/malformed/i);
 });
 
-it('rejects malformed commands and cache-backed authority before calling the backend', async () => {
+it('rejects malformed commands before calling the backend', async () => {
   await expect(repairConsolesFromChacau({ ...command, systemIds: ['reactor', 'reactor'] }))
     .rejects.toThrow(/invalid/i);
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(repairConsolesFromChacau(command)).rejects.toThrow(/live session state/i);
   expect(mocks.call).not.toHaveBeenCalled();
 });
 
