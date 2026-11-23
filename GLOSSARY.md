@@ -31,8 +31,9 @@ _Avoid_: User, requester
 
 **Admission declaration**:
 One reviewed row per server action saying which actors it admits, whether a
-Wolf attack holds it and whether it needs the current revision. It records the
-action's behaviour; it does not enforce it.
+Wolf attack holds it and whether it needs the current revision. The
+command-receipt module enforces the row for each action that runs through it;
+for every other action the row records behaviour the action still checks itself.
 _Avoid_: Permission list, access rules
 
 **Command (client)**:
