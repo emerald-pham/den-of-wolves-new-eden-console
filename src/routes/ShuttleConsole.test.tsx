@@ -1705,6 +1705,50 @@ it('repairs selected Icebreaker consoles through the live Blacksmith control', a
   })).toBeDisabled());
 });
 
+it('shows normalised copy, not server text, when a Blacksmith repair is rejected', async () => {
+  const user = userEvent.setup();
+  vi.mocked(repairConsolesFromBlacksmith).mockRejectedValueOnce(Object.assign(
+    new Error('raw server detail: repair ledger rev 0 != 1'), { code: 'functions/permission-denied' }));
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 3,
+    turnPhase: {
+      turn: 3, teamPhaseEndsAt: '2099-09-21T12:00:00.000Z',
+      openAirspaceEndsAt: '2099-09-21T12:15:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
+    activeRoleIds: ['icebreaker-engineer'], activeVesselIds: ['icebreaker'],
+    playerDiscovery: {
+      groupId: 'fleet-1', fleetGroupVesselIds: ['icebreaker'], shipId: 'icebreaker',
+      currentCoordinate: '0000', knownCoordinates: ['0000'], knownSystems: { 'system-01': '0000' },
+      pursuitDistance: 0, navigationLogs: [], revision: 1,
+    },
+    shuttleDockings: [{ shuttleId: 'blacksmith', shipId: 'icebreaker', dockedAt: 'now' }],
+    shuttleFuelled: { blacksmith: true },
+    shuttleControl: { blacksmith: {
+      shuttleId: 'blacksmith', ownerRoleId: 'icebreaker-engineer', ownerUid: 'u1',
+      holderUid: 'u1', revision: 2,
+    } },
+    shipDamage: { icebreaker: { damagedSystemIds: ['reactor'], destroyed: false } },
+    shipResources: { icebreaker: { ore: 0, fuel: 4, food: 11, water: 9, materials: 12, securityTeams: 2 } },
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-engineer',
+    activeConsoleRoleId: 'icebreaker-engineer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+
+  render(<MemoryRouter initialEntries={['/shuttles/blacksmith']}>
+    <Routes><Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} /></Routes>
+  </MemoryRouter>);
+
+  const repair = screen.getByRole('region', { name: 'Blacksmith console repair' });
+  await user.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  await user.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+
+  expect(await screen.findByText('This command is not available to the current station.')).toBeVisible();
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
 it('keeps an eligible Blacksmith selection and waits for the newer live projection before explicit retry', async () => {
   const user = userEvent.setup();
   const state = prepareBlacksmithRepairState();
