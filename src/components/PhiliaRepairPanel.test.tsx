@@ -233,7 +233,7 @@ it('keeps a failed request id for exact replay and exposes pending and error sta
 
 it('preserves selected consoles, waits for current projection, then retries stale state explicitly with a new request', async () => {
   const first = deferred<unknown>();
-  answerRepairs(() => first.promise, repairReply({ repairRevision: 2 }));
+  answerRepairs(() => first.promise, repairReply());
   requestIds = ['philia-repair-stable-id', 'philia-repair-fresh-id'];
   const view = renderPhilia();
   const repair = screen.getByRole('region', { name: 'Philia console repair' });
