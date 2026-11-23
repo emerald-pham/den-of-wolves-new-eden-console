@@ -291,11 +291,11 @@ it('keeps the server failure as the cause, so a caller can read its structured d
 });
 
 it('gives a panel normalised copy for a server failure, but keeps client guard copy and its own fallback (#487)', async () => {
-  const { caughtErrorMessage } = await import('./commandClient');
+  const { caughtErrorMessage, ClientGuardError } = await import('./commandClient');
 
   expect(caughtErrorMessage(serverError('permission-denied', 'raw: uid lacks seat'), 'Fallback.'))
     .toBe('This command is not available to the current station.');
-  expect(caughtErrorMessage(new Error('Claim GM before changing ship availability.'), 'Fallback.'))
+  expect(caughtErrorMessage(new ClientGuardError('Claim GM before changing ship availability.'), 'Fallback.'))
     .toBe('Claim GM before changing ship availability.');
   expect(caughtErrorMessage('not an error', 'Fallback.')).toBe('Fallback.');
 });
