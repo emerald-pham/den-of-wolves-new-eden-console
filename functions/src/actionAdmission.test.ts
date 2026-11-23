@@ -26,6 +26,15 @@ describe('action admission declarations', () => {
     expect(Object.keys(ACTION_ADMISSION).sort()).toEqual(exportedCallableNames());
   });
 
+  it('marks the rows whose handler authorizes more narrowly than their actor paths say', () => {
+    // elevateToGm also requires the session owner; commitAwayMissionLifecycleCommand
+    // limits some command types to a facilitator. Neither fits an actor path.
+    for (const name of ['elevateToGm', 'commitAwayMissionLifecycleCommand'] as const) {
+      const row: Record<string, unknown> = ACTION_ADMISSION[name];
+      expect(typeof row.handlerAuthorization === 'string' && row.handlerAuthorization.length > 0, name).toBe(true);
+    }
+  });
+
   it('gives every row an actor path, a Wolf attack hold and a revision rule', () => {
     for (const [name, row] of Object.entries(ACTION_ADMISSION)) {
       expect(row.actor.length, `${name} has no actor path`).toBeGreaterThan(0);

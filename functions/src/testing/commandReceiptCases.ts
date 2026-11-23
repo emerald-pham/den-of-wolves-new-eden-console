@@ -68,6 +68,14 @@ function classifyCounterReplay(reply: CounterReply): CommandReplayAudit {
   return { kind: 'unaudited' };
 }
 
+/** The first declared action whose row says its handler authorizes more than its actor paths express. */
+function actionWithHandlerAuthorization(): DeclaredActionName {
+  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
+  const found = names.find((name) => 'handlerAuthorization' in ACTION_ADMISSION[name]);
+  if (!found) throw new Error('No declared action records authorization its actor paths cannot express.');
+  return found;
+}
+
 /** The first declared action whose actor paths are exactly these. */
 function actionWithPaths(paths: readonly AdmissionPath[]): DeclaredActionName {
   const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
@@ -165,6 +173,8 @@ type Advance = Readonly<{
   attackException?: (attack: unknown) => void;
   /** Call-site checks that run before the declared hold and revision. */
   preconditions?: () => void;
+  /** Authorization the action's row cannot express, run before the receipt. */
+  authorize?: () => void;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -209,6 +219,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           },
           ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
           ...(options.preconditions ? { preconditions: options.preconditions } : {}),
+          ...(options.authorize ? { authorize: options.authorize } : {}),
         },
         createdAt: h.serverTimestamp(),
         isReply: isCounterReply,
@@ -584,6 +595,22 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await advance();
       stepRuns = 0;
       await expect(advance({ preconditions: closed })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+    });
+
+    it('an action whose row cannot express all its authorization must authorize before the receipt, even on replay', async () => {
+      const action = actionWithHandlerAuthorization();
+      await expect(advance({ action })).rejects.toThrow(/authorize/);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+
+      const refused = () => { throw new Error('Only the session owner may do this.'); };
+      await expect(advance({ action, authorize: refused })).rejects.toThrow('Only the session owner may do this.');
+      expect(stepRuns).toBe(0);
+
+      await expect(advance({ action, authorize: () => undefined })).resolves.toMatchObject({ outcome: 'committed' });
+      stepRuns = 0;
+      await expect(advance({ action, authorize: refused })).rejects.toThrow('Only the session owner may do this.');
+      expect(stepRuns).toBe(0);
     });
   });
 }
