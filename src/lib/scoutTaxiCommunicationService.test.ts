@@ -146,3 +146,19 @@ it('surfaces a definitive server rejection as normalised copy, never the server 
   expect(failure).toEqual({ kind: 'error', message: commandErrorGuidance('unauthorized') });
   expect(failure.kind === 'error' && failure.message).not.toMatch(/revision 7/);
 });
+
+it('keeps the uncertain request id when a reconciliation probe is refused, so the next probe still carries it', async () => {
+  let live = context;
+  answers(network, () => { throw Object.assign(new Error('raw'), { code: 'functions/failed-precondition' }); },
+    () => ({ ...reply, status: 'replayed' }));
+  const ids = vi.fn().mockReturnValueOnce('taxi-1').mockReturnValueOnce('taxi-2');
+  const actions = actionsFor(() => live, ids);
+  await actions.send('aegis', 'Hold position.');
+  live = { ...context, navigationRevision: 3 };
+  await expect(actions.send('aegis', 'Hold position.')).resolves.toEqual({ kind: 'error',
+    message: expect.stringMatching(/uncertain/i) });
+
+  await actions.send('aegis', 'Hold position.');
+
+  expect(payloadAt(2)).toMatchObject({ requestId: 'taxi-1', reconcileOnly: true });
+});

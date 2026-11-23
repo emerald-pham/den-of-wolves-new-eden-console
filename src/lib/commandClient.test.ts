@@ -81,6 +81,22 @@ it('starts a confirmed rejection fresh with a new request id', async () => {
   expect(next).not.toBe(first);
 });
 
+it('keeps the request id of an unknown outcome when a retry of it is refused, until a reply settles it', async () => {
+  const client = createCommandClient(transport);
+  transport.handle(() => { throw serverError('deadline-exceeded', 'deadline'); });
+  await client.send(spec);
+  transport.handle(() => { throw serverError('failed-precondition', 'rejected'); });
+  await client.send(spec);
+  transport.handle((_callable, payload) => ({ status: 'committed', ...payload }));
+
+  await client.send(spec);
+  await client.send(spec);
+
+  const [first, refusedRetry, settled, next] = requestIds(transport);
+  expect([refusedRetry, settled]).toEqual([first, first]);
+  expect(next).not.toBe(first);
+});
+
 it('blocks a stale session before sending, with the shared freshness message', async () => {
   const client = createCommandClient(transport);
   useSessionStore.getState().setConnection('offline');
