@@ -277,3 +277,30 @@ it('does not hydrate an old targeting response into a replacement Commander iden
   expect(await screen.findByText('Die 6 // Aegis')).toBeVisible();
   expect(screen.queryByText('Die 2 // Dione')).not.toBeInTheDocument();
 });
+
+it('shows only the normalised copy for a server refusal of the finish or the read, never a doubled wrapper (ST copy)', async () => {
+  const user = userEvent.setup();
+  const refusal = () => Object.assign(new Error('targeting rev 2 != 3 for uid commander'), { code: 'functions/failed-precondition' });
+  mocks.finish.mockRejectedValueOnce(refusal());
+  render(<WolfCommanderTargetingPanel />);
+  await screen.findByText('Die 2 // Dione');
+
+  await user.click(screen.getByRole('button', { name: /finish rerolls/i }));
+  expect(await screen.findByText('The command could not be completed. Refresh the live state and try again.')).toBeVisible();
+
+  mocks.get.mockRejectedValueOnce(refusal());
+  await user.click(screen.getByRole('button', { name: /refresh targeting/i }));
+  await waitFor(() => expect(screen.getByText('The command could not be completed. Refresh the live state and try again.')).toBeVisible());
+  expect(screen.queryByText(/rejected\. The command|server read was rejected/i)).not.toBeInTheDocument();
+});
+
+it('gives a code-less read failure copy with a next step (ST copy)', async () => {
+  const user = userEvent.setup();
+  render(<WolfCommanderTargetingPanel />);
+  await screen.findByText('Die 2 // Dione');
+  mocks.get.mockRejectedValueOnce(new TypeError('Cannot read properties of undefined'));
+
+  await user.click(screen.getByRole('button', { name: /refresh targeting/i }));
+
+  expect(await screen.findByText('Targeting view unavailable. Refresh targeting and try again.')).toBeVisible();
+});
