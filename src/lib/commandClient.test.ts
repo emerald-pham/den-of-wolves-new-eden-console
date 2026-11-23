@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-import { createCommandClient, type ActionSpec } from './commandClient';
+import { createCommandClient, type ActionSpec, type ReadSpec } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 
 interface EchoReply { readonly status: 'committed'; readonly requestId: string; readonly value: number }
@@ -145,4 +145,49 @@ it('keeps separate request ids for separate retry identities', async () => {
 
   const [first, other] = requestIds(transport);
   expect(other).not.toBe(first);
+});
+
+interface ViewReply { readonly sessionId: string; readonly view: string }
+
+const read: ReadSpec<ViewReply> = {
+  callable: 'readConsoleView',
+  payload: { consoleId: 'bridge' },
+  parseReply: (data, request) => typeof data === 'object' && data !== null &&
+    (data as Record<string, unknown>).sessionId === request.sessionId &&
+    typeof (data as Record<string, unknown>).view === 'string' ? data as ViewReply : undefined,
+};
+
+it('reads a console view with the session and no request id and returns the parsed reply', async () => {
+  const client = createCommandClient(transport);
+  transport.handle((_callable, payload) => ({ sessionId: payload.sessionId, view: 'ready' }));
+
+  const result = await client.read(read);
+
+  expect(transport.calls).toEqual([{ callable: 'readConsoleView', payload: { sessionId: 's1', consoleId: 'bridge' } }]);
+  expect(result).toEqual({ kind: 'reply', reply: { sessionId: 's1', view: 'ready' } });
+});
+
+it('blocks a read on a stale session before sending', async () => {
+  const client = createCommandClient(transport);
+  useSessionStore.getState().setConnection('offline');
+
+  const result = await client.read(read);
+
+  expect(transport.calls).toEqual([]);
+  expect(result).toMatchObject({ kind: 'error',
+    error: { message: 'Reconnect until the live session state returns to load this console.' } });
+});
+
+it('turns a read the spec cannot parse or a server read error into normalised copy', async () => {
+  const client = createCommandClient(transport);
+  transport.handle(() => ({ sessionId: 'other-session', view: 'ready' }));
+  const unparsed = await client.read(read);
+  transport.handle(() => { throw serverError('permission-denied', 'uid player-1 is not the Endeavour scientist'); });
+
+  const refused = await client.read(read);
+
+  expect(unparsed).toEqual({ kind: 'error', error: { kind: 'unknown', code: 'unknown',
+    message: 'The command could not be completed. Refresh the live state and try again.' } });
+  expect(refused).toEqual({ kind: 'error', error: { kind: 'unauthorized', code: 'permission-denied',
+    message: 'This command is not available to the current station.' } });
 });
