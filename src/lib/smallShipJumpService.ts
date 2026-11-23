@@ -1,6 +1,6 @@
 import { useSessionStore } from '@/store/useSessionStore';
 import type { SmallShipId } from '@/types/game';
-import type { ActionSpec, ReadSpec } from './commandClient';
+import { callableCommandTransport, type ActionSpec, type CommandTransport, type ReadSpec } from './commandClient';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -181,11 +181,15 @@ export function smallShipJumpAction(
   };
 }
 
-/** Charge Jump Drive alongside the other chosen consoles during Team Phase. */
+/**
+ * Charge Jump Drive alongside the other chosen consoles during Team Phase. The
+ * charge keeps its caller's request id, so it is sent on the given transport.
+ */
 export async function chargeSmallShipJumpDrive(
   smallShipId: SmallCraftJumpId,
   command: SmallShipJumpChargeCommand,
   retryExactRequest = false,
+  transport: CommandTransport = callableCommandTransport,
 ): Promise<unknown> {
   const { session, me } = requireCaptain(smallShipId);
   if (!Number.isSafeInteger(command.expectedCycleRevision) ||
@@ -199,7 +203,7 @@ export async function chargeSmallShipJumpDrive(
   if (retryExactRequest) {
     const result = await runSmallShipMaintenance(
       smallShipId, 'reactor', command.expectedCycleRevision,
-      { consoles: [...command.consoles] }, command.requestId,
+      { consoles: [...command.consoles] }, command.requestId, transport,
     );
     if (!isCurrentSessionAuthority(checkpoint)) {
       throw new Error('Captain authority changed while the charge result was returning. Reconnect and refresh.');
@@ -223,7 +227,7 @@ export async function chargeSmallShipJumpDrive(
   }
   const result = await runSmallShipMaintenance(
     smallShipId, 'reactor', command.expectedCycleRevision,
-    { consoles: [...command.consoles] }, command.requestId,
+    { consoles: [...command.consoles] }, command.requestId, transport,
   );
   if (!isCurrentSessionAuthority(checkpoint)) {
     throw new Error('Captain authority changed while the charge result was returning. Reconnect and refresh.');
