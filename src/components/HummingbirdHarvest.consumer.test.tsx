@@ -1,29 +1,30 @@
-// Exercise the real render, callable parser and private subscriber; replace external Firebase IO only.
+// Exercise the real render, command client, reply parser and private subscriber; the in-memory
+// command transport stands in for the callables and only the Firestore listener IO is replaced.
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import HummingbirdHarvest from '@/components/HummingbirdHarvest';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import { acceptCallableSessionAuthority } from '@/lib/sessionSnapshotAuthority';
 
 const io = vi.hoisted(() => ({
-  reply: null as null | ((name: string, data: Record<string, unknown>) => unknown),
+  reply: null as null | ((name: string, data: Readonly<Record<string, unknown>>) => unknown),
   listeners: [] as Array<(snapshot: unknown) => void>,
-  calls: [] as Array<{ name: string; data: Record<string, unknown> }>,
 }));
+let transport: InMemoryCommandTransport;
+/** Render with the harvest commands answered by `io.reply` through the in-memory transport. */
+function renderHarvest(ui: ReactElement) {
+  return render(<CommandClientContext.Provider value={createCommandClient(transport)}>{ui}</CommandClientContext.Provider>);
+}
 vi.mock('firebase/app', () => ({
   getApps: () => [], getApp: () => ({}), initializeApp: () => ({}),
 }));
 vi.mock('firebase/app-check', () => ({
   initializeAppCheck: () => ({}), ReCaptchaEnterpriseProvider: class {},
-}));
-vi.mock('firebase/functions', () => ({
-  getFunctions: () => ({}), connectFunctionsEmulator: () => undefined,
-  httpsCallable: (_instance: unknown, name: string) => async (data: Record<string, unknown>) => {
-    io.calls.push({ name, data });
-    if (!io.reply) throw new Error('No external callable fixture');
-    return { data: await io.reply(name, data) };
-  },
 }));
 vi.mock('firebase/firestore', async (importOriginal) => ({
   ...await importOriginal<typeof import('firebase/firestore')>(),
@@ -49,7 +50,7 @@ function publish(value: Record<string, unknown>) {
     exists: () => true, data: () => value,
   });
 }
-function packet(data: Record<string, unknown>, harvest: Record<string, unknown>) {
+function packet(data: Readonly<Record<string, unknown>>, harvest: Record<string, unknown>) {
   return {
     status: 'committed', sessionId: 's1', requestId: data.requestId, harvest,
     actorUid: 'u1', actorRoleId: 'quellon-explorer', vesselId: 'hummingbird',
@@ -60,7 +61,11 @@ function packet(data: Record<string, unknown>, harvest: Record<string, unknown>)
 afterEach(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
-  io.calls = []; io.listeners = []; io.reply = null;
+  io.listeners = []; io.reply = null;
+  transport = createInMemoryCommandTransport((name, data) => {
+    if (!io.reply) throw new Error('No external callable fixture');
+    return io.reply(name, data);
+  });
   vi.stubGlobal('fetch', () => { throw new Error('NETWORK_FORBIDDEN'); });
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
@@ -104,14 +109,14 @@ it('renders the resolved harvest after the original Explorer selects Die 1 throu
     publish(resolved);
     return packet(data, resolved);
   };
-  render(<HummingbirdHarvest docking={docking} fuelled />);
+  renderHarvest(<HummingbirdHarvest docking={docking} fuelled />);
   await user.click(screen.getByRole('button', { name: 'Roll 2d6 for harvest' }));
   expect(await screen.findByText('Roll ready // choose which die becomes food.', { exact: true })).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'Die 1: 2 food / 5 water' }));
   expect(await within(screen.getByRole('region', { name: 'Hummingbird resource harvesting' }))
     .findByText(/^Resolved this cycle \/\//)).toHaveTextContent('2 food and 5 water added to Hummingbird cargo.');
   expect(screen.queryByText('Die 1 remains selected for food.', { exact: true })).toBeNull();
-  expect(io.calls.map(call => call.name)).toEqual(['rollHummingbirdHarvest', 'allocateHummingbirdHarvest']);
+  expect(transport.calls.map(call => call.callable)).toEqual(['rollHummingbirdHarvest', 'allocateHummingbirdHarvest']);
 });
 
 it.each([
@@ -140,7 +145,7 @@ it.each([
     if (privateFirst) publish(resolved);
     return packet(data, resolved);
   };
-  render(<HummingbirdHarvest docking={docking} fuelled />);
+  renderHarvest(<HummingbirdHarvest docking={docking} fuelled />);
   act(() => publish(privatePending));
   await user.click(await screen.findByRole('button', { name: 'Die 1: 2 food / 5 water' }));
   expect(await within(screen.getByRole('region', { name: 'Hummingbird resource harvesting' }))
@@ -153,12 +158,12 @@ it('renders a valid resolved private server projection on subscription and remou
     ...privatePending, status: 'resolved', revision: 2, requestId: 'fixture-allocation',
     foodDieIndex: 0, food: 2, water: 5, resolvedAt: '2026-10-18T10:42:37.803Z',
   };
-  const view = render(<HummingbirdHarvest docking={docking} fuelled />);
+  const view = renderHarvest(<HummingbirdHarvest docking={docking} fuelled />);
   act(() => publish(resolved));
   expect(within(screen.getByRole('region', { name: 'Hummingbird resource harvesting' }))
     .getByText(/^Resolved this cycle \/\//)).toBeVisible();
   view.unmount();
-  render(<HummingbirdHarvest docking={docking} fuelled />);
+  renderHarvest(<HummingbirdHarvest docking={docking} fuelled />);
   act(() => publish(resolved));
   expect(within(screen.getByRole('region', { name: 'Hummingbird resource harvesting' }))
     .getByText(/^Resolved this cycle \/\//)).toBeVisible();
@@ -186,7 +191,7 @@ it.each([
       foodDieIndex: 0, food: 2, water: 5, resolvedAt: timestamp,
     });
   };
-  render(<HummingbirdHarvest docking={docking} fuelled />);
+  renderHarvest(<HummingbirdHarvest docking={docking} fuelled />);
   act(() => publish(privatePending));
   await userEvent.setup().click(screen.getByRole('button', { name: 'Die 1: 2 food / 5 water' }));
   expect(screen.queryByText(/^Resolved this cycle \/\//)).toBeNull();
@@ -204,7 +209,7 @@ it('retains the newer private revision when a lower committed allocation arrives
       foodDieIndex: 0, food: 2, water: 5, resolvedAt: timestamp,
     });
   };
-  render(<HummingbirdHarvest docking={docking} fuelled />);
+  renderHarvest(<HummingbirdHarvest docking={docking} fuelled />);
   act(() => publish(privatePending));
   await userEvent.setup().click(screen.getByRole('button', { name: 'Die 1: 2 food / 5 water' }));
   expect(screen.getByText(/^Resolved this cycle \/\//))
@@ -228,7 +233,7 @@ it.each(['connectionGeneration', 'seatId', 'fleetGroupId'] as const)(
         foodDieIndex: 0, food: 2, water: 5, resolvedAt: timestamp,
       });
     };
-    render(<HummingbirdHarvest docking={docking} fuelled />);
+    renderHarvest(<HummingbirdHarvest docking={docking} fuelled />);
     act(() => publish(privatePending));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Die 1: 2 food / 5 water' }));
     expect(screen.queryByText(/^Resolved this cycle \/\//)).toBeNull();
