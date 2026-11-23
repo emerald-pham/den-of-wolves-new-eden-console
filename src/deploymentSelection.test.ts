@@ -356,3 +356,13 @@ describe('side-effecting declarations', () => {
     expect(functions).toEqual(['loadCargo', 'registryRead', 'repairHull', 'rollDice']);
   });
 });
+
+describe('requires the analysis cannot read', () => {
+  it('refuses a module.require, an optional-chained require and a createRequire instead of skipping them', () => {
+    const cargo = BASE_TREE['functions/src/cargo.ts'] ?? '';
+    for (const call of ["module.require('./dice')", "module?.require('./dice')", "createRequire(__filename)('./dice')"]) {
+      const tree = withChanges({ 'functions/src/cargo.ts': `${cargo}export const loaded = ${call};\n` });
+      expect(() => select(tree), call).toThrow(/Cannot safely attribute Functions source functions\/src\/cargo\.ts: .*require/);
+    }
+  });
+});
