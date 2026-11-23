@@ -7,6 +7,7 @@ import {
   type ChacauRepairCommand,
   type ChacauRepairStaleResult,
 } from '@/lib/chacauRepairService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { parseChacauRepairLedger } from '@/lib/chacauRepairLedger';
 import {
@@ -226,6 +227,7 @@ export default function ChacauRepairPanel({ control, docking, fuelled }: Props) 
       if (outcome.kind === 'dropped' || !isCurrentRequest()) return;
       if (outcome.kind === 'error') {
         if (hasCurrentChacauHolderAuthority(binding, true)) {
+          if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
           setError({ checkpoint, message: outcome.error.message });
         } else {
           setRetry(null);

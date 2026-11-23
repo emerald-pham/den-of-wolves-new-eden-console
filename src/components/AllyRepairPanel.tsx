@@ -8,6 +8,7 @@ import {
   type AllyRepairCommand,
   type AllyRepairStaleResult,
 } from '@/lib/allyRepairService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   captureSessionAuthority,
@@ -195,6 +196,7 @@ export default function AllyRepairPanel({ control, docking, fuelled }: Props) {
       if (outcome.kind === 'dropped' || !isCurrentRequestCheckpoint()) return;
       if (outcome.kind === 'error') {
         if (hasCurrentAllyHolderAuthority(binding, true)) {
+          if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
           setError(outcome.error.message);
         } else {
           setRetry(null);

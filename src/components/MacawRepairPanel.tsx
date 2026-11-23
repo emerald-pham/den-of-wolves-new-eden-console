@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { macawRepairAction, type MacawRepairCommand } from '@/lib/macawRepairService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   captureSessionAuthority,
@@ -262,6 +263,7 @@ export default function MacawRepairPanel({ control, docking, fuelled, hostName, 
       if (outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
         if (hasCurrentMacawHolderAuthority(binding, true)) {
+          if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
           setError(outcome.error.message);
         } else {
           setRetry(null); setStaleRecovery(null);

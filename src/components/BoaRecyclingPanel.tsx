@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { boaRecyclingAction, type BoaRecyclingCommand } from '@/lib/boaRecyclingService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   captureSessionAuthority,
@@ -168,6 +169,7 @@ export default function BoaRecyclingPanel({ control, docking, fuelled, hostName 
       if (outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
         if (!isCurrentSessionAuthority(checkpoint)) return;
+        if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
         setError(hasCurrentBoaHolderAuthority(binding)
           ? outcome.error.message
           : 'Boa recycling authority changed while the request was pending. Refresh before retrying.');
