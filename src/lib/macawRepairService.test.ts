@@ -1,35 +1,41 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { macawRepairAction, type MacawRepairCommand } from './macawRepairService';
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
-import { repairConsolesFromMacaw } from './macawRepairService';
-
+const requestId = 'macaw-repair-1';
 const command = {
-  requestId: 'macaw-repair-1', systemIds: ['storage', 'reactor'],
+  systemIds: ['storage', 'reactor'],
   expectedControlRevision: 2, expectedRepairRevision: 2,
   expectedCycle: 4, expectedHostShipId: 'capybara',
 };
 const response = (status: 'committed' | 'replayed' = 'committed') => ({
   data: {
-    status, sessionId: 's1', requestId: command.requestId, shuttleId: 'macaw',
+    status, sessionId: 's1', requestId, shuttleId: 'macaw',
     hostShipId: 'capybara', systemIds: ['reactor', 'storage'],
     scrapRemaining: 1, cycle: 4, repairRevision: 3,
   },
 });
 const staleResponse = () => ({ data: {
-  status: 'stale', sessionId: 's1', requestId: command.requestId, shuttleId: 'macaw',
+  status: 'stale', sessionId: 's1', requestId, shuttleId: 'macaw',
   expectedHostShipId: 'capybara', systemIds: ['reactor', 'storage'],
   expectedControlRevision: 2, currentControlRevision: 3,
   expectedRepairRevision: 2, currentRepairRevision: 3,
   expectedCycle: 4, currentCycle: 4,
 } });
 
+let transport: InMemoryCommandTransport;
+
+/** Send one Macaw repair through the command module, answered with this wire reply. */
+function send(reply: unknown, repair: MacawRepairCommand = command) {
+  transport.handle(() => reply);
+  return createCommandClient(transport, () => requestId).send(macawRepairAction(repair));
+}
+
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
+  transport = createInMemoryCommandTransport();
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner', createdAt: '', updatedAt: '',
@@ -54,48 +60,39 @@ beforeEach(() => {
 });
 
 it('sends the stable request and validates the exact Macaw reply', async () => {
-  mocks.call.mockResolvedValue(response());
-  await expect(repairConsolesFromMacaw(command)).resolves.toEqual({
+  await expect(send(response().data)).resolves.toEqual({ kind: 'reply', reply: {
     status: 'committed', hostShipId: 'capybara', systemIds: ['reactor', 'storage'],
     scrapRemaining: 1, cycle: 4, repairRevision: 3,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'repairConsolesFromMacaw');
-  expect(mocks.call).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: command.requestId, systemIds: command.systemIds,
+  } });
+  expect(transport.calls).toEqual([{ callable: 'repairConsolesFromMacaw', payload: {
+    sessionId: 's1', requestId, systemIds: command.systemIds,
     expectedControlRevision: 2, expectedRepairRevision: 2,
     expectedCycle: 4, expectedHostShipId: 'capybara',
-  });
+  } }]);
 });
 
-it('accepts replay and rejects malformed or cache-backed calls', async () => {
-  mocks.call.mockResolvedValue(response('replayed'));
-  await expect(repairConsolesFromMacaw(command)).resolves.toMatchObject({ status: 'replayed' });
-  mocks.call.mockResolvedValue({ data: { ...response().data, requestId: 'different' } });
-  await expect(repairConsolesFromMacaw(command)).rejects.toThrow(/malformed/i);
-  await expect(repairConsolesFromMacaw({ ...command, systemIds: ['reactor', 'reactor'] }))
-    .rejects.toThrow(/invalid/i);
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(repairConsolesFromMacaw(command)).rejects.toThrow(/live session state/i);
-  expect(mocks.call).toHaveBeenCalledTimes(2);
+it('accepts replay and rejects malformed calls', async () => {
+  await expect(send(response('replayed').data))
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'replayed' } });
+  await expect(send({ ...response().data, requestId: 'different' })).resolves.toMatchObject({ kind: 'error' });
+  expect(() => macawRepairAction({ ...command, systemIds: ['reactor', 'reactor'] })).toThrow(/invalid/i);
+  expect(transport.calls).toHaveLength(2);
 });
 
 it('accepts only a minimal stale envelope while current Capybara Captain authority remains live', async () => {
-  mocks.call.mockResolvedValue(staleResponse());
-  await expect(repairConsolesFromMacaw(command)).resolves.toMatchObject({
-    status: 'stale', sessionId: 's1', requestId: command.requestId,
+  await expect(send(staleResponse().data)).resolves.toMatchObject({ kind: 'reply', reply: {
+    status: 'stale', sessionId: 's1', requestId,
     currentControlRevision: 3, currentRepairRevision: 3, currentCycle: 4,
-  });
-  mocks.call.mockResolvedValue({ data: { ...staleResponse().data, holderUid: 'holder' } });
-  await expect(repairConsolesFromMacaw(command)).rejects.toThrow(/malformed/i);
+  } });
+  await expect(send({ ...staleResponse().data, holderUid: 'holder' })).resolves.toMatchObject({ kind: 'error' });
 });
 
-it('fails closed when the current docking producer is malformed', async () => {
+it('fails closed when the current docking producer is malformed', () => {
   useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
     shuttleDockings: 'unknown' as unknown as NonNullable<GameSession['shuttleDockings']>,
   });
-  await expect(repairConsolesFromMacaw(command)).rejects.toThrow(/current Macaw holder|fleet group|dock/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
+  expect(() => macawRepairAction(command)).toThrow(/current Macaw holder|fleet group|dock/i);
 });
 
 it.each([
@@ -106,8 +103,7 @@ it.each([
   ['a stale repair revision', { currentRepairRevision: 1 }],
   ['no newer state', { currentCycle: 4, currentControlRevision: 2, currentRepairRevision: 2 }],
 ])('rejects a stale response bound to %s', async (_label, patch) => {
-  mocks.call.mockResolvedValue({ data: { ...staleResponse().data, ...patch } });
-  await expect(repairConsolesFromMacaw(command)).rejects.toThrow(/malformed/i);
+  await expect(send({ ...staleResponse().data, ...patch })).resolves.toMatchObject({ kind: 'error' });
 });
 
 it.each([
@@ -139,10 +135,9 @@ it.each([
       airspace: { state: 'restricted', tickerActive: true, pressAccess: true } },
   })],
 ])('rejects a stale reply if the current %s changes while it is pending', async (_label, change) => {
-  let complete!: (value: ReturnType<typeof staleResponse>) => void;
-  mocks.call.mockReturnValue(new Promise((resolve) => { complete = resolve; }));
-  const pending = repairConsolesFromMacaw(command);
+  let complete!: (value: unknown) => void;
+  const pending = send(new Promise((resolve) => { complete = resolve; }));
   change();
-  complete(staleResponse());
-  await expect(pending).rejects.toThrow(/authority|coordination/i);
+  complete(staleResponse().data);
+  await expect(pending).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });

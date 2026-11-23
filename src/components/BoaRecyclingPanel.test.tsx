@@ -1,18 +1,46 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
 import { SHUTTLECRAFT } from '@/data/shuttles';
-import type { BoaRecyclingResult } from '@/lib/boaRecyclingService';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import { acceptCallableSessionAuthority } from '@/lib/sessionSnapshotAuthority';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import BoaRecyclingPanel from './BoaRecyclingPanel';
 
-const mocks = vi.hoisted(() => ({ recycle: vi.fn() }));
-vi.mock('@/lib/boaRecyclingService', () => ({ recycleWithBoa: mocks.recycle }));
 vi.mock('./ShuttleControl', () => ({ default: () => <div aria-label="Shuttle control" /> }));
 
 import ShuttleConsoleTemplate from './ShuttleConsoleTemplate';
+
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider>;
+}
+
+const RECIPE_COSTS: Readonly<Record<string, number>> = { food: 6, water: 6, ore: 6, materials: 3, fuel: 6 };
+
+/** The canonical committed wire reply the Boa recycling callable returns for a request. */
+function committed(payload: Readonly<Record<string, unknown>>, reply: Readonly<{
+  status?: 'committed' | 'replayed'; hostResourceRemaining: number; scrapRemaining: number;
+  recyclingRevision: number; exchangesThisCycle: number;
+}>) {
+  return { status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: 'boa',
+    hostShipId: payload.expectedHostShipId, recipeId: payload.recipeId, resourceId: payload.recipeId,
+    resourceCost: RECIPE_COSTS[payload.recipeId as string], cycle: payload.expectedCycle, ...reply };
+}
+
+/** Answer each later command with the next of these replies. */
+function answerInOrder(...replies: ((payload: Readonly<Record<string, unknown>>) => unknown)[]) {
+  transport.handle((_callable, payload) => replies.shift()!(payload));
+}
+
+const sent = (index: number) => transport.calls[index]?.payload;
+const timeout = () => Object.assign(new Error('raw timeout detail'), { code: 'functions/deadline-exceeded' });
 
 const boa = SHUTTLECRAFT.find((craft) => craft.id === 'boa')!;
 const control = {
@@ -51,11 +79,12 @@ function installSession(overrides: Partial<GameSession> = {}): void {
 function renderBoa(currentControl = control, currentDocking: ShuttleDocking | undefined = docking, fuelled = true) {
   return render(<MemoryRouter><ShuttleConsoleTemplate shuttle={boa}
     captainName="Capybara Recycler" canLeave={false} control={currentControl}
-    docking={currentDocking} fuelled={fuelled} /></MemoryRouter>);
+    docking={currentDocking} fuelled={fuelled} /></MemoryRouter>, { wrapper: Commands });
 }
 
 function renderBoaPanel(currentControl = control, currentDocking: ShuttleDocking | undefined = docking, fuelled = true) {
-  return render(<BoaRecyclingPanel control={currentControl} docking={currentDocking} fuelled={fuelled} />);
+  return render(<BoaRecyclingPanel control={currentControl} docking={currentDocking} fuelled={fuelled} />,
+    { wrapper: Commands });
 }
 
 function staleResult(requestId: string, patch: Record<string, unknown> = {}) {
@@ -70,7 +99,8 @@ function staleResult(requestId: string, patch: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  mocks.recycle.mockReset();
+  transport = createInMemoryCommandTransport();
+  commands = createCommandClient(transport);
   vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'boa-recycling-stable-id') });
   installSession();
 });
@@ -78,11 +108,9 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 it('offers the printed recipes and submits one exchange against Boa’s current host', async () => {
-  mocks.recycle.mockResolvedValue({
-    status: 'committed', hostShipId: 'aegis', recipeId: 'water', resourceId: 'water',
-    resourceCost: 6, hostResourceRemaining: 1, scrapRemaining: 4,
-    cycle: 3, recyclingRevision: 1, exchangesThisCycle: 1,
-  } satisfies BoaRecyclingResult);
+  answerInOrder((payload) => committed(payload, {
+    hostResourceRemaining: 1, scrapRemaining: 4, recyclingRevision: 1, exchangesThisCycle: 1,
+  }));
   renderBoa();
   const panel = screen.getByRole('region', { name: 'Boa recycling' });
   expect(within(panel).getByText(/trade one printed recipe from Boa’s docked host for 1 Scrap.*twice each cycle/i))
@@ -91,11 +119,11 @@ it('offers the printed recipes and submits one exchange against Boa’s current 
     .toBeInTheDocument();
   fireEvent.change(within(panel).getByRole('combobox', { name: 'Resource to recycle' }), { target: { value: 'water' } });
   fireEvent.click(within(panel).getByRole('button', { name: 'Recycle 6 Water for 1 Scrap' }));
-  await waitFor(() => expect(mocks.recycle).toHaveBeenCalledWith({
-    requestId: 'boa-recycling-stable-id', recipeId: 'water',
+  await waitFor(() => expect(transport.calls).toEqual([{ callable: 'recycleWithBoa', payload: {
+    sessionId: 's1', requestId: 'boa-recycling-stable-id', recipeId: 'water',
     expectedControlRevision: 2, expectedRecyclingRevision: 0,
     expectedCycle: 3, expectedHostShipId: 'aegis',
-  }));
+  } }]));
   expect(await within(panel).findByRole('status')).toHaveTextContent('Recycled 6 Water from AEGIS // Boa carries 4 Scrap.');
   expect(useSessionStore.getState().session?.shipResources?.aegis?.water).toBe(7);
   expect(useSessionStore.getState().session?.shuttleCargo?.boa?.scrap).toBe(3);
@@ -112,7 +140,7 @@ it.each([
   renderBoa(control, docking, fuelled ?? true);
   const panel = screen.getByRole('region', { name: 'Boa recycling' });
   expect(within(panel).getByRole('button', { name: 'Recycle 6 Food for 1 Scrap' })).toBeDisabled();
-  expect(mocks.recycle).not.toHaveBeenCalled();
+  expect(transport.calls).toEqual([]);
 });
 
 it('keeps a foreign role holder from recycling and explains the active holder boundary', () => {
@@ -135,10 +163,8 @@ it('fails closed when the live Boa recycling projection is malformed', () => {
 });
 
 it('ignores an overtaken reply and releases only its own pending state', async () => {
-  let resolveExchange!: (result: BoaRecyclingResult) => void;
-  mocks.recycle.mockReturnValueOnce(new Promise<BoaRecyclingResult>((resolve) => {
-    resolveExchange = resolve;
-  }));
+  let resolveExchange!: (result: unknown) => void;
+  answerInOrder(() => new Promise((resolve) => { resolveExchange = resolve; }));
   renderBoa();
   const panel = screen.getByRole('region', { name: 'Boa recycling' });
   const button = within(panel).getByRole('button', { name: 'Recycle 6 Food for 1 Scrap' });
@@ -148,11 +174,9 @@ it('ignores an overtaken reply and releases only its own pending state', async (
   const current = useSessionStore.getState().session!;
   expect(acceptCallableSessionAuthority({ ...current, updatedAt: new Date().toISOString() }, 'holder')).toBe(true);
   await act(async () => {
-    resolveExchange({
-      status: 'committed', hostShipId: 'aegis', recipeId: 'food', resourceId: 'food',
-      resourceCost: 6, hostResourceRemaining: 2, scrapRemaining: 4,
-      cycle: 3, recyclingRevision: 1, exchangesThisCycle: 1,
-    });
+    resolveExchange(committed(sent(0)!, {
+      hostResourceRemaining: 2, scrapRemaining: 4, recyclingRevision: 1, exchangesThisCycle: 1,
+    }));
   });
 
   expect(within(panel).queryByRole('status')).not.toBeInTheDocument();
@@ -160,19 +184,18 @@ it('ignores an overtaken reply and releases only its own pending state', async (
 });
 
 it('retries the exact command id after an uncertain response', async () => {
-  mocks.recycle.mockRejectedValueOnce(new Error('temporary timeout'));
-  mocks.recycle.mockResolvedValueOnce({
-    status: 'replayed', hostShipId: 'aegis', recipeId: 'food', resourceId: 'food',
-    resourceCost: 6, hostResourceRemaining: 2, scrapRemaining: 4,
-    cycle: 3, recyclingRevision: 1, exchangesThisCycle: 1,
-  } satisfies BoaRecyclingResult);
+  answerInOrder(() => { throw timeout(); }, (payload) => committed(payload, {
+    status: 'replayed', hostResourceRemaining: 2, scrapRemaining: 4, recyclingRevision: 1, exchangesThisCycle: 1,
+  }));
   renderBoa();
   const panel = screen.getByRole('region', { name: 'Boa recycling' });
   fireEvent.click(within(panel).getByRole('button', { name: 'Recycle 6 Food for 1 Scrap' }));
-  expect(await within(panel).findByRole('alert')).toHaveTextContent('temporary timeout');
+  expect(await within(panel).findByRole('alert'))
+    .toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
+  expect(within(panel).queryByText(/raw timeout detail/)).not.toBeInTheDocument();
   fireEvent.click(within(panel).getByRole('button', { name: 'Retry exact recycling request' }));
-  await waitFor(() => expect(mocks.recycle).toHaveBeenCalledTimes(2));
-  expect(mocks.recycle.mock.calls[1]?.[0]).toEqual(mocks.recycle.mock.calls[0]?.[0]);
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual(sent(0));
   expect(await within(panel).findByRole('status')).toHaveTextContent('already recorded');
 });
 
@@ -200,7 +223,7 @@ it.each([
     useSessionStore.getState().setSession({ ...current, activeVesselIds: ['aegis'] });
   }],
 ])('disables the exact uncertain retry after %s', async (_label, loseAuthority) => {
-  mocks.recycle.mockRejectedValueOnce(new Error('temporary timeout'));
+  answerInOrder(() => { throw timeout(); });
   renderBoaPanel();
   const panel = screen.getByRole('region', { name: 'Boa recycling' });
   fireEvent.click(within(panel).getByRole('button', { name: 'Recycle 6 Food for 1 Scrap' }));
@@ -210,18 +233,16 @@ it.each([
   const retryButton = within(panel).getByRole('button', { name: 'Retry exact recycling request' });
   expect(retryButton).toBeDisabled();
   fireEvent.click(retryButton);
-  expect(mocks.recycle).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
 });
 
 it('keeps the selected recipe and requires an explicit fresh-CAS retry after a stale reply', async () => {
   vi.stubGlobal('crypto', { randomUUID: vi.fn()
     .mockReturnValueOnce('boa-stale-first')
     .mockReturnValueOnce('boa-stale-retry') });
-  mocks.recycle.mockResolvedValueOnce(staleResult('boa-stale-first')).mockResolvedValueOnce({
-    status: 'committed', hostShipId: 'aegis', recipeId: 'water', resourceId: 'water',
-    resourceCost: 6, hostResourceRemaining: 1, scrapRemaining: 4,
-    cycle: 3, recyclingRevision: 2, exchangesThisCycle: 2,
-  } satisfies BoaRecyclingResult);
+  answerInOrder(() => staleResult('boa-stale-first'), (payload) => committed(payload, {
+    hostResourceRemaining: 1, scrapRemaining: 4, recyclingRevision: 2, exchangesThisCycle: 2,
+  }));
   const view = renderBoaPanel();
   const panel = screen.getByRole('region', { name: 'Boa recycling' });
   fireEvent.change(within(panel).getByRole('combobox', { name: 'Resource to recycle' }), { target: { value: 'water' } });
@@ -229,7 +250,7 @@ it('keeps the selected recipe and requires an explicit fresh-CAS retry after a s
 
   expect(await within(panel).findByRole('status')).toHaveTextContent(/state changed/i);
   expect(within(panel).getByRole('combobox', { name: 'Resource to recycle' })).toHaveValue('water');
-  expect(mocks.recycle).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
 
   const current = useSessionStore.getState().session!;
   act(() => useSessionStore.getState().setSession({
@@ -242,9 +263,9 @@ it('keeps the selected recipe and requires an explicit fresh-CAS retry after a s
   expect(retryButton).toBeEnabled();
   fireEvent.click(retryButton);
 
-  await waitFor(() => expect(mocks.recycle).toHaveBeenCalledTimes(2));
-  expect(mocks.recycle.mock.calls[1]?.[0]).toEqual({
-    requestId: 'boa-stale-retry', recipeId: 'water',
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)).toEqual({
+    sessionId: 's1', requestId: 'boa-stale-retry', recipeId: 'water',
     expectedControlRevision: 3, expectedRecyclingRevision: 1,
     expectedCycle: 3, expectedHostShipId: 'aegis',
   });
@@ -252,13 +273,13 @@ it('keeps the selected recipe and requires an explicit fresh-CAS retry after a s
 });
 
 it('accepts a stale reply after the newer snapshot and preserves the recipe until explicit retry', async () => {
-  let resolveStale!: (value: BoaRecyclingResult) => void;
-  mocks.recycle.mockReturnValueOnce(new Promise<BoaRecyclingResult>((resolve) => { resolveStale = resolve; }));
+  let resolveStale!: (value: unknown) => void;
+  answerInOrder(() => new Promise((resolve) => { resolveStale = resolve; }));
   const view = renderBoaPanel();
   const panel = screen.getByRole('region', { name: 'Boa recycling' });
   fireEvent.change(within(panel).getByRole('combobox', { name: 'Resource to recycle' }), { target: { value: 'materials' } });
   fireEvent.click(within(panel).getByRole('button', { name: 'Recycle 3 Materials for 1 Scrap' }));
-  expect(mocks.recycle).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
 
   const current = useSessionStore.getState().session!;
   act(() => useSessionStore.getState().setSession({
@@ -269,9 +290,22 @@ it('accepts a stale reply after the newer snapshot and preserves the recipe unti
   view.rerender(<BoaRecyclingPanel control={{ ...control, revision: 3 }} docking={docking} fuelled />);
   expect(within(panel).getByRole('combobox', { name: 'Resource to recycle' })).toHaveValue('materials');
 
-  await act(async () => resolveStale(staleResult('boa-recycling-stable-id', { recipeId: 'materials' }) as BoaRecyclingResult));
+  await act(async () => resolveStale(staleResult('boa-recycling-stable-id', { recipeId: 'materials' })));
   expect(await within(panel).findByRole('status')).toHaveTextContent(/state changed/i);
   expect(within(panel).getByRole('combobox', { name: 'Resource to recycle' })).toHaveValue('materials');
   expect(within(panel).getByRole('button', { name: 'Retry 3 Materials using current state' })).toBeEnabled();
-  expect(mocks.recycle).toHaveBeenCalledTimes(1);
+  expect(transport.calls).toHaveLength(1);
+});
+
+it('shows normalised copy instead of the server text when the exchange is rejected', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: ledger revision 4 != 5'), { code: 'functions/permission-denied' });
+  });
+  renderBoaPanel();
+  const panel = screen.getByRole('region', { name: 'Boa recycling' });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Recycle 6 Food for 1 Scrap' }));
+
+  expect(await within(panel).findByRole('alert'))
+    .toHaveTextContent('This command is not available to the current station.');
+  expect(within(panel).queryByText(/raw server detail/)).not.toBeInTheDocument();
 });

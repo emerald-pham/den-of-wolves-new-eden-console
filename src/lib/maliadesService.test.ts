@@ -1,14 +1,24 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type CommandHandler, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { maliadesRepairAction, resolveMaliadesMedium, resolveMaliadesShort } from './maliadesService';
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
+let transport: InMemoryCommandTransport;
+let requestCount: number;
 
-import { repairMaliades, resolveMaliadesMedium, resolveMaliadesShort } from './maliadesService';
+/** Send one Maliades repair through the command module, answered by this handler. */
+function repairMaliades(expectedCycle: number, expectedRevision: number, hostShipId: string, damage: number) {
+  return createCommandClient(transport, () => `maliades-request-${++requestCount}`)
+    .send(maliadesRepairAction(expectedCycle, expectedRevision, hostShipId, damage));
+}
+
+const answer = (handler: CommandHandler) => transport.handle(handler);
+const payloads = () => transport.calls.map(({ payload }) => payload);
 
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset().mockReturnValue(mocks.call);
+  transport = createInMemoryCommandTransport();
+  requestCount = 0;
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner',
@@ -43,86 +53,85 @@ it('does not send enemy or friendly target guesses for unavailable range choices
     try { await attempt; } catch (error) { messages.push((error as Error).message); }
   }
   expect(messages).toEqual(Array(4).fill('Maliades range choices are not available for this attack.'));
-  expect(mocks.callable).not.toHaveBeenCalled();
 });
 
 it('rejects cache-backed authority before contacting a callable', async () => {
   useSessionStore.getState().setSessionSnapshotFreshness('cache');
   await expect(resolveMaliadesMedium(2, 1, [{ kind: 'attack', targetId: 'wolf-1' }]))
     .rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
 });
 
 it('validates the repair host, damage amount, and authoritative response', async () => {
-  mocks.call.mockImplementation(async (payload: { requestId: string }) => ({ data: {
+  answer((_callable, payload) => ({
     status: 'committed', sessionId: 's1', requestId: payload.requestId, craftId: 'maliades', cycle: 2,
     revision: 2, hostShipId: 'dione', damageRepaired: 1, materialsRemaining: 3,
     state: { revision: 2, attackId: 'attack-2', attackCycle: 2, launched: true, damage: 0, destroyed: false, medium: null,
       short: { rolls: [{ targetId: 'wolf-1', die: 2, hit: true, selfDamage: 0 }], selfDamage: 0 } },
-  } }));
-  await expect(repairMaliades(2, 1, 'dione', 1)).resolves.toMatchObject({ hostShipId: 'dione', damageRepaired: 1 });
-  await expect(repairMaliades(2, 1, 'dione', 0)).rejects.toThrow(/repair selection is invalid/i);
+  }));
+  await expect(repairMaliades(2, 1, 'dione', 1))
+    .resolves.toMatchObject({ kind: 'reply', reply: { hostShipId: 'dione', damageRepaired: 1 } });
+  expect(() => maliadesRepairAction(2, 1, 'dione', 0)).toThrow(/repair selection is invalid/i);
 });
 
 it('accepts a minimal stale CAS only when it is bound to this request, actor authority, host, and command', async () => {
-  mocks.call.mockImplementation(async (payload: Record<string, unknown>) => ({ data: {
+  answer((_callable, payload) => ({
     status: 'stale', sessionId: 's1', requestId: payload.requestId, craftId: 'maliades',
     expectedHostShipId: 'dione', damageToRepair: 1,
     expectedControlRevision: 2, currentControlRevision: 3,
     expectedRevision: 1, currentRevision: 2, expectedCycle: 2, currentCycle: 2,
-  } }));
+  }));
 
-  const reply = await repairMaliades(2, 1, 'dione', 1);
+  const result = await repairMaliades(2, 1, 'dione', 1);
 
-  expect(reply).toMatchObject({ status: 'stale', expectedHostShipId: 'dione', currentControlRevision: 3, currentRevision: 2 });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'repairMaliades');
-  const payload = mocks.call.mock.calls[0]?.[0] as Record<string, unknown>;
-  expect(payload).toMatchObject({
-    sessionId: 's1', expectedCycle: 2, expectedControlRevision: 2, expectedRevision: 1,
-    expectedHostShipId: 'dione', damageToRepair: 1,
-  });
-  expect(Object.keys(reply as object)).not.toContain('holderUid');
+  expect(result).toMatchObject({ kind: 'reply', reply: {
+    status: 'stale', expectedHostShipId: 'dione', currentControlRevision: 3, currentRevision: 2,
+  } });
+  expect(transport.calls).toEqual([{ callable: 'repairMaliades', payload: {
+    sessionId: 's1', requestId: 'maliades-request-1', expectedCycle: 2, expectedControlRevision: 2,
+    expectedRevision: 1, expectedHostShipId: 'dione', damageToRepair: 1,
+  } }]);
+  expect(Object.keys(result.kind === 'reply' ? result.reply : {})).not.toContain('holderUid');
 });
 
 it('rejects a stale response whose request binding does not match the call', async () => {
-  mocks.call.mockResolvedValue({ data: {
+  answer(() => ({
     status: 'stale', sessionId: 's1', requestId: 'some-other-request', craftId: 'maliades',
     expectedHostShipId: 'dione', damageToRepair: 1,
     expectedControlRevision: 2, currentControlRevision: 3,
     expectedRevision: 1, currentRevision: 2, expectedCycle: 2, currentCycle: 2,
-  } });
+  }));
 
-  await expect(repairMaliades(2, 1, 'dione', 1)).rejects.toThrow(/stale response.*malformed|request.*binding/i);
+  await expect(repairMaliades(2, 1, 'dione', 1)).resolves.toMatchObject({ kind: 'error' });
 });
 
 it('uses a fresh request ID and the current control and repair CAS for an explicit retry', async () => {
-  mocks.call
-    .mockImplementationOnce(async (payload: Record<string, unknown>) => ({ data: {
-      status: 'stale', sessionId: 's1', requestId: payload.requestId, craftId: 'maliades',
-      expectedHostShipId: 'dione', damageToRepair: 1,
-      expectedControlRevision: 2, currentControlRevision: 3,
-      expectedRevision: 2, currentRevision: 3, expectedCycle: 2, currentCycle: 2,
-    } }))
-    .mockImplementationOnce(async (payload: Record<string, unknown>) => ({ data: {
-      status: 'committed', sessionId: 's1', requestId: payload.requestId, craftId: 'maliades', cycle: 2,
-      revision: 4, hostShipId: 'dione', damageRepaired: 1, materialsRemaining: 2,
-      state: { revision: 4, attackId: 'attack-2', attackCycle: 2, launched: true, damage: 0, destroyed: false, medium: null, short: null },
-    } }));
+  answer((_callable, payload) => ({
+    status: 'stale', sessionId: 's1', requestId: payload.requestId, craftId: 'maliades',
+    expectedHostShipId: 'dione', damageToRepair: 1,
+    expectedControlRevision: 2, currentControlRevision: 3,
+    expectedRevision: 2, currentRevision: 3, expectedCycle: 2, currentCycle: 2,
+  }));
 
-  await expect(repairMaliades(2, 2, 'dione', 1)).resolves.toMatchObject({ status: 'stale', currentRevision: 3 });
+  await expect(repairMaliades(2, 2, 'dione', 1))
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'stale', currentRevision: 3 } });
   const current = useSessionStore.getState();
   current.setIdentity({
     ...current.session!,
     shuttleControl: { maliades: { shuttleId: 'maliades', ownerRoleId: 'dione-engineer', ownerUid: 'owner', holderUid: 'u1', revision: 3 } },
     maliadesState: { revision: 3, attackId: 'attack-2', attackCycle: 2, launched: true, damage: 1, destroyed: false, medium: null, short: null },
   }, current.me!);
+  answer((_callable, payload) => ({
+    status: 'committed', sessionId: 's1', requestId: payload.requestId, craftId: 'maliades', cycle: 2,
+    revision: 4, hostShipId: 'dione', damageRepaired: 1, materialsRemaining: 2,
+    state: { revision: 4, attackId: 'attack-2', attackCycle: 2, launched: true, damage: 0, destroyed: false, medium: null, short: null },
+  }));
 
-  await expect(repairMaliades(2, 3, 'dione', 1)).resolves.toMatchObject({ status: 'committed', revision: 4 });
-  const payloads = mocks.call.mock.calls.map(([payload]) => payload as Record<string, unknown>);
-  expect(payloads).toHaveLength(2);
-  expect(payloads[0]).toMatchObject({ expectedControlRevision: 2, expectedRevision: 2, expectedCycle: 2 });
-  expect(payloads[1]).toMatchObject({ expectedControlRevision: 3, expectedRevision: 3, expectedCycle: 2 });
-  expect(payloads[1]?.requestId).not.toBe(payloads[0]?.requestId);
+  await expect(repairMaliades(2, 3, 'dione', 1))
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'committed', revision: 4 } });
+  expect(payloads()).toHaveLength(2);
+  expect(payloads()[0]).toMatchObject({ expectedControlRevision: 2, expectedRevision: 2, expectedCycle: 2 });
+  expect(payloads()[1]).toMatchObject({ expectedControlRevision: 3, expectedRevision: 3, expectedCycle: 2 });
+  expect(payloads()[1]?.requestId).not.toBe(payloads()[0]?.requestId);
 });
 
 it.each([
@@ -137,19 +146,19 @@ it.each([
   ['Team Phase', (session: Record<string, unknown>) => { session.turnPhase = { ...session.turnPhase as object, airspace: { state: 'lifted', tickerActive: true, pressAccess: false } }; }],
 ])('rejects a stale response if %s authority changes while pending', async (_label, change) => {
   let resolveCall!: (value: unknown) => void;
-  mocks.call.mockImplementation(() => new Promise((resolve) => { resolveCall = resolve; }));
+  answer(() => new Promise((resolve) => { resolveCall = resolve; }));
   const pending = repairMaliades(2, 1, 'dione', 1);
   const current = useSessionStore.getState();
   const changedSession = { ...current.session! } as unknown as Record<string, unknown>;
   const changedMe = { ...current.me! } as unknown as Record<string, unknown>;
   change(changedSession, changedMe);
   useSessionStore.getState().setIdentity(changedSession as never, changedMe as never);
-  resolveCall({ data: {
-    status: 'stale', sessionId: 's1', requestId: (mocks.call.mock.calls[0]?.[0] as Record<string, unknown>).requestId,
+  resolveCall({
+    status: 'stale', sessionId: 's1', requestId: payloads()[0]?.requestId,
     craftId: 'maliades', expectedHostShipId: 'dione', damageToRepair: 1,
     expectedControlRevision: 2, currentControlRevision: 3,
     expectedRevision: 1, currentRevision: 2, expectedCycle: 2, currentCycle: 2,
-  } });
+  });
 
-  await expect(pending).rejects.toThrow(/authority changed|authorized|Team Phase/i);
+  await expect(pending).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });

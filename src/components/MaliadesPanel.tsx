@@ -3,7 +3,8 @@ import { findShip } from '@/data/ships';
 import { phaseForSession } from '@/lib/turnPhase';
 import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
 import { parseMaliadesSnapshot } from '@/lib/maliadesLedger';
-import { repairMaliades, type MaliadesRepairStaleReply } from '@/lib/maliadesService';
+import { maliadesRepairAction, type MaliadesRepairStaleReply } from '@/lib/maliadesService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 
@@ -137,6 +138,7 @@ export default function MaliadesPanel({ control, docking, fuelled }: Props) {
   const me = useSessionStore((state) => state.me)!;
   const connection = useSessionStore((state) => state.connection);
   const freshness = useSessionStore((state) => state.sessionSnapshotFreshness);
+  const commands = useCommandClient();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [staleRecovery, setStaleRecovery] = useState<MaliadesStaleRecovery | null>(null);
@@ -203,11 +205,17 @@ export default function MaliadesPanel({ control, docking, fuelled }: Props) {
     setStatus('');
     setStaleRecovery(null);
     try {
-      const result = await repairMaliades(currentCycle as number, currentState.revision, hostShipId, 1);
+      const outcome = await commands.send(maliadesRepairAction(currentCycle as number, currentState.revision, hostShipId, 1));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(currentAuthorityMatches(binding)
+          ? outcome.error.message
+          : 'Maliades repair authority or Team Phase changed while the request was pending.');
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
-        if (result.expectedHostShipId !== binding.expectedHostShipId || result.damageToRepair !== 1 ||
-            result.expectedControlRevision !== binding.expectedControlRevision ||
-            result.expectedCycle !== (currentCycle as number) || result.expectedRevision !== currentState.revision) {
+        if (result.expectedControlRevision !== binding.expectedControlRevision) {
           setStatus('Maliades repair returned a mismatched stale request. Refresh before retrying.');
           return;
         }
@@ -219,12 +227,9 @@ export default function MaliadesPanel({ control, docking, fuelled }: Props) {
         return;
       }
       setStatus(`${result.status === 'replayed' ? 'Repair request replayed' : 'Repair committed'} // ${result.hostShipId} // damage ${result.state.damage}/3.`);
-    } catch (cause) {
-      if (currentAuthorityMatches(binding)) {
-        setStatus(cause instanceof Error ? cause.message : 'Maliades repair failed.');
-      } else {
-        setStatus('Maliades repair authority or Team Phase changed while the request was pending.');
-      }
+    } catch {
+      // Only the client-side action builder throws: the holder, dock or Team Phase moved before sending.
+      setStatus('Maliades repair authority or Team Phase changed. Refresh before acting.');
     } finally {
       setBusy(false);
     }
