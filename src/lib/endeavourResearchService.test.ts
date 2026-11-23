@@ -17,6 +17,7 @@ import {
   type EndeavourResearchWorkspace,
 } from './endeavourResearchService';
 import { endeavourScienceDeviceBuildCost } from '../../functions/src/endeavourScienceDevices';
+import { ENDEAVOUR_RESEARCH_TRACKS } from '../../functions/src/endeavourResearch';
 
 const deviceAttempt = {
   sessionId: 's1', requestId: 'device-1', expectedControlRevision: 4,
@@ -353,7 +354,8 @@ it('accepts exactly the construction prices the server can charge for each scien
   // all research progress, then require the client to accept those and only those.
   for (const deviceId of ['ecm-device', 'wolf-agent-detector'] as const) {
     const serverPrices = new Set<number>();
-    for (let crossed = 0; crossed <= 5; crossed += 1) {
+    const totalBoxes = ENDEAVOUR_RESEARCH_TRACKS[deviceId].materialCosts.length;
+    for (let crossed = 0; crossed <= totalBoxes; crossed += 1) {
       const price = endeavourScienceDeviceBuildCost({ [deviceId]: crossed }, deviceId);
       if (price !== null) serverPrices.add(price);
     }
