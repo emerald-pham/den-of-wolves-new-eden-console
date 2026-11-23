@@ -3,7 +3,8 @@ import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 're
 import { useSessionStore } from '@/store/useSessionStore';
 import { maintenanceAction, maintenanceRollbackAction, type MaintenanceChoices } from '@/lib/maintenanceService';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { assignShipDamage, repairAllShipDamage } from '@/lib/shipDamageService';
+import type { CommandResult } from '@/lib/commandClient';
+import { assignShipDamageAction, repairAllShipDamageAction } from '@/lib/shipDamageService';
 import { useConsoleAccess } from '@/lib/consoleAccess';
 import { SHIPS } from '@/data/ships';
 import { AEGIS_ROLE_CONSOLES } from '@/data/aegisConsoles';
@@ -360,16 +361,21 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
             if (busy.current) return;
             busy.current = true; setPending(true); setError('');
             const command = label === 'Assign damage'
-              ? assignShipDamage(shipId).then(result => {
+              ? Promise.resolve().then(() => commands.send(assignShipDamageAction(shipId))).then(outcome => {
+                if (outcome.kind === 'error') { setError(outcome.error.message); return; }
+                if (outcome.kind === 'dropped') return;
+                const result = outcome.reply;
+                // A stale draw changed nothing; its structured reply normalises to refresh guidance.
+                if ('status' in result) { setError(normalizeCommandError(result).message); return; }
                 const notice = result.destroyed
                   ? 'Damage applied // no card remained // ship destroyed.'
                   : `Damage applied // card ${result.card.card} // ${result.card.systemName}${result.recycled ? ' absorbed damage // card recycled' : ' damaged'}.`;
                 setDamageNotices(current => [...current, notice]);
               })
-              : label === 'Repair all damage'
-                ? repairAllShipDamage(shipId)
-                : Promise.resolve().then(() => commands.send(maintenanceRollbackAction(shipId, revision)))
-                  .then(outcome => { if (outcome.kind === 'error') setError(outcome.error.message); });
+              : Promise.resolve().then((): Promise<CommandResult<unknown>> => label === 'Repair all damage'
+                ? commands.send(repairAllShipDamageAction(shipId))
+                : commands.send(maintenanceRollbackAction(shipId, revision)))
+                .then(outcome => { if (outcome.kind === 'error') setError(outcome.error.message); });
             void command
               .catch(cause => setError(normalizeCommandError(cause).message))
               .finally(() => { busy.current = false; setPending(false); });
