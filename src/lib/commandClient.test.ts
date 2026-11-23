@@ -299,3 +299,11 @@ it('gives a panel normalised copy for a server failure, but keeps client guard c
     .toBe('Claim GM before changing ship availability.');
   expect(caughtErrorMessage('not an error', 'Fallback.')).toBe('Fallback.');
 });
+
+it('gives a code-less engine error the panel fallback instead of its text (C4)', async () => {
+  const { caughtErrorMessage } = await import('./commandClient');
+
+  expect(caughtErrorMessage(new TypeError("Cannot read properties of undefined (reading 'holderUid')"), 'Fallback.'))
+    .toBe('Fallback.');
+  expect(caughtErrorMessage(new Error('internal assertion: ledger rev 7'), 'Fallback.')).toBe('Fallback.');
+});

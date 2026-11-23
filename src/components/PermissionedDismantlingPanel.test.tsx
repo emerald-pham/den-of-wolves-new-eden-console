@@ -315,3 +315,23 @@ it('shows normalised copy instead of the server text when the target player’s 
     .toBeInTheDocument();
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
+
+it('shows the client guard copy, not outage copy, when the craft is no longer docked at the target ship (C4)', async () => {
+  const user = userEvent.setup();
+  installHolder('engineer', 'philia', 'aegis', 'dione-engineer');
+  sessionStorage.setItem('permissioned-dismantling:v1:s1:engineer:philia', JSON.stringify({
+    proposalId: 'proposal-1', craftId: 'philia', targetShipId: 'dione', targetConsoleId: 'reactor',
+  }));
+  mocks.subscribe.mockImplementation((_sessionId, _shipId, value) => {
+    value.onInbox({ ...pendingInbox, status: 'consented', consentId: 'consent-1' });
+    return vi.fn();
+  });
+  render(<PermissionedDismantlingPanel mode="proposer" sessionId="s1" currentPlayerUid="engineer" craftId="philia"
+    targetShipId="dione" targetSystems={[{ id: 'reactor', name: 'Reactor' }]}
+    damagedSystemIds={[]} connection="live" canAct />);
+  const panel = screen.getByRole('region', { name: /permissioned dismantling proposal/i });
+  await user.click(await within(panel).findByRole('button', { name: /apply consented dismantling/i }));
+
+  expect(await within(panel).findByText('The engineering craft must be docked at the exact target ship.')).toBeInTheDocument();
+  expect(transport.calls).toEqual([]);
+});
