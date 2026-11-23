@@ -1,8 +1,6 @@
 import { useSessionStore } from '@/store/useSessionStore';
 import {
-  commandErrorCode,
   commandErrorGuidance,
-  isRateLimitedCommandError,
   normalizeCommandError,
   type NormalizedCommandError,
 } from './commandErrors';
@@ -99,25 +97,39 @@ const CONFIRMED_REJECTION_CODES = new Set([
 ]);
 
 /**
- * The shared retry rule for a raw server failure: only a confirmed rejection
- * (or a rate limit, which runs before any mutation) proves nothing committed.
- * The session outbox and its attempt ledgers use the same rule.
+ * Refusal kinds that only a server decision produces (or a confirmed code maps
+ * to). A server that declared one of these reached a decision and did not
+ * commit, whatever transport code carried it. `conflict`, `unavailable-service`
+ * and `unknown` are not here: they also describe a lost or contended attempt.
  */
-export function causeOutcomeUnknown(cause: unknown): boolean {
-  const code = commandErrorCode(cause);
-  return !CONFIRMED_REJECTION_CODES.has(code) &&
-    !(code === 'resource-exhausted' && isRateLimitedCommandError(cause));
-}
+const REFUSAL_KINDS = new Set<NormalizedCommandError['kind']>([
+  'unauthenticated',
+  'unauthorized',
+  'invalid-phase',
+  'stale-revision',
+  'malformed-input',
+  'rate-limited',
+  'terminal-session',
+  'station-selection-required',
+]);
 
 /**
  * Whether a failed send may still have committed. While it may, the module keeps
  * the request id, so resending the same action is an exact retry. A confirmed
- * rejection of a first attempt starts the next send fresh; a confirmed rejection
- * of a retry keeps the earlier unknown attempt's id until a reply settles it.
+ * rejection (by code or by a server-declared refusal kind) of a first attempt
+ * starts the next send fresh; a confirmed rejection of a retry keeps the earlier
+ * unknown attempt's id until a reply settles it. A send the module never made
+ * (`notSent`) is known. This is the one retry rule: the session outbox, its
+ * attempt ledgers and every panel use it, through `causeOutcomeUnknown` for a
+ * raw server failure.
  */
 export function commandOutcomeUnknown(error: NormalizedCommandError): boolean {
-  return error.notSent !== true && !CONFIRMED_REJECTION_CODES.has(error.code) &&
-    !(error.code === 'resource-exhausted' && error.kind === 'rate-limited');
+  return error.notSent !== true && !CONFIRMED_REJECTION_CODES.has(error.code) && !REFUSAL_KINDS.has(error.kind);
+}
+
+/** The shared retry rule for a raw server failure: `commandOutcomeUnknown` of its normalised error. */
+export function causeOutcomeUnknown(cause: unknown): boolean {
+  return commandOutcomeUnknown(normalizeCommandError(cause));
 }
 
 const STALE_SESSION_ERROR: NormalizedCommandError = {
