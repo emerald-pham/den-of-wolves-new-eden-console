@@ -54,7 +54,7 @@ export type Voyage33MovementReceipt =
   | Voyage33MovementStaleReceipt;
 
 /** The command outcome is unknown: the module kept its request id, so the exact action may be retried. */
-export class Voyage33MovementUncertainError extends Error {
+export class Voyage33MovementUncertainError extends ClientGuardError {
   constructor(readonly attempt: Readonly<Voyage33MovementAttempt>, message?: string) {
     super(message ?? 'The Voyage 33-0 result is uncertain. Retry the exact action while the same GM instance and live session context remain active.');
     this.name = 'Voyage33MovementUncertainError';
@@ -62,7 +62,7 @@ export class Voyage33MovementUncertainError extends Error {
 }
 
 /** The command was confirmed rejected or not sent; its message is the module's normalised copy. */
-export class Voyage33MovementRejectedError extends Error {
+export class Voyage33MovementRejectedError extends ClientGuardError {
   constructor(readonly attempt: Readonly<Voyage33MovementAttempt>, message: string) {
     super(message);
     this.name = 'Voyage33MovementRejectedError';
