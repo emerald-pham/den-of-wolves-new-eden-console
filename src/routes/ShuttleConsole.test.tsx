@@ -14,7 +14,7 @@ import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairServi
 import type * as ShuttleDepartureServiceModule from '@/lib/shuttleDepartureService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
-import { createCommandClient } from '@/lib/commandClient';
+import { createCommandClient, defaultCommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import ShuttleConsole from './ShuttleConsole';
@@ -549,7 +549,7 @@ it('gives the Press Officer a dispatch desk that publishes to the fleet ticker',
   expect(publish).toBeDisabled();
   await user.type(screen.getByRole('textbox', { name: 'Dispatch' }), 'Convoy arrival confirmed');
   await user.click(publish);
-  expect(publishPressDispatch).toHaveBeenCalledWith('Convoy arrival confirmed');
+  expect(publishPressDispatch).toHaveBeenCalledWith('Convoy arrival confirmed', defaultCommandClient);
   expect(desk).toHaveTextContent('Dispatch transmitted');
 });
 
@@ -571,7 +571,7 @@ it('keeps the claimed Press Officer dispatch desk actionable during Turn 0', asy
   expect(textbox).toBeEnabled();
   await user.type(textbox, 'Turn Zero press check');
   await user.click(publish);
-  expect(publishPressDispatch).toHaveBeenCalledWith('Turn Zero press check');
+  expect(publishPressDispatch).toHaveBeenCalledWith('Turn Zero press check', defaultCommandClient);
   expect(desk).toHaveTextContent('Dispatch transmitted');
   expect(screen.queryByText('Turn 0 // Awaiting Iris Authentication')).not.toBeInTheDocument();
 });
@@ -605,7 +605,7 @@ it('shows every current dispatch and dismisses only the selected dispatch', asyn
     name: 'Dismiss dispatch: SNN // Convoy arrival confirmed',
   }));
 
-  expect(dismissPressDispatch).toHaveBeenCalledWith('dispatch-1');
+  expect(dismissPressDispatch).toHaveBeenCalledWith('dispatch-1', defaultCommandClient);
   expect(desk).toHaveTextContent('Dispatch dismissed');
   expect(desk).toHaveTextContent('SNN // Convoy arrival confirmed');
   expect(desk).toHaveTextContent('SNN // Water rationing lifted');
@@ -2002,9 +2002,10 @@ it.each([
   await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
   await user.click(within(controls).getByRole('button', { name: 'Record request' }));
 
+  // The panel records the request through its command client's transport.
   await waitFor(() => expect(requestScout).toHaveBeenCalledWith(expect.objectContaining({
     entitlementId: shuttleId, targetCoordinate: '5143', requestId: expect.any(String),
-  })));
+  }), defaultCommandClient.transport));
   expect(await within(controls).findByText(/request recorded\. your private scouting report will arrive automatically/i)).toBeVisible();
 });
 

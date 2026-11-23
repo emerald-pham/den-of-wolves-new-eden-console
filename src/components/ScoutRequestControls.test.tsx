@@ -1,11 +1,22 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render as renderBase, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactElement, ReactNode } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import {
+  createInMemoryCommandTransport,
+  type CommandHandler,
+  type InMemoryCommandTransport,
+} from '@/lib/inMemoryCommandTransport';
+import { scoutEntitlementDefinition, type ScoutEntitlementId } from '@/lib/scoutRequestAuthority';
 import ScoutRequestControls from './ScoutRequestControls';
 
-const { request } = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock('@/lib/scoutRequestService', () => ({ requestScout: request }));
+// The panel records requests through its command client's transport, never the Functions SDK.
+vi.mock('firebase/functions', () => ({ httpsCallable: () => {
+  throw new Error('The scouting request panel must not call the Functions SDK directly.');
+} }));
 // Request authority is isolated from the separately tested report delivery adapter.
 vi.mock('./ScoutReportController', () => ({ default: ({ entitlementId }: { entitlementId: string }) =>
   <section aria-label={`Private ${entitlementId} report adapter`} /> }));
@@ -30,6 +41,41 @@ function setOwner(entitlementId: string): void {
   });
 }
 
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+
+function render(ui: ReactElement) {
+  return renderBase(ui, { wrapper: ({ children }: { children: ReactNode }) =>
+    <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider> });
+}
+
+/** The in-memory server's receipt for the scouting request it received, in the current cycle. */
+function receipt(payload: Readonly<Record<string, unknown>>, status = 'requested'): Record<string, unknown> {
+  const entitlement = scoutEntitlementDefinition(payload.entitlementId as ScoutEntitlementId)!;
+  return {
+    status, resolution: 'pending', requestId: payload.requestId, sessionId: payload.sessionId,
+    cycle: useSessionStore.getState().session?.currentTurn, entitlementId: payload.entitlementId,
+    source: entitlement.source, ownerRoleId: entitlement.ownerRoleId, anchorShipId: entitlement.anchorShipId,
+    receivingShipId: entitlement.anchorShipId, targetCoordinate: payload.targetCoordinate,
+  };
+}
+
+const answerWithReceipt: CommandHandler = (_callable, payload) => receipt(payload);
+
+/** Answer successive requests in order; later requests get an ordinary receipt. */
+function answerInOrder(...answers: CommandHandler[]): void {
+  transport.handle((callable, payload) => (answers.shift() ?? answerWithReceipt)(callable, payload));
+}
+
+/** A server answer that waits for the test to settle it. */
+function deferredAnswer(pending: Promise<void>): CommandHandler {
+  return (_callable, payload) => pending.then(() => receipt(payload));
+}
+
+function sent(): readonly Readonly<Record<string, unknown>>[] {
+  return transport.calls.filter((call) => call.callable === 'requestScout').map((call) => call.payload);
+}
+
 function deferredRequest(): {
   readonly promise: Promise<void>;
   readonly resolve: () => void;
@@ -45,13 +91,9 @@ function deferredRequest(): {
 }
 
 beforeEach(() => {
-  request.mockReset();
+  transport = createInMemoryCommandTransport(answerWithReceipt);
+  commands = createCommandClient(transport);
   sessionStorage.clear();
-  request.mockResolvedValue({
-    status: 'requested', resolution: 'pending', requestId: 'scout-1', sessionId: 's1', cycle: 2,
-    entitlementId: 'starlight', source: 'craft', ownerRoleId: 'wing-commander',
-    anchorShipId: 'aegis', targetCoordinate: '5143',
-  });
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity(
     {
@@ -89,9 +131,9 @@ it('records only a coordinate request and awaits automatic private delivery', as
   await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
   await user.click(within(controls).getByRole('button', { name: 'Record request' }));
 
-  await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({
-    entitlementId: 'starlight', targetCoordinate: '5143', requestId: expect.any(String),
-  })));
+  await waitFor(() => expect(sent()).toEqual([{
+    sessionId: 's1', entitlementId: 'starlight', targetCoordinate: '5143', requestId: expect.any(String),
+  }]));
   expect(await within(controls).findByRole('status')).toHaveTextContent(/request recorded.*automatically/i);
 });
 
@@ -121,7 +163,7 @@ it.each([
     const coordinate = within(controls).getByLabelText('Printed system coordinate');
     expect(coordinate.getAttribute('aria-describedby')?.split(/\s+/)).toContain(rangeCopy.id);
     expect(within(controls).getByRole('button', { name: 'Record request' })).toBeVisible();
-    expect(request).not.toHaveBeenCalled();
+    expect(sent()).toEqual([]);
   },
 );
 
@@ -146,14 +188,9 @@ it.each(['endeavour', 'comms-officer'] as const)(
 it('keeps the exact command identity and coordinate when the caller retries', async () => {
   const user = userEvent.setup();
   setOwner('hummingbird');
-  request.mockRejectedValueOnce(Object.assign(new Error('The connection closed before confirmation.'), {
-    code: 'functions/unavailable',
-  }));
-  request.mockResolvedValueOnce({
-    status: 'replayed', resolution: 'pending', requestId: 'same-scout-id', sessionId: 's1', cycle: 2,
-    entitlementId: 'hummingbird', source: 'craft', ownerRoleId: 'quellon-explorer',
-    anchorShipId: 'quellon', targetCoordinate: '5143',
-  });
+  answerInOrder(() => {
+    throw Object.assign(new Error('The connection closed before confirmation.'), { code: 'functions/unavailable' });
+  }, (_callable, payload) => receipt(payload, 'replayed'));
   render(<ScoutRequestControls entitlementId="hummingbird" />);
 
   const controls = screen.getByRole('region', { name: 'Hummingbird scouting request' });
@@ -164,15 +201,15 @@ it('keeps the exact command identity and coordinate when the caller retries', as
   expect(within(controls).getByLabelText('Printed system coordinate')).toBeDisabled();
   await user.click(retryButton);
 
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-  expect(request.mock.calls[1]?.[0]).toEqual(request.mock.calls[0]?.[0]);
+  await waitFor(() => expect(sent()).toHaveLength(2));
+  expect(sent()[1]).toEqual(sent()[0]);
   expect(await within(controls).findByRole('status')).toHaveTextContent(/request recorded/i);
 });
 
 it('records one Scientist scout request when Record request is tapped twice before the server answers', async () => {
   const user = userEvent.setup();
   const pending = deferredRequest();
-  request.mockImplementationOnce(() => pending.promise);
+  answerInOrder(deferredAnswer(pending.promise));
   setOwner('endeavour');
   render(<ScoutRequestControls entitlementId="endeavour" />);
 
@@ -180,11 +217,11 @@ it('records one Scientist scout request when Record request is tapped twice befo
   await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
   await user.click(within(controls).getByRole('button', { name: 'Record request' }));
   await user.click(within(controls).getByRole('button', { name: /Record(ing)? request/ }));
-  expect(request).toHaveBeenCalledTimes(1);
+  expect(sent()).toHaveLength(1);
 
   await act(async () => { pending.resolve(); await Promise.resolve(); });
   expect(await within(controls).findByRole('status')).toHaveTextContent(/request recorded/i);
-  expect(request).toHaveBeenCalledTimes(1);
+  expect(sent()).toHaveLength(1);
 });
 
 it.each([
@@ -195,14 +232,14 @@ it.each([
 ) => {
   const user = userEvent.setup();
   setOwner(entitlementId);
-  request.mockRejectedValueOnce(new Error('The connection closed before confirmation.'));
+  answerInOrder(() => { throw new Error('The connection closed before confirmation.'); });
   const firstRequest = render(<ScoutRequestControls entitlementId={entitlementId} />);
   const controls = screen.getByRole('region', { name: `${craftName} scouting request` });
   const coordinate = within(controls).getByLabelText('Printed system coordinate');
   await user.type(coordinate, '5143');
   await user.click(within(controls).getByRole('button', { name: 'Record request' }));
   expect(await within(controls).findByRole('button', { name: 'Retry same request' })).toBeVisible();
-  const submittedCommand = request.mock.calls[0]?.[0];
+  const submittedCommand = sent()[0];
 
   firstRequest.unmount();
   act(() => {
@@ -214,20 +251,20 @@ it.each([
   const restoredControls = screen.getByRole('region', { name: `${craftName} scouting request` });
   expect(within(restoredControls).getByLabelText('Printed system coordinate')).toHaveValue('5143');
   expect(within(restoredControls).getByRole('button', { name: 'Record request' })).toBeEnabled();
-  expect(request).toHaveBeenCalledTimes(1);
+  expect(sent()).toHaveLength(1);
 
   await user.click(within(restoredControls).getByRole('button', { name: 'Record request' }));
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-  expect(request.mock.calls[1]?.[0]).toMatchObject({ targetCoordinate: submittedCommand?.targetCoordinate });
-  expect(request.mock.calls[1]?.[0].requestId).not.toBe(submittedCommand?.requestId);
+  await waitFor(() => expect(sent()).toHaveLength(2));
+  expect(sent()[1]).toMatchObject({ targetCoordinate: submittedCommand?.targetCoordinate });
+  expect(sent()[1]?.requestId).not.toBe(submittedCommand?.requestId);
 });
 
 it('allows correction after a definitive server rejection and starts a new request', async () => {
   const user = userEvent.setup();
   setOwner('starlight');
-  request.mockRejectedValueOnce(Object.assign(new Error('Coordinate is not printed.'), {
-    code: 'functions/invalid-argument',
-  }));
+  answerInOrder(() => {
+    throw Object.assign(new Error('Coordinate is not printed.'), { code: 'functions/invalid-argument' });
+  });
   render(<ScoutRequestControls entitlementId="starlight" />);
 
   const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
@@ -238,17 +275,17 @@ it('allows correction after a definitive server rejection and starts a new reque
   expect(await within(controls).findByRole('alert')).toHaveTextContent(/server rejected.*printed coordinate/i);
   expect(coordinate).toBeEnabled();
   expect(within(controls).getByRole('button', { name: 'Record request' })).toBeEnabled();
-  const rejectedRequestId = request.mock.calls[0]?.[0].requestId;
+  const rejectedRequestId = sent()[0]?.requestId;
 
   await user.clear(coordinate);
   await user.type(coordinate, '5143');
   await user.click(within(controls).getByRole('button', { name: 'Record request' }));
 
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-  expect(request.mock.calls[1]?.[0]).toEqual(expect.objectContaining({
+  await waitFor(() => expect(sent()).toHaveLength(2));
+  expect(sent()[1]).toEqual(expect.objectContaining({
     targetCoordinate: '5143', requestId: expect.any(String),
   }));
-  expect(request.mock.calls[1]?.[0].requestId).not.toBe(rejectedRequestId);
+  expect(sent()[1]?.requestId).not.toBe(rejectedRequestId);
   expect(await within(controls).findByRole('status')).toHaveTextContent(/request recorded/i);
 });
 
@@ -256,7 +293,7 @@ it.each(['session', 'uid', 'cycle'] as const)(
   'does not reuse a retained retry after the %s authority changes', async (changedAuthority) => {
     const user = userEvent.setup();
     setOwner('hummingbird');
-    request.mockRejectedValueOnce(new Error('The connection closed before confirmation.'));
+    answerInOrder(() => { throw new Error('The connection closed before confirmation.'); });
     render(<ScoutRequestControls entitlementId="hummingbird" />);
 
     const controls = screen.getByRole('region', { name: 'Hummingbird scouting request' });
@@ -264,7 +301,7 @@ it.each(['session', 'uid', 'cycle'] as const)(
     await user.type(coordinate, '5143');
     await user.click(within(controls).getByRole('button', { name: 'Record request' }));
     expect(await within(controls).findByRole('button', { name: 'Retry same request' })).toBeVisible();
-    const firstRequestId = request.mock.calls[0]?.[0].requestId;
+    const firstRequestId = sent()[0]?.requestId;
 
     act(() => {
       const current = useSessionStore.getState();
@@ -288,8 +325,8 @@ it.each(['session', 'uid', 'cycle'] as const)(
     expect(newRequestButton).toBeEnabled();
     await user.click(newRequestButton);
 
-    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-    expect(request.mock.calls[1]?.[0].requestId).not.toBe(firstRequestId);
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1]?.requestId).not.toBe(firstRequestId);
   },
 );
 
@@ -298,8 +335,7 @@ it.each(['resolve', 'reject'] as const)(
     const user = userEvent.setup();
     const firstRequest = deferredRequest();
     const secondRequest = deferredRequest();
-    request.mockImplementationOnce(() => firstRequest.promise)
-      .mockImplementationOnce(() => secondRequest.promise);
+    answerInOrder(deferredAnswer(firstRequest.promise), deferredAnswer(secondRequest.promise));
     setOwner('hummingbird');
     render(<ScoutRequestControls entitlementId="hummingbird" />);
 
@@ -307,8 +343,8 @@ it.each(['resolve', 'reject'] as const)(
     const coordinate = within(controls).getByLabelText('Printed system coordinate');
     await user.type(coordinate, '5143');
     await user.click(within(controls).getByRole('button', { name: 'Record request' }));
-    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-    const oldRequestId = request.mock.calls[0]?.[0].requestId;
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    const oldRequestId = sent()[0]?.requestId;
 
     await act(async () => {
       const current = useSessionStore.getState();
@@ -328,8 +364,8 @@ it.each(['resolve', 'reject'] as const)(
     const renewedControls = screen.getByRole('region', { name: 'Hummingbird scouting request' });
     expect(renewedControls).toBeVisible();
     await user.click(within(renewedControls).getByRole('button', { name: 'Record request' }));
-    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-    expect(request.mock.calls[1]?.[0].requestId).not.toBe(oldRequestId);
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1]?.requestId).not.toBe(oldRequestId);
     expect(within(renewedControls).getByRole('button', { name: 'Recording request…' })).toBeDisabled();
 
     await act(async () => {
@@ -375,5 +411,26 @@ it('shows the form only for the exact replacement assignment and gates Team phas
   });
   rerender(<ScoutRequestControls entitlementId="comms-officer" />);
   expect(screen.queryByRole('region', { name: 'Comms Officer scouting request' })).not.toBeInTheDocument();
-  expect(request).not.toHaveBeenCalled();
+  expect(sent()).toEqual([]);
+});
+
+it('shows static client copy instead of the server text when the server refuses a request', async () => {
+  const user = userEvent.setup();
+  setOwner('starlight');
+  answerInOrder(() => {
+    throw Object.assign(new Error('scoutRequests/aegis cadence ledger shard 7 rejected u1'), {
+      code: 'functions/permission-denied',
+    });
+  });
+  render(<ScoutRequestControls entitlementId="starlight" />);
+
+  const controls = screen.getByRole('region', { name: 'Starlight scouting request' });
+  await user.type(within(controls).getByLabelText('Printed system coordinate'), '5143');
+  await user.click(within(controls).getByRole('button', { name: 'Record request' }));
+
+  expect(await within(controls).findByRole('alert')).toHaveTextContent(
+    'The request was not confirmed. Retry the same request to preserve its identity.',
+  );
+  expect(sent()).toHaveLength(1);
+  expect(controls).not.toHaveTextContent(/shard 7/);
 });

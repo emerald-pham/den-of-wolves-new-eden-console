@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { PresidentialElectionWorkspaceView } from './PresidentialElectionWorkspace';
+import { CommandFailure } from '@/lib/commandClient';
 import type { PresidentialElectionProjection } from '@/types/presidentialElection';
 
 const projection: PresidentialElectionProjection = {
@@ -41,4 +42,34 @@ it('does not expose the vacancy confirmation action to a non-facilitator', () =>
     onResolveElection={vi.fn()} />);
   expect(screen.queryByRole('button', { name: 'Calculate and resolve election' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Confirm Vice President office vacant' })).toBeNull();
+});
+
+it('reads the vacancy explanation from a normalised failure and never shows the server text', async () => {
+  const refusal = Object.assign(new Error('tally rev 7 needs gm decision'), { details: {
+    resolutionRequired: 'vice-president-vacancy', explanation: 'No offices have changed. Record the VP office vacant.' } });
+  const failure = new CommandFailure({ kind: 'unknown', code: 'failed-precondition',
+    message: 'The command could not be completed. Refresh the live state and try again.' }, { cause: refusal });
+  render(<PresidentialElectionWorkspaceView projection={projection} live currentUserUid="gm" isFacilitator
+    currentCycle={2} ballotSubmitted={false} onConfigurePolicy={vi.fn()} onCastBallot={vi.fn()}
+    onResolveElection={vi.fn().mockRejectedValue(failure)} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Calculate and resolve election' }));
+
+  expect(await screen.findByText(/Record the VP office vacant/)).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Confirm Vice President office vacant' })).toBeEnabled();
+  expect(screen.queryByText(/tally rev 7/)).not.toBeInTheDocument();
+});
+
+it('shows normalised copy instead of the server text when a ballot is refused', async () => {
+  const refusal = Object.assign(new Error('ballot ledger rev 2 for uid member'), { code: 'functions/failed-precondition' });
+  render(<PresidentialElectionWorkspaceView projection={{ ...projection, eligibleVoterUids: ['member'] } as never} live
+    currentUserUid="member" isFacilitator={false} currentCycle={2} ballotSubmitted={false}
+    onConfigurePolicy={vi.fn()} onCastBallot={vi.fn().mockRejectedValue(refusal)} onResolveElection={vi.fn()} />);
+
+  fireEvent.change(screen.getByLabelText('President'), { target: { value: 'candidate-president' } });
+  fireEvent.change(screen.getByLabelText('Vice President'), { target: { value: 'candidate-other' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Submit secret ballot' }));
+
+  expect(await screen.findByText('The command could not be completed. Refresh the live state and try again.')).toBeVisible();
+  expect(screen.queryByText(/ballot ledger/)).not.toBeInTheDocument();
 });

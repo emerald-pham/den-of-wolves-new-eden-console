@@ -1,5 +1,5 @@
 import { useSessionStore } from '@/store/useSessionStore';
-import type { ActionSpec, ReadSpec } from './commandClient';
+import { CommandFailure, type ActionSpec, type ReadSpec } from './commandClient';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 import type { WolfFighterRangeActionView, WolfFighterMediumAction } from '@/components/WolfFighterRangeActionPanel';
 import type { DioneMaliadesRangeActionView, DioneMaliadesMediumChoiceView } from '@/components/DioneMaliadesRangeActions';
@@ -64,6 +64,8 @@ function sameEscortAuthority(sourceId: WolfEscortSourceId, key: string): boolean
   try { return escortAuthority(sourceId).key === key; } catch { return false; /* Identity may have changed entirely. */ }
 }
 
+const refused = (message: string) => new CommandFailure({ kind: 'malformed-input', code: 'invalid-argument', message });
+
 /** The current owner's member-safe escort choice for this range, read through the command module. */
 export function wolfEscortRangeRead(range: WolfEscortRange, sourceId: WolfEscortSourceId): ReadSpec<WolfEscortChoiceView> {
   const authority = escortAuthority(sourceId);
@@ -85,27 +87,30 @@ export function wolfEscortRangeAction(view: WolfEscortChoiceView, sourceId: Wolf
   choices: readonly number[] | readonly string[] | readonly Choice[]): ActionSpec<WolfEscortChoiceResult> {
   const authority = escortAuthority(sourceId);
   if (view.sessionId !== authority.sessionId || view.turn !== authority.turn || view.choiceStatus !== 'pending' || view.launched === false ||
-      !positive(view.revision) || !id(view.attackId)) throw new Error('The current escort choice changed. Refresh before acting.');
+      !positive(view.revision) || !id(view.attackId)) {
+    throw new CommandFailure({ kind: 'stale-revision', code: 'failed-precondition',
+      message: 'The current escort choice changed. Refresh before acting.' });
+  }
   const legal = new Set(view.targets.map(({ instanceId }) => instanceId));
   let selection: Fields;
   if (view.range === 'medium-range') {
     const actions = choices as readonly Choice[];
     if (actions.some((action) => !action || !contact(action.targetInstanceId) || !legal.has(action.targetInstanceId) ||
       (action.kind !== 'attack' && action.kind !== 'target-shift') || (action.kind === 'target-shift' && action.shift !== -1 && action.shift !== 1)))
-      throw new Error('Choose valid current escort contacts.');
+      throw refused('Choose valid current escort contacts.');
     selection = { actions: actions.map((action) => ({ kind: action.kind, targetContactId: action.targetInstanceId,
       ...(sourceId === 'maliades' ? {} : { fighterIndex: 'fighterIndex' in action ? action.fighterIndex : -1 }),
       ...(action.kind === 'target-shift' ? { shift: action.shift } : {}) })) };
   } else if (sourceId === 'maliades') {
     const targets = choices as readonly string[];
     if (targets.length > 2 || new Set(targets).size !== targets.length || targets.some((target) => !contact(target) || !legal.has(target)))
-      throw new Error('Choose up to two distinct current Maliades targets.');
+      throw refused('Choose up to two distinct current Maliades targets.');
     selection = { targetContactIds: targets };
   } else {
     const indexes = choices as readonly number[];
     const available = 'fighters' in view ? new Set(view.fighters.map(({ fighterIndex }) => fighterIndex)) : new Set<number>();
     if (new Set(indexes).size !== indexes.length || indexes.some((index) => !Number.isSafeInteger(index) || !available.has(index)))
-      throw new Error('Choose available PDF fighters at most once.');
+      throw refused('Choose available PDF fighters at most once.');
     selection = { fighterIndexes: [...indexes].sort((a, b) => a - b) };
   }
   const payload = { sourceId, range: view.range, expectedTurn: view.turn, expectedRevision: view.revision, ...selection };

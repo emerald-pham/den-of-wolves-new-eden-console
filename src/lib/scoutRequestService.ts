@@ -1,6 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
 import { useSessionStore } from '@/store/useSessionStore';
-import { functions } from './firebase';
+import { callableCommandTransport, type CommandTransport } from './commandClient';
 import {
   isScoutEntitlementHolder,
   isScoutingRequestPhaseAvailable,
@@ -82,7 +81,15 @@ function parseScoutRequestReply(
   };
 }
 
-export async function requestScout(command: ScoutRequestCommand): Promise<ScoutRequestReply> {
+/**
+ * The scouting request keeps its own retry identity (the panel's request id),
+ * so it sends through the command transport port rather than `send`. A
+ * refused request rethrows the server error for the panel's static copy.
+ */
+export async function requestScout(
+  command: ScoutRequestCommand,
+  transport: CommandTransport = callableCommandTransport,
+): Promise<ScoutRequestReply> {
   const entitlement = scoutEntitlementDefinition(command.entitlementId);
   if (!entitlement || !isScoutEntitlementHolder(
     command.entitlementId, useSessionStore.getState().session, useSessionStore.getState().me,
@@ -111,10 +118,9 @@ export async function requestScout(command: ScoutRequestCommand): Promise<ScoutR
     entitlementId: command.entitlementId,
     targetCoordinate: command.targetCoordinate,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'requestScout');
-  let response: Awaited<ReturnType<typeof call>>;
+  let response: unknown;
   try {
-    response = await call(payload);
+    response = await transport.call('requestScout', payload);
   } catch (cause) {
     if (isCurrentSessionAuthority(checkpoint) &&
         normalizeCommandError(cause).kind === 'station-selection-required') {
@@ -130,7 +136,7 @@ export async function requestScout(command: ScoutRequestCommand): Promise<ScoutR
     throw new Error('Scouting authority changed. Reconnect and refresh the console.');
   }
 
-  const reply = parseScoutRequestReply(response.data, {
+  const reply = parseScoutRequestReply(response, {
     ...command, sessionId: session.id, cycle: session.currentTurn!,
   });
   if (!reply) throw new Error('The server returned an invalid scouting request receipt.');

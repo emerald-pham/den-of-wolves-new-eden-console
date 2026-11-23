@@ -39,6 +39,12 @@ export interface ActionSpec<Reply> {
   /** Which attempts are retries of one another. Defaults to the payload itself. */
   readonly retryIdentity?: string;
   /**
+   * Whether the server reply echoes `requestId`. Defaults to true. Set false
+   * only for a callable whose current reply carries no request id; binding is
+   * then left to `parseReply` until the command-receipt envelope adds the echo.
+   */
+  readonly replyEchoesRequest?: false;
+  /**
    * Actions sent through this module fail fast while the session is not fresh.
    * Actions that queue offline stay on the session outbox for now.
    */
@@ -47,7 +53,8 @@ export interface ActionSpec<Reply> {
 
 export type CommandResult<Reply> =
   | Readonly<{ kind: 'reply'; reply: Reply }>
-  | Readonly<{ kind: 'error'; error: NormalizedCommandError }>
+  /** `cause` is the server failure, kept for structured details; render only `error.message`. */
+  | Readonly<{ kind: 'error'; error: NormalizedCommandError; cause?: unknown }>
   /** The same command was already in flight, so this send did nothing. */
   | Readonly<{ kind: 'dropped' }>;
 
@@ -68,6 +75,12 @@ export type ReadResult<Reply> =
 export interface CommandClient {
   send<Reply>(spec: ActionSpec<Reply>): Promise<CommandResult<Reply>>;
   read<Reply>(spec: ReadSpec<Reply>): Promise<ReadResult<Reply>>;
+  /**
+   * The port this client sends through, for action modules that still keep
+   * their own retry ledger or send reads. They share the client's transport so
+   * tests inject one in-memory adapter for the whole panel.
+   */
+  readonly transport: CommandTransport;
 }
 
 /** Rejections that prove the server did not commit; any other failure may have. */
@@ -127,6 +140,7 @@ export function createCommandClient(
   const inFlight = new Set<string>();
 
   return {
+    transport,
     async send<Reply>(spec: ActionSpec<Reply>): Promise<CommandResult<Reply>> {
       const { session, me } = useSessionStore.getState();
       if (!session || !hasFreshSessionAuthority()) return { kind: 'error', error: STALE_SESSION_ERROR };
@@ -138,13 +152,14 @@ export function createCommandClient(
       inFlight.add(key);
       try {
         const data = await transport.call(spec.callable, { sessionId, ...spec.payload, requestId });
-        const reply = echoesRequest(data, requestId) ? spec.parseReply(data, { sessionId, requestId }) : undefined;
+        const bound = spec.replyEchoesRequest === false || echoesRequest(data, requestId);
+        const reply = bound ? spec.parseReply(data, { sessionId, requestId }) : undefined;
         if (reply === undefined) return { kind: 'error', error: UNBOUND_REPLY_ERROR };
         unsettled.delete(key);
         return { kind: 'reply', reply };
       } catch (cause) {
         if (!outcomeUnknown(cause)) unsettled.delete(key);
-        return { kind: 'error', error: normalizeCommandError(cause) };
+        return { kind: 'error', error: normalizeCommandError(cause), cause };
       } finally {
         inFlight.delete(key);
       }
@@ -162,6 +177,30 @@ export function createCommandClient(
       }
     },
   };
+}
+
+/** A failed command as a thrown error. Its message is the normalised, player-safe copy. */
+export class CommandFailure extends Error {
+  constructor(readonly error: NormalizedCommandError, options?: { readonly cause?: unknown }) {
+    super(error.message, options);
+    this.name = 'CommandFailure';
+  }
+}
+
+/**
+ * For callers that expect a reply or a thrown error: the reply, or a thrown
+ * CommandFailure. A dropped duplicate resolves undefined because the first send
+ * still reports its own outcome.
+ */
+export async function expectReply<Reply>(pending: Promise<CommandResult<Reply>>): Promise<Reply | undefined> {
+  const result = await pending;
+  if (result.kind === 'error') throw new CommandFailure(result.error, { cause: result.cause });
+  return result.kind === 'reply' ? result.reply : undefined;
+}
+
+/** Player copy for any failure a command caller catches: a CommandFailure keeps its own copy. */
+export function commandFailureMessage(cause: unknown): string {
+  return cause instanceof CommandFailure ? cause.message : normalizeCommandError(cause).message;
 }
 
 /** The production transport. It loads the Functions SDK only when a command is first sent. */

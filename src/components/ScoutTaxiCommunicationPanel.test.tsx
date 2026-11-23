@@ -1,19 +1,37 @@
-import { act, render as renderUi, screen, waitFor } from '@testing-library/react';
+import { act, render as renderBase, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement, ReactNode } from 'react';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
+import { commandErrorGuidance } from '@/lib/commandErrors';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import ScoutTaxiCommunicationPanel from './ScoutTaxiCommunicationPanel';
 
+// The panel sends through its command client's transport, never the Functions SDK.
+vi.mock('firebase/functions', () => ({ httpsCallable: () => {
+  throw new Error('The scout taxi courier panel must not call the Functions SDK directly.');
+} }));
+
 let transport: InMemoryCommandTransport;
-let client: CommandClient;
-function Commands({ children }: Readonly<{ children: ReactNode }>) {
-  return <CommandClientContext.Provider value={client}>{children}</CommandClientContext.Provider>;
+let commands: CommandClient;
+
+function render(ui: ReactElement) {
+  return renderBase(ui, { wrapper: ({ children }: { children: ReactNode }) =>
+    <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider> });
 }
-const render = (ui: ReactElement) => renderUi(ui, { wrapper: Commands });
+
+/** The in-memory server's courier receipt for the request it received. */
+function receipt(payload: Readonly<Record<string, unknown>>, status = 'committed') {
+  return { status, requestId: payload.requestId, shuttleId: payload.shuttleId,
+    targetShipId: payload.targetShipId, cycle: payload.expectedCycle };
+}
+
+function sent(): readonly Readonly<Record<string, unknown>>[] {
+  return transport.calls.filter((call) => call.callable === 'sendScoutTaxiCourier').map((call) => call.payload);
+}
+
 /** The in-memory server delivers the courier and echoes the request. */
 const delivered = (_callable: string, payload: Readonly<Record<string, unknown>>) => ({ status: 'committed',
   requestId: payload.requestId, shuttleId: payload.shuttleId, targetShipId: payload.targetShipId, cycle: payload.expectedCycle });
@@ -21,8 +39,8 @@ const control = { shuttleId: 'hummingbird' as const, ownerRoleId: 'quellon-explo
   ownerUid: 'u1', holderUid: 'u1', revision: 0 };
 
 beforeEach(() => {
-  transport = createInMemoryCommandTransport(delivered);
-  client = createCommandClient(transport);
+  transport = createInMemoryCommandTransport((_callable, payload) => receipt(payload));
+  commands = createCommandClient(transport);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({ id: 's1', name: 'Table', joinCode: '4821', phase: 'active', currentTurn: 3,
     activeRoleIds: ['wing-commander', 'quellon-explorer', 'shepherd-scientist'], activeVesselIds: ['aegis', 'quellon', 'shepherd'],
@@ -63,13 +81,13 @@ it('hides the courier action from another holder and from a replacement identity
 
 it('does not paint a late success after a fleet audience change', async () => {
   let resolve!: () => void;
-  const held = new Promise<void>(done => { resolve = done; });
-  transport.handle(async (callable, payload) => { await held; return delivered(callable, payload); });
+  transport.handle((_callable, payload) => new Promise(done => { resolve = () => done(receipt(payload)); }));
   const user = userEvent.setup();
   render(<ScoutTaxiCommunicationPanel shuttleId="hummingbird" control={control} />);
   await user.selectOptions(screen.getByLabelText('Courier destination ship'), 'aegis');
   await user.type(screen.getByLabelText('Courier note'), 'Private courier note.');
   await user.click(screen.getByRole('button', { name: 'Send scout taxi courier' }));
+  await waitFor(() => expect(sent()).toHaveLength(1));
   act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, fleetGroupId: 'fleet-3' }));
   await act(async () => { resolve(); });
   expect(screen.queryByText(/courier round trip completed/i)).not.toBeInTheDocument();
@@ -98,6 +116,8 @@ it('preserves the draft through a revision change and a not-delivered reconcilia
   await screen.findByText(/courier round trip completed/i);
   expect(transport.calls).toHaveLength(3);
   expect(transport.calls[2]?.payload).toMatchObject({ expectedCycle: 4 });
+  expect(sent()[1]).toEqual({ ...sent()[0], reconcileOnly: true });
+  expect(sent()[2]?.requestId).not.toBe(sent()[0]?.requestId);
 });
 
 it('shows normalised copy instead of the server text when the courier trip is rejected', async () => {
@@ -112,4 +132,19 @@ it('shows normalised copy instead of the server text when the courier trip is re
 
   expect(await screen.findByRole('status')).toHaveTextContent('This command is not available to the current station.');
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+it('shows normalised copy instead of the server text when the courier trip is refused', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('scoutTaxi lease fleet-2 holder u1 revision 7 mismatch'), { code: 'functions/permission-denied' });
+  });
+  render(<ScoutTaxiCommunicationPanel shuttleId="hummingbird" control={control} />);
+  await user.selectOptions(screen.getByLabelText('Courier destination ship'), 'aegis');
+  await user.type(screen.getByLabelText('Courier note'), 'Hold position.');
+  await user.click(screen.getByRole('button', { name: 'Send scout taxi courier' }));
+  expect(await screen.findByText(commandErrorGuidance('unauthorized'))).toBeVisible();
+  expect(sent()).toHaveLength(1);
+  expect(screen.queryByText(/revision 7/)).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Courier note')).toHaveValue('Hold position.');
 });

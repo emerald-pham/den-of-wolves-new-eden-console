@@ -1,20 +1,28 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render as renderBase, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it, vi } from 'vitest';
+import type { ReactElement, ReactNode } from 'react';
+import { beforeEach, expect, it } from 'vitest';
 import PresidentWorkspace from './PresidentWorkspace';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 
-const { record, capital, visit } = vi.hoisted(() => ({ record: vi.fn(), capital: vi.fn(), visit: vi.fn() }));
-vi.mock('@/lib/presidentWorkspaceService', () => ({
-  recordPresidentAction: (...args: unknown[]) => record(...args),
-  updatePoliticalCapital: (...args: unknown[]) => capital(...args),
-  recordPresidentialVisit: (...args: unknown[]) => visit(...args),
-}));
+let transport: InMemoryCommandTransport;
+
+function render(ui: ReactElement) {
+  const commands = createCommandClient(transport);
+  return renderBase(ui, { wrapper: ({ children }: { children: ReactNode }) =>
+    <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider> });
+}
+
+function sent(callable: string): readonly Readonly<Record<string, unknown>>[] {
+  return transport.calls.filter((call) => call.callable === callable).map((call) => call.payload);
+}
 
 beforeEach(() => {
-  record.mockReset().mockResolvedValue(undefined);
-  capital.mockReset().mockResolvedValue(undefined);
-  visit.mockReset().mockResolvedValue(undefined);
+  // The server answers with the new workspace or ledger state, which carries no request id.
+  transport = createInMemoryCommandTransport(() => ({ revision: 9 }));
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Session', joinCode: '123456', phase: 'active', ownerUid: 'u1',
@@ -43,8 +51,8 @@ it('shows the server balance and authorizes one exact gain or spend', async () =
   expect(screen.getByLabelText('Political capital balance')).toHaveTextContent('1 / 8');
   expect(screen.getByText('Resolved crisis // Approaching vessel')).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'Claim 1 legacy award' }));
-  expect(capital).toHaveBeenCalledWith('gain');
-  expect(screen.getByText('Political capital gained.')).toBeVisible();
+  expect(sent('updatePoliticalCapital')).toEqual([expect.objectContaining({ action: 'gain', crisisId: 'crisis-1' })]);
+  expect(await screen.findByText('Political capital gained.')).toBeVisible();
 });
 
 it('records each selected action family while history waits for server projection', async () => {
@@ -53,8 +61,9 @@ it('records each selected action family while history waits for server projectio
   await user.selectOptions(screen.getByLabelText('Action family'), 'visit');
   await user.type(screen.getByLabelText('Decision record'), 'Visit Shepherd during Team Time.');
   await user.click(screen.getByRole('button', { name: 'Record presidential visit' }));
-  expect(record).toHaveBeenCalledWith('visit', 'Visit Shepherd during Team Time.');
-  expect(screen.getByText('Presidential visit recorded.')).toBeVisible();
+  expect(sent('recordPresidentActionCommand')).toEqual([expect.objectContaining({ kind: 'visit',
+    text: 'Visit Shepherd during Team Time.' })]);
+  expect(await screen.findByText('Presidential visit recorded.')).toBeVisible();
   expect(screen.getByRole('list', { name: 'President action history' })).toHaveTextContent('Crisis decision // Cycle 2');
 });
 
@@ -70,7 +79,7 @@ it('presents a no-confirmation Coordination visit for one active ship with unres
   expect(visitSection).toHaveTextContent('Coordination');
   expect(within(visitSection).queryByRole('dialog')).not.toBeInTheDocument();
   expect(visitSection).toBeVisible();
-  expect(visit).toHaveBeenCalledWith('shepherd');
+  expect(sent('recordPresidentialVisit')).toEqual([expect.objectContaining({ shipId: 'shepherd' })]);
 });
 
 it('keeps the Coordination visit unavailable during Team phase', () => {
@@ -88,4 +97,17 @@ it('requires role write authority and a fresh live session', () => {
   render(<PresidentWorkspace writable={false} />);
   expect(screen.getByLabelText('Action family')).toBeDisabled();
   expect(screen.getByText(/active President authority and live connection required/i)).toBeVisible();
+});
+
+it('shows normalised copy instead of the server text when a President action is refused', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('workspace revision 1 != 2 for uid u1'), { code: 'functions/failed-precondition' });
+  });
+  const user = userEvent.setup();
+  render(<PresidentWorkspace writable />);
+  await user.type(screen.getByLabelText('Decision record'), 'Conserve water.');
+  await user.click(screen.getByRole('button', { name: /^Record / }));
+
+  expect(await screen.findByText('The command could not be completed. Refresh the live state and try again.')).toBeVisible();
+  expect(screen.queryByText(/workspace revision/)).not.toBeInTheDocument();
 });

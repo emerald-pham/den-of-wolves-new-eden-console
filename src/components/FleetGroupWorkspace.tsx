@@ -4,6 +4,7 @@ import { subscribeConnectedPlayers } from '@/lib/firestore';
 import { createCurrentFleetGroupActions, type FleetGroupNavigationProjection, type FleetGroupNote, type FleetTaxiShuttleId } from '@/lib/fleetGroupService';
 import type { Player } from '@/types/game';
 import FleetGroupPanel from './FleetGroupPanel';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 const TAXI_SHUTTLES = {
   starlight: { ownerRoleId: 'wing-commander', anchorShipId: 'aegis' },
@@ -25,7 +26,8 @@ export default function FleetGroupWorkspace() {
   const audience = `${session?.id}/${me?.uid}/${me?.fleetGroupId}/${gm?.id}`;
   const key = `${audience}/${ready}`;
   const activeKey = useRef(key); activeKey.current = key;
-  const actions = useMemo(() => createCurrentFleetGroupActions(), [key]);
+  const { transport } = useCommandClient();
+  const actions = useMemo(() => createCurrentFleetGroupActions(transport), [key, transport]);
   const [loaded, setLoaded] = useState<{ key: string; notes: readonly FleetGroupNote[] } | null>(null);
   const [loadedNavigation, setLoadedNavigation] = useState<{ key: string; projection: FleetGroupNavigationProjection } | null>(null);
   const [connectedPlayers, setConnectedPlayers] = useState<readonly Player[]>([]);

@@ -1,8 +1,7 @@
-import { httpsCallable } from 'firebase/functions';
 import type { ArrestPosseOutcome } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
-import { functions } from './firebase';
-import { captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import { CommandFailure, defaultCommandClient, expectReply, type CommandClient } from './commandClient';
+import { captureSessionAuthority, isCurrentSessionAuthority } from './sessionMutationAuthority';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -14,43 +13,53 @@ export async function resolveArrestPosse(
   presentPlayerUids: readonly string[],
   expectedCycle: number,
   expectedRevision: number,
+  commands: CommandClient = defaultCommandClient,
 ): Promise<ArrestPosseOutcome> {
   const store = useSessionStore.getState();
   if (!store.session || !store.me || store.me.role !== 'gm' || !store.gmInstance ||
       store.me.sessionId !== store.session.id || store.gmInstance.sessionId !== store.session.id ||
       store.gmInstance.uid !== store.me.uid || store.session.currentTurn !== expectedCycle) {
-    throw new Error('The current facilitator session is required to resolve this posse.');
+    throw new CommandFailure({ kind: 'unauthorized', code: 'permission-denied',
+      message: 'The current facilitator session is required to resolve this posse.' });
   }
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid) || !Number.isSafeInteger(expectedCycle) || expectedCycle < 1 ||
       !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       presentPlayerUids.length > 200 || presentPlayerUids.some((uid) => !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) ||
       new Set(presentPlayerUids).size !== presentPlayerUids.length || presentPlayerUids.includes(targetUid)) {
-    throw new Error('Choose a current target and a unique set of present players.');
+    throw new CommandFailure({ kind: 'malformed-input', code: 'invalid-argument',
+      message: 'Choose a current target and a unique set of present players.' });
   }
-  requireFreshSessionAuthority('Reconnect before resolving posse attendance.');
   const sessionId = store.session.id;
   const uid = store.me.uid;
   const checkpoint = captureSessionAuthority(sessionId, uid);
-  if (!checkpoint) throw new Error('Reconnect before resolving posse attendance.');
-  const requestId = window.crypto.randomUUID();
   const payload = {
-    sessionId,
     instanceId: store.gmInstance.id,
-    requestId,
     expectedCycle,
     expectedRevision,
     targetUid,
     presentPlayerUids: [...presentPlayerUids].sort(),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'resolveArrestPosse');
-  const result = (await call(payload)).data;
-  requireFreshSessionAuthority();
+  const outcome = await expectReply(commands.send<ArrestPosseOutcome>({
+    callable: 'resolveArrestPosse',
+    payload,
+    offline: 'fail-fast',
+    parseReply: (result, request) => validPosseOutcome(result, request.requestId) ? result as ArrestPosseOutcome : undefined,
+  }));
+  // The facilitator console expects one outcome per call; a duplicate tap reports the attempt still in flight.
+  if (!outcome) {
+    throw new CommandFailure({ kind: 'conflict', code: 'aborted',
+      message: 'This posse resolution is already being sent. Wait for its result.' });
+  }
   const current = useSessionStore.getState();
   if (!isCurrentSessionAuthority(checkpoint) || current.session?.currentTurn !== expectedCycle ||
       current.gmInstance?.id !== payload.instanceId) {
-    throw new Error('The facilitator authority changed before the posse result arrived.');
+    throw new CommandFailure({ kind: 'stale-revision', code: 'failed-precondition',
+      message: 'The facilitator authority changed before the posse result arrived.' });
   }
-  if (!isRecord(result) || Object.keys(result).some((key) => ![
+  return outcome;
+
+  function validPosseOutcome(result: unknown, requestId: string): boolean {
+    return !(!isRecord(result) || Object.keys(result).some((key) => ![
       'status', 'type', 'sessionId', 'requestId', 'turn', 'revision', 'targetUid',
       'requiredPlayers', 'presentPlayers', 'outcome', 'deadlineCycle',
     ].includes(key)) || result.status !== 'committed' || result.type !== 'arrest-posse-outcome' ||
@@ -61,8 +70,6 @@ export async function resolveArrestPosse(
       (result.outcome !== 'arrested' && result.outcome !== 'not-arrested') ||
       (result.outcome === 'arrested'
         ? result.deadlineCycle !== expectedCycle + 1
-        : result.deadlineCycle !== undefined)) {
-    throw new Error('The server returned an invalid posse result.');
+        : result.deadlineCycle !== undefined));
   }
-  return result as unknown as ArrestPosseOutcome;
 }

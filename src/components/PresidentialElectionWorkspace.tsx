@@ -10,6 +10,8 @@ import type {
 } from '@/types/presidentialElection';
 import { useSessionStore } from '@/store/useSessionStore';
 import { castPresidentialBallot, configurePresidentialElection, resolvePresidentialElection } from '@/lib/presidentialElectionService';
+import { commandFailureMessage } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 export type { PresidentialElectionPolicyInput } from '@/types/presidentialElection';
 
@@ -40,7 +42,9 @@ function label(value: string): string {
 
 function vicePresidentVacancyExplanation(error: unknown): string | undefined {
   if (!error || typeof error !== 'object') return undefined;
-  const details = (error as { readonly details?: unknown }).details;
+  // A normalised CommandFailure keeps the server refusal, with its structured details, as its cause.
+  const refusal = error instanceof Error && error.cause && typeof error.cause === 'object' ? error.cause : error;
+  const details = (refusal as { readonly details?: unknown }).details ?? (error as { readonly details?: unknown }).details;
   if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
   const value = details as Record<string, unknown>;
   return value.resolutionRequired === 'vice-president-vacancy' && typeof value.explanation === 'string'
@@ -92,7 +96,7 @@ export function PresidentialElectionWorkspaceView({
       });
       setStatus('Election procedure fixed before ballots open.');
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Election procedure was not saved.');
+      setStatus(commandFailureMessage(error));
     } finally { setPending(false); }
   }
 
@@ -105,7 +109,7 @@ export function PresidentialElectionWorkspaceView({
         ...(projection?.policy.vicePresidentEnabled ? { vicePresidentCandidateId: ballotVicePresident } : {}) });
       setBallotPresident(''); setBallotVicePresident(''); setLocallySubmitted(true); setStatus('Secret ballot accepted once.');
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Ballot was not accepted.');
+      setStatus(commandFailureMessage(error));
     } finally { setPending(false); }
   }
 
@@ -124,7 +128,7 @@ export function PresidentialElectionWorkspaceView({
     } catch (error) {
       const explanation = vicePresidentVacancyExplanation(error);
       if (explanation) setVacancyExplanation(explanation);
-      setStatus(error instanceof Error ? error.message : 'Election outcome was not committed.');
+      setStatus(commandFailureMessage(error));
     } finally { setPending(false); }
   }
 
@@ -265,10 +269,12 @@ export default function PresidentialElectionWorkspace() {
   const me = useSessionStore(state => state.me);
   const connection = useSessionStore(state => state.connection);
   const freshness = useSessionStore(state => state.sessionSnapshotFreshness);
+  const commands = useCommandClient();
   const live = connection === 'live' && freshness === 'server';
   return <PresidentialElectionWorkspaceView projection={session?.presidentialElection ?? null} live={live}
     currentUserUid={me?.uid ?? null} isFacilitator={false} currentCycle={session?.currentTurn ?? 1}
     ballotSubmitted={session?.currentMemberBallotSubmitted === true} facilitatorVoters={[]}
-    onConfigurePolicy={configurePresidentialElection} onCastBallot={castPresidentialBallot}
-    onResolveElection={resolvePresidentialElection} />;
+    onConfigurePolicy={(policy) => configurePresidentialElection(policy, commands)}
+    onCastBallot={(ballot) => castPresidentialBallot(ballot, commands)}
+    onResolveElection={(decision) => resolvePresidentialElection(decision, commands)} />;
 }

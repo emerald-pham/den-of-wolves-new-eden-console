@@ -3,6 +3,8 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { createCommandClient } from './commandClient';
 import { createInMemoryCommandTransport, type CommandHandler, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 import { createScoutTaxiCommunicationActions, type ScoutTaxiCommunicationContext } from './scoutTaxiCommunicationService';
+import { CommandFailure } from './commandClient';
+import { commandErrorGuidance } from './commandErrors';
 
 const context: ScoutTaxiCommunicationContext = { sessionId: 's1', actorUid: 'explorer', groupId: 'fleet-2',
   shuttleId: 'hummingbird', cycle: 3, controlRevision: 0, navigationRevision: 2, ready: true };
@@ -135,4 +137,14 @@ it('keeps a known late delivery bound until the new authority reconciles it', as
   expect(await actions.send('aegis', 'Hold position.')).toMatchObject({ kind: 'reply', reply: { status: 'replayed' } });
   expect(payloadAt(1)).toMatchObject({ requestId: 'taxi-1', reconcileOnly: true });
   expect(ids).toHaveBeenCalledTimes(1);
+});
+
+it('surfaces a definitive server rejection as normalised copy, never the server text', async () => {
+  const transport = vi.fn().mockRejectedValue(Object.assign(
+    new Error('scoutTaxi lease fleet-2 holder explorer revision 7 mismatch'), { code: 'functions/permission-denied' }));
+  const actions = createScoutTaxiCommunicationActions(() => context, transport, () => 'taxi-1');
+  const failure = await actions.send('aegis', 'Hold position.').then(() => undefined, (error: unknown) => error);
+  expect(failure).toBeInstanceOf(CommandFailure);
+  expect((failure as Error).message).toBe(commandErrorGuidance('unauthorized'));
+  expect((failure as Error).message).not.toMatch(/revision 7/);
 });

@@ -1,11 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
-
-function commandId(): string {
-  return window.crypto.randomUUID();
-}
+import { CommandFailure, type ActionSpec } from './commandClient';
 
 export interface WolfIntelligenceReply {
   readonly status: 'committed';
@@ -34,56 +28,52 @@ export interface WolfHomingBeaconReply {
   readonly suspicion: number;
 }
 
-/** Schedule next-cycle pressure at the current server-owned fleet system. */
-export async function submitWolfHomingBeacon(
-  requestId = commandId(),
-): Promise<WolfHomingBeaconReply> {
+/** The current active cycle for a Wolf holder, or a refusal in player copy. */
+function wolfCycle(phaseMessage: string, holderMessage: string): number {
   const { session, privateLoyalty } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before deploying a homing beacon.');
-  if (session.phase !== 'active' || !Number.isSafeInteger(session.currentTurn) ||
-      (session.currentTurn as number) < 1) {
-    throw new Error('Homing beacons are available only during an active cycle.');
+  const cycle = session?.currentTurn;
+  if (!session || session.phase !== 'active' || !Number.isSafeInteger(cycle) || (cycle as number) < 1) {
+    throw new CommandFailure({ kind: 'invalid-phase', code: 'failed-precondition',
+      message: phaseMessage });
   }
   if (privateLoyalty?.kind !== 'wolf-agent' && privateLoyalty?.kind !== 'wolf-cult') {
-    throw new Error('Only a Wolf holder can deploy a homing beacon.');
+    throw new CommandFailure({ kind: 'unauthorized', code: 'permission-denied',
+      message: holderMessage });
   }
-  requireFreshSessionAuthority();
-  const call = httpsCallable<{
-    sessionId: string; requestId: string; expectedCycle: number;
-  }, WolfHomingBeaconReply>(functions(), 'submitWolfHomingBeacon');
-  const response = await call({
-    sessionId: session.id,
-    requestId,
-    expectedCycle: session.currentTurn as number,
-  });
-  return response.data;
+  return cycle as number;
+}
+
+function committed<Reply extends { status: string; type: string; sessionId: string }>(type: Reply['type']) {
+  return (data: unknown, request: { sessionId: string }): Reply | undefined => {
+    const reply = data as Reply;
+    return reply.status === 'committed' && reply.type === type && reply.sessionId === request.sessionId ? reply : undefined;
+  };
+}
+
+/** Schedule next-cycle pressure at the current server-owned fleet system. */
+export function wolfHomingBeaconAction(): ActionSpec<WolfHomingBeaconReply> {
+  return {
+    callable: 'submitWolfHomingBeacon',
+    payload: { expectedCycle: wolfCycle('Homing beacons are available only during an active cycle.',
+      'Only a Wolf holder can deploy a homing beacon.') },
+    offline: 'fail-fast',
+    parseReply: committed<WolfHomingBeaconReply>('wolf-homing-beacon'),
+  };
 }
 
 /** Send the current Wolf holder's short message to its private handler channel. */
-export async function submitWolfIntelligence(
-  message: string,
-  requestId = commandId(),
-): Promise<WolfIntelligenceReply> {
-  const { session, privateLoyalty } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before sending Wolf intelligence.');
-  if (session.phase !== 'active' || !Number.isSafeInteger(session.currentTurn) ||
-      (session.currentTurn as number) < 1) {
-    throw new Error('Wolf intelligence is available only during an active cycle.');
-  }
-  if (privateLoyalty?.kind !== 'wolf-agent' && privateLoyalty?.kind !== 'wolf-cult') {
-    throw new Error('Only a Wolf holder can send Wolf intelligence.');
-  }
+export function wolfIntelligenceAction(message: string): ActionSpec<WolfIntelligenceReply> {
+  const expectedCycle = wolfCycle('Wolf intelligence is available only during an active cycle.',
+    'Only a Wolf holder can send Wolf intelligence.');
   const text = message.trim();
-  if (!text || text.length > 240) throw new Error('Enter a handler message of 240 characters or fewer.');
-  requireFreshSessionAuthority();
-  const call = httpsCallable<{
-    sessionId: string; requestId: string; expectedCycle: number; message: string;
-  }, WolfIntelligenceReply>(functions(), 'submitWolfIntelligence');
-  const response = await call({
-    sessionId: session.id,
-    requestId,
-    expectedCycle: session.currentTurn as number,
-    message: text,
-  });
-  return response.data;
+  if (!text || text.length > 240) {
+    throw new CommandFailure({ kind: 'malformed-input', code: 'invalid-argument',
+      message: 'Enter a handler message of 240 characters or fewer.' });
+  }
+  return {
+    callable: 'submitWolfIntelligence',
+    payload: { expectedCycle, message: text },
+    offline: 'fail-fast',
+    parseReply: committed<WolfIntelligenceReply>('wolf-intelligence'),
+  };
 }

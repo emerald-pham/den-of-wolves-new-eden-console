@@ -1,5 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
+import { callableCommandTransport, CommandFailure, type CommandTransport } from './commandClient';
+import { normalizeCommandError } from './commandErrors';
 import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { SHUTTLECRAFT } from '@/data/shuttles';
@@ -136,6 +136,11 @@ function strictFleetGroupNavigationProjection(value: unknown): FleetGroupNavigat
     dockedFighterWings };
 }
 
+/** A refused read reaches the player as normalised copy, never as the server text. */
+async function safeRead(pending: Promise<unknown>): Promise<unknown> {
+  try { return await pending; } catch (error) { throw new CommandFailure(normalizeCommandError(error)); }
+}
+
 export function createFleetGroupActions(getContext: () => FleetGroupContext, transport: Transport,
   requestId: () => string = () => `group-${crypto.randomUUID()}`) {
   const attempts = new Map<Action, { context: FleetGroupContext; text: string | undefined; payload: Record<string, unknown> }>();
@@ -179,7 +184,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
       try { reply = await transport(action, attempt.payload); }
       catch (error) {
         const code = record(error) && typeof error.code === 'string' ? error.code.replace(/^functions\//, '') : '';
-        if (rejected.has(code)) { attempts.delete(action); throw error instanceof Error ? error : new Error(`Group action rejected: ${code}.`); }
+        if (rejected.has(code)) { attempts.delete(action); throw new CommandFailure(normalizeCommandError(error)); }
         throw new Error('The group action result is uncertain. Retry the exact action while this live context remains current.');
       }
       const valid = record(reply) && (reply.status === 'committed' || (action === 'sendScoutTaxiTransfer' && reply.status === 'replayed')) && (action === 'sendFleetGroupMessage'
@@ -249,7 +254,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
     },
     read: async (): Promise<FleetGroupNotes> => {
       const context = current();
-      const reply = await transport('readFleetGroupMessages', { sessionId: context.sessionId, expectedGroupId: context.groupId });
+      const reply = await safeRead(transport('readFleetGroupMessages', { sessionId: context.sessionId, expectedGroupId: context.groupId }));
       guard(context);
       if (!record(reply) || reply.groupId !== context.groupId || !Array.isArray(reply.messages) || reply.messages.length > 20 ||
           reply.messages.some(note => !record(note) || typeof note.id !== 'string' || typeof note.actorUid !== 'string' ||
@@ -272,7 +277,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
         expectedNavigationRevision: context.navigationRevision,
         expectedFleetPartitionRevision: context.fleetPartitionRevision,
         ...(viewerShipId ? { viewerShipId, instanceId: context.gmInstanceId } : { expectedGroupId: context.groupId }) };
-      const reply = await transport('readFleetGroupNavigation', payload);
+      const reply = await safeRead(transport('readFleetGroupNavigation', payload));
       guard(context);
       const projection = strictFleetGroupNavigationProjection(reply);
       if (context.role !== 'gm' && projection.groupId !== context.groupId) {
@@ -282,7 +287,7 @@ export function createFleetGroupActions(getContext: () => FleetGroupContext, tra
     },
   };
 }
-export function createCurrentFleetGroupActions() {
+export function createCurrentFleetGroupActions(commandTransport: CommandTransport = callableCommandTransport) {
   return createFleetGroupActions(() => {
     const { session, me, connection, gmInstance } = useSessionStore.getState();
   const sessionFields: Record<string, unknown> = record(session) ? session : {};
@@ -302,7 +307,7 @@ export function createCurrentFleetGroupActions() {
       ...(typeof session?.currentTurn === 'number' ? { currentCycle: session.currentTurn } : {}),
       ...(me?.role === 'gm' && gmInstance && gmInstance.sessionId === session?.id && gmInstance.uid === me.uid
         ? { gmInstanceId: gmInstance.id } : {}) };
-  }, async (name, payload) => (await httpsCallable(functions(), name)(payload)).data);
+  }, (name, payload) => commandTransport.call(name, payload));
 }
 
 export async function readFleetGroupNavigation(viewerShipId?: string): Promise<FleetGroupNavigationProjection> {

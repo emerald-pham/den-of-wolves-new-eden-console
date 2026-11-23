@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-import { commandOutcomeUnknown, createCommandClient, type ActionSpec, type ReadSpec } from './commandClient';
+import { CommandFailure, commandOutcomeUnknown, createCommandClient, expectReply, type ActionSpec, type ReadSpec } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 
 interface EchoReply { readonly status: 'committed'; readonly requestId: string; readonly value: number }
@@ -119,7 +119,7 @@ it('turns a server error into normalised copy instead of the server text', async
   const result = await client.send(spec);
 
   expect(result).toEqual({ kind: 'error', error: { kind: 'unauthorized', code: 'permission-denied',
-    message: 'This command is not available to the current station.' } });
+    message: 'This command is not available to the current station.' }, cause: expect.any(Error) });
 });
 
 it('drops a duplicate of a command that is still in flight', async () => {
@@ -210,4 +210,43 @@ it('tells a panel whether a failed command may still have committed, so it offer
   expect(await failure('failed-precondition')).toBe(false);
   expect(await failure('invalid-argument')).toBe(false);
   expect(await failure('resource-exhausted', { commandError: 'rate-limited' })).toBe(false);
+});
+
+it('leaves binding to the reply parser when the action declares its reply carries no request id', async () => {
+  const client = createCommandClient(transport);
+  transport.handle(() => ({ status: 'committed', value: 4 }));
+
+  const result = await client.send({ ...spec, replyEchoesRequest: false });
+
+  expect(result).toEqual({ kind: 'reply', reply: { status: 'committed', value: 4 } });
+});
+
+it('throws normalised copy, not the server text, for a caller that expects a reply', async () => {
+  const client = createCommandClient(transport);
+  transport.handle(() => { throw serverError('permission-denied', 'uid player-1 lacks seat doctor in ledger rev 9'); });
+
+  const failure = await expectReply(client.send(spec)).catch((cause: unknown) => cause);
+
+  expect(failure).toBeInstanceOf(CommandFailure);
+  expect((failure as Error).message).toBe('This command is not available to the current station.');
+});
+
+it('resolves no reply for a caller that expects one when its duplicate was dropped', async () => {
+  const client = createCommandClient(transport);
+  transport.handle(() => new Promise(() => undefined));
+  void client.send(spec);
+
+  await expect(expectReply(client.send(spec))).resolves.toBeUndefined();
+});
+
+it('keeps the server failure as the cause, so a caller can read its structured details, while the message stays normalised', async () => {
+  const client = createCommandClient(transport);
+  const refusal = Object.assign(serverError('failed-precondition', 'tally rev 7 for uid gm'),
+    { details: { resolutionRequired: 'vice-president-vacancy' } });
+  transport.handle(() => { throw refusal; });
+
+  const failure = await expectReply(client.send(spec)).catch((cause: unknown) => cause) as Error;
+
+  expect(failure.message).toBe('The command could not be completed. Refresh the live state and try again.');
+  expect(failure.cause).toBe(refusal);
 });
