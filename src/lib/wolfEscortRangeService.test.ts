@@ -1,8 +1,8 @@
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-import { CommandFailure, createCommandClient } from './commandClient';
+import { createCommandClient } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
-import { getWolfEscortRangeActionChoice, commitWolfEscortRangeActionChoice, wolfEscortRangeAction, wolfEscortRangeRead } from './wolfEscortRangeService';
+import { wolfEscortRangeAction, wolfEscortRangeRead } from './wolfEscortRangeService';
 
 let transport: InMemoryCommandTransport;
 
@@ -61,7 +61,7 @@ it('discards a late escort view that arrives after the console switched roles', 
 });
 it('withholds requests on cached state or wrong current custody and discards a late role-switch reply', async () => {
   useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(getWolfEscortRangeActionChoice('medium-range', 'maliades', transport)).rejects.toThrow(/live session/i);
+  expect(() => wolfEscortRangeRead('medium-range', 'maliades')).toThrow(/live session/i);
   expect(transport.calls).toEqual([]);
   useSessionStore.getState().setSessionSnapshotFreshness('server');
   transport.handle(() => {
@@ -69,7 +69,8 @@ it('withholds requests on cached state or wrong current custody and discards a l
     current.setIdentity(current.session!, { ...current.me!, assignedRoleId: 'dione-gardener', activeConsoleRoleId: 'dione-gardener' });
     return view;
   });
-  await expect(getWolfEscortRangeActionChoice('medium-range', 'maliades', transport)).rejects.toThrow(/authority changed/i);
+  await expect(createCommandClient(transport).read(wolfEscortRangeRead('medium-range', 'maliades')))
+    .resolves.toMatchObject({ kind: 'error' });
 });
 
 it('shows normalised copy instead of the server text when the escort view read is refused', async () => {
@@ -77,6 +78,6 @@ it('shows normalised copy instead of the server text when the escort view read i
     throw Object.assign(new Error('maliades holder u1 not in attack-2 roster'), { code: 'functions/permission-denied' });
   });
 
-  await expect(getWolfEscortRangeActionChoice('medium-range', 'maliades', transport))
-    .rejects.toThrow('This command is not available to the current station.');
+  await expect(createCommandClient(transport).read(wolfEscortRangeRead('medium-range', 'maliades')))
+    .resolves.toMatchObject({ kind: 'error', error: { message: 'This command is not available to the current station.' } });
 });
