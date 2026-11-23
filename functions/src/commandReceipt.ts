@@ -39,7 +39,8 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * snapshots the action read inside the same transaction; the existing
  * attack-state predicate stays the one definition of "an attack blocks this";
  * a revision mismatch stores the action's stale reply with no audit. Each
- * failed requirement is refused with one shared denial.
+ * failed requirement is refused with one shared denial code and slug; an
+ * action may keep the wording its players already see.
  *
  * An action supplies its declared name, its actor snapshots, its current
  * revision and stale reply, its fingerprint, its domain step and its audit
@@ -137,6 +138,11 @@ export type CommandAdmission<R> = Readonly<{
    * Required when the row records `handlerAuthorization`.
    */
   authorize?: () => void | Promise<void>;
+  /**
+   * The action's own wording for a shared denial its players already know,
+   * such as its Wolf-attack hold. The code and denial slug stay shared.
+   */
+  denialWording?: Readonly<Partial<Record<AdmissionDenial, string>>>;
 }>;
 
 export type CommandReceiptInput<R> = Readonly<{
@@ -213,9 +219,13 @@ const ADMISSION_DENIALS: Readonly<Record<AdmissionDenial, DenialWording>> = {
   'missing-revision': ['invalid-argument', 'malformed-input', 'expectedRevision must be a non-negative integer.'],
 };
 
-function admissionDenied(denial: AdmissionDenial, label = 'this action'): HttpsError {
+function admissionDenied(
+  denial: AdmissionDenial,
+  label = 'this action',
+  own?: Readonly<Partial<Record<AdmissionDenial, string>>>,
+): HttpsError {
   const [code, kind, wording] = ADMISSION_DENIALS[denial];
-  const message = typeof wording === 'function' ? wording(label) : wording;
+  const message = own?.[denial] ?? (typeof wording === 'function' ? wording(label) : wording);
   return new HttpsError(code, message, { commandError: kind, admissionDenial: denial });
 }
 
@@ -242,7 +252,7 @@ function enforceDeclaredActor<R>(admission: CommandAdmission<R>, actorUid: strin
   const facilitator = admission.actor.player?.exists === true && admission.actor.player.get('role') === 'gm';
   const reported = denials.find(([path]) => isFacilitatorPath(path) === facilitator) ?? denials[0];
   if (!reported) throw new Error(`${admission.action} declares no actor path.`);
-  throw admissionDenied(reported[1]);
+  throw admissionDenied(reported[1], undefined, admission.denialWording);
 }
 
 /** Refuse while the existing predicate says an attack blocks a holding action. */
@@ -255,7 +265,9 @@ function enforceDeclaredHold<R>(
   if (row.wolfAttack === 'allowed') return;
   const state = attack?.exists === true ? attack.data() : undefined;
   if (row.wolfAttack === 'holds') {
-    if (attack?.exists === true && wolfAttackBlocksNormalMovement(state)) throw admissionDenied('wolf-attack-hold', label);
+    if (attack?.exists === true && wolfAttackBlocksNormalMovement(state)) {
+      throw admissionDenied('wolf-attack-hold', label, admission.denialWording);
+    }
     return;
   }
   if (!admission.wolfAttackException) {

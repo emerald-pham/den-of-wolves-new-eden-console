@@ -39339,6 +39339,10 @@ export const buildFighter = onCall<{
         authorize: () => requireConsoleSpecificAuthority(
           tx, change.sessionId, player, 'wing-commander', change.instanceId,
         ),
+        denialWording: {
+          'wolf-attack-hold': 'Replacement fighters cannot be built while a Wolf attack is active.',
+          'not-console-holder': 'An active Wing Commander console is required.',
+        },
         preconditions: () => requireActionPhase(
           session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player',
         ),
