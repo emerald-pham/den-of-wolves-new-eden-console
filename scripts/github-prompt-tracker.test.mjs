@@ -1703,3 +1703,19 @@ test('an update whose evidence path is missing fails before any GitHub write', a
     assert.deepEqual(await transport.listComments(91), []);
   });
 });
+
+test('the CLI wires refresh to the gh-backed transport and fails closed without gh authentication', async () => {
+  const bin = await mkdtemp(resolve(tmpdir(), 'prompt-tracker-gh-'));
+  try {
+    await writeFile(resolve(bin, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const result = spawnSync(process.execPath, ['scripts/github-prompt-tracker.mjs', 'refresh', '--check'], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      env: { ...process.env, PATH: bin + ':' + (process.env.PATH ?? ''), GH_TOKEN: '', GITHUB_TOKEN: '' },
+    });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(result.stderr.trim(), 'GitHub CLI authentication is unavailable; run gh auth login and retry');
+  } finally {
+    await rm(bin, { recursive: true, force: true });
+  }
+});
