@@ -16,6 +16,7 @@ import {
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, PhiliaRepairLedger, Player, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import { memberConsoleRepairLedger } from '../../functions/src/memberSession';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -242,7 +243,7 @@ export default function PhiliaRepairPanel({ control, docking, fuelled }: Props) 
       if (authority && !hasCurrentPhiliaRepairAuthority(authority)) return;
       setError({
         checkpoint,
-        message: cause instanceof Error ? cause.message : 'Philia repair failed.',
+        message: caughtErrorMessage(cause, 'Philia repair failed.'),
       });
     } finally {
       if (isCurrentSessionAuthority(checkpoint) && pendingRef.current === checkpoint) {

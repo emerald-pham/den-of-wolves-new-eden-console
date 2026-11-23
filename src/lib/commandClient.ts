@@ -7,6 +7,9 @@ import {
   type NormalizedCommandError,
 } from './commandErrors';
 import { FRESH_SERVER_AUTHORITY_MESSAGE, hasFreshSessionAuthority } from './sessionMutationAuthority';
+import { callableCommandTransport, type CommandTransport } from './callableCommandTransport';
+
+export { callableCommandTransport, type CommandTransport };
 
 /**
  * The client command module: one way to send a game action to the server.
@@ -17,11 +20,6 @@ import { FRESH_SERVER_AUTHORITY_MESSAGE, hasFreshSessionAuthority } from './sess
  * normalised, player-safe error. Server authority is unchanged: the server
  * re-authorizes every command, and this module adds no client write.
  */
-
-/** The port to the server. Production uses the callable adapter; tests use the in-memory adapter. */
-export interface CommandTransport {
-  call(callable: string, payload: Readonly<Record<string, unknown>>): Promise<unknown>;
-}
 
 /** The request identity the module adds to every payload, which the reply must echo. */
 export interface CommandRequest {
@@ -92,7 +90,12 @@ const CONFIRMED_REJECTION_CODES = new Set([
   'not-found',
 ]);
 
-function outcomeUnknown(cause: unknown): boolean {
+/**
+ * The shared retry rule for a raw server failure: only a confirmed rejection
+ * (or a rate limit, which runs before any mutation) proves nothing committed.
+ * The session outbox and its attempt ledgers use the same rule.
+ */
+export function causeOutcomeUnknown(cause: unknown): boolean {
   const code = commandErrorCode(cause);
   return !CONFIRMED_REJECTION_CODES.has(code) &&
     !(code === 'resource-exhausted' && isRateLimitedCommandError(cause));
@@ -158,7 +161,7 @@ export function createCommandClient(
         unsettled.delete(key);
         return { kind: 'reply', reply };
       } catch (cause) {
-        if (!outcomeUnknown(cause)) unsettled.delete(key);
+        if (!causeOutcomeUnknown(cause)) unsettled.delete(key);
         return { kind: 'error', error: normalizeCommandError(cause), cause };
       } finally {
         inFlight.delete(key);
@@ -203,16 +206,18 @@ export function commandFailureMessage(cause: unknown): string {
   return cause instanceof CommandFailure ? cause.message : normalizeCommandError(cause).message;
 }
 
-/** The production transport. It loads the Functions SDK only when a command is first sent. */
-export const callableCommandTransport: CommandTransport = {
-  async call(callable, payload) {
-    const [{ httpsCallable }, { functions }] = await Promise.all([
-      import('firebase/functions'),
-      import('./firebase'),
-    ]);
-    return (await httpsCallable(functions(), callable)(payload)).data;
-  },
-};
+/**
+ * Player copy for any failure a panel catches, with the panel's own copy for a
+ * value that is not an Error. A CommandFailure keeps its normalised copy; a
+ * client-authored guard (an Error with no transport code, which never came
+ * from the server) keeps its own copy; any server failure becomes normalised
+ * copy, so server text never reaches the player.
+ */
+export function caughtErrorMessage(cause: unknown, fallback: string): string {
+  if (cause instanceof CommandFailure) return cause.message;
+  if (!(cause instanceof Error)) return fallback;
+  return 'code' in cause ? normalizeCommandError(cause).message : cause.message;
+}
 
 /** The client panels use unless a test supplies one built on the in-memory adapter. */
 export const defaultCommandClient: CommandClient = createCommandClient(callableCommandTransport);

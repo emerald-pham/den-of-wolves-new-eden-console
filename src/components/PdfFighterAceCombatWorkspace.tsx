@@ -4,6 +4,7 @@ import { useCommandClient } from '@/lib/commandClientContext';
 import type { PdfFighterAceCombatView } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
 import { PdfFighterAcePanel } from './Pc09SpecialistPresenters';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 export default function PdfFighterAceCombatWorkspace() {
   const session = useSessionStore((state) => state.session);
@@ -34,7 +35,7 @@ export default function PdfFighterAceCombatWorkspace() {
     } catch (guard) {
       // Client-authored role guidance, shown before anything is sent.
       setView(null);
-      setMessage(guard instanceof Error ? guard.message : 'Current Fighter Ace combat choices are unavailable.');
+      setMessage(caughtErrorMessage(guard, 'Current Fighter Ace combat choices are unavailable.'));
     } finally {
       setLoading(false);
     }

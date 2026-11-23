@@ -8,6 +8,7 @@ import {
   useWolfAttackChoiceAuthority,
   wolfAttackChoiceAuthorityIsCurrent,
 } from '@/lib/wolfAttackChoiceController';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 /** Private Commander control for the once-per-cycle, target-group attack dial. */
 export default function WolfCommanderCycleAttackDialPanel() {
@@ -33,7 +34,7 @@ export default function WolfCommanderCycleAttackDialPanel() {
     }).catch((cause: unknown) => {
       if (!live || !wolfAttackChoiceAuthorityIsCurrent('wolf-commander', key, sessionId)) return;
       setView(null);
-      setError(cause instanceof Error ? cause.message : 'Commander attack dial is unavailable.');
+      setError(caughtErrorMessage(cause, 'Commander attack dial is unavailable.'));
     });
     return () => { live = false; };
   }, [authority.key, authority.ready, authority.sessionId, refreshToken]);
@@ -74,7 +75,7 @@ export default function WolfCommanderCycleAttackDialPanel() {
     } catch (cause) {
       if (wolfAttackChoiceAuthorityIsCurrent('wolf-commander', authority.key, authority.sessionId)) {
         setView(null);
-        setError(cause instanceof Error ? cause.message : 'The Commander fleet dial could not be committed.');
+        setError(caughtErrorMessage(cause, 'The Commander fleet dial could not be committed.'));
       }
     } finally {
       setBusy(false);
