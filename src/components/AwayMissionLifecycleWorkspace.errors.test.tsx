@@ -68,3 +68,22 @@ it('shows normalised copy instead of the server text when a mission assignment i
   }) }]);
   expect(screen.queryByText(/placement index 9/)).not.toBeInTheDocument();
 });
+
+it('shows the client copy, not the panel fallback, when the mission state changed before the assignment committed (review R2)', async () => {
+  const user = userEvent.setup();
+  transport.handle((_callable, payload) => ({
+    status: 'stale', sessionId: payload.sessionId, missionId: payload.missionId, requestId: payload.requestId,
+    revision: 4, expectedRevision: 3, currentRevision: 4,
+    publicState: { ...publicState, revision: 4 }, privateState: { ...privateState, revision: 4 },
+  }));
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <AwayMissionLifecycleWorkspace sessionId="s1" actorUid="bob" actorRoleId="shepherd-scientist" />
+  </CommandClientContext.Provider>);
+  const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+
+  await user.selectOptions(within(panel).getByLabelText('Opportunity for A♥'), 'D-1');
+  await user.click(within(panel).getByRole('button', { name: 'Submit mission assignments' }));
+
+  expect(await within(panel).findByRole('alert')).toHaveTextContent(
+    'The mission state changed while you were working. Review the refreshed mission state and retry.');
+});
