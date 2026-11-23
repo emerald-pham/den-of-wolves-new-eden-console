@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "purpose": "Recorded deployment ranges and the callables their verified deployments needed. The selector must still select at least these callables for each range; nothing here is re-pinned per release.",
+  "purpose": "Recorded deployment ranges and the callables their verified deployments needed. The selector must still select at least these callables for each range; nothing here is re-pinned per release. notReached names a recorded callable that the range never exported, or that reaches none of the range's changed declarations, so its earlier deployment was a conservative over-selection by the retired per-release audit.",
   "ranges": [
     {
       "label": "PC06",
@@ -141,7 +141,14 @@
         "unlockPressAirspace",
         "updatePoliticalCapital",
         "upgradeEndeavourFieldTargets"
-      ]
+      ],
+      "notReached": {
+        "sendScoutTaxiCourier": "Not exported at this range's after revision; its audit entry belongs to the later scout taxi courier repair.",
+        "advanceEndeavourResearchTrack": "Recorded as a shipPopulation.ts consumer, but reaches none of its changed declarations (shipRationSchedule, capybaraRationSchedule, populationChange, isSupportedShipPopulation).",
+        "readEndeavourResearchWorkspace": "Recorded as a shipPopulation.ts consumer, but reaches none of its changed declarations (shipRationSchedule, capybaraRationSchedule, populationChange, isSupportedShipPopulation).",
+        "resolveMaliadesMedium": "Recorded as a shipPopulation.ts consumer, but reaches none of its changed declarations (shipRationSchedule, capybaraRationSchedule, populationChange, isSupportedShipPopulation).",
+        "resolveMaliadesShort": "Recorded as a shipPopulation.ts consumer, but reaches none of its changed declarations (shipRationSchedule, capybaraRationSchedule, populationChange, isSupportedShipPopulation)."
+      }
     },
     {
       "label": "mobile GM hotfix",
@@ -151,7 +158,10 @@
         "claimGmInstance",
         "expireStalePlayers",
         "loginGmAccess"
-      ]
+      ],
+      "notReached": {
+        "loginGmAccess": "Uses gmAccess.ts only through isGmAccessPassword; the range changes only GM_ACCESS_TIMEOUT_MS, which isGmAccessActive reads."
+      }
     },
     {
       "label": "PC10.1",
@@ -190,7 +200,10 @@
         "shareKnownSystemDetails",
         "startGame",
         "startSinglePlayerDemo"
-      ]
+      ],
+      "notReached": {
+        "readEndeavourEcmDeviceWorkspace": "endeavourEcmDeviceWriter.ts changes only activateEndeavourEcmDevice and the import it adds; the workspace read uses neither, nor the new endeavourScienceDevices.ts."
+      }
     },
     {
       "label": "PC10.2",

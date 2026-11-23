@@ -188,7 +188,10 @@ export async function formatCargo(): Promise<number> {
 // Each recorded range must still select at least the callables its verified
 // deployment needed. These are the only cases tied to repository history.
 const HISTORY = JSON.parse(readFileSync('scripts/deployment-selection-history.json', 'utf8')) as {
-  ranges: ReadonlyArray<{ label: string; before: string; after: string; callables: readonly string[] }>;
+  ranges: ReadonlyArray<{
+    label: string; before: string; after: string; callables: readonly string[];
+    notReached?: Readonly<Record<string, string>>;
+  }>;
 };
 
 describe('recorded deployment ranges', () => {
@@ -200,7 +203,8 @@ describe('recorded deployment ranges', () => {
         before: range.before, after: range.after, files, targets: ['hosting', 'functions'], isAncestor: () => false,
       }).split(',');
 
-      expect(selected).toEqual(expect.arrayContaining(range.callables.map((name) => `functions:${name}`)));
+      const needed = range.callables.filter((name) => !Object.hasOwn(range.notReached ?? {}, name));
+      expect(selected).toEqual(expect.arrayContaining(needed.map((name) => `functions:${name}`)));
       expect(selected).not.toContain('functions');
     }, 120_000);
   }
