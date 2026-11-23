@@ -8,7 +8,6 @@ interface EchoReply { readonly status: 'committed'; readonly requestId: string; 
 const spec: ActionSpec<EchoReply> = {
   callable: 'recordValue',
   payload: { value: 4 },
-  offline: 'fail-fast',
   parseReply: (data) => typeof data === 'object' && data !== null &&
     (data as Record<string, unknown>).status === 'committed' &&
     typeof (data as Record<string, unknown>).value === 'number' ? data as EchoReply : undefined,
