@@ -754,6 +754,26 @@ function soleCallInitializer(tokens, nameIndex) {
   return callee;
 }
 
+/**
+ * Bindings a declaration's initializer calls a method on while the module
+ * loads (`registry.set(...)` in `const x = registry.set(...)`). Such a call may
+ * mutate the receiver, so whoever uses the receiver depends on the declaration.
+ * Calls inside a nested function body run later and are not counted.
+ */
+function initializerReceivers(tokens, start) {
+  const receivers = new Set();
+  for (let index = start; index < tokens.length - 3; index += 1) {
+    const token = tokens[index];
+    if (token.depth !== 0 || !isWord(token)) continue;
+    const before = tokens[index - 1];
+    if (before?.type === 'punct' && (before.value === '.' || before.value === '?.')) continue;
+    const dot = tokens[index + 1];
+    if (dot.type !== 'punct' || (dot.value !== '.' && dot.value !== '?.')) continue;
+    if (isWord(tokens[index + 2]) && tokens[index + 3]?.value === '(') receivers.add(token.value);
+  }
+  return receivers;
+}
+
 /** The runtime shape of one parsed source: bindings, declarations, exports and edges. */
 function parseModule(source, file) {
   const tokens = tokenize(source, file);
@@ -853,6 +873,7 @@ function parseModule(source, file) {
       kind = callee ? 'call' : keyword === 'const' ? 'value' : 'variable';
       names = callee ? [tokensOfStatement[index + 1].value] : [...declaratorNames(tokensOfStatement, index + 1)];
       statement.callee = callee;
+      statement.mutates = initializerReceivers(tokensOfStatement, index + 1);
     }
     if (!kind) {
       if (exported) throw unattributable(file, `an export it cannot read (${statement.text.slice(0, 60)})`);
@@ -1125,6 +1146,32 @@ function partGraph(graph) {
     }
     const load = nodeId(file, 'global');
     link(load);
+    // A declaration whose initializer may mutate a receiver is used by every
+    // part that uses the receiver. One that nothing in its module uses and
+    // that is not exported runs only for its side effect when the module loads.
+    const referenced = new Set();
+    for (const statement of module.statements) {
+      for (const ref of statement.refs) if (!statement.declares.includes(ref)) referenced.add(ref);
+    }
+    for (const clause of module.exportClauses) for (const entry of clause.entries) referenced.add(entry.local);
+    for (const [name, entries] of module.declarations) {
+      const declaration = nodeId(file, `decl:${name}`);
+      for (const entry of entries) {
+        for (const receiver of entry.statement.mutates ?? []) {
+          if (receiver === name) continue;
+          if (module.declarations.has(receiver)) link(nodeId(file, `decl:${receiver}`), declaration);
+          const binding = module.bindings.get(receiver);
+          const target = binding && !binding.typeOnly ? module.resolved.get(binding.spec) : undefined;
+          if (!binding || binding.typeOnly) continue;
+          link(nodeId(file, `import:${receiver}`), declaration);
+          if (target && binding.imported !== '*' && binding.imported !== 'default') {
+            link(exportedNode(graph, target, binding.imported), declaration);
+          } else if (target) link(nodeId(target, 'module'), declaration);
+        }
+      }
+      if (!referenced.has(name) && entries.every(entry => !entry.exported) &&
+          entries.some(entry => entry.kind === 'call')) link(load, declaration);
+    }
     refsOf(module.globals.filter(statement => statement.kind !== 'import'), load);
     for (const declaration of module.imports) {
       if (declaration.sideEffect && module.resolved.has(declaration.spec)) {
