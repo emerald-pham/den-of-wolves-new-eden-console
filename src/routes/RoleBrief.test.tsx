@@ -5,6 +5,9 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import RoleBrief from './RoleBrief';
 
 const awayMissionMocks = vi.hoisted(() => ({
@@ -33,10 +36,6 @@ vi.mock('@/lib/gorgoneionMissionSupportService', () => ({
   subscribeGorgoneionMissionSupportProjection: missionSupportMocks.subscribe,
 }));
 
-vi.mock('@/lib/vulcanLabourService', () => ({
-  runVulcanAdditionalLabour: vi.fn(async () => ({ message: 'Hydroponics: spent 1 water, generated 3 food.' })),
-}));
-const { runVulcanAdditionalLabour } = await import('@/lib/vulcanLabourService');
 
 beforeEach(() => {
   useSessionStore.getState().reset();
@@ -563,13 +562,20 @@ it('exposes the charged Vulcan Additional Labour flow on the private role brief'
     text: 'Manage the Vulcan.', commonRules: 'Keep this brief private.', setupRevision: 1,
   });
 
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({ status: 'committed', ...payload,
+    message: 'Hydroponics: spent 1 water, generated 3 food.' }));
+
   render(
-    <MemoryRouter initialEntries={['/brief']}>
-      <Routes>
-        <Route path="/brief" element={<RoleBrief />} />
-        <Route path="/roles" element={<p>Role selection</p>} />
-      </Routes>
-    </MemoryRouter>,
+    <CommandClientContext.Provider value={createCommandClient(transport)}>
+      <MemoryRouter initialEntries={['/brief']}>
+        <Routes>
+          <Route path="/brief" element={<RoleBrief />} />
+          <Route path="/roles" element={<p>Role selection</p>} />
+        </Routes>
+      </MemoryRouter>
+    </CommandClientContext.Provider>,
   );
 
   const workspace = screen.getByRole('region', { name: 'Vulcan Captain workspace' });
@@ -579,8 +585,11 @@ it('exposes the charged Vulcan Additional Labour flow on the private role brief'
   await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target ship' }), 'dione');
   await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target console' }), 'hydroponics');
   await user.click(screen.getByRole('button', { name: /use additional labour/i }));
-  expect(runVulcanAdditionalLabour).toHaveBeenCalledWith('additional-labour-1', 'dione', 'hydroponics', 3, 0, undefined, undefined);
-  expect(screen.getByText(/Hydroponics: spent 1 water/i)).toBeVisible();
+  expect(transport.calls).toEqual([{ callable: 'runVulcanAdditionalLabour', payload: {
+    sessionId: 's1', requestId: expect.any(String), sourceConsoleId: 'additional-labour-1', targetShipId: 'dione',
+    targetConsoleId: 'hydroponics', expectedRevision: 3, targetExpectedRevision: 0,
+  } }]);
+  expect(await screen.findByText(/Hydroponics: spent 1 water/i)).toBeVisible();
   expect(screen.getByText(/If another action changes the session first, refresh before trying again/i)).toBeVisible();
   expect(screen.getByRole('link', { name: /return to station catalog/i })).toBeVisible();
 
@@ -591,9 +600,11 @@ it('exposes the charged Vulcan Additional Labour flow on the private role brief'
   await user.clear(ore);
   await user.type(ore, '12');
   await user.click(screen.getByRole('button', { name: /use additional labour/i }));
-  expect(runVulcanAdditionalLabour).toHaveBeenLastCalledWith(
-    'additional-labour-1', 'refinery-124', 'fuel-refinery-ii', 3, 2, undefined, 12,
-  );
+  await waitFor(() => expect(transport.calls.at(-1)).toEqual({ callable: 'runVulcanAdditionalLabour', payload: {
+    sessionId: 's1', requestId: expect.any(String), sourceConsoleId: 'additional-labour-1',
+    targetShipId: 'refinery-124', targetConsoleId: 'fuel-refinery-ii', expectedRevision: 3,
+    targetExpectedRevision: 2, productionOreAmount: 12,
+  } }));
 });
 
 it('keeps Vulcan Additional Labour guidance readable and outcome-focused', () => {
