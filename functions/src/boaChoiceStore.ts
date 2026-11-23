@@ -1,4 +1,6 @@
 import { HttpsError } from 'firebase-functions/v2/https';
+import { parseStoredBoaReclamationChoice } from './boaMissionReclamation';
+import type { BoaMissionReclamationLapseReason } from './boaMissionReclamationContract';
 
 /**
  * The Boa choice store owns the whole lifecycle of a pre-deal Boa mission
@@ -47,6 +49,45 @@ export interface CreateBoaChoiceInput {
   readonly requestId: string;
   /** Server timestamp sentinel for this write. */
   readonly timestamp: unknown;
+}
+
+/** The pending choice for the location being dealt, as the deal sees it. */
+export type BoaChoiceDealSelection =
+  | Readonly<{ status: 'none' }>
+  /** A stored choice that is not server-shaped: the deal fails closed. */
+  | Readonly<{ status: 'malformed' }>
+  | Readonly<{
+    status: 'pending';
+    actorUid: string; taskOpportunityId: string; controlRevision: number; revision: number;
+    /** The choice is no longer selected or no longer bound to this exact location; it lapses at the deal. */
+    mismatched: boolean;
+  }>;
+
+/** What the deal knows about Boa and its Recycler when it settles a pending choice. */
+export interface BoaChoiceDealFacts {
+  readonly boaControl: Readonly<{ holderUid: string; ownerRoleId: string; revision: number }> | undefined;
+  /** The choosing player's current record, or undefined when they are no longer in the session. */
+  readonly recycler: Readonly<{
+    active: boolean; role: unknown; assignedRoleId: unknown; replacementStatus: unknown;
+  }> | undefined;
+  /** The choosing player's mission-roster role, or undefined when they are not on the roster. */
+  readonly participantRoleId: string | undefined;
+  /** The craft the choosing player boards for the mission, or undefined when they are not on the roster. */
+  readonly participantCraftIds: readonly string[] | undefined;
+  readonly carrierCraftIds: readonly string[];
+}
+
+export interface SettleBoaChoiceAtDealInput {
+  readonly sessionId: string;
+  readonly opportunityId: string;
+  readonly missionId: string;
+  readonly requestId: string;
+  readonly cycle: number;
+  /** Why the choice did not apply; undefined consumes it into the mission. */
+  readonly lapseReason: BoaMissionReclamationLapseReason | undefined;
+  readonly timestamp: unknown;
+  /** Field-delete sentinel for the session's pending flag. */
+  readonly deleteField: unknown;
 }
 
 const ROLE_ID = 'capybara-recycler';
@@ -111,6 +152,71 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
       transaction.update(db.doc(`sessions/${sessionId}`), {
         [pendingFlagField(opportunity.id)]: true, updatedAt: input.timestamp,
       });
+    },
+
+    /**
+     * Validate the server-written pre-deal choice for the dealt location.
+     * Malformed data fails closed; a sound choice that is no longer selected or
+     * no longer bound to this exact location lapses at the deal instead of
+     * blocking it.
+     */
+    selectionForDeal(
+      rawChoice: unknown,
+      sessionId: string,
+      opportunity: BoaChoiceLocation,
+      missionTaskIds: readonly string[],
+    ): BoaChoiceDealSelection {
+      if (rawChoice === undefined) return { status: 'none' };
+      const choice = parseStoredBoaReclamationChoice(rawChoice, sessionId);
+      if (!choice) return { status: 'malformed' };
+      const mismatched = choice.status !== 'selected' || choice.opportunityId !== opportunity.id ||
+        choice.groupId !== opportunity.groupId || choice.chart !== opportunity.chart ||
+        choice.coordinate !== opportunity.coordinate || choice.siteCode !== opportunity.siteCode ||
+        choice.sourceCycle !== opportunity.sourceCycle || !missionTaskIds.includes(choice.taskOpportunityId);
+      return {
+        status: 'pending',
+        actorUid: choice.actorUid,
+        taskOpportunityId: choice.taskOpportunityId,
+        controlRevision: choice.controlRevision,
+        revision: choice.revision,
+        mismatched,
+      };
+    },
+
+    /**
+     * A Boa choice never blocks a location's mission (coordinator ruling,
+     * 2026-11-05): when its Recycler cannot apply it at the deal, it lapses.
+     * Undefined means the choice applies.
+     */
+    lapseReasonAtDeal(
+      selection: Extract<BoaChoiceDealSelection, { status: 'pending' }>,
+      facts: BoaChoiceDealFacts,
+    ): BoaMissionReclamationLapseReason | undefined {
+      const { boaControl, recycler } = facts;
+      if (selection.mismatched) return 'location-changed';
+      if (!boaControl || boaControl.holderUid !== selection.actorUid || boaControl.ownerRoleId !== ROLE_ID ||
+          boaControl.revision !== selection.controlRevision) return 'boa-control-changed';
+      if (!recycler || !recycler.active || recycler.role !== 'player' || recycler.assignedRoleId !== ROLE_ID ||
+          recycler.replacementStatus != null) return 'recycler-unavailable';
+      if (facts.participantRoleId !== ROLE_ID || !facts.participantCraftIds?.includes('boa') ||
+          !facts.carrierCraftIds.includes('boa')) return 'recycler-not-on-mission';
+      return undefined;
+    },
+
+    /**
+     * Lapse or consume the dealt location's pending choice. Returns the session
+     * fields that clear its facilitator flag; the deal merges them into its own
+     * session update.
+     */
+    settleAtDeal(transaction: BoaChoiceTransaction, input: SettleBoaChoiceAtDealInput): Data {
+      transaction.update(db.doc(choicePath(input.sessionId, input.opportunityId)), input.lapseReason ? {
+        status: 'lapsed', missionId: input.missionId, lapseReason: input.lapseReason, lapsedCycle: input.cycle,
+        lapsedByRequestId: input.requestId, lapsedAt: input.timestamp,
+      } : {
+        status: 'consumed', missionId: input.missionId, consumedByRequestId: input.requestId,
+        consumedAt: input.timestamp,
+      });
+      return { [pendingFlagField(input.opportunityId)]: input.deleteField };
     },
   };
 }

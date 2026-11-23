@@ -77,6 +77,7 @@ import { planBoaMissionRewardDelivery, planMissionRewardDelivery } from './missi
 import { createBoaMissionReclamationCallables } from './boaMissionReclamationCallable';
 import type { BoaMissionReclamationLapseReason } from './boaMissionReclamationContract';
 import { halvedBoaReclamationDifficulty, parseStoredBoaReclamationChoice } from './boaMissionReclamation';
+import { createBoaChoiceStore } from './boaChoiceStore';
 import { createAwayMissionLifecycleCallables } from './awayMissionLifecycleCallable';
 import { deriveAwayMissionParticipantCraftSnapshots } from './awayMissionCraftSnapshot';
 import { createPermissionedDismantlingCallables } from './permissionedDismantlingCallable';
@@ -904,6 +905,7 @@ const gorgoneionMissionSupportCallables = createGorgoneionMissionSupportCallable
   serverTimestamp: () => FieldValue.serverTimestamp(),
 });
 
+const boaChoices = createBoaChoiceStore(db);
 const boaMissionReclamationCallables = createBoaMissionReclamationCallables({
   db,
   commandMarkers: {
@@ -10428,38 +10430,6 @@ type BoaReclamationDealBinding = Readonly<{
   criticalThreshold: number | null; difficultyRule: unknown; rounding: 'up';
 }>;
 
-/**
- * Validate the server-written pre-deal Boa choice for this mission location.
- * Malformed data fails closed; a sound choice that is no longer selected or no
- * longer bound to this exact location lapses at the deal instead of blocking it.
- */
-function parseBoaReclamationSelection(
-  rawChoice: unknown,
-  sessionId: string,
-  opportunity: MissionOpportunityEligibility,
-  missionDefinition: NonNullable<ReturnType<typeof missionCardForCode>>,
-): Readonly<{
-  actorUid: string; taskOpportunityId: string; controlRevision: number; revision: number; mismatched: boolean;
-}> | undefined {
-  if (rawChoice === undefined) return undefined;
-  const choice = parseStoredBoaReclamationChoice(rawChoice, sessionId);
-  if (!choice) {
-    throw commandError('failed-precondition', 'The Boa mission selection is malformed; refresh before dealing.', 'conflict');
-  }
-  const mismatched = choice.status !== 'selected' || choice.opportunityId !== opportunity.id ||
-    choice.groupId !== opportunity.groupId || choice.chart !== opportunity.chart ||
-    choice.coordinate !== opportunity.coordinate || choice.siteCode !== opportunity.siteCode ||
-    choice.sourceCycle !== opportunity.sourceCycle ||
-    !missionDefinition.opportunities.some(({ id }) => id === choice.taskOpportunityId);
-  return {
-    actorUid: choice.actorUid,
-    taskOpportunityId: choice.taskOpportunityId,
-    controlRevision: choice.controlRevision,
-    revision: choice.revision,
-    mismatched,
-  };
-}
-
 export const dealPrivateInitialCards = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -10480,9 +10450,6 @@ export const dealPrivateInitialCards = onCall<{
   const markerRef = commandReceiptRef(command.sessionId, command.requestId);
   const eventRef = db.doc(`sessions/${command.sessionId}/events/mission-cards-dealt-${command.requestId}`);
   const opportunityRef = db.doc(missionOpportunityDocumentPath(command.sessionId, command.opportunityId));
-  const boaChoiceRef = db.doc(
-    `sessions/${command.sessionId}/boaMissionReclamationChoices/${command.opportunityId}`,
-  );
   const startSnapshotRef = db.doc(`sessions/${command.sessionId}/missionStartSnapshots/${command.opportunityId}`);
   const playersRef = db.collection(`sessions/${command.sessionId}/players`);
   const fleetGroupsRef = db.collection(`sessions/${command.sessionId}/fleetGroups`);
@@ -10519,7 +10486,7 @@ export const dealPrivateInitialCards = onCall<{
   return db.runTransaction(async (tx) => {
     const [marker, authority, players, fleetGroups, craftOwnershipManifest,
       missionDeckSnapshot, gorgoneionMissionSupportViewsSnapshot, navigationSnapshot, opportunitySnapshot,
-      boaChoiceSnapshot, startSnapshotSnapshot, missionSnapshot, eventSnapshot] =
+      rawBoaChoice, startSnapshotSnapshot, missionSnapshot, eventSnapshot] =
       await Promise.all([
         tx.get(markerRef),
         requireFacilitatorInstance(tx, command.sessionId, uid, command.instanceId),
@@ -10530,7 +10497,7 @@ export const dealPrivateInitialCards = onCall<{
         tx.get(gorgoneionMissionSupportViewsRef),
         tx.get(navigationRef),
         tx.get(opportunityRef),
-        tx.get(boaChoiceRef),
+        boaChoices.readChoice(tx, command.sessionId, command.opportunityId),
         tx.get(startSnapshotRef),
         tx.get(missionRef),
         tx.get(eventRef),
@@ -10657,10 +10624,13 @@ export const dealPrivateInitialCards = onCall<{
         'conflict',
       );
     }
-    const boaReclamationSelection = parseBoaReclamationSelection(
-      boaChoiceSnapshot.exists ? boaChoiceSnapshot.data() : undefined,
-      command.sessionId, opportunity, missionDefinition,
+    const boaChoiceSelection = boaChoices.selectionForDeal(
+      rawBoaChoice, command.sessionId, opportunity, missionDefinition.opportunities.map(({ id }) => id),
     );
+    if (boaChoiceSelection.status === 'malformed') {
+      throw commandError('failed-precondition', 'The Boa mission selection is malformed; refresh before dealing.', 'conflict');
+    }
+    const boaReclamationSelection = boaChoiceSelection.status === 'pending' ? boaChoiceSelection : undefined;
     // Shared with the Boa pre-deal choice, so the Recycler is offered only what this deal accepts.
     const laterCycleOpportunityIds = laterCycleMissionOpportunityIds(opportunity, currentCycle);
     if (laterCycleOpportunityIds.length > 0) {
@@ -10896,32 +10866,22 @@ export const dealPrivateInitialCards = onCall<{
         'conflict',
       );
     }
-    // A Boa choice never blocks a location's mission (coordinator ruling,
-    // 2026-11-05): when its Recycler cannot apply it at the deal, it lapses.
     let boaReclamation: BoaReclamationDealBinding | undefined;
-    // 'location-changed' is recorded server-side; the member workspace contract does not list it yet.
-    let boaReclamationLapse: BoaMissionReclamationLapseReason | 'location-changed' | undefined;
+    let boaReclamationLapse: BoaMissionReclamationLapseReason | undefined;
     if (boaReclamationSelection) {
-      const boaControl = shuttleControls?.boa;
       const actorPlayer = playerDocumentsByUid.get(boaReclamationSelection.actorUid);
-      const participant = participants.find(({ uid: participantUid }) =>
-        participantUid === boaReclamationSelection.actorUid);
-      const participantCraftBinding = participantCrafts.find(({ participantUid }) =>
-        participantUid === boaReclamationSelection.actorUid);
-      if (boaReclamationSelection.mismatched) {
-        boaReclamationLapse = 'location-changed';
-      } else if (!boaControl || boaControl.holderUid !== boaReclamationSelection.actorUid ||
-          boaControl.ownerRoleId !== 'capybara-recycler' ||
-          boaControl.revision !== boaReclamationSelection.controlRevision) {
-        boaReclamationLapse = 'boa-control-changed';
-      } else if (!actorPlayer || !isActivePlayer(actorPlayer) || actorPlayer.get('role') !== 'player' ||
-          actorPlayer.get('assignedRoleId') !== 'capybara-recycler' ||
-          actorPlayer.get('replacementStatus') != null) {
-        boaReclamationLapse = 'recycler-unavailable';
-      } else if (participant?.roleId !== 'capybara-recycler' ||
-          !participantCraftBinding?.craftIds.includes('boa') || !carrierCraftIds.includes('boa')) {
-        boaReclamationLapse = 'recycler-not-on-mission';
-      }
+      boaReclamationLapse = boaChoices.lapseReasonAtDeal(boaReclamationSelection, {
+        boaControl: shuttleControls?.boa,
+        recycler: actorPlayer && {
+          active: isActivePlayer(actorPlayer), role: actorPlayer.get('role'),
+          assignedRoleId: actorPlayer.get('assignedRoleId'), replacementStatus: actorPlayer.get('replacementStatus'),
+        },
+        participantRoleId: participants.find(({ uid: participantUid }) =>
+          participantUid === boaReclamationSelection.actorUid)?.roleId,
+        participantCraftIds: participantCrafts.find(({ participantUid }) =>
+          participantUid === boaReclamationSelection.actorUid)?.craftIds,
+        carrierCraftIds,
+      });
     }
     if (boaReclamationSelection && !boaReclamationLapse) {
       const selectedTask = missionDefinition.opportunities.find(({ id }) =>
@@ -11092,21 +11052,17 @@ export const dealPrivateInitialCards = onCall<{
       },
       createdAt: FieldValue.serverTimestamp(),
     };
+    // The deal settles any pending Boa choice, so the facilitator's pending flag clears with it.
+    const boaChoiceSessionFields = boaReclamationSelection ? boaChoices.settleAtDeal(tx, {
+      sessionId: command.sessionId, opportunityId: opportunity.id, missionId, requestId: command.requestId,
+      cycle: currentCycle, lapseReason: boaReclamationLapse,
+      timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
+    }) : {};
     tx.update(db.doc(`sessions/${command.sessionId}`), {
       missionCraftCommitments: commitments,
-      // The deal settles any pending Boa choice, so the facilitator's pending flag clears with it.
-      ...(boaReclamationSelection ? { [`boaReclamationPending.${opportunity.id}`]: FieldValue.delete() } : {}),
+      ...boaChoiceSessionFields,
       updatedAt: FieldValue.serverTimestamp(),
     });
-    if (boaReclamationSelection) {
-      tx.update(boaChoiceRef, boaReclamationLapse ? {
-        status: 'lapsed', missionId, lapseReason: boaReclamationLapse, lapsedCycle: currentCycle,
-        lapsedByRequestId: command.requestId, lapsedAt: FieldValue.serverTimestamp(),
-      } : {
-        status: 'consumed', missionId, consumedByRequestId: command.requestId,
-        consumedAt: FieldValue.serverTimestamp(),
-      });
-    }
     tx.set(missionRef, {
       schemaVersion: 1,
       lifecycleRecord: lifecycleBootstrap.record,
