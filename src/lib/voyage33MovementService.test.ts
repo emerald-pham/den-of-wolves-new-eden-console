@@ -314,6 +314,19 @@ describe('authenticated Voyage 33-0 movement service', () => {
     expect(first.requestId).toBe(second.requestId);
   });
 
+  it('reports a confirmed rejection with normalised copy instead of the server text (#487)', async () => {
+    const session = sessionFixture('voyage-session-rejected-copy');
+    installGm(session);
+    vi.mocked(httpsCallable).mockReturnValue(vi.fn().mockRejectedValueOnce(
+      Object.assign(new Error('dockVoyage33: host aegis docking revision 4 != 3'), { code: 'functions/permission-denied' }),
+    ) as never);
+
+    await expect(dockVoyage33Movement('aegis')).rejects.toMatchObject({
+      name: 'Voyage33MovementRejectedError',
+      message: 'This command is not available to the current station.',
+    });
+  });
+
   it('does not accept a late receipt after the GM instance changes and reuses its id after recovery', async () => {
     const session = sessionFixture('voyage-session-context-switch');
     installGm(session);
