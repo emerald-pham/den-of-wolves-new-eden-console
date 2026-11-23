@@ -1,29 +1,55 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
 import { dispatchSessionEvent } from './sessionDispatch';
-import { captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import { captureSessionAuthority, isCurrentSessionAuthority } from './sessionMutationAuthority';
 import { replaceTurnStateOnPhase, turnLimitForSession, turnPhaseState, turnStateForPhaseContext } from './turnPhase';
-export interface ClearCycleBriefingRequest { readonly expectedCycle: number; readonly expectedPausedAt: string; readonly requestId: string; }
-/** Resume an exact committed briefing; a late response cannot replace newer authority. */
-export async function clearTurnAdvanceInterstitial(request: ClearCycleBriefingRequest): Promise<void> {
+import { defaultCommandClient, type CommandClient, type CommandResult } from './commandClient';
+
+/** The exact held briefing to clear. The command module adds and keeps the request id. */
+export interface ClearCycleBriefingRequest { readonly expectedCycle: number; readonly expectedPausedAt: string; }
+
+export type ClearCycleBriefingReply = Readonly<{
+  status: 'cleared'; cycle: number; pausedAt: string; turnPhase: unknown; turnState?: unknown;
+}>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Resume an exact committed briefing; a late response cannot replace newer
+ * authority. The reply carries no request id, so it is bound to the cleared
+ * cycle and hold. A failure carries normalised, player-safe copy.
+ */
+export async function clearTurnAdvanceInterstitial(
+  request: ClearCycleBriefingRequest,
+  commands: CommandClient = defaultCommandClient,
+): Promise<CommandResult<ClearCycleBriefingReply>> {
   const store = useSessionStore.getState();
   const session = store.session;
-  requireFreshSessionAuthority('Reconnect before clearing the cycle briefing.');
   if (!session || session.currentTurn !== request.expectedCycle ||
-      session.turnPhase?.timerPause?.reason !== 'turn-interstitial' || session.turnPhase.timerPause.pausedAt !== request.expectedPausedAt)
-    throw new Error('The cycle briefing changed. Wait for the CIC update.');
-  const checkpoint = captureSessionAuthority(session.id,store.me?.uid ?? store.gmInstance?.uid);
+      session.turnPhase?.timerPause?.reason !== 'turn-interstitial' || session.turnPhase.timerPause.pausedAt !== request.expectedPausedAt) {
+    return { kind: 'error', error: { kind: 'stale-revision', code: 'failed-precondition',
+      message: 'The cycle briefing changed. Wait for the CIC update.' } };
+  }
+  const checkpoint = captureSessionAuthority(session.id, store.me?.uid ?? store.gmInstance?.uid);
   const before = session.turnPhase;
-  const reply = await httpsCallable<ClearCycleBriefingRequest & {sessionId:string},
-    {status:'cleared';cycle:number;pausedAt:string;turnPhase:unknown;turnState?:unknown}>(functions(),'clearTurnAdvanceInterstitial')({...request,sessionId:session.id});
+  const outcome = await commands.send<ClearCycleBriefingReply>({
+    callable: 'clearTurnAdvanceInterstitial',
+    payload: { expectedCycle: request.expectedCycle, expectedPausedAt: request.expectedPausedAt },
+    offline: 'fail-fast',
+    replyEchoesRequest: false,
+    parseReply: (data) => isRecord(data) && data.status === 'cleared' && data.cycle === request.expectedCycle &&
+      data.pausedAt === request.expectedPausedAt ? data as ClearCycleBriefingReply : undefined,
+  });
+  if (outcome.kind !== 'reply') return outcome;
+  const reply = outcome.reply;
   const active = useSessionStore.getState().session;
-  const phase = turnPhaseState(reply.data.turnPhase);
+  const phase = turnPhaseState(reply.turnPhase);
   if (!isCurrentSessionAuthority(checkpoint) || active?.id !== session.id || active.currentTurn !== request.expectedCycle ||
       active.turnPhase?.timerPause?.pausedAt !== before.timerPause?.pausedAt ||
       active.turnPhase?.teamPhaseEndsAt !== before.teamPhaseEndsAt || active.turnPhase?.openAirspaceEndsAt !== before.openAirspaceEndsAt ||
-      reply.data.status !== 'cleared' || reply.data.cycle !== request.expectedCycle || reply.data.pausedAt !== request.expectedPausedAt ||
-      !phase || phase.turn !== request.expectedCycle) return;
-  const entity = turnStateForPhaseContext(reply.data.turnState,phase,active.currentTurn,turnLimitForSession(active));
-  dispatchSessionEvent({ type: 'feature-reply', basis: active, session: replaceTurnStateOnPhase(active,phase,entity) });
+      !phase || phase.turn !== request.expectedCycle) return outcome;
+  const entity = turnStateForPhaseContext(reply.turnState, phase, active.currentTurn, turnLimitForSession(active));
+  dispatchSessionEvent({ type: 'feature-reply', basis: active, session: replaceTurnStateOnPhase(active, phase, entity) });
+  return outcome;
 }
