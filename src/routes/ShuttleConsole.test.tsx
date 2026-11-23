@@ -157,13 +157,6 @@ vi.mock('@/lib/blacksmithRepairService', async (importOriginal) => ({
     materialsRemaining: 4, cycle: 3, repairRevision: 1,
   }),
 }));
-vi.mock('@/lib/highwallMiningService', () => ({
-  runHighwallMining: vi.fn().mockResolvedValue({
-    status: 'committed', cycle: 2, revision: 3,
-    operation: { requestId: 'mine-3', resource: 'ore', rolls: [4, 5, 6], amount: 15 },
-    cargo: { ore: 25, materials: 4 },
-  }),
-}));
 const { dismissPressDispatch, publishPressDispatch } = await import('@/lib/pressDispatchService');
 const { releaseConsoleRole, selectConsoleRole } = await import('@/lib/sessionService');
 const { subscribeConnectedPlayers } = await import('@/lib/firestore');
@@ -171,7 +164,6 @@ const { subscribeShuttleDeparture } = await import('@/lib/firestore');
 const { beginShuttleTransit, completeShuttleArrival, retargetShuttleTransit } =
   await import('@/lib/shuttleDepartureService');
 const { repairConsolesFromBlacksmith } = await import('@/lib/blacksmithRepairService');
-const { runHighwallMining } = await import('@/lib/highwallMiningService');
 const { requestScout } = await import('@/lib/scoutRequestService');
 
 function deferred<T>() {
@@ -299,12 +291,6 @@ beforeEach(() => {
   vi.mocked(repairConsolesFromBlacksmith).mockResolvedValue({
     status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
     materialsRemaining: 4, cycle: 3, repairRevision: 1,
-  });
-  vi.mocked(runHighwallMining).mockReset();
-  vi.mocked(runHighwallMining).mockResolvedValue({
-    status: 'committed', cycle: 2, revision: 3,
-    operation: { requestId: 'mine-3', resource: 'ore', rolls: [4, 5, 6], amount: 15 },
-    cargo: { ore: 25, materials: 4 },
   });
   sessionStorage.clear();
   useSessionStore.getState().reset();
@@ -783,12 +769,21 @@ it('lets the current Highwall holder run its fuelled third mining operation', as
       ],
     },
   });
-  state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-miner', activeConsoleRoleId: 'icebreaker-miner' });
+  state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-miner', activeConsoleRoleId: 'icebreaker-miner',
+    fleetGroupId: 'fleet-1' });
   state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({
+    status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, cycle: 2, revision: 3,
+    operation: { requestId: payload.requestId, resource: 'ore', rolls: [4, 5, 6], amount: 15 },
+    cargo: { ore: 25, materials: 4 },
+  }));
 
-  render(<MemoryRouter initialEntries={['/shuttles/highwall']}><Routes>
-    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
-  </Routes></MemoryRouter>);
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <MemoryRouter initialEntries={['/shuttles/highwall']}><Routes>
+      <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+    </Routes></MemoryRouter>
+  </CommandClientContext.Provider>);
 
   const panel = screen.getByRole('region', { name: 'Highwall mining operations' });
   expect(within(panel).getByText(/operations remaining.*1 of 3/i)).toBeVisible();
@@ -796,8 +791,9 @@ it('lets the current Highwall holder run its fuelled third mining operation', as
     /operation 2.*2 \+ 3 \+ 5 = 10 ore/i,
   );
   await user.click(within(panel).getByRole('button', { name: 'Roll 3d6 strytium ore' }));
-  expect(runHighwallMining).toHaveBeenCalledWith('ore', 2, 4, 2);
-  expect(within(panel).getByRole('status')).toHaveTextContent(/4 \+ 5 \+ 6 = 15 strytium ore/i);
+  expect(transport.calls).toEqual([{ callable: 'runHighwallMining', payload: { sessionId: 's1',
+    requestId: expect.any(String), resource: 'ore', expectedRevision: 2, expectedControlRevision: 4, expectedCycle: 2 } }]);
+  expect(await within(panel).findByRole('status')).toHaveTextContent(/4 \+ 5 \+ 6 = 15 strytium ore/i);
   act(() => useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
     turnPhase: {

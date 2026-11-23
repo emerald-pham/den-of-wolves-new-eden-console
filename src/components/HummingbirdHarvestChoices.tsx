@@ -1,8 +1,8 @@
 import type { HummingbirdHarvest as HummingbirdHarvestState } from '@/types/game';
 
 export type HummingbirdHarvestAttempt =
-  | Readonly<{ kind: 'roll'; requestId: string; expectedRevision: number }>
-  | Readonly<{ kind: 'allocate'; requestId: string; expectedRevision: number; foodDieIndex: 0 | 1 }>;
+  | Readonly<{ kind: 'roll'; expectedRevision: number }>
+  | Readonly<{ kind: 'allocate'; expectedRevision: number; foodDieIndex: 0 | 1 }>;
 
 export interface HummingbirdHarvestChoicesView {
   readonly available: boolean;

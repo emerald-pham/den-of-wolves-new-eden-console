@@ -1,16 +1,28 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render as renderUi, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it, vi } from 'vitest';
+import type { ReactElement, ReactNode } from 'react';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import ScoutTaxiCommunicationPanel from './ScoutTaxiCommunicationPanel';
 
-const { send } = vi.hoisted(() => ({ send: vi.fn() }));
-vi.mock('@/lib/scoutTaxiCommunicationService', () => ({ createScoutTaxiCommunicationActions: () => ({ send }) }));
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={client}>{children}</CommandClientContext.Provider>;
+}
+const render = (ui: ReactElement) => renderUi(ui, { wrapper: Commands });
+/** The in-memory server delivers the courier and echoes the request. */
+const delivered = (_callable: string, payload: Readonly<Record<string, unknown>>) => ({ status: 'committed',
+  requestId: payload.requestId, shuttleId: payload.shuttleId, targetShipId: payload.targetShipId, cycle: payload.expectedCycle });
 const control = { shuttleId: 'hummingbird' as const, ownerRoleId: 'quellon-explorer' as const,
   ownerUid: 'u1', holderUid: 'u1', revision: 0 };
 
 beforeEach(() => {
-  send.mockReset(); send.mockResolvedValue({ status: 'committed' });
+  transport = createInMemoryCommandTransport(delivered);
+  client = createCommandClient(transport);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({ id: 's1', name: 'Table', joinCode: '4821', phase: 'active', currentTurn: 3,
     activeRoleIds: ['wing-commander', 'quellon-explorer', 'shepherd-scientist'], activeVesselIds: ['aegis', 'quellon', 'shepherd'],
@@ -34,7 +46,10 @@ it('offers an explicit bounded courier round trip and reports success only after
   await user.selectOptions(screen.getByLabelText('Courier destination ship'), 'aegis');
   await user.type(screen.getByLabelText('Courier note'), 'Hold position.');
   await user.click(screen.getByRole('button', { name: 'Send scout taxi courier' }));
-  await waitFor(() => expect(send).toHaveBeenCalledWith('aegis', 'Hold position.'));
+  await waitFor(() => expect(transport.calls).toEqual([{ callable: 'sendScoutTaxiCourier', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'hummingbird', targetShipId: 'aegis',
+    text: 'Hold position.', expectedCycle: 3, expectedControlRevision: 0, expectedNavigationRevision: 2,
+  } }]));
   expect(await screen.findByText(/courier round trip completed/i)).toBeInTheDocument();
 });
 
@@ -48,7 +63,8 @@ it('hides the courier action from another holder and from a replacement identity
 
 it('does not paint a late success after a fleet audience change', async () => {
   let resolve!: () => void;
-  send.mockImplementation(() => new Promise<void>(done => { resolve = done; }));
+  const held = new Promise<void>(done => { resolve = done; });
+  transport.handle(async (callable, payload) => { await held; return delivered(callable, payload); });
   const user = userEvent.setup();
   render(<ScoutTaxiCommunicationPanel shuttleId="hummingbird" control={control} />);
   await user.selectOptions(screen.getByLabelText('Courier destination ship'), 'aegis');
@@ -62,20 +78,38 @@ it('does not paint a late success after a fleet audience change', async () => {
 
 it('preserves the draft through a revision change and a not-delivered reconciliation', async () => {
   const user = userEvent.setup();
-  send.mockRejectedValueOnce(new Error('The courier result is uncertain. Retry the exact note and destination.'))
-    .mockRejectedValueOnce(new Error('Previous courier was not delivered. Your draft is preserved. Send again.'));
+  transport.handle(() => { throw new Error('network'); });
   render(<ScoutTaxiCommunicationPanel shuttleId="hummingbird" control={control} />);
   await user.selectOptions(screen.getByLabelText('Courier destination ship'), 'aegis');
   await user.type(screen.getByLabelText('Courier note'), 'Hold position.');
   await user.click(screen.getByRole('button', { name: 'Send scout taxi courier' }));
   await screen.findByText(/result is uncertain/i);
+  transport.handle(() => ({ status: 'not-delivered', requestId: transport.calls[0]?.payload.requestId,
+    shuttleId: 'hummingbird', targetShipId: 'aegis', cycle: 3 }));
   act(() => useSessionStore.getState().setSession({ ...useSessionStore.getState().session!, currentTurn: 4,
     turnPhase: { ...useSessionStore.getState().session!.turnPhase!, turn: 4 } }));
   expect(screen.getByLabelText('Courier note')).toHaveValue('Hold position.');
   await user.click(screen.getByRole('button', { name: 'Send scout taxi courier' }));
   await screen.findByText(/draft is preserved/i);
+  expect(transport.calls[1]?.payload).toEqual({ ...transport.calls[0]?.payload, reconcileOnly: true });
   expect(screen.getByLabelText('Courier note')).toHaveValue('Hold position.');
+  transport.handle(delivered);
   await user.click(screen.getByRole('button', { name: 'Send scout taxi courier' }));
   await screen.findByText(/courier round trip completed/i);
-  expect(send).toHaveBeenCalledTimes(3);
+  expect(transport.calls).toHaveLength(3);
+  expect(transport.calls[2]?.payload).toMatchObject({ expectedCycle: 4 });
+});
+
+it('shows normalised copy instead of the server text when the courier trip is rejected', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: courier cadence 2/2 for uid u1'), { code: 'functions/permission-denied' });
+  });
+  render(<ScoutTaxiCommunicationPanel shuttleId="hummingbird" control={control} />);
+  await user.selectOptions(screen.getByLabelText('Courier destination ship'), 'aegis');
+  await user.type(screen.getByLabelText('Courier note'), 'Hold position.');
+  await user.click(screen.getByRole('button', { name: 'Send scout taxi courier' }));
+
+  expect(await screen.findByRole('status')).toHaveTextContent('This command is not available to the current station.');
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });

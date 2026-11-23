@@ -1,13 +1,14 @@
 import { useMemo, useState } from 'react';
 import { SHIPS } from '@/data/ships';
 import { VULCAN_ADDITIONAL_LABOUR_CONSOLES, VULCAN_LABOUR_TARGETS } from '@/data/vulcanLabour';
-import { runVulcanAdditionalLabour } from '@/lib/vulcanLabourService';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { vulcanLabourAction } from '@/lib/vulcanLabourService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { useSessionStore } from '@/store/useSessionStore';
 
 /** Player-facing Vulcan action surface. The callable remains the authority. */
 export default function VulcanAdditionalLabourPanel() {
   const session = useSessionStore((state) => state.session);
+  const commands = useCommandClient();
   const [targetShipId, setTargetShipId] = useState('');
   const [targetConsoleId, setTargetConsoleId] = useState('');
   const [productionScrap, setProductionScrap] = useState(false);
@@ -54,17 +55,21 @@ export default function VulcanAdditionalLabourPanel() {
     setError('');
     setStatus('');
     try {
-      const result = await runVulcanAdditionalLabour(
-        sourceCharges[0]!, effectiveTargetShipId, effectiveTargetConsoleId,
-        sourceState.cycle.revision, targetCycle?.revision ?? 0,
-        effectiveTargetShipId === 'capybara' && effectiveTargetConsoleId === 'scrap-refinery' ? productionScrap : undefined,
-        fuelRefinery ? productionOreAmount : undefined,
-      );
-      const message = typeof result === 'object' && result !== null && 'message' in result && typeof result.message === 'string'
-        ? result.message : 'Additional Labour committed.';
-      setStatus(message);
-    } catch (cause) {
-      setError(normalizeCommandError(cause).message);
+      const outcome = await commands.send(vulcanLabourAction({
+        sourceConsoleId: sourceCharges[0]!,
+        targetShipId: effectiveTargetShipId,
+        targetConsoleId: effectiveTargetConsoleId,
+        expectedRevision: sourceState.cycle.revision,
+        targetExpectedRevision: targetCycle?.revision ?? 0,
+        ...(effectiveTargetShipId === 'capybara' && effectiveTargetConsoleId === 'scrap-refinery' ? { productionScrap } : {}),
+        ...(fuelRefinery ? { productionOreAmount } : {}),
+      }));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setError(outcome.error.message);
+        return;
+      }
+      setStatus(outcome.reply.message ?? 'Additional Labour committed.');
     } finally {
       setPending(false);
     }

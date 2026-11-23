@@ -7,9 +7,11 @@ import type {
 } from '@/lib/smallShipJumpService';
 import {
   chargeSmallShipJumpDrive,
-  getSmallShipJumpWorkspace,
-  jumpSmallShip,
+  smallShipJumpAction,
+  smallShipJumpWorkspaceRead,
 } from '@/lib/smallShipJumpService';
+import { useCommandClient } from '@/lib/commandClientContext';
+import { normalizeCommandError } from '@/lib/commandErrors';
 import SmallShipJumpPanel from './SmallShipJumpPanel';
 
 interface SmallShipJumpWorkspaceProps {
@@ -18,8 +20,10 @@ interface SmallShipJumpWorkspaceProps {
 
 type PendingCharge = SmallShipJumpChargeCommand;
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'The server did not confirm this Jump Drive action.';
+/** Client guard copy from a builder or the charge service; server errors show only normalised guidance. */
+function guardMessage(error: unknown): string {
+  if (error instanceof Error && !('code' in error)) return error.message;
+  return normalizeCommandError(error).message;
 }
 
 function requestId(): string {
@@ -27,6 +31,7 @@ function requestId(): string {
 }
 
 function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
+  const commands = useCommandClient();
   const [projection, setProjection] = useState<SmallShipJumpWorkspaceProjection>();
   const [selectedDestination, setSelectedDestination] = useState('');
   const [pendingJump, setPendingJump] = useState<SmallShipJumpCommand>();
@@ -36,34 +41,46 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
+  const load = useCallback(async () => {
+    try {
+      return await commands.read(smallShipJumpWorkspaceRead(smallShipId));
+    } catch (cause) {
+      return { kind: 'error' as const, error: { message: guardMessage(cause) } };
+    }
+  }, [commands, smallShipId]);
+
   const reload = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const next = await getSmallShipJumpWorkspace(smallShipId);
-      setProjection(next);
+      const outcome = await load();
+      if (outcome.kind === 'error') {
+        setError(outcome.error.message);
+        return;
+      }
+      setProjection(outcome.reply);
       setSelectedDestination('');
-    } catch (cause) {
-      setError(errorMessage(cause));
     } finally {
       setLoading(false);
     }
-  }, [smallShipId]);
+  }, [load]);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    void getSmallShipJumpWorkspace(smallShipId).then((next) => {
+    void load().then((outcome) => {
       if (!active) return;
-      setProjection(next);
+      if (outcome.kind === 'error') {
+        setError(outcome.error.message);
+        return;
+      }
+      setProjection(outcome.reply);
       setError('');
-    }).catch((cause: unknown) => {
-      if (active) setError(errorMessage(cause));
     }).finally(() => {
       if (active) setLoading(false);
     });
     return () => { active = false; };
-  }, [smallShipId]);
+  }, [load]);
 
   const destination = useMemo(
     () => projection?.knownDestinations?.find((choice) => choice.coordinate === selectedDestination),
@@ -80,7 +97,6 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
         expectedMovementRevision: projection.movementRevision,
         expectedDockingRevision: projection.dockingRevision,
         expectedCycleRevision: projection.cycleRevision ?? -1,
-        requestId: requestId(),
       }
       : undefined);
     if (!next) return;
@@ -89,7 +105,22 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
     setResultMessage('Awaiting the authoritative Jump Drive result…');
     setPendingJump(next);
     try {
-      const result = await jumpSmallShip(next, command !== undefined);
+      let spec: ReturnType<typeof smallShipJumpAction>;
+      try {
+        spec = smallShipJumpAction(next, command !== undefined);
+      } catch (cause) {
+        setError(guardMessage(cause));
+        setResultMessage('The result is uncertain. Retry this exact request to safely resolve its receipt.');
+        return;
+      }
+      const outcome = await commands.send(spec);
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setError(outcome.error.message);
+        setResultMessage('The result is uncertain. Retry this exact request to safely resolve its receipt.');
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         setResultMessage('The host position or craft revisions changed. Refresh the projection before choosing another route.');
         setPendingJump(undefined);
@@ -103,13 +134,10 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
         setPendingJump(undefined);
         await reload();
       }
-    } catch (cause) {
-      setError(errorMessage(cause));
-      setResultMessage('The result is uncertain. Retry this exact request to safely resolve its receipt.');
     } finally {
       setBusy(false);
     }
-  }, [busy, destination, projection, reload, smallShipId]);
+  }, [busy, commands, destination, projection, reload, smallShipId]);
 
   const submitCharge = useCallback(async (charge?: PendingCharge) => {
     if (busy || !projection || !Number.isSafeInteger(projection.cycleRevision)) return;
@@ -134,7 +162,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
       }
       await reload();
     } catch (cause) {
-      setError(errorMessage(cause));
+      setError(guardMessage(cause));
       setResultMessage('The charge result is uncertain. Retry the same request to safely resolve it.');
     } finally {
       setBusy(false);

@@ -11,8 +11,8 @@ vi.mock('@/lib/sessionService', async (importOriginal) => {
 
 vi.mock('@/lib/smallShipJumpService', () => ({
   chargeSmallShipJumpDrive: vi.fn(),
-  getSmallShipJumpWorkspace: vi.fn(),
-  jumpSmallShip: vi.fn(),
+  smallShipJumpWorkspaceRead: vi.fn(),
+  smallShipJumpAction: vi.fn(),
 }));
 
 const { jumpShip } = await import('@/lib/sessionService');
@@ -80,8 +80,8 @@ it('connects the small-craft Jump Drive presentation to local readiness, arrival
   expect(within(jumpSample).getByRole('status', { name: 'Small-craft Jump Drive sample result' })).toHaveTextContent(/recovered sample.*no retry/i);
 
   expect(smallShipJumpService.chargeSmallShipJumpDrive).not.toHaveBeenCalled();
-  expect(smallShipJumpService.getSmallShipJumpWorkspace).not.toHaveBeenCalled();
-  expect(smallShipJumpService.jumpSmallShip).not.toHaveBeenCalled();
+  expect(smallShipJumpService.smallShipJumpWorkspaceRead).not.toHaveBeenCalled();
+  expect(smallShipJumpService.smallShipJumpAction).not.toHaveBeenCalled();
   expect(jumpShip).not.toHaveBeenCalled();
 });
 
