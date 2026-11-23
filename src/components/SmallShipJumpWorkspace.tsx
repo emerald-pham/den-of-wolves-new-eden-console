@@ -10,6 +10,7 @@ import {
   smallShipJumpAction,
   smallShipJumpWorkspaceRead,
 } from '@/lib/smallShipJumpService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { normalizeCommandError } from '@/lib/commandErrors';
 import SmallShipJumpPanel from './SmallShipJumpPanel';
@@ -109,15 +110,25 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
       try {
         spec = smallShipJumpAction(next, command !== undefined);
       } catch (cause) {
+        // Nothing was sent. Only an earlier attempt whose outcome is still unknown keeps its exact retry.
         setError(guardMessage(cause));
-        setResultMessage('The result is uncertain. Retry this exact request to safely resolve its receipt.');
+        setPendingJump(command);
+        setResultMessage(command
+          ? 'The earlier result is uncertain. Retry this exact request to safely resolve its receipt.'
+          : '');
         return;
       }
       const outcome = await commands.send(spec);
       if (outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
         setError(outcome.error.message);
-        setResultMessage('The result is uncertain. Retry this exact request to safely resolve its receipt.');
+        if (commandOutcomeUnknown(outcome.error)) {
+          setResultMessage('The result is uncertain. Retry this exact request to safely resolve its receipt.');
+        } else {
+          // A confirmed rejection: the next jump is a new request that re-checks the projection.
+          setPendingJump(undefined);
+          setResultMessage('');
+        }
         return;
       }
       const result = outcome.reply;
