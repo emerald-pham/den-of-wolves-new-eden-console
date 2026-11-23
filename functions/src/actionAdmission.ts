@@ -366,7 +366,7 @@ export const ACTION_ADMISSION = {
   },
   buildFighter: {
     actor: [
-      ['active-player', 'not-escaping', 'console-holder'],
+      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'holds',
@@ -377,8 +377,6 @@ export const ACTION_ADMISSION = {
       'grant for aegis; Maintenance action phase.',
     handlerAuthorization: 'Before the receipt: a pending replacement and a mutinous AEGIS are ' +
       'refused, and a GM needs a scoped GM ship write grant for aegis.',
-    openQuestion: 'Non-GM path does not require role === \'player\'; ' +
-      'requirePlayerShipActionAuthority only refuses escape when role is player.',
   },
   calculateArrestPosse: {
     actor: [['active-player', 'verified-facilitator']],
