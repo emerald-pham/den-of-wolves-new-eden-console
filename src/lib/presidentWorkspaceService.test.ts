@@ -51,7 +51,9 @@ it('binds a Coordination visit to the current ship and capital revisions', async
 });
 
 it('refuses political capital without a resolved crisis before calling the server', async () => {
-  useSessionStore.getState().setSession({ ...useSessionStore.getState().session!, resolvedCrisisOutcome: undefined });
+  const session = { ...useSessionStore.getState().session! };
+  delete (session as { resolvedCrisisOutcome?: unknown }).resolvedCrisisOutcome;
+  useSessionStore.getState().setSession(session);
 
   await expect(updatePoliticalCapital('gain', commands)).rejects.toThrow('A resolved crisis outcome is required.');
   expect(transport.calls).toEqual([]);
