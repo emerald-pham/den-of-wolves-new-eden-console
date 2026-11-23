@@ -22,7 +22,6 @@ const ALLOWED = [
  */
 const MIGRATING_IN_485_486 = [
   join('src', 'lib', 'arrestCaseDispositionService.ts'),
-  join('src', 'lib', 'turnInterstitialService.ts'),
 ];
 
 function applicationSources(directory: string): string[] {

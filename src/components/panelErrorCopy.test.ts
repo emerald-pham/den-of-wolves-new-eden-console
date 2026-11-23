@@ -17,7 +17,6 @@ const RAW_ERROR_MESSAGE = /\b(\w+)\s+instanceof\s+Error\s*\?\s*\1\s*\.\s*message
  * panel no longer renders raw error text, so this list can only shrink.
  */
 const MIGRATING_IN_485_486 = [
-  join('src', 'components', 'TurnStartAnnouncement.tsx'),
 ];
 
 function panelSources(directory: string): string[] {
