@@ -29,7 +29,7 @@ import type {
   ServiceShuttleRechargeStaleResult,
 } from '@/lib/serviceShuttleRechargeService';
 import {
-  evacuateShuttleSurvivors,
+  evacuateShuttleSurvivorsAction,
   MAX_SHUTTLE_EVACUATION_PER_CYCLE,
   validShuttleEvacuationAmounts,
 } from '@/lib/shuttleEvacuationService';
@@ -949,17 +949,25 @@ export default function ShuttleControl({ control }: Props) {
     if (busy || !evacuationAvailable ||
         !evacuationDestinations.includes(evacuationDestinationShipId) ||
         !evacuationAmounts.includes(evacuationAmount)) return;
+    const cycle = session.currentTurn;
+    if (!Number.isSafeInteger(cycle) || (cycle as number) < 1) {
+      setStatus('Reconnect during an active cycle before evacuating survivors.');
+      return;
+    }
     setPending(true);
     setStatus('');
     try {
-      await evacuateShuttleSurvivors(
+      const outcome = await commands.send(evacuateShuttleSurvivorsAction(
         control.shuttleId, evacuationDestinationShipId, evacuationAmount, control.revision,
-        evacuationLedger?.revision ?? 0,
-      );
+        cycle as number, evacuationLedger?.revision ?? 0,
+      ));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(outcome.error.message);
+        return;
+      }
       setStatus(`Moved ${evacuationAmount.toLocaleString()} survivors to ${findShip(evacuationDestinationShipId)?.name ?? evacuationDestinationShipId}.`);
       setEvacuationAmount(0);
-    } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Survivor evacuation failed.');
     } finally {
       setPending(false);
     }
