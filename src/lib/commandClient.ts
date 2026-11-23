@@ -154,6 +154,11 @@ export async function expectReply<Reply>(pending: Promise<CommandResult<Reply>>)
   return result.kind === 'reply' ? result.reply : undefined;
 }
 
+/** Player copy for any failure a command caller catches: a CommandFailure keeps its own copy. */
+export function commandFailureMessage(cause: unknown): string {
+  return cause instanceof CommandFailure ? cause.message : normalizeCommandError(cause).message;
+}
+
 /** The production transport. It loads the Functions SDK only when a command is first sent. */
 export const callableCommandTransport: CommandTransport = {
   async call(callable, payload) {

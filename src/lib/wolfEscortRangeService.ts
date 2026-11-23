@@ -1,6 +1,12 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
+import {
+  callableCommandTransport,
+  CommandFailure,
+  expectReply,
+  type CommandClient,
+  type CommandTransport,
+} from './commandClient';
+import { normalizeCommandError } from './commandErrors';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 import type { WolfFighterRangeActionView, WolfFighterMediumAction } from '@/components/WolfFighterRangeActionPanel';
 import type { DioneMaliadesRangeActionView, DioneMaliadesMediumChoiceView } from '@/components/DioneMaliadesRangeActions';
@@ -63,14 +69,20 @@ function parseView(value: unknown, sourceId: WolfEscortSourceId): WolfEscortChoi
 
 function requireSameEscortAuthority(sourceId: WolfEscortSourceId, key: string): void {
   try { if (escortAuthority(sourceId).key === key) return; } catch { /* Identity may have changed entirely. */ }
-  throw new Error('Escort authority changed while the request was pending.');
+  throw new CommandFailure({ kind: 'stale-revision', code: 'failed-precondition',
+    message: 'Escort authority changed while the request was pending.' });
 }
 
-export async function getWolfEscortRangeActionChoice(range: WolfEscortRange, sourceId: WolfEscortSourceId): Promise<WolfEscortChoiceView> {
+const refused = (message: string) => new CommandFailure({ kind: 'malformed-input', code: 'invalid-argument', message });
+
+export async function getWolfEscortRangeActionChoice(range: WolfEscortRange, sourceId: WolfEscortSourceId,
+  transport: CommandTransport = callableCommandTransport): Promise<WolfEscortChoiceView> {
   const authority = escortAuthority(sourceId);
   const payload = { sessionId: authority.sessionId, range, sourceId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfEscortRangeActionChoice');
-  const reply = parseView((await call(payload)).data, sourceId);
+  let data: unknown;
+  try { data = await transport.call('getWolfEscortRangeActionChoice', payload); }
+  catch (cause) { throw new CommandFailure(normalizeCommandError(cause)); }
+  const reply = parseView(data, sourceId);
   if (!reply || reply.sessionId !== authority.sessionId || reply.turn !== authority.turn || reply.range !== range) {
     throw new Error('The server returned an invalid escort range view.');
   }
@@ -78,43 +90,50 @@ export async function getWolfEscortRangeActionChoice(range: WolfEscortRange, sou
   return reply;
 }
 
-export async function commitWolfEscortRangeActionChoice(view: WolfEscortChoiceView, sourceId: WolfEscortSourceId,
-  choices: readonly number[] | readonly string[] | readonly Choice[]): Promise<WolfEscortChoiceResult> {
+/** Commit one escort range choice through the command module; a dropped duplicate resolves undefined. */
+export async function commitWolfEscortRangeActionChoice(commands: CommandClient, view: WolfEscortChoiceView,
+  sourceId: WolfEscortSourceId,
+  choices: readonly number[] | readonly string[] | readonly Choice[]): Promise<WolfEscortChoiceResult | undefined> {
   const authority = escortAuthority(sourceId);
   if (view.sessionId !== authority.sessionId || view.turn !== authority.turn || view.choiceStatus !== 'pending' || view.launched === false ||
-      !positive(view.revision) || !id(view.attackId)) throw new Error('The current escort choice changed. Refresh before acting.');
+      !positive(view.revision) || !id(view.attackId)) {
+    throw new CommandFailure({ kind: 'stale-revision', code: 'failed-precondition',
+      message: 'The current escort choice changed. Refresh before acting.' });
+  }
   const legal = new Set(view.targets.map(({ instanceId }) => instanceId));
   let selection: Fields;
   if (view.range === 'medium-range') {
     const actions = choices as readonly Choice[];
     if (actions.some((action) => !action || !contact(action.targetInstanceId) || !legal.has(action.targetInstanceId) ||
       (action.kind !== 'attack' && action.kind !== 'target-shift') || (action.kind === 'target-shift' && action.shift !== -1 && action.shift !== 1)))
-      throw new Error('Choose valid current escort contacts.');
+      throw refused('Choose valid current escort contacts.');
     selection = { actions: actions.map((action) => ({ kind: action.kind, targetContactId: action.targetInstanceId,
       ...(sourceId === 'maliades' ? {} : { fighterIndex: 'fighterIndex' in action ? action.fighterIndex : -1 }),
       ...(action.kind === 'target-shift' ? { shift: action.shift } : {}) })) };
   } else if (sourceId === 'maliades') {
     const targets = choices as readonly string[];
     if (targets.length > 2 || new Set(targets).size !== targets.length || targets.some((target) => !contact(target) || !legal.has(target)))
-      throw new Error('Choose up to two distinct current Maliades targets.');
+      throw refused('Choose up to two distinct current Maliades targets.');
     selection = { targetContactIds: targets };
   } else {
     const indexes = choices as readonly number[];
     const available = 'fighters' in view ? new Set(view.fighters.map(({ fighterIndex }) => fighterIndex)) : new Set<number>();
     if (new Set(indexes).size !== indexes.length || indexes.some((index) => !Number.isSafeInteger(index) || !available.has(index)))
-      throw new Error('Choose available PDF fighters at most once.');
+      throw refused('Choose available PDF fighters at most once.');
     selection = { fighterIndexes: [...indexes].sort((a, b) => a - b) };
   }
-  const requestId = window.crypto.randomUUID();
-  const payload = { sessionId: authority.sessionId, requestId, sourceId, range: view.range,
-    expectedTurn: view.turn, expectedRevision: view.revision, ...selection };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfEscortRangeActionChoice');
-  const raw = (await call(payload)).data;
-  if (!record(raw) || !exact(raw, ['type', 'status', 'sessionId', 'requestId', 'attackId', 'turn', 'revision', 'range', 'sourceId', 'choiceStatus', 'actionCount']) ||
+  const payload = { sourceId, range: view.range, expectedTurn: view.turn, expectedRevision: view.revision, ...selection };
+  const result = await expectReply(commands.send<WolfEscortChoiceResult>({
+    callable: 'commitWolfEscortRangeActionChoice',
+    payload,
+    offline: 'fail-fast',
+    parseReply: (raw, request) => !record(raw) || !exact(raw, ['type', 'status', 'sessionId', 'requestId', 'attackId', 'turn', 'revision', 'range', 'sourceId', 'choiceStatus', 'actionCount']) ||
       raw.type !== 'wolf-escort-range-action-choice' || (raw.status !== 'committed' && raw.status !== 'replayed') ||
-      raw.sessionId !== authority.sessionId || raw.requestId !== requestId || raw.attackId !== view.attackId ||
+      raw.sessionId !== authority.sessionId || raw.sessionId !== request.sessionId || raw.attackId !== view.attackId ||
       raw.turn !== view.turn || raw.revision !== view.revision + 1 || raw.range !== view.range || raw.sourceId !== sourceId ||
-      raw.choiceStatus !== 'pending-resolution' || raw.actionCount !== choices.length) throw new Error('The server returned an invalid escort choice receipt.');
-  requireSameEscortAuthority(sourceId, authority.key);
-  return raw as unknown as WolfEscortChoiceResult;
+      raw.choiceStatus !== 'pending-resolution' || raw.actionCount !== choices.length
+      ? undefined : raw as unknown as WolfEscortChoiceResult,
+  }));
+  if (result) requireSameEscortAuthority(sourceId, authority.key);
+  return result;
 }
