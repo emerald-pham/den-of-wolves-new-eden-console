@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-import { createCommandClient, type ActionSpec, type ReadSpec } from './commandClient';
+import { commandOutcomeUnknown, createCommandClient, type ActionSpec, type ReadSpec } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 
 interface EchoReply { readonly status: 'committed'; readonly requestId: string; readonly value: number }
@@ -190,4 +190,24 @@ it('turns a read the spec cannot parse or a server read error into normalised co
     message: 'The command could not be completed. Refresh the live state and try again.' } });
   expect(refused).toEqual({ kind: 'error', error: { kind: 'unauthorized', code: 'permission-denied',
     message: 'This command is not available to the current station.' } });
+});
+
+it('tells a panel whether a failed command may still have committed, so it offers an exact retry only then', async () => {
+  const client = createCommandClient(transport);
+  const failure = async (code: string, details?: Readonly<Record<string, unknown>>) => {
+    transport.handle(() => { throw Object.assign(serverError(code, 'server text'), details ? { details } : {}); });
+    const result = await client.send({ ...spec, retryIdentity: code + JSON.stringify(details ?? null) });
+    if (result.kind !== 'error') throw new Error('expected an error');
+    return commandOutcomeUnknown(result.error);
+  };
+  transport.handle((_callable, payload) => ({ status: 'committed', ...payload, requestId: 'someone-else' }));
+  const unbound = await client.send(spec);
+
+  expect(await failure('deadline-exceeded')).toBe(true);
+  expect(await failure('unavailable')).toBe(true);
+  expect(unbound.kind === 'error' && commandOutcomeUnknown(unbound.error)).toBe(true);
+  expect(await failure('permission-denied')).toBe(false);
+  expect(await failure('failed-precondition')).toBe(false);
+  expect(await failure('invalid-argument')).toBe(false);
+  expect(await failure('resource-exhausted', { commandError: 'rate-limited' })).toBe(false);
 });
