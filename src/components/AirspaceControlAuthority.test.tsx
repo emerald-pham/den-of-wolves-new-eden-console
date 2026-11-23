@@ -1,11 +1,17 @@
-import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {act, fireEvent, render as renderView, screen, waitFor} from '@testing-library/react';
+import type {ReactElement} from 'react';
 import {beforeEach, expect, it, vi} from 'vitest';
 import AirspaceControl from './AirspaceControl';
 import {useSessionStore} from '@/store/useSessionStore';
-const command = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock('@/lib/airspaceService', () => ({unlockPressAirspace: command}));
+import {createCommandClient} from '@/lib/commandClient';
+import {CommandClientContext} from '@/lib/commandClientContext';
+import {createInMemoryCommandTransport} from '@/lib/inMemoryCommandTransport';
+// The in-memory server answers each Press airspace command; a test may answer it later or refuse it.
+const command = vi.hoisted(() => vi.fn<() => unknown>());
+const render = (ui: ReactElement) => renderView(<CommandClientContext.Provider
+ value={createCommandClient(createInMemoryCommandTransport(() => command()))}>{ui}</CommandClientContext.Provider>);
 beforeEach(() => {
- command.mockReset(); command.mockResolvedValue(undefined);
+ command.mockReset(); command.mockResolvedValue({});
  const now = Date.now(), stamp = new Date(now).toISOString();
  useSessionStore.getState().setIdentity({id:'local-airspace',name:'Local airspace',joinCode:'0000',phase:'active',currentTurn:1,
   ownerUid:'admiral',createdAt:stamp,updatedAt:stamp,
@@ -42,11 +48,13 @@ it('announces a committed restriction or reopening as one current accessible sta
  expect(screen.getByRole('status')).toHaveTextContent('Airspace open');
  expect(screen.getByRole('button',{name:'Press airspace exception authorized'})).toBeDisabled();
 });
-it('keeps a denial visible and allows a fresh explicit retry without announcing clearance', async () => {
- command.mockRejectedValueOnce(new Error('The current restriction denies this request.'));
+it('keeps a denial visible as normalised copy and allows a fresh explicit retry without announcing clearance', async () => {
+ command.mockRejectedValueOnce(Object.assign(new Error('raw server detail: the current restriction denies this request.'),
+  {code:'functions/permission-denied'}));
  render(<AirspaceControl />);fireEvent.click(screen.getByText('Systems control'));
  fireEvent.click(screen.getByRole('button',{name:'Unlock airspace // Press'}));
- await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('current restriction denies'));
+ await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('This command is not available to the current station.'));
+ expect(screen.getByRole('alert')).not.toHaveTextContent('raw server detail');
  expect(screen.getByRole('status')).toHaveTextContent('Airspace restricted');
  expect(screen.getByRole('button',{name:'Unlock airspace // Press'})).toBeEnabled();
 });
@@ -66,7 +74,7 @@ it('does not claim Press movement clearance from cached or globally held authori
 });
 it.each(['actor','cycle'] as const)('withdraws a delayed denial when the current %s changes',async kind=>{
  let reject!: (error:Error)=>void;
- command.mockImplementationOnce(()=>new Promise<undefined>((_resolve,deny)=>{reject=deny;}));
+ command.mockImplementationOnce(()=>new Promise((_resolve,deny)=>{reject=deny;}));
  render(<AirspaceControl />);fireEvent.click(screen.getByText('Systems control'));
  fireEvent.click(screen.getByRole('button',{name:'Unlock airspace // Press'}));
  act(()=>{
