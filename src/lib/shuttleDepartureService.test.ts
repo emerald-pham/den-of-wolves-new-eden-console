@@ -174,3 +174,22 @@ it('rejects cache-backed arrival completion before contacting the callable', asy
   await expect(result).resolves.toMatchObject({ kind: 'error', error: { message: expect.stringMatching(/live session state/i) } });
   expect(transport.calls).toEqual([]);
 });
+
+it('gives a retarget back to an earlier destination a fresh request id once the transit has moved on (review R1)', async () => {
+  const transport = createInMemoryCommandTransport();
+  let minted = 0;
+  const client = createCommandClient(transport, () => `retarget-${++minted}`);
+  const transit = (destinationShipId: string) => ({ status: 'in-transit', sessionId: 's1', requestId: 'departure-1',
+    transitRequestId: 'transit-1', shuttleId: 'starlight', destinationShipId });
+  transport.handle(() => { throw Object.assign(new Error('deadline'), { code: 'functions/deadline-exceeded' }); });
+  await client.send(retargetShuttleTransitAction('starlight', 'transit-1', 'dione', 3, 2, 1));
+  transport.handle(() => transit('aegis'));
+  await client.send(retargetShuttleTransitAction('starlight', 'transit-1', 'aegis', 3, 2, 1));
+  transport.handle(() => transit('dione'));
+
+  const back = await client.send(retargetShuttleTransitAction('starlight', 'transit-1', 'dione', 3, 2, 2));
+
+  const ids = transport.calls.map((call) => call.payload.requestId);
+  expect(ids[2]).not.toBe(ids[0]);
+  expect(back).toMatchObject({ kind: 'reply' });
+});

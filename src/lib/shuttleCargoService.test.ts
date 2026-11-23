@@ -110,3 +110,23 @@ it('retries the exact cargo request after an uncertain transport result without 
   await expect(client.send(action())).resolves.toEqual({ kind: 'reply', reply: { status: 'replayed' } });
   expect(transport.calls[1]?.payload).toEqual(transport.calls[0]?.payload);
 });
+
+it('sends a new request id for a load after a refused retry and an unload, so it never replays the old load (review R1)', async () => {
+  const transport = createInMemoryCommandTransport();
+  let minted = 0;
+  const client = createCommandClient(transport, () => `cargo-request-${++minted}`);
+  const load = () => client.send(shuttleCargoTransferAction(holderAuthority(), 'food', 'load', 2));
+  const reply = (payload: Readonly<Record<string, unknown>>) => ({ ...committedReply, requestId: payload.requestId,
+    direction: payload.direction });
+  transport.handle(() => { throw Object.assign(new Error('deadline'), { code: 'functions/deadline-exceeded' }); });
+  await load();
+  transport.handle(() => { throw Object.assign(new Error('not the holder'), { code: 'functions/permission-denied' }); });
+  await load();
+  transport.handle((_callable, payload) => reply(payload));
+  await client.send(shuttleCargoTransferAction(holderAuthority(), 'food', 'unload', 2));
+
+  await load();
+
+  const ids = transport.calls.map((call) => call.payload.requestId);
+  expect(ids[3]).not.toBe(ids[0]);
+});
