@@ -59,7 +59,6 @@ export async function resolveArrestCaseDisposition(
       expectedSetupRevision: input.expectedSetupRevision, disposition: input.disposition,
       ...(input.ruling === undefined ? {} : { ruling: input.ruling.trim() }),
     },
-    offline: 'fail-fast',
     parseReply: (data, request) => validRuling(data, request.requestId)
       ? data as unknown as ArrestCaseDispositionResult : undefined,
   }), 'This prisoner ruling is already being sent. Wait for its result.');

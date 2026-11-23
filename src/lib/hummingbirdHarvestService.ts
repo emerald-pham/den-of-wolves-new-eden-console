@@ -129,8 +129,6 @@ function harvestAction(
   return {
     callable,
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     // Public cargo may arrive before this private receipt. Recheck its original
     // lease and action scope; the consumer keeps private revisions monotonic.
     parseReply: (data, request) => request.sessionId === authority.sessionId &&

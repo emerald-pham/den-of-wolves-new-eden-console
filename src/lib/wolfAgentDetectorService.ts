@@ -33,8 +33,6 @@ export function wolfAgentDetectorTestAction(
   return {
     callable: 'runWolfAgentDetectorTest',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       const current = currentScientistOrNull();
       if (request.sessionId !== authority.sessionId || !isCurrentSessionAuthority(checkpoint) ||

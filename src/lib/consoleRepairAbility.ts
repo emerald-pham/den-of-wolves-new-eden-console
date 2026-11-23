@@ -334,7 +334,6 @@ export function consoleRepairAction<ShuttleId extends string>(
       expectedCycle: command.expectedCycle,
       expectedHostShipId: command.expectedHostShipId,
     },
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       const reply = isRecord(data) && data.status === 'stale'
         ? parseStaleReply(shuttleId, data, request, command)

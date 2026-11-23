@@ -29,7 +29,6 @@ export function transferShuttleControlAction(
       ...(gmInstance ? { instanceId: gmInstance.id } : {}),
     },
     retryIdentity: JSON.stringify([shuttleId, action, expectedRevision, targetUid ?? null, gmInstance?.id ?? null]),
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (typeof data !== 'object' || data === null) return undefined;
       const reply = data as ShuttleControlTransferReply;

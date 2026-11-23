@@ -119,7 +119,6 @@ export function wolfEscortRangeAction(view: WolfEscortChoiceView, sourceId: Wolf
     callable: 'commitWolfEscortRangeActionChoice',
     payload,
     retryIdentity: JSON.stringify([view.attackId, payload]),
-    offline: 'fail-fast',
     // Accept only this attack's next-revision receipt, and only while the same escort authority holds.
     parseReply: (raw, request) => record(raw) && exact(raw, ['type', 'status', 'sessionId', 'requestId', 'attackId', 'turn', 'revision', 'range', 'sourceId', 'choiceStatus', 'actionCount']) &&
       raw.type === 'wolf-escort-range-action-choice' && (raw.status === 'committed' || raw.status === 'replayed') &&

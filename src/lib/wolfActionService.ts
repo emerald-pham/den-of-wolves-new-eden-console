@@ -56,7 +56,6 @@ export function wolfHomingBeaconAction(): ActionSpec<WolfHomingBeaconReply> {
     callable: 'submitWolfHomingBeacon',
     payload: { expectedCycle: wolfCycle('Homing beacons are available only during an active cycle.',
       'Only a Wolf holder can deploy a homing beacon.') },
-    offline: 'fail-fast',
     parseReply: committed<WolfHomingBeaconReply>('wolf-homing-beacon'),
   };
 }
@@ -73,7 +72,6 @@ export function wolfIntelligenceAction(message: string): ActionSpec<WolfIntellig
   return {
     callable: 'submitWolfIntelligence',
     payload: { expectedCycle, message: text },
-    offline: 'fail-fast',
     parseReply: committed<WolfIntelligenceReply>('wolf-intelligence'),
   };
 }

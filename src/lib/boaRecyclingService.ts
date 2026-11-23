@@ -143,7 +143,6 @@ export function boaRecyclingAction(command: BoaRecyclingCommand): ActionSpec<Boa
       expectedCycle: command.expectedCycle,
       expectedHostShipId: command.expectedHostShipId,
     },
-    offline: 'fail-fast',
     parseReply: (value, request) => {
       if (typeof value === 'object' && value !== null && !Array.isArray(value) &&
           (value as Record<string, unknown>).status === 'stale') {

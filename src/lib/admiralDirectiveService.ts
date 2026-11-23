@@ -14,7 +14,6 @@ export function admiralDirectiveAction(kind: AdmiralDirectiveKind, text: string)
       kind, text: text.trim(), expectedRevision: session?.admiralDirectives?.revision ?? 0,
       ...(gmInstance ? { instanceId: gmInstance.id } : {}),
     },
-    offline: 'fail-fast',
     replyEchoesRequest: false,
     parseReply: (data) => typeof data === 'object' && data !== null ? data as AdmiralDirectiveReply : undefined,
   };

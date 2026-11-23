@@ -271,7 +271,6 @@ export function serviceShuttleRechargeAction(
       command.expectedCycle, command.expectedHostShipId, command.productionScrap ?? null,
       command.productionOreAmount ?? null,
     ]),
-    offline: 'fail-fast',
     parseReply: (data, request) => isRecord(data) && data.status === 'stale'
       ? parseStaleReply(data, request, binding.uid, command)
       : parseCommittedReply(data, request, command),

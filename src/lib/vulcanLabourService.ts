@@ -36,8 +36,6 @@ export function vulcanLabourAction(choice: VulcanLabourChoice): ActionSpec<Vulca
   return {
     callable: 'runVulcanAdditionalLabour',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (typeof data !== 'object' || data === null) return undefined;
       const reply = data as VulcanLabourReply;

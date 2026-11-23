@@ -32,7 +32,6 @@ export function unionCraftStartingHostAction(
   return {
     callable: 'setUnionCraftStartingHost',
     payload: { instanceId: gmInstance.id, expectedSetupRevision, craftId, hostShipId },
-    offline: 'fail-fast',
     parseReply: (data, { sessionId, requestId }) => {
       const current = useSessionStore.getState();
       if (current.session?.id !== session.id || current.me?.uid !== me.uid || current.me.role !== 'gm' ||

@@ -169,7 +169,6 @@ export function boaMissionReclamationChoiceAction(
       payload.missionOpportunityId, payload.taskOpportunityId, payload.expectedControlRevision,
       payload.expectedChoiceRevision, payload.expectedCycle,
     ]),
-    offline: 'fail-fast',
     parseReply: (value, request) => {
       try {
         currentBoaHolder(request.sessionId, uid);

@@ -223,8 +223,6 @@ export function gorgoneionMissionSupportAction(
   return {
     callable: 'applyGorgoneionMissionSupport',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     // A receipt that returns after the Captain or docking authority changed is not applied.
     parseReply: (data, request) => request.sessionId === projection.sessionId && authorityIsCurrent(authority)
       ? parseApplyReply(data, request.sessionId, request.requestId) ?? undefined

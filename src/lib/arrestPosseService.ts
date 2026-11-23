@@ -42,7 +42,6 @@ export async function resolveArrestPosse(
   const outcome = await expectReply(commands.send<ArrestPosseOutcome>({
     callable: 'resolveArrestPosse',
     payload,
-    offline: 'fail-fast',
     parseReply: (result, request) => validPosseOutcome(result, request.requestId) ? result as ArrestPosseOutcome : undefined,
   }), 'This posse resolution is already being sent. Wait for its result.');
   const current = useSessionStore.getState();

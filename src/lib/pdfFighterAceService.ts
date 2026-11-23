@@ -236,8 +236,6 @@ export function pdfFighterAcePermissionAction(input: Readonly<{
   return {
     callable: 'grantPdfFighterAcePermission',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => request.sessionId === actor.sessionId && stillCurrent(actor, 'source', input.sourceId)
       ? parsePermissionResult(data, {
         sessionId: actor.sessionId, requestId: request.requestId, attackId: input.attackId,
@@ -274,8 +272,6 @@ export function pdfFighterAceCombatAction(input: PdfFighterAceCommitInput): Acti
   return {
     callable: 'commitPdfFighterAceCombat',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => request.sessionId === actor.sessionId && stillCurrent(actor, 'ace')
       ? parseCombatResult(data, {
         sessionId: actor.sessionId, requestId: request.requestId, attackId: input.attackId,

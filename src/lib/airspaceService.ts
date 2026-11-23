@@ -21,7 +21,6 @@ function unlockPressAirspaceAction(): ActionSpec<PressAirspaceReply> {
   return {
     callable: 'unlockPressAirspace',
     payload: instanceId ? { instanceId } : {},
-    offline: 'fail-fast',
     sendsRequestId: false,
     parseReply: (data) => typeof data === 'object' && data !== null && !Array.isArray(data)
       ? data as PressAirspaceReply : undefined,

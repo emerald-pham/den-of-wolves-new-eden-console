@@ -203,8 +203,6 @@ function activationSpec(attempt: EndeavourEcmDeviceAttempt, uid: string): Action
   return {
     callable: 'activateEndeavourEcmDevice',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     parseReply: (data, request) => request.sessionId === attempt.sessionId &&
       isCurrentScientist(attempt.sessionId, uid)
       ? parseEndeavourEcmDeviceReply(data, { ...attempt, ...request }) ?? undefined

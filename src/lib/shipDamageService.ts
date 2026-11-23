@@ -44,7 +44,6 @@ function damageAction<Reply>(
   return {
     callable,
     payload: { shipId, instanceId: gmInstance.id, expectedRevision: session.vesselActionRevisions?.[shipId] ?? 0 },
-    offline: 'fail-fast',
     replyEchoesRequest: false,
     parseReply: (data, request) => isRecord(data) && data.idempotencyKey === request.requestId &&
       data.vesselId === shipId && (data.status === 'stale' || accept(data)) ? data as Reply : undefined,

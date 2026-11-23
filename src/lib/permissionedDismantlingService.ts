@@ -269,7 +269,7 @@ function decisionAction<Reply>(
   payload: Readonly<Record<string, unknown>>,
   parseReply: (data: unknown) => Reply | undefined,
 ): ActionSpec<Reply> {
-  return { callable, payload, offline: 'fail-fast', sendsRequestId: false, parseReply };
+  return { callable, payload, sendsRequestId: false, parseReply };
 }
 
 /** Ask the target-ship player to permit dismantling one exact console. */
@@ -366,7 +366,6 @@ export function permissionedDismantlingApplyAction(
   return {
     callable: 'applyPermissionedDismantling',
     payload: { proposalId: inbox.proposalId, consentId, expectedTargetRevision: inbox.targetRevision },
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (!isRecord(data) || (data.status !== 'applied' && data.status !== 'replayed') ||
           data.sessionId !== request.sessionId || data.requestId !== request.requestId ||

@@ -16,7 +16,6 @@ function presidentAction(callable: string, payload: Readonly<Record<string, unkn
   return {
     callable,
     payload: { ...payload, ...(gmInstance ? { instanceId: gmInstance.id } : {}) },
-    offline: 'fail-fast',
     replyEchoesRequest: false,
     parseReply: (data) => typeof data === 'object' && data !== null ? data as ProjectionReply : undefined,
   };

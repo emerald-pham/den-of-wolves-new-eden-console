@@ -9,7 +9,6 @@ function pressAction(callable: string, payload: Readonly<Record<string, unknown>
   return {
     callable,
     payload: { ...payload, expectedRevision: normalizePressDispatch(useSessionStore.getState().session?.pressDispatch).revision },
-    offline: 'fail-fast',
     replyEchoesRequest: false,
     parseReply: (data) => typeof data === 'object' && data !== null ? data as PressDispatchReply : undefined,
   };

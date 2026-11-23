@@ -350,7 +350,6 @@ function movementAction(attempt: Voyage33MovementAttempt): Readonly<{
       expectedMovementRevision: attempt.expectedMovementRevision,
       expectedDockingRevision: attempt.expectedDockingRevision,
     },
-    offline: 'fail-fast',
     parseReply: (data, request: CommandRequest) => {
       try {
         assertLiveAuthority(attempt.sessionId, attempt.uid, attempt.instanceId);

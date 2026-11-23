@@ -13,9 +13,11 @@ export { callableCommandTransport, ClientGuardError, type CommandTransport };
 /**
  * The client command module: one way to send a game action to the server.
  *
- * A caller supplies an action spec. The module checks session freshness,
- * mints the request id (reusing it while an earlier attempt's outcome is
- * unknown, until a reply settles it), binds the reply to the request, and returns the parsed reply or a
+ * A caller supplies an action spec. The module checks session freshness (an
+ * action sent here fails fast while the session is not fresh; actions that
+ * queue offline stay on the session outbox), mints the request id (reusing it
+ * while an earlier attempt's outcome is unknown, until a reply settles it),
+ * binds the reply to the request, and returns the parsed reply or a
  * normalised, player-safe error. Server authority is unchanged: the server
  * re-authorizes every command, and this module adds no client write.
  */
@@ -48,11 +50,6 @@ export interface ActionSpec<Reply> {
    * to `parseReply`, and `request.requestId` there names nothing sent.
    */
   readonly sendsRequestId?: false;
-  /**
-   * Actions sent through this module fail fast while the session is not fresh.
-   * Actions that queue offline stay on the session outbox for now.
-   */
-  readonly offline: 'fail-fast';
 }
 
 export type CommandResult<Reply> =

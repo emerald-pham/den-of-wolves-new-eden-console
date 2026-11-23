@@ -165,8 +165,6 @@ export function smallShipJumpAction(
   return {
     callable: 'jumpSmallShip',
     payload,
-    retryIdentity: JSON.stringify(payload),
-    offline: 'fail-fast',
     // Do not apply a delayed result after the player, connection, or accepted
     // server snapshot changed while the callable was in flight.
     parseReply: (data, request) => {

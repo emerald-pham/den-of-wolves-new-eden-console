@@ -125,7 +125,6 @@ export function repairDronesAction(
   return {
     callable: profile.callable,
     payload: { ...rest, ...wireSelection(profile, systemIds) },
-    offline: 'fail-fast',
     parseReply: (data, request) => {
       if (!record(data)) return undefined;
       const value = data;
