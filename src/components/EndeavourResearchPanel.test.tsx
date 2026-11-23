@@ -1,10 +1,14 @@
+import type { ReactElement } from 'react';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 
 const mocks = vi.hoisted(() => ({
-  read: vi.fn(), advance: vi.fn(), retry: vi.fn(), createAttempt: vi.fn(), purchaseUpgrade: vi.fn(), retryUpgrade: vi.fn(),
+  read: vi.fn(), advance: vi.fn(), retry: vi.fn(), createAttempt: vi.fn(), upgrade: vi.fn(),
   buildDevice: vi.fn(), createDeviceAttempt: vi.fn(), retryDevice: vi.fn(), connectedPlayers: vi.fn(), detectorState: vi.fn(),
   detectorReport: vi.fn(), runDetector: vi.fn(),
 }));
@@ -27,17 +31,13 @@ vi.mock('@/lib/firestore', async (importOriginal) => {
   };
 });
 vi.mock('@/lib/wolfAgentDetectorService', () => ({ runWolfAgentDetectorTest: mocks.runDetector }));
-vi.mock('@/lib/endeavourFieldUpgradeService', async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    purchaseEndeavourFieldTargets: mocks.purchaseUpgrade,
-    retryUncertainEndeavourFieldUpgrade: mocks.retryUpgrade,
-  };
-});
 
 import EndeavourResearchPanel from './EndeavourResearchPanel';
-import { EndeavourFieldUpgradeUncertainError } from '@/lib/endeavourFieldUpgradeService';
+
+// The in-memory server answers each callable the panels send through the command module.
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
+const wrap = (ui: ReactElement) => <CommandClientContext.Provider value={client}>{ui}</CommandClientContext.Provider>;
 
 const control = {
   shuttleId: 'endeavour', ownerRoleId: 'shepherd-scientist', ownerUid: 'scientist',
@@ -79,8 +79,12 @@ function staleReply(attempt: {
 beforeEach(() => {
   mocks.read.mockReset();
   mocks.advance.mockReset();
-  mocks.purchaseUpgrade.mockReset();
-  mocks.retryUpgrade.mockReset();
+  mocks.upgrade.mockReset();
+  transport = createInMemoryCommandTransport((callable, payload) => {
+    if (callable === 'upgradeEndeavourFieldTargets') return mocks.upgrade(payload);
+    throw new Error(`No in-memory reply for ${callable}.`);
+  });
+  client = createCommandClient(transport);
   mocks.retry.mockReset();
   mocks.createAttempt.mockReset();
   mocks.retryDevice.mockReset();
@@ -155,7 +159,7 @@ beforeEach(() => {
 });
 
 it('shows private left-most progress and field-upgrade cost to the current Scientist', async () => {
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   expect(await screen.findByRole('region', { name: 'Endeavour research controls' })).toBeVisible();
   expect(screen.getByLabelText('Research track')).toHaveTextContent('Reactor');
   expect(screen.getByText(/cross the left-most research box.*reactor.*cost is 7 materials/i)).toBeVisible();
@@ -190,7 +194,7 @@ it('quotes source-available device builds and retries an uncertain purchase with
     deviceRevision: 1, built: true, materialCost: 18, shepherdMaterials: 12,
   });
 
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
 
   const devices = await screen.findByRole('region', { name: 'Science device construction controls' });
   expect(within(devices).getByText('ECM Device // Unbuilt')).toBeVisible();
@@ -232,7 +236,7 @@ it('builds a device once for its quoted cost when tapped twice and shows the com
   mocks.read.mockResolvedValueOnce(unbuilt).mockResolvedValue(built);
   mocks.buildDevice.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
 
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   const devices = await screen.findByRole('region', { name: 'Science device construction controls' });
   const build = within(devices).getByRole('button', { name: 'Build Wolf Agent Detector for 12 materials' });
   await user.click(build);
@@ -272,7 +276,7 @@ it('offers the finished detector to the current Scientist and submits a selected
     return vi.fn();
   });
 
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
 
   expect(await screen.findByRole('region', { name: 'Wolf Agent Detector' })).toBeVisible();
   expect(screen.getByText('2 tests remain this cycle.')).toBeVisible();
@@ -299,7 +303,7 @@ it('keeps detector testing unavailable until the Scientist has built it', async 
     return vi.fn();
   });
 
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
 
   expect(await screen.findByRole('region', { name: 'Endeavour research controls' })).toBeVisible();
   expect(screen.queryByRole('region', { name: 'Wolf Agent Detector' })).not.toBeInTheDocument();
@@ -314,15 +318,15 @@ it('requires the post-rejection parent refresh result before accepting a delayed
   const earlierRead = new Promise<typeof workspace>((resolve) => { resolveEarlierRead = resolve; });
   mocks.read.mockResolvedValueOnce(workspace).mockImplementationOnce(() => earlierRead)
     .mockResolvedValueOnce(freshProjection);
-  mocks.purchaseUpgrade.mockRejectedValueOnce(new EndeavourFieldUpgradeUncertainError('request-1'));
-  mocks.retryUpgrade.mockRejectedValueOnce(new Error('The original request is no longer eligible.'));
+  mocks.upgrade.mockRejectedValueOnce(Object.assign(new Error('deadline'), { code: 'functions/deadline-exceeded' }))
+    .mockRejectedValueOnce(Object.assign(new Error('no longer eligible'), { code: 'functions/failed-precondition' }));
   const session = useSessionStore.getState().session!;
   useSessionStore.setState({ session: {
     ...session,
     turnPhase: { ...session.turnPhase!, airspace: { state: 'lifted', tickerActive: false, pressAccess: false } },
   } });
 
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   const target = await screen.findByLabelText('Shepherd // Reactor // 7 materials');
   await user.click(target);
   await user.click(screen.getByRole('button', { name: 'Purchase selected upgrades' }));
@@ -353,7 +357,7 @@ it('submits the selected standard choice and refreshes from the server without a
     ],
   };
   mocks.read.mockResolvedValueOnce(workspace).mockResolvedValueOnce(after);
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   await screen.findByRole('region', { name: 'Endeavour research controls' });
   await user.click(screen.getByRole('button', { name: 'Advance standard research' }));
   await waitFor(() => expect(mocks.advance).toHaveBeenCalledWith({
@@ -371,7 +375,7 @@ it('sends one research request when the choice is tapped twice before the server
   const user = userEvent.setup();
   let settle!: (value: unknown) => void;
   mocks.advance.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   const standard = await screen.findByRole('button', { name: 'Advance standard research' });
   await user.click(standard);
   await user.click(standard);
@@ -384,7 +388,7 @@ it('sends one research request when the choice is tapped twice before the server
 
 it('offers additional choices as explicit five-Shepherd-ore requests', async () => {
   const user = userEvent.setup();
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance with 5 Shepherd ore' }));
   await waitFor(() => expect(mocks.advance).toHaveBeenCalledWith({
     sessionId: 's1', requestId: 'research-attempt-1', expectedControlRevision: 4,
@@ -404,7 +408,7 @@ it('waits for the current workspace before an explicit fresh-ID stale retry', as
   mocks.read.mockResolvedValueOnce(workspace).mockResolvedValueOnce(workspace)
     .mockResolvedValueOnce(current).mockResolvedValueOnce(current);
   mocks.advance.mockImplementationOnce((attempt) => Promise.resolve(staleReply(attempt)));
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
 
   const retry = await screen.findByRole('button', { name: 'Retry choice with current revisions' });
@@ -437,7 +441,7 @@ it('keeps stale refresh errors visible until a current private workspace read su
   mocks.read.mockResolvedValueOnce(workspace).mockRejectedValueOnce(new Error('Private Scientist workspace is unavailable.'))
     .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
   mocks.advance.mockImplementationOnce((attempt) => Promise.resolve(staleReply(attempt)));
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Private Scientist workspace is unavailable.');
@@ -466,7 +470,7 @@ it('uses an already refreshed entitled workspace when the stale reply arrives la
   mocks.advance.mockImplementationOnce((attempt) => new Promise((done) => {
     resolve = () => done(staleReply(attempt));
   }));
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
 
   await user.click(screen.getByRole('button', { name: 'Refresh private research' }));
@@ -485,7 +489,7 @@ it('retries an uncertain transport with the exact same request ID and CAS values
   const user = userEvent.setup();
   mocks.advance.mockRejectedValueOnce(new Error('connection interrupted'));
   mocks.retry.mockResolvedValueOnce({ status: 'replayed' });
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
   await user.click(await screen.findByRole('button', { name: 'Retry same research request' }));
   await waitFor(() => expect(mocks.retry).toHaveBeenCalledTimes(1));
@@ -506,7 +510,7 @@ it('confirms the exact pending request after a same-holder cycle and control rol
   mocks.read.mockResolvedValueOnce(workspace).mockResolvedValueOnce(workspace);
   mocks.advance.mockRejectedValueOnce(new Error('connection interrupted'));
   mocks.retry.mockResolvedValueOnce({ status: 'replayed' });
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Retry same research request' })).toBeEnabled());
 
@@ -536,7 +540,7 @@ it('confirms the exact pending request after a same-holder cycle and control rol
 it('removes exact retry access when the current holder changes', async () => {
   const user = userEvent.setup();
   mocks.advance.mockRejectedValueOnce(new Error('connection interrupted'));
-  const { container, rerender } = render(<EndeavourResearchPanel control={control} />);
+  const { container, rerender } = render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
   await screen.findByRole('button', { name: 'Retry same research request' });
 
@@ -546,7 +550,7 @@ it('removes exact retry access when the current holder changes', async () => {
     ...session!,
     shuttleControl: { endeavour: changedControl },
   }, { ...me! }));
-  rerender(<EndeavourResearchPanel control={changedControl} />);
+  rerender(wrap(<EndeavourResearchPanel control={changedControl} />));
 
   await waitFor(() => expect(container).toBeEmptyDOMElement());
   expect(mocks.retry).not.toHaveBeenCalled();
@@ -557,7 +561,7 @@ it('ignores an exact replay that settles after current Scientist authority is lo
   let resolveRetry!: (result: { status: 'replayed' }) => void;
   mocks.advance.mockRejectedValueOnce(new Error('connection interrupted'));
   mocks.retry.mockReturnValueOnce(new Promise((done) => { resolveRetry = done; }));
-  const { container, rerender } = render(<EndeavourResearchPanel control={control} />);
+  const { container, rerender } = render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
   await user.click(await screen.findByRole('button', { name: 'Retry same research request' }));
   await waitFor(() => expect(mocks.retry).toHaveBeenCalledTimes(1));
@@ -568,7 +572,7 @@ it('ignores an exact replay that settles after current Scientist authority is lo
     ...session!,
     shuttleControl: { endeavour: changedControl },
   }, { ...me! }));
-  rerender(<EndeavourResearchPanel control={changedControl} />);
+  rerender(wrap(<EndeavourResearchPanel control={changedControl} />));
   await waitFor(() => expect(container).toBeEmptyDOMElement());
 
   await act(async () => {
@@ -592,7 +596,7 @@ it('discards an exact-retry stale envelope after the same holder rolls into a ne
   mocks.retry.mockImplementationOnce((attempt) => new Promise((done) => {
     resolveRetry = () => done(staleReply(attempt));
   }));
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
   await user.click(await screen.findByRole('button', { name: 'Retry same research request' }));
   await waitFor(() => expect(mocks.retry).toHaveBeenCalledTimes(1));
@@ -632,7 +636,7 @@ it('discards a delayed original-submit stale envelope after the same holder roll
   mocks.advance.mockImplementationOnce((attempt) => new Promise((done) => {
     resolveAdvance = () => done(staleReply(attempt));
   }));
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
   await waitFor(() => expect(mocks.advance).toHaveBeenCalledTimes(1));
 
@@ -674,7 +678,7 @@ it('clears stale recovery and reloads when live cycle and control later change',
   };
   mocks.read.mockResolvedValueOnce(workspace).mockResolvedValueOnce(current);
   mocks.advance.mockImplementationOnce((attempt) => Promise.resolve(staleReply(attempt)));
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
   await screen.findByLabelText('Stale research recovery');
   await waitFor(() => expect(screen.getByRole('button', {
@@ -699,7 +703,7 @@ it('clears stale recovery and reloads when live cycle and control later change',
 
 it('keeps the ore-funded choice unavailable without five current Shepherd ore', async () => {
   mocks.read.mockResolvedValue({ ...workspace, shepherdOre: 4 });
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   expect(await screen.findByRole('button', { name: 'Advance with 5 Shepherd ore' })).toBeDisabled();
   expect(mocks.advance).not.toHaveBeenCalled();
 });
@@ -710,7 +714,7 @@ it('shows completed tracks without inventing another field-upgrade price', async
     progress: { reactor: 5 },
     tracks: [{ ...workspace.tracks[0]!, crossedBoxes: 5, totalBoxes: 5, currentMaterialCost: null, complete: true }],
   });
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   expect(await screen.findByRole('list', { name: 'Research progress' })).toHaveTextContent(
     'Reactor: 5 of 5 boxes crossed; no further field-upgrade cost. Research complete.',
   );
@@ -719,7 +723,7 @@ it('shows completed tracks without inventing another field-upgrade price', async
 it('does not show or retain private prices after the active console role changes during a read', async () => {
   let resolve!: (value: typeof workspace) => void;
   mocks.read.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-  const { container } = render(<EndeavourResearchPanel control={control} />);
+  const { container } = render(wrap(<EndeavourResearchPanel control={control} />));
   act(() => useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, activeConsoleRoleId: 'shepherd-engineer',
   }));
@@ -730,7 +734,7 @@ it('does not show or retain private prices after the active console role changes
 
 it('hides one session private workspace immediately when an equally entitled Scientist switches sessions', async () => {
   mocks.read.mockResolvedValueOnce(workspace).mockRejectedValueOnce(new Error('Research is unavailable.'));
-  render(<EndeavourResearchPanel control={control} />);
+  render(wrap(<EndeavourResearchPanel control={control} />));
   expect(await screen.findByRole('list', { name: 'Research progress' })).toHaveTextContent(
     'Reactor: 1 of 5 boxes crossed; next field-upgrade cost is 7 materials.',
   );
@@ -760,7 +764,7 @@ it('clears a settled in-flight action after authority loss so a returning Scient
   const user = userEvent.setup();
   let finish!: () => void;
   mocks.advance.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
-  const { container } = render(<EndeavourResearchPanel control={control} />);
+  const { container } = render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
   expect(screen.getByRole('button', { name: 'Advancing research…' })).toBeDisabled();
 
@@ -785,7 +789,7 @@ it('ignores a delayed stale reply after the Scientist loses Endeavour authority'
   mocks.advance.mockImplementationOnce((attempt) => new Promise((resolve) => {
     finish = () => resolve(staleReply(attempt));
   }));
-  const { container } = render(<EndeavourResearchPanel control={control} />);
+  const { container } = render(wrap(<EndeavourResearchPanel control={control} />));
   await user.click(await screen.findByRole('button', { name: 'Advance standard research' }));
   act(() => useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, activeConsoleRoleId: 'shepherd-engineer',
