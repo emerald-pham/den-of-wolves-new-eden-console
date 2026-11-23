@@ -89,7 +89,6 @@ it('starts Turn One for the only connected player and writes the shared transiti
     turnStartAnnouncement: expect.objectContaining({ turn: 1 }),
     turnPhase: expect.objectContaining({ turn: 1 }),
   });
-  expect(mock.set).toHaveBeenCalledWith('sessions/s1/turnInterstitials/1', expect.objectContaining({ cycle: 1, status: 'held' }));
   expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ currentTurn: 1 }));
   expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
     singlePlayerDemo: expect.objectContaining({
@@ -97,6 +96,16 @@ it('starts Turn One for the only connected player and writes the shared transiti
       finalCycle: 1,
     }),
   }));
+});
+
+it('plays the Cycle 1 transmission without a facilitator hold, because a demo has no GM to clear it', async () => {
+  await startSinglePlayerDemo.run(request());
+  const sessionWrite = mock.update.mock.calls.find(([ref]) => ref === 'sessions/s1')?.[1] as
+    { turnStartAnnouncement?: { turn?: number }; turnPhase?: { turn?: number; timerPause?: unknown } };
+  expect(sessionWrite.turnStartAnnouncement).toMatchObject({ turn: 1 });
+  expect(sessionWrite.turnPhase).toMatchObject({ turn: 1 });
+  expect(sessionWrite.turnPhase?.timerPause).toBeUndefined();
+  expect(mock.set).not.toHaveBeenCalledWith('sessions/s1/turnInterstitials/1', expect.anything());
 });
 
 it('rejects the demo when another player is connected or Turn Zero has ended', async () => {
