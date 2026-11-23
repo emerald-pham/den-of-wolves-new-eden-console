@@ -3,11 +3,11 @@ import { dismantlingRewardFor, SHUTTLECRAFT, type ShuttleDismantlingReward } fro
 import { normalizeCommandError } from '@/lib/commandErrors';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
-  consentToPermissionedDismantling,
-  declinePermissionedDismantling,
   permissionedDismantlingApplyAction,
-  proposePermissionedDismantling,
-  revokePermissionedDismantlingConsent,
+  permissionedDismantlingConsentAction,
+  permissionedDismantlingDeclineAction,
+  permissionedDismantlingProposeAction,
+  permissionedDismantlingRevokeAction,
   subscribePermissionedDismantlingInbox,
   type DismantlingProposalCommand,
   type PermissionedDismantlingInbox,
@@ -203,7 +203,13 @@ function ProposerPanel(props: ProposerProps) {
     setFeedback(null);
     setBusy(true);
     try {
-      const result = await proposePermissionedDismantling(selectedCommand);
+      const outcome = await commands.send(permissionedDismantlingProposeAction(selectedCommand));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setFeedback(outcome.error.message);
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         setReplyStatus('stale');
         setFeedback('The current shuttle control changed. Refresh before making a new request.');
@@ -341,6 +347,7 @@ function TargetPanel(props: TargetProps) {
   const [consentId, setConsentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const commands = useCommandClient();
 
   useEffect(() => {
     setConsentId(null);
@@ -357,8 +364,9 @@ function TargetPanel(props: TargetProps) {
     setBusy(true);
     setFeedback(null);
     try {
-      await consentToPermissionedDismantling({ inbox, consentId: stableConsentId });
-      setFeedback('Consent recorded // the original proposer may apply this exact request.');
+      const outcome = await commands.send(permissionedDismantlingConsentAction({ inbox, consentId: stableConsentId }));
+      if (outcome.kind === 'error') setFeedback(outcome.error.message);
+      else if (outcome.kind === 'reply') setFeedback('Consent recorded // the original proposer may apply this exact request.');
     } catch (reason) {
       setFeedback(errorMessage(reason));
     } finally {
@@ -371,8 +379,9 @@ function TargetPanel(props: TargetProps) {
     setBusy(true);
     setFeedback(null);
     try {
-      await declinePermissionedDismantling({ inbox });
+      const outcome = await commands.send(permissionedDismantlingDeclineAction({ inbox }));
       // The server-verified inbox projection confirms the terminal decision.
+      if (outcome.kind === 'error') setFeedback(outcome.error.message);
     } catch (reason) {
       setFeedback(errorMessage(reason));
     } finally {
@@ -385,8 +394,9 @@ function TargetPanel(props: TargetProps) {
     setBusy(true);
     setFeedback(null);
     try {
-      await revokePermissionedDismantlingConsent({ inbox });
-      setFeedback('Consent revoked // this request can no longer damage the target console.');
+      const outcome = await commands.send(permissionedDismantlingRevokeAction({ inbox }));
+      if (outcome.kind === 'error') setFeedback(outcome.error.message);
+      else if (outcome.kind === 'reply') setFeedback('Consent revoked // this request can no longer damage the target console.');
     } catch (reason) {
       setFeedback(errorMessage(reason));
     } finally {

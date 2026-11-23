@@ -1,8 +1,13 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
 import { useSessionStore } from '@/store/useSessionStore';
+import { callableCommandTransport, type CommandTransport } from './commandClient';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 import type { SmallShipId } from '@/types/game';
+
+/**
+ * Small-ship docking and maintenance. Each command keeps its caller's request
+ * id across retries, so it is sent on the command module's transport port
+ * rather than through `send`; a panel passes its client's transport.
+ */
 
 export interface SmallShipMaintenanceChoices {
   readonly foodLevel?: number;
@@ -29,17 +34,17 @@ export async function setSmallShipDocking(
   docked: boolean,
   expectedRevision: number,
   requestId = commandId(),
+  transport: CommandTransport = callableCommandTransport,
 ): Promise<unknown> {
   const { session, me, gmInstance } = useSessionStore.getState();
   if (!session || me?.role !== 'gm' || !gmInstance) {
     throw new Error('An active GM instance is required to dock a small ship.');
   }
   requireFreshSessionAuthority();
-  const payload = {
+  return transport.call('setSmallShipDocking', {
     sessionId: session.id, smallShipId, hostShipId, docked,
     expectedRevision, requestId, instanceId: gmInstance.id,
-  };
-  return (await httpsCallable<typeof payload, unknown>(functions(), 'setSmallShipDocking')(payload)).data;
+  });
 }
 
 export async function runSmallShipMaintenance(
@@ -48,13 +53,13 @@ export async function runSmallShipMaintenance(
   expectedRevision: number,
   choices: SmallShipMaintenanceChoices = {},
   requestId = commandId(),
+  transport: CommandTransport = callableCommandTransport,
 ): Promise<unknown> {
   const { sessionId, instanceId } = requireSession();
-  const payload = {
+  return transport.call('runSmallShipMaintenance', {
     sessionId, smallShipId, action, expectedRevision, requestId, ...choices,
     ...(instanceId ? { instanceId } : {}),
-  };
-  return (await httpsCallable<typeof payload, unknown>(functions(), 'runSmallShipMaintenance')(payload)).data;
+  });
 }
 
 /** Run the admitted Voyage 33-0 maintenance lane; docking remains P251. */
@@ -66,12 +71,12 @@ export async function runVoyage33Maintenance(
   requestId = commandId(),
   expectedCycle = useSessionStore.getState().session?.currentTurn,
   reconcileOnly?: true,
+  transport: CommandTransport = callableCommandTransport,
 ): Promise<unknown> {
   const { sessionId, instanceId } = requireSession();
-  const payload = {
+  return transport.call('runVoyage33Maintenance', {
     sessionId, shipId: 'voyage-33-0' as const, action, expectedRevision, expectedDockingRevision, expectedCycle, requestId, ...choices,
     ...(reconcileOnly ? { reconcileOnly } : {}),
     ...(instanceId ? { instanceId } : {}),
-  };
-  return (await httpsCallable<typeof payload, unknown>(functions(), 'runVoyage33Maintenance')(payload)).data;
+  });
 }

@@ -11,16 +11,6 @@ import { expect, it } from 'vitest';
 
 const RAW_ERROR_MESSAGE = /\b(\w+)\s+instanceof\s+Error\s*\?\s*\1\s*\.\s*message\b/;
 
-/**
- * Panels for services the parallel #485/#486 leftovers work is moving onto the
- * command module. Remove each one as it lands; the check fails while a listed
- * panel no longer renders raw error text, so this list can only shrink.
- */
-const MIGRATING_IN_485_486 = [
-  join('src', 'components', 'AirspaceControl.tsx'),
-  join('src', 'components', 'TurnStartAnnouncement.tsx'),
-];
-
 function panelSources(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
@@ -35,5 +25,5 @@ it('no panel or route renders a caught error message that skipped the normaliser
     .filter((path) => RAW_ERROR_MESSAGE.test(readFileSync(path, 'utf8')))
     .sort();
 
-  expect(raw).toEqual([...MIGRATING_IN_485_486].sort());
+  expect(raw).toEqual([]);
 });

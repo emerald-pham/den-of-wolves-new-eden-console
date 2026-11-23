@@ -151,7 +151,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
     setResultMessage('Requesting Team Phase reactor charge…');
     setPendingCharge(next);
     try {
-      const result = await chargeSmallShipJumpDrive(smallShipId, next, charge !== undefined);
+      const result = await chargeSmallShipJumpDrive(smallShipId, next, charge !== undefined, commands.transport);
       const record = typeof result === 'object' && result !== null ? result as Record<string, unknown> : {};
       if (record.status === 'stale') {
         setResultMessage('The craft cycle changed. Refresh before charging again.');
@@ -167,7 +167,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
     } finally {
       setBusy(false);
     }
-  }, [busy, projection, reload, smallShipId]);
+  }, [busy, commands.transport, projection, reload, smallShipId]);
 
   return (
     <SmallShipJumpPanel

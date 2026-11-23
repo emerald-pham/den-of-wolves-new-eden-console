@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, GmInstance, Player, WolfAttackMemberView } from '@/types/game';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 export type WolfAttackChoiceActor =
   | 'gorgoneion-captain' | 'wolf-commander' | 'executive-officer' | 'wing-commander' | 'ship-crew' | 'facilitator';
@@ -229,7 +230,7 @@ export function useWolfAttackChoiceController<T>({
           setReadState(null);
           setErrorState({
             authorityKey: key,
-            message: cause instanceof Error ? cause.message : readFailureMessage,
+            message: caughtErrorMessage(cause, readFailureMessage),
           });
         }
       }
@@ -345,7 +346,7 @@ export function useWolfAttackChoiceController<T>({
         setReadState(null);
         setErrorState({
           authorityKey: authority.key,
-          message: cause instanceof Error ? cause.message : mutationFailureMessage,
+          message: caughtErrorMessage(cause, mutationFailureMessage),
         });
         if (refreshAfterMutation) {
           mutationInFlightRef.current = false;

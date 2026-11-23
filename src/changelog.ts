@@ -31,6 +31,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       'Most ship and shuttle console actions now do the same when they cannot be completed: shuttle handoffs, departures, cargo, evacuation and recharges; shuttle repairs, recycling, mining, harvests and couriers; Endeavour research and devices; ship maintenance; and escort and Fighter Ace choices. A tap that timed out is retried as the same request, so it happens only once.',
       'The same plain-language guidance now replaces internal server messages when a fleet alert, Admiral directive, fleet group note, P.D.F. news relay, loyalty card action, Wolf action, escort range choice, President or election action, Press dispatch, scouting request, away mission step, or facilitator VIP Host, arrest posse or Approaching Vessel ruling cannot be recorded.',
       'Wolf Commander targeting, dials and amnesty, Dione Maliades and P.D.F. escort wing launches, Fighter Ace choices, AEGIS Command and Control, Philia, Warrior, Gorgoneion and Blacksmith repairs, service-shuttle recharges, Union starting hosts, Voyage 33-0 movement and boarding-security locations now also give plain-language guidance instead of an internal server message when they cannot be completed.',
+      'GM damage and repairs, VIP cards, permissioned dismantling, shuttle transit and arrival, the small-craft Jump Drive charge, the Press airspace exception, clearing the cycle briefing and prisoner rulings now do the same.',
       '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
     ],
   },

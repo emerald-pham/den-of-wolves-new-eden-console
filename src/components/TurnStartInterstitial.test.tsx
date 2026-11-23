@@ -1,9 +1,16 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render as renderView, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import TurnStartAnnouncement from './TurnStartAnnouncement';
-vi.mock('@/lib/turnInterstitialService', () => ({ clearTurnAdvanceInterstitial: vi.fn() }));
-const { clearTurnAdvanceInterstitial } = await import('@/lib/turnInterstitialService');
+let transport: InMemoryCommandTransport;
+const render = (ui: ReactElement) => renderView(
+  <CommandClientContext.Provider value={createCommandClient(transport)}>{ui}</CommandClientContext.Provider>);
+/** Cycle-briefing clears that reached the in-memory server. */
+const clears = () => transport.calls.filter(({ callable }) => callable === 'clearTurnAdvanceInterstitial').map(({ payload }) => payload);
 const phase = {turn: 2, teamPhaseEndsAt: '2026-10-03T01:05:00.000Z',
   openAirspaceEndsAt: '2026-10-03T01:20:00.000Z',
   airspace: {state: 'restricted' as const, tickerActive: true, pressAccess: false},
@@ -19,7 +26,9 @@ beforeEach(() => {
   useSessionStore.getState().setMe({uid:'gm1',sessionId:'s1',role:'gm',displayName:'GM',seatId:null,joinedAt:''});
   useSessionStore.getState().setGmInstance({id:'gm-instance',sessionId:'s1',uid:'gm1',name:'GM',claimedAt:'',deviceLabel:'test'});
   useSessionStore.getState().setSessionSnapshotFreshness('server');
-  vi.mocked(clearTurnAdvanceInterstitial).mockReset().mockResolvedValue(undefined);
+  // The in-memory server clears the exact held briefing; the session projection still ends the hold.
+  transport = createInMemoryCommandTransport((_callable, payload) => ({ status: 'cleared', cycle: payload.expectedCycle,
+    pausedAt: payload.expectedPausedAt, turnPhase: phase }));
 });
 afterEach(() => vi.useRealTimers());
 it('restores an uncleared interstitial on reconnect, hides its timer and exposes one explicit clear', async () => {
@@ -31,20 +40,20 @@ it('restores an uncleared interstitial on reconnect, hides its timer and exposes
   for(let i=0;i<4;i++) act(() => vi.advanceTimersByTime(3000));
   expect(document.querySelector('.intrusion--fleet')).toBeInTheDocument();
   await act(async () => fireEvent.click(clear));
-  expect(clearTurnAdvanceInterstitial).toHaveBeenCalledWith(expect.objectContaining({
-    expectedCycle:2,expectedPausedAt:phase.timerPause.pausedAt,requestId:expect.any(String)}));
+  expect(clears()).toEqual([{sessionId:'s1',expectedCycle:2,expectedPausedAt:phase.timerPause.pausedAt,requestId:expect.any(String)}]);
   act(() => useSessionStore.getState().setSession({...useSessionStore.getState().session!,
     turnPhase:{...phase,timerPause:undefined} as never}));
   expect(document.querySelector('.intrusion--fleet')).not.toBeInTheDocument();
 });
 it('keeps the same clear identity after a temporary error and blocks offline dismissal', async () => {
-  vi.mocked(clearTurnAdvanceInterstitial).mockRejectedValueOnce(new Error('CIC link unavailable'));
+  transport.handle(() => { throw new Error('raw transport detail: CIC link unavailable'); });
   render(<TurnStartAnnouncement />);
   const clear = screen.getByRole('button',{name:'Clear cycle briefing // resume clock'});
   await act(async () => fireEvent.click(clear));
-  expect(screen.getByRole('alert')).toHaveTextContent('CIC link unavailable');
+  expect(screen.getByRole('alert')).toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
+  expect(screen.getByRole('alert')).not.toHaveTextContent('raw transport detail');
   await act(async () => fireEvent.click(clear));
-  expect(vi.mocked(clearTurnAdvanceInterstitial).mock.calls[0]).toEqual(vi.mocked(clearTurnAdvanceInterstitial).mock.calls[1]);
+  expect(clears()[0]).toEqual(clears()[1]);
   act(() => useSessionStore.getState().setConnection('offline'));
   expect(clear).toBeDisabled();
 });
@@ -64,7 +73,7 @@ it.each(['player', 'wrong-uid', 'wrong-session', 'recovery'] as const)(
     });
     expect(screen.queryByRole('button', {name:'Clear cycle briefing // resume clock'})).not.toBeInTheDocument();
     expect(document.querySelector('.intrusion--fleet')).toBeInTheDocument();
-    expect(clearTurnAdvanceInterstitial).not.toHaveBeenCalled();
+    expect(clears()).toEqual([]);
     act(() => {
       useSessionStore.getState().setMe(gm);
       useSessionStore.getState().setGmInstance(instance);

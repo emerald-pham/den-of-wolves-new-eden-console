@@ -3,12 +3,11 @@ import { subscribeConnectedPlayers, subscribeShuttleDeparture } from '@/lib/fire
 import { transferShuttleControlAction } from '@/lib/shuttleControlService';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
-  beginShuttleTransit,
-  completeShuttleArrival,
+  beginShuttleTransitAction,
+  completeShuttleArrivalAction,
   requestShuttleDepartureAction,
-  retargetShuttleTransit,
+  retargetShuttleTransitAction,
 } from '@/lib/shuttleDepartureService';
-import { ShuttleMovementConflictError } from '@/lib/shuttleMovementConflict';
 import { shuttleCargoTransferAction } from '@/lib/shuttleCargoService';
 import type { ShuttleCargoTransferAuthorityBinding } from '@/lib/shuttleCargoService';
 import {
@@ -32,7 +31,7 @@ import { findShip } from '@/data/ships';
 import { dockingForShuttle, SHUTTLECRAFT, shuttleDestinationIsAllowed } from '@/data/shuttles';
 import { RESOURCE_DEFINITIONS, type ResourceId } from '@/data/resources';
 import { SERVICE_SHUTTLE_IDS, serviceRechargeConsoleOptions } from '@/data/serviceShuttleRecharge';
-import { normalizeCommandError, type NormalizedCommandError } from '@/lib/commandErrors';
+import type { NormalizedCommandError } from '@/lib/commandErrors';
 import {
   captureBlacksmithRepairAuthority,
   hasCurrentBlacksmithRepairAuthority,
@@ -154,13 +153,6 @@ const MOVEMENT_CONFLICT_MESSAGE = 'Shuttle movement changed; the current server 
 
 function movementErrorMessage(error: NormalizedCommandError): string {
   return error.kind === 'conflict' ? MOVEMENT_CONFLICT_MESSAGE : error.message;
-}
-
-/** Static copy for a direct movement callable's failure; never the error's own text. */
-function movementFailureMessage(cause: unknown): string {
-  return cause instanceof ShuttleMovementConflictError
-    ? MOVEMENT_CONFLICT_MESSAGE
-    : movementErrorMessage(normalizeCommandError(cause));
 }
 
 /** Transport codes that can describe a dropped response rather than a server decision. */
@@ -615,26 +607,28 @@ export default function ShuttleControl({ control }: Props) {
     setArrivalPendingKey(key);
     setStatus('');
     setArrivalStatus(null);
-    void completeShuttleArrival(
+    void commands.send(completeShuttleArrivalAction(
       control.shuttleId,
       transit?.transitRequestId ?? '',
       control.revision,
-    ).then((result) => {
-      if (!isCurrentArrivalAttempt(attempt)) return;
+    )).then((outcome) => {
+      if (!isCurrentArrivalAttempt(attempt) || outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setArrivalStatus({ key, message: movementErrorMessage(outcome.error) });
+        return;
+      }
+      const result = outcome.reply;
       setArrivalCompleteKey(key);
       setArrivalStatus({
         key,
         message: `Shuttle arrived at ${findShip(result.hostShipId)?.name ?? result.hostShipId}.`,
       });
-    }).catch((cause) => {
-      if (!isCurrentArrivalAttempt(attempt)) return;
-      setArrivalStatus({ key, message: movementFailureMessage(cause) });
     }).finally(() => {
       if (!isCurrentArrivalAttempt(attempt)) return;
       if (arrivalPendingKeyRef.current === key) arrivalPendingKeyRef.current = null;
       setArrivalPendingKey((current) => current === key ? null : current);
     });
-  }, [control.revision, control.shuttleId, isCurrentArrivalAttempt, transit?.transitRequestId]);
+  }, [commands, control.revision, control.shuttleId, isCurrentArrivalAttempt, transit?.transitRequestId]);
 
   useEffect(() => {
     if (!transit || !canRequestDeparture || transit.holderUid !== me.uid) {
@@ -729,15 +723,18 @@ export default function ShuttleControl({ control }: Props) {
     setPending(true);
     setStatus('');
     try {
-      await beginShuttleTransit(
+      const outcome = await commands.send(beginShuttleTransitAction(
         control.shuttleId,
         departure.requestId,
         control.revision,
         departure.cycle,
-      );
+      ));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(movementErrorMessage(outcome.error));
+        return;
+      }
       setStatus(`Transit begun to ${findShip(departure.destinationShipId)?.name ?? departure.destinationShipId}.`);
-    } catch (cause) {
-      setStatus(movementFailureMessage(cause));
     } finally {
       setPending(false);
     }
@@ -756,19 +753,20 @@ export default function ShuttleControl({ control }: Props) {
     retargetPendingRef.current = checkpoint;
     setPending(true);
     setStatus('');
-    void retargetShuttleTransit(
+    void commands.send(retargetShuttleTransitAction(
       control.shuttleId,
       transit.transitRequestId,
       destination,
       control.revision,
       transit.cycle,
-    ).then(() => {
-      if (!isCurrentRetargetAttempt(attempt)) return;
+    )).then((outcome) => {
+      if (!isCurrentRetargetAttempt(attempt) || outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(movementErrorMessage(outcome.error));
+        return;
+      }
       setStatus(`Course changed to ${findShip(destination)?.name ?? destination}.`);
       setDestinationShipId('');
-    }).catch((cause) => {
-      if (!isCurrentRetargetAttempt(attempt)) return;
-      setStatus(movementFailureMessage(cause));
     }).finally(() => {
       if (!isCurrentRetargetAttempt(attempt)) return;
       retargetPendingRef.current = null;

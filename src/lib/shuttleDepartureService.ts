@@ -1,27 +1,7 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { requireFreshSessionAuthority } from './sessionMutationAuthority';
-import { useSessionStore } from '@/store/useSessionStore';
-import { shuttleMovementConflictError } from './shuttleMovementConflict';
 import type { ActionSpec } from './commandClient';
 
-function requestId(): string {
-  return window.crypto.randomUUID();
-}
-
-async function callMovement<TPayload, TResult = unknown>(
-  callableName: string,
-  payload: TPayload,
-  sessionId: string,
-  shuttleId: string,
-): Promise<{ readonly data: TResult }> {
-  try {
-    return await httpsCallable<TPayload, TResult>(functions(), callableName)(payload);
-  } catch (cause) {
-    const conflict = shuttleMovementConflictError(cause, sessionId, shuttleId);
-    if (conflict) throw conflict;
-    throw cause;
-  }
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export interface ShuttleDepartureReply {
@@ -32,13 +12,7 @@ export interface ShuttleDepartureReply {
   readonly destinationShipId: string;
 }
 
-/**
- * One holder departure request, sent through the command module.
- *
- * Begin transit, retarget and arrival stay direct callables below: the first
- * two reply with the departure's request id rather than their own, and arrival
- * takes no request id, so none of them can be bound by the command module.
- */
+/** One holder departure request, sent through the command module. */
 export function requestShuttleDepartureAction(
   shuttleId: string,
   destinationShipId: string,
@@ -60,73 +34,92 @@ export function requestShuttleDepartureAction(
   };
 }
 
-export async function beginShuttleTransit(
+/** The public transit state a begin or retarget reply carries. */
+export interface ShuttleTransitReply {
+  readonly status: 'in-transit' | 'replayed';
+  readonly sessionId: string;
+  /** The departure request this transit began from. */
+  readonly requestId: string;
+  readonly transitRequestId: string;
+  readonly shuttleId: string;
+  readonly destinationShipId?: string;
+}
+
+function transitReply(data: unknown, sessionId: string, shuttleId: string): ShuttleTransitReply | undefined {
+  return isRecord(data) && (data.status === 'in-transit' || data.status === 'replayed') &&
+    data.sessionId === sessionId && data.shuttleId === shuttleId &&
+    typeof data.requestId === 'string' && typeof data.transitRequestId === 'string'
+    ? data as unknown as ShuttleTransitReply : undefined;
+}
+
+/**
+ * Begin transit from the exact observed departure. The reply echoes the
+ * departure id as `requestId` and this request's id as `transitRequestId`.
+ */
+export function beginShuttleTransitAction(
   shuttleId: string,
   expectedDepartureRequestId: string,
   expectedControlRevision: number,
   expectedCycle: number,
-): Promise<void> {
-  const { session } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before beginning shuttle transit.');
-  requireFreshSessionAuthority();
-  const payload = {
-    sessionId: session.id,
-    requestId: requestId(),
-    shuttleId,
-    expectedDepartureRequestId,
-    expectedControlRevision,
-    expectedCycle,
+): ActionSpec<ShuttleTransitReply> {
+  return {
+    callable: 'beginShuttleTransit',
+    payload: { shuttleId, expectedDepartureRequestId, expectedControlRevision, expectedCycle },
+    offline: 'fail-fast',
+    replyEchoesRequest: false,
+    parseReply: (data, request) => {
+      const reply = transitReply(data, request.sessionId, shuttleId);
+      return reply?.transitRequestId === request.requestId && reply.requestId === expectedDepartureRequestId
+        ? reply : undefined;
+    },
   };
-  await callMovement('beginShuttleTransit', payload, session.id, shuttleId);
 }
 
-export async function retargetShuttleTransit(
+/**
+ * Move the active leg to a new destination. The reply keeps the trip's own
+ * transit id and the departure id, so it is bound to the trip and destination.
+ */
+export function retargetShuttleTransitAction(
   shuttleId: string,
   transitRequestId: string,
   destinationShipId: string,
   expectedControlRevision: number,
   expectedCycle: number,
-): Promise<void> {
-  const { session } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before retargeting shuttle transit.');
-  requireFreshSessionAuthority();
-  const payload = {
-    sessionId: session.id,
-    requestId: requestId(),
-    shuttleId,
-    transitRequestId,
-    destinationShipId,
-    expectedControlRevision,
-    expectedCycle,
+): ActionSpec<ShuttleTransitReply> {
+  return {
+    callable: 'retargetShuttleTransit',
+    payload: { shuttleId, transitRequestId, destinationShipId, expectedControlRevision, expectedCycle },
+    offline: 'fail-fast',
+    replyEchoesRequest: false,
+    parseReply: (data, request) => {
+      const reply = transitReply(data, request.sessionId, shuttleId);
+      return reply?.transitRequestId === transitRequestId && reply.destinationShipId === destinationShipId
+        ? reply : undefined;
+    },
   };
-  await callMovement('retargetShuttleTransit', payload, session.id, shuttleId);
 }
 
-export async function completeShuttleArrival(
+/** Where the shuttle docked when its trip ended. */
+export type ShuttleArrival = Readonly<{ hostShipId: string; arrivedAt: string }>;
+
+/**
+ * Complete a reached trip. The callable takes no request id: the trip's
+ * transit id and custody revision identify it, so the reply is bound to them.
+ */
+export function completeShuttleArrivalAction(
   shuttleId: string,
   transitRequestId: string,
   expectedControlRevision: number,
-): Promise<Readonly<{ hostShipId: string; arrivedAt: string }>> {
-  const { session } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before completing shuttle arrival.');
-  requireFreshSessionAuthority();
-  const payload = {
-    sessionId: session.id,
-    shuttleId,
-    transitRequestId,
-    expectedControlRevision,
-  };
-  const response = await callMovement<typeof payload, unknown>(
-    'completeShuttleArrival', payload, session.id, shuttleId,
-  );
-  const result = response.data;
-  if (typeof result !== 'object' || result === null || Array.isArray(result) ||
-      typeof (result as Record<string, unknown>).hostShipId !== 'string' ||
-      typeof (result as Record<string, unknown>).arrivedAt !== 'string') {
-    throw new Error('The server did not confirm shuttle arrival. Reconnect and refresh the shuttle state.');
-  }
+): ActionSpec<ShuttleArrival> {
   return {
-    hostShipId: (result as Record<string, unknown>).hostShipId as string,
-    arrivedAt: (result as Record<string, unknown>).arrivedAt as string,
+    callable: 'completeShuttleArrival',
+    payload: { shuttleId, transitRequestId, expectedControlRevision },
+    offline: 'fail-fast',
+    sendsRequestId: false,
+    parseReply: (data, request) => isRecord(data) && (data.status === 'arrived' || data.status === 'replayed') &&
+      data.sessionId === request.sessionId && data.shuttleId === shuttleId &&
+      data.transitRequestId === transitRequestId &&
+      typeof data.hostShipId === 'string' && typeof data.arrivedAt === 'string'
+      ? { hostShipId: data.hostShipId, arrivedAt: data.arrivedAt } : undefined,
   };
 }

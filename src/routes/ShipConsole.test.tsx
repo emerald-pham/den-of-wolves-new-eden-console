@@ -16,6 +16,15 @@ function maintenanceServer() {
   const storageChecks = () => transport.calls.filter((call) => call.callable === 'runMaintenance');
   return { client, storageChecks };
 }
+
+/** An in-memory server that commits each VIP card command, bound through its vessel envelope. */
+function vipCardServer() {
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({ status: 'committed',
+    sessionId: payload.sessionId, vesselId: payload.shipId ?? 'dione', idempotencyKey: payload.requestId }));
+  const client = createCommandClient(transport);
+  const sent = (callable: string) => transport.calls.filter((call) => call.callable === callable).map((call) => call.payload);
+  return { client, sent };
+}
 const executiveStorageCheck = { callable: 'runMaintenance', payload: { sessionId: 's1', shipId: 'aegis', action: 'storage',
   expectedRevision: 7, consoleRoleId: 'executive-officer', requestId: expect.any(String) } };
 
@@ -97,7 +106,6 @@ vi.mock('@/lib/sameTableTradeService', () => ({
 }));
 
 vi.mock('@/lib/fleetAlertService', () => ({ setFleetRedAlert: vi.fn() }));
-vi.mock('@/lib/vipCardService', () => ({ drawVipCard: vi.fn(), transferVipCard: vi.fn() }));
 
 const { popShipConfetti } = await import('@/lib/sessionService');
 const { selectConsoleRole } = await import('@/lib/sessionService');
@@ -111,7 +119,6 @@ const { subscribeShipConfetti } = await import('@/lib/firestore');
 const { subscribeDamageDraws } = await import('@/lib/firestore');
 const { subscribeConnectedPlayers } = await import('@/lib/firestore');
 const { subscribeVipCards } = await import('@/lib/firestore');
-const { drawVipCard, transferVipCard } = await import('@/lib/vipCardService');
 
 beforeEach(() => {
   dismantlingPanelMock.render.mockClear();
@@ -161,10 +168,6 @@ beforeEach(() => {
     onCards({ sessionId: 's1', ownerUid: 'u1', revision: 0, cards: [] });
     return vi.fn();
   });
-  vi.mocked(transferVipCard).mockReset();
-  vi.mocked(transferVipCard).mockResolvedValue(undefined);
-  vi.mocked(drawVipCard).mockReset();
-  vi.mocked(drawVipCard).mockResolvedValue(undefined);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity(
     {
@@ -2567,9 +2570,11 @@ it('lets a transferred recipient view and retransfer a private card from their a
     return vi.fn();
   });
 
-  render(<MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}><Routes>
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  const server = vipCardServer();
+  render(<CommandClientContext.Provider value={server.client}><MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}><Routes>
     <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
-  </Routes></MemoryRouter>);
+  </Routes></MemoryRouter></CommandClientContext.Provider>);
 
   expect(await screen.findByText('Transfer a VIP card')).toBeVisible();
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'VIP card to transfer' }), 'party-deck');
@@ -2577,7 +2582,8 @@ it('lets a transferred recipient view and retransfer a private card from their a
   const transfer = screen.getByRole('button', { name: 'Transfer card' });
   expect(transfer).toBeEnabled();
   await userEvent.click(transfer);
-  expect(transferVipCard).toHaveBeenCalledWith('party-deck', 'u2', 4);
+  expect(server.sent('transferVipCard')).toEqual([{ sessionId: 's1', cardId: 'party-deck', targetUid: 'u2',
+    expectedRevision: 4, requestId: expect.any(String) }]);
 });
 
 it('lets the current replacement VIP Host reach the Dione draw control without a core role', async () => {
@@ -2596,14 +2602,17 @@ it('lets the current replacement VIP Host reach the Dione draw control without a
   useSessionStore.getState().setMe({ ...activeMe, replacementRoleId: 'vip-host', activeConsoleRoleId: null });
   useSessionStore.getState().setConnection('live');
 
-  render(<MemoryRouter initialEntries={['/ships/dione/roles/vip-host']}><Routes>
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  const server = vipCardServer();
+  render(<CommandClientContext.Provider value={server.client}><MemoryRouter initialEntries={['/ships/dione/roles/vip-host']}><Routes>
     <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
-  </Routes></MemoryRouter>);
+  </Routes></MemoryRouter></CommandClientContext.Provider>);
 
   const draw = await screen.findByRole('button', { name: 'Draw private VIP card' });
   expect(draw).toBeEnabled();
   await userEvent.click(draw);
-  expect(drawVipCard).toHaveBeenCalledWith(3, 'vip-host');
+  expect(server.sent('drawVipCard')).toEqual([{ sessionId: 's1', shipId: 'dione', expectedRevision: 3,
+    consoleRoleId: 'vip-host', requestId: expect.any(String) }]);
 });
 
 

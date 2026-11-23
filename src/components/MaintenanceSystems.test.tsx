@@ -9,9 +9,6 @@ import type { ReactElement, ReactNode } from 'react';
 import { createCommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
-const assign = vi.hoisted(() => vi.fn());
-const repair = vi.hoisted(() => vi.fn());
-const vipReroll = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const vipHandSubscription = vi.hoisted(() => vi.fn((_sessionId: string, _uid: string, onCards: (value: unknown) => void) => {
   onCards({ sessionId: 's1', ownerUid: 'u1', revision: 0, cards: [] });
   return () => undefined;
@@ -19,10 +16,6 @@ const vipHandSubscription = vi.hoisted(() => vi.fn((_sessionId: string, _uid: st
 const connectedPlayersSubscription = vi.hoisted(() => vi.fn((_sessionId: string, onPlayers: (value: readonly Player[]) => void) => {
   onPlayers([]);
   return () => undefined;
-}));
-vi.mock('@/lib/shipDamageService', () => ({ assignShipDamage: assign, repairAllShipDamage: repair }));
-vi.mock('@/lib/vipCardService', () => ({
-  drawVipCard: vi.fn(), transferVipCard: vi.fn(), rerollVipUnrest: vipReroll,
 }));
 vi.mock('@/lib/firestore', () => ({
   subscribeVipCards: vipHandSubscription,
@@ -32,6 +25,17 @@ const session: GameSession = { id: 's1', name: 'Test', joinCode: 'TEST', phase: 
 const me: Player = { uid: 'u1', sessionId: 's1', displayName: 'Engineer', role: 'player', seatId: null, activeConsoleRoleId: 'admiral', joinedAt: '' };
 let transport: InMemoryCommandTransport;
 let sentFrom = 0;
+/** Damage results the in-memory server deals in order; each reply is bound to its request and ship. */
+let damageResults: Record<string, unknown>[] = [];
+const DEFAULT_DRAW = { destroyed: false, card: { card: '2♥', systemId: 'reactor', systemName: 'Reactor' }, recycled: false };
+function damageReply(callable: string, payload: Readonly<Record<string, unknown>>) {
+  const result = callable === 'addShipDamage' ? damageResults.shift() ?? DEFAULT_DRAW : { repaired: true };
+  return { ...result, vesselId: payload.shipId, idempotencyKey: payload.requestId };
+}
+/** Damage commands that reached the in-memory server. */
+function sentDamage(callable: 'addShipDamage' | 'repairAllShipDamage') {
+  return transport.calls.filter(call => call.callable === callable).map(call => call.payload);
+}
 function render(ui: ReactElement) {
   const client = createCommandClient(transport);
   return renderView(ui, { wrapper: ({ children }: { children: ReactNode }) =>
@@ -49,9 +53,13 @@ function runPayload(shipId: string, action: string, expectedRevision: number, ch
 beforeEach(() => {
   useSessionStore.setState({ session, me, connection: 'live', sessionSnapshotFreshness: 'server', gmInstance: null });
   // The in-memory server commits each maintenance request and echoes its identity.
-  transport = createInMemoryCommandTransport((_callable, payload) => ({ status: 'committed', ...payload }));
+  transport = createInMemoryCommandTransport((callable, payload) =>
+    callable === 'addShipDamage' || callable === 'repairAllShipDamage'
+      ? damageReply(callable, payload)
+      // VIP card replies bind through the vessel envelope's idempotency key.
+      : { status: 'committed', ...payload, vesselId: payload.shipId ?? 'dione', idempotencyKey: payload.requestId });
   sentFrom = 0;
-  assign.mockResolvedValue(undefined); repair.mockResolvedValue(undefined);
+  damageResults = [];
 });
 it.each(['aegis', 'capybara'])('keeps %s controls visible and only unlocks the current step', async shipId => {
   render(<MaintenanceSystems name={shipId} shipId={shipId} systems={[]} renderSystem={() => null} rations={null} />);
@@ -262,7 +270,28 @@ it('offers an owned VIP card on the open unrest check, showing dice and spending
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'VIP card to discard' }), 'party-deck');
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Unrest die to reroll' }), '1');
   await userEvent.click(screen.getByRole('button', { name: 'Discard card and reroll one die' }));
-  expect(vipReroll).toHaveBeenCalledWith('aegis', 'party-deck', 1, 4, undefined);
+  expect(transport.calls.filter(call => call.callable === 'rerollVipUnrest').map(call => call.payload)).toEqual([{
+    sessionId: 's1', shipId: 'aegis', cardId: 'party-deck', dieIndex: 1, expectedRevision: 4, requestId: expect.any(String) }]);
+});
+
+it('shows normalised copy instead of the server text when a VIP card draw is refused', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail: lounge rev 3 != 4'), { code: 'functions/permission-denied' });
+  });
+  useSessionStore.setState({ session: {
+    ...session,
+    currentTurn: 1,
+    shipDamage: { dione: { damagedSystemIds: [], destroyed: false } },
+    maintenanceCycles: { dione: { step: 5, revision: 3, results: {}, charges: ['vip-lounge'], refuelled: [] } },
+  } });
+  render(<DioneVipCards shipId="dione"
+    cycle={{ step: 5, revision: 3, charges: ['vip-lounge'] }}
+    damaged={false} />);
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Draw private VIP card' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('This command is not available to the current station.');
+  expect(screen.getByRole('alert')).not.toHaveTextContent('raw server detail');
 });
 
 it('keeps an owned card available for Coordination transfer after maintenance advances', async () => {
@@ -615,18 +644,19 @@ it.each(['aegis', 'capybara'])('lets only a GM assign damage beneath %s maintena
   const button = screen.getByRole('button', { name: 'Assign damage' });
   expect(screen.getByRole('button', { name: 'End maintenance cycle' }).compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await userEvent.click(button);
-  expect(assign).toHaveBeenCalledWith(shipId);
+  expect(sentDamage('addShipDamage')).toEqual([{ sessionId: 's1', shipId, instanceId: 'gm1', expectedRevision: 0,
+    requestId: expect.any(String) }]);
   act(() => useSessionStore.setState({ session: { ...session, shipDamage: { [shipId]: { damagedSystemIds: [], destroyed: true } } } }));
   expect(button).toBeDisabled();
   view.unmount();
 });
 
 it('notes the drawn card beside the GM control that applied damage', async () => {
-  assign.mockResolvedValue({
+  damageResults = [{
     destroyed: false,
     card: { card: '10♥', systemId: 'reactor', systemName: 'Reactor' },
     recycled: false,
-  });
+  }];
   useSessionStore.setState({
     me: { ...me, role: 'gm' },
     gmInstance: { id: 'gm1', uid: 'u1', sessionId: 's1', name: 'GM', deviceLabel: '', claimedAt: '' },
@@ -640,10 +670,12 @@ it('notes the drawn card beside the GM control that applied damage', async () =>
 });
 
 it('asks for a facilitator ruling when Capybara has no damage cards left', async () => {
-  assign.mockRejectedValueOnce({
-    code: 'functions/failed-precondition',
-    message: 'server-only detail',
-    details: { commandError: 'conflict', reason: 'capybara-damage-deck-exhausted' },
+  transport.handle(() => {
+    throw {
+      code: 'functions/failed-precondition',
+      message: 'server-only detail',
+      details: { commandError: 'conflict', reason: 'capybara-damage-deck-exhausted' },
+    };
   });
   useSessionStore.setState({
     me: { ...me, role: 'gm' },
@@ -658,18 +690,31 @@ it('asks for a facilitator ruling when Capybara has no damage cards left', async
   expect(screen.getByRole('alert')).not.toHaveTextContent('Refresh the live state and retry');
 });
 
+it('tells the GM to refresh when the ship changed before a damage draw committed', async () => {
+  damageResults = [{ status: 'stale', shipId: 'aegis', currentRevision: 2 }];
+  useSessionStore.setState({
+    me: { ...me, role: 'gm' },
+    gmInstance: { id: 'gm1', uid: 'u1', sessionId: 's1', name: 'GM', deviceLabel: '', claimedAt: '' },
+  });
+  render(<MaintenanceSystems name="AEGIS" shipId="aegis" systems={[]} renderSystem={() => null} rations={null} />);
+
+  await userEvent.click(screen.getByRole('button', { name: 'Assign damage' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'The live session changed before this command committed. Refresh the live state and retry.');
+  expect(screen.queryByText(/Damage applied/)).not.toBeInTheDocument();
+});
+
 it('stacks GM-assigned damage outcomes without clearing the current log line', async () => {
-  assign
-    .mockResolvedValueOnce({
-      destroyed: false,
-      card: { card: '10♥', systemId: 'reactor', systemName: 'Reactor' },
-      recycled: false,
-    })
-    .mockResolvedValueOnce({
-      destroyed: false,
-      card: { card: 'Q♥', systemId: 'command', systemName: 'Command and Control' },
-      recycled: false,
-    });
+  damageResults = [{
+    destroyed: false,
+    card: { card: '10♥', systemId: 'reactor', systemName: 'Reactor' },
+    recycled: false,
+  }, {
+    destroyed: false,
+    card: { card: 'Q♥', systemId: 'command', systemName: 'Command and Control' },
+    recycled: false,
+  }];
   useSessionStore.setState({
     me: { ...me, role: 'gm' },
     gmInstance: { id: 'gm1', uid: 'u1', sessionId: 's1', name: 'GM', deviceLabel: '', claimedAt: '' },
@@ -718,9 +763,11 @@ it('shows repair only to GMs and repairs a destroyed ship', async () => {
   useSessionStore.setState({ session: { ...session, shipDamage: { aegis: { damagedSystemIds: ['reactor'], destroyed: true } } } });
   render(<MaintenanceSystems name="AEGIS" shipId="aegis" systems={[]} renderSystem={() => null} rations={null} />);
   expect(screen.queryByRole('button', { name: 'Repair all damage' })).not.toBeInTheDocument();
-  act(() => useSessionStore.setState({ me: { ...me, role: 'gm' } }));
+  act(() => useSessionStore.setState({ me: { ...me, role: 'gm' },
+    gmInstance: { id: 'gm1', uid: 'u1', sessionId: 's1', name: 'GM', deviceLabel: '', claimedAt: '' } }));
   await userEvent.click(screen.getByRole('button', { name: 'Repair all damage' }));
-  expect(repair).toHaveBeenCalledWith('aegis');
+  expect(sentDamage('repairAllShipDamage')).toEqual([{ sessionId: 's1', shipId: 'aegis', instanceId: 'gm1',
+    expectedRevision: 0, requestId: expect.any(String) }]);
 });
 
 it('offers rollback only to the GM and sends the current revision', async () => {

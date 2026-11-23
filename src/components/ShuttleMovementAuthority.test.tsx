@@ -6,7 +6,6 @@ import {useSessionStore} from '@/store/useSessionStore';
 import {createCommandClient} from '@/lib/commandClient';
 import {CommandClientContext} from '@/lib/commandClientContext';
 import {createInMemoryCommandTransport, type InMemoryCommandTransport} from '@/lib/inMemoryCommandTransport';
-import type * as ShuttleDepartureServiceModule from '@/lib/shuttleDepartureService';
 let transport: InMemoryCommandTransport;
 const render = (ui: ReactElement) => renderView(
  <CommandClientContext.Provider value={createCommandClient(transport)}>{ui}</CommandClientContext.Provider>);
@@ -15,9 +14,6 @@ vi.mock('@/lib/firestore', () => ({
  subscribeConnectedPlayers: () => () => undefined,
  subscribeShuttleDeparture: subscribeDeparture,
 }));
-vi.mock('@/lib/shuttleDepartureService', async (importOriginal) => ({
- ...(await importOriginal<typeof ShuttleDepartureServiceModule>()),beginShuttleTransit:vi.fn(),
- completeShuttleArrival:vi.fn(),retargetShuttleTransit:vi.fn()}));
 const control={shuttleId:'starlight',ownerRoleId:'wing-commander',ownerUid:'wing',holderUid:'wing',revision:0};
 beforeEach(() => {
  subscribeDeparture.mockReset().mockImplementation((_session: unknown, _craft: unknown, onValue: (v: null) => void) => {onValue(null);return () => undefined;});

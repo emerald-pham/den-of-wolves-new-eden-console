@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { unlockPressAirspace } from '@/lib/airspaceService';
 import { useConsoleAccess } from '@/lib/consoleAccess';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import { AirspaceTimerControls } from './TurnPhaseTimer';
@@ -14,6 +15,7 @@ export default function AirspaceControl() {
   const freshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const me = useSessionStore((state) => state.me);
   const access = useConsoleAccess();
+  const commands = useCommandClient();
   const phase = phaseForSession(session);
   const [unlocking, setUnlocking] = useState(false);
   const [error, setError] = useState('');
@@ -39,11 +41,10 @@ export default function AirspaceControl() {
     setUnlocking(true);
     setError('');
     try {
-      await unlockPressAirspace();
-    } catch (cause) {
-      if (attempt === sequence.current && isCurrentSessionAuthority(authority) &&
+      const outcome = await unlockPressAirspace(commands);
+      if (outcome.kind === 'error' && attempt === sequence.current && isCurrentSessionAuthority(authority) &&
           useSessionStore.getState().session?.currentTurn === cycle)
-        setError(cause instanceof Error ? cause.message : 'Current airspace clearance could not be confirmed.');
+        setError(outcome.error.message);
     } finally {
       if (attempt === sequence.current) setUnlocking(false);
     }

@@ -1,12 +1,13 @@
 import { act, render, screen, within } from '@testing-library/react';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import AegisConsoleWorkspace from './AegisConsoleWorkspace';
 import { useSessionStore } from '@/store/useSessionStore';
 
-vi.mock('@/lib/airspaceService', () => ({ unlockPressAirspace: vi.fn() }));
-const { unlockPressAirspace } = await import('@/lib/airspaceService');
 vi.mock(import('@/lib/sessionService'), async (importOriginal) => ({
   ...await importOriginal(),
   buildFighter: vi.fn(),
@@ -63,7 +64,10 @@ it('routes the Admiral to the bounded fleet policy and defence coordination work
 
 it('keeps the Press airspace exception under AEGIS systems control and makes timer authority read-only', async () => {
   const user = userEvent.setup();
-  render(<AegisConsoleWorkspace roleId="admiral" galacticCoordinate="0000" fuel={3} />);
+  const transport = createInMemoryCommandTransport(() => ({}));
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <AegisConsoleWorkspace roleId="admiral" galacticCoordinate="0000" fuel={3} />
+  </CommandClientContext.Provider>);
 
   await user.click(screen.getByText('Systems control'));
   const control = screen.getByRole('region', { name: 'Airspace control' });
@@ -72,7 +76,7 @@ it('keeps the Press airspace exception under AEGIS systems control and makes tim
   expect(screen.getByRole('button', { name: /airspace open timer.*no manual control/i })).toBeDisabled();
   expect(control).toHaveTextContent(/non-affiliated vessels.*closed/i);
   await user.click(screen.getByRole('button', { name: /unlock airspace.*press/i }));
-  expect(unlockPressAirspace).toHaveBeenCalledOnce();
+  expect(transport.calls.map(({ callable }) => callable)).toEqual(['unlockPressAirspace']);
 });
 
 it('holds the Press exception when no matching authoritative airspace phase exists', async () => {

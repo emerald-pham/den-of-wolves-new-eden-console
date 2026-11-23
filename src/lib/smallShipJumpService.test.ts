@@ -1,12 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Player } from '@/types/game';
 import { createCommandClient, type CommandClient } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
-import { runSmallShipMaintenance } from './smallShipService';
 import { chargeSmallShipJumpDrive, smallShipJumpAction, smallShipJumpWorkspaceRead } from './smallShipJumpService';
-
-vi.mock('./smallShipService', () => ({ runSmallShipMaintenance: vi.fn() }));
 
 let transport: InMemoryCommandTransport;
 let client: CommandClient;
@@ -37,7 +34,6 @@ function installCaptain(overrides: Partial<Player> = {}) {
 beforeEach(() => {
   transport = createInMemoryCommandTransport();
   client = createCommandClient(transport, () => 'jump-stable');
-  vi.mocked(runSmallShipMaintenance).mockReset();
   installCaptain();
   Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
 });
@@ -95,19 +91,20 @@ describe('authenticated small-craft jump service', () => {
         },
       },
     } as GameSession);
-    vi.mocked(runSmallShipMaintenance).mockResolvedValue({ status: 'committed' } as never);
+    transport.handle(() => ({ status: 'committed' }));
 
     const command = {
       expectedCycleRevision: 9, requestId: 'charge-stable', consoles: ['missile-array', 'jump-drive'],
     };
-    await expect(chargeSmallShipJumpDrive('gorgoneion', command)).resolves.toMatchObject({
+    // The charge keeps its caller's request id, so it is sent on the client's transport port.
+    await expect(chargeSmallShipJumpDrive('gorgoneion', command, false, transport)).resolves.toMatchObject({
       status: 'committed',
     });
-    expect(runSmallShipMaintenance).toHaveBeenCalledWith('gorgoneion', 'reactor', 9, {
-      consoles: ['missile-array', 'jump-drive'],
-    }, 'charge-stable');
+    expect(transport.calls).toEqual([{ callable: 'runSmallShipMaintenance', payload: {
+      sessionId: session.id, smallShipId: 'gorgoneion', action: 'reactor', expectedRevision: 9,
+      requestId: 'charge-stable', consoles: ['missile-array', 'jump-drive'],
+    } }]);
 
-    vi.mocked(runSmallShipMaintenance).mockClear();
     useSessionStore.getState().setSession({
       ...useSessionStore.getState().session!,
       turnPhase: {
@@ -119,8 +116,8 @@ describe('authenticated small-craft jump service', () => {
     } as GameSession);
     await expect(chargeSmallShipJumpDrive('gorgoneion', {
       expectedCycleRevision: 9, requestId: 'charge-too-late', consoles: ['missile-array', 'jump-drive'],
-    })).rejects.toThrow(/Team Phase/i);
-    expect(runSmallShipMaintenance).not.toHaveBeenCalled();
+    }, false, transport)).rejects.toThrow(/Team Phase/i);
+    expect(transport.calls).toHaveLength(1);
   });
 
   it('fails before a callable when the Captain role is pending, host projection is absent, or session is cached', async () => {
