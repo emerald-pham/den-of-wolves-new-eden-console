@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-import { CommandFailure, commandOutcomeUnknown, createCommandClient, expectReply, type ActionSpec, type ReadSpec } from './commandClient';
+import { causeOutcomeUnknown, CommandFailure, commandOutcomeUnknown, createCommandClient, expectReply, type ActionSpec, type ReadSpec } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 
 interface EchoReply { readonly status: 'committed'; readonly requestId: string; readonly value: number }
@@ -306,4 +306,35 @@ it('gives a code-less engine error the panel fallback instead of its text (C4)',
   expect(caughtErrorMessage(new TypeError("Cannot read properties of undefined (reading 'holderUid')"), 'Fallback.'))
     .toBe('Fallback.');
   expect(caughtErrorMessage(new Error('internal assertion: ledger rev 7'), 'Fallback.')).toBe('Fallback.');
+});
+
+it('treats a refusal kind the server declared as known even under a transport code, and starts the next send fresh', async () => {
+  const client = createCommandClient(transport);
+  const declared = Object.assign(serverError('unavailable', 'cycle changed'), { details: { commandError: 'stale-revision' } });
+  transport.handle(() => { throw declared; });
+  const result = await client.send(spec);
+  transport.handle((_callable, payload) => ({ status: 'committed', ...payload }));
+
+  await client.send(spec);
+
+  expect(result.kind === 'error' && commandOutcomeUnknown(result.error)).toBe(false);
+  const [first, next] = requestIds(transport);
+  expect(next).not.toBe(first);
+});
+
+it('answers the retry rule the same way for a raw cause and its normalised error (one source for the outbox and panels)', async () => {
+  const { normalizeCommandError } = await import('./commandErrors');
+  const causes = [
+    serverError('deadline-exceeded', 'x'),
+    serverError('aborted', 'x'),
+    serverError('failed-precondition', 'x'),
+    Object.assign(serverError('unavailable', 'x'), { details: { commandError: 'stale-revision' } }),
+    Object.assign(serverError('resource-exhausted', 'x'), { details: { kind: 'rate-limited' } }),
+    Object.assign(serverError('resource-exhausted', 'x'), { details: { commandError: 'rate-limited' } }),
+    serverError('resource-exhausted', 'x'),
+    new Error('code-less'),
+  ];
+
+  expect(causes.map(causeOutcomeUnknown)).toEqual(causes.map((cause) => commandOutcomeUnknown(normalizeCommandError(cause))));
+  expect(causes.map(causeOutcomeUnknown)).toEqual([true, true, false, false, false, false, true, true]);
 });
