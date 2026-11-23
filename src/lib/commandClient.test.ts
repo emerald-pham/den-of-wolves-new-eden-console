@@ -221,6 +221,16 @@ it('leaves binding to the reply parser when the action declares its reply carrie
   expect(result).toEqual({ kind: 'reply', reply: { status: 'committed', value: 4 } });
 });
 
+it('sends no request id for an action whose callable takes none, and leaves binding to the reply parser', async () => {
+  const client = createCommandClient(transport);
+  transport.handle(() => ({ status: 'committed', value: 4 }));
+
+  const result = await client.send({ ...spec, sendsRequestId: false });
+
+  expect(transport.calls).toEqual([{ callable: 'recordValue', payload: { sessionId: 's1', value: 4 } }]);
+  expect(result).toEqual({ kind: 'reply', reply: { status: 'committed', value: 4 } });
+});
+
 it('throws normalised copy, not the server text, for a caller that expects a reply', async () => {
   const client = createCommandClient(transport);
   transport.handle(() => { throw serverError('permission-denied', 'uid player-1 lacks seat doctor in ledger rev 9'); });
