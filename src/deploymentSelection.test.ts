@@ -317,3 +317,39 @@ describe('load-time statements outside start-up', () => {
     expect(beside.functions).toEqual(['castingCompanionCommand', 'rollDice']);
   });
 });
+
+// A start-up module whose declarations run side effects as they initialize.
+const REGISTRY_TREE: SourceTree = withChanges({
+  'functions/src/index.ts': `import { readRegistry, registerDefaults } from './registry';
+${BASE_TREE['functions/src/index.ts'] ?? ''}
+const seeded = registerDefaults('alpha');
+export const registryRead = onCall(async () => readRegistry('a'));
+`,
+  'functions/src/registry.ts': `const registry = new Map<string, number>();
+export function readRegistry(key: string): number | undefined {
+  return registry.get(key);
+}
+export function registerDefaults(name: string): number {
+  return registry.set(name, 0).size;
+}
+export const registered = registry.set('a', 1);
+`,
+});
+
+describe('side-effecting declarations', () => {
+  it('selects the users of a binding that a declaration initializer mutates', () => {
+    const registry = REGISTRY_TREE['functions/src/registry.ts'] ?? '';
+    const { functions } = select({
+      ...REGISTRY_TREE, 'functions/src/registry.ts': registry.replace("registry.set('a', 1)", "registry.set('a', 2)"),
+    }, REGISTRY_TREE);
+    expect(functions).toEqual(['registryRead']);
+  });
+
+  it('selects every function when a start-up declaration that nothing uses runs a changed call', () => {
+    const index = REGISTRY_TREE['functions/src/index.ts'] ?? '';
+    const { functions } = select({
+      ...REGISTRY_TREE, 'functions/src/index.ts': index.replace("registerDefaults('alpha')", "registerDefaults('beta')"),
+    }, REGISTRY_TREE);
+    expect(functions).toEqual(['loadCargo', 'registryRead', 'repairHull', 'rollDice']);
+  });
+});
