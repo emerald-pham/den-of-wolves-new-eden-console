@@ -31,7 +31,7 @@ import { findShip } from '@/data/ships';
 import { dockingForShuttle, SHUTTLECRAFT, shuttleDestinationIsAllowed } from '@/data/shuttles';
 import { RESOURCE_DEFINITIONS, type ResourceId } from '@/data/resources';
 import { SERVICE_SHUTTLE_IDS, serviceRechargeConsoleOptions } from '@/data/serviceShuttleRecharge';
-import type { NormalizedCommandError } from '@/lib/commandErrors';
+import { normalizeCommandError, type NormalizedCommandError } from '@/lib/commandErrors';
 import {
   captureBlacksmithRepairAuthority,
   hasCurrentBlacksmithRepairAuthority,
@@ -1073,7 +1073,8 @@ export default function ShuttleControl({ control }: Props) {
         setRepairSystemIds([]);
       }
     } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Blacksmith repair failed.');
+      // The shared repair ability still calls its callable directly; show only normalised copy.
+      setStatus(normalizeCommandError(cause).message);
     } finally {
       setPending(false);
     }
