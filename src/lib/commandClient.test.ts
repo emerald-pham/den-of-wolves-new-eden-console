@@ -80,7 +80,7 @@ it('starts a confirmed rejection fresh with a new request id', async () => {
   expect(next).not.toBe(first);
 });
 
-it('keeps the request id of an unknown outcome when a retry of it is refused, until a reply settles it', async () => {
+it('settles an unknown outcome\'s request id when a retry of it is refused, so the next send starts fresh', async () => {
   const client = createCommandClient(transport);
   transport.handle(() => { throw serverError('deadline-exceeded', 'deadline'); });
   await client.send(spec);
@@ -89,10 +89,26 @@ it('keeps the request id of an unknown outcome when a retry of it is refused, un
   transport.handle((_callable, payload) => ({ status: 'committed', ...payload }));
 
   await client.send(spec);
-  await client.send(spec);
 
-  const [first, refusedRetry, settled, next] = requestIds(transport);
-  expect([refusedRetry, settled]).toEqual([first, first]);
+  const [first, refusedRetry, next] = requestIds(transport);
+  expect(refusedRetry).toBe(first);
+  expect(next).not.toBe(first);
+});
+
+it('keeps an unknown outcome\'s request id across a refused attempt only for an action that opts in, until a reply settles it', async () => {
+  const client = createCommandClient(transport);
+  const probe = { ...spec, keepsUnknownRequestOnRefusal: true } as const;
+  transport.handle(() => { throw serverError('deadline-exceeded', 'deadline'); });
+  await client.send(probe);
+  transport.handle(() => { throw serverError('failed-precondition', 'rejected'); });
+  await client.send(probe);
+  transport.handle((_callable, payload) => ({ status: 'committed', ...payload }));
+
+  await client.send(probe);
+  await client.send(probe);
+
+  const [first, refusedProbe, settled, next] = requestIds(transport);
+  expect([refusedProbe, settled]).toEqual([first, first]);
   expect(next).not.toBe(first);
 });
 

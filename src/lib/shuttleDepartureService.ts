@@ -76,6 +76,8 @@ export function beginShuttleTransitAction(
 /**
  * Move the active leg to a new destination. The reply keeps the trip's own
  * transit id and the departure id, so it is bound to the trip and destination.
+ * The retry identity also binds the transit's current revision, so an uncertain
+ * retarget is never reused after the transit has moved on.
  */
 export function retargetShuttleTransitAction(
   shuttleId: string,
@@ -83,10 +85,13 @@ export function retargetShuttleTransitAction(
   destinationShipId: string,
   expectedControlRevision: number,
   expectedCycle: number,
+  transitRevision: number,
 ): ActionSpec<ShuttleTransitReply> {
+  const payload = { shuttleId, transitRequestId, destinationShipId, expectedControlRevision, expectedCycle };
   return {
     callable: 'retargetShuttleTransit',
-    payload: { shuttleId, transitRequestId, destinationShipId, expectedControlRevision, expectedCycle },
+    payload,
+    retryIdentity: JSON.stringify([payload, transitRevision]),
     replyEchoesRequest: false,
     parseReply: (data, request) => {
       const reply = transitReply(data, request.sessionId, shuttleId);
