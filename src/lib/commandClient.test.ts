@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-import { createCommandClient, type ActionSpec } from './commandClient';
+import { CommandFailure, createCommandClient, expectReply, type ActionSpec } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 
 interface EchoReply { readonly status: 'committed'; readonly requestId: string; readonly value: number }
@@ -145,4 +145,31 @@ it('keeps separate request ids for separate retry identities', async () => {
 
   const [first, other] = requestIds(transport);
   expect(other).not.toBe(first);
+});
+
+it('leaves binding to the reply parser when the action declares its reply carries no request id', async () => {
+  const client = createCommandClient(transport);
+  transport.handle(() => ({ status: 'committed', value: 4 }));
+
+  const result = await client.send({ ...spec, replyEchoesRequest: false });
+
+  expect(result).toEqual({ kind: 'reply', reply: { status: 'committed', value: 4 } });
+});
+
+it('throws normalised copy, not the server text, for a caller that expects a reply', async () => {
+  const client = createCommandClient(transport);
+  transport.handle(() => { throw serverError('permission-denied', 'uid player-1 lacks seat doctor in ledger rev 9'); });
+
+  const failure = await expectReply(client.send(spec)).catch((cause: unknown) => cause);
+
+  expect(failure).toBeInstanceOf(CommandFailure);
+  expect((failure as Error).message).toBe('This command is not available to the current station.');
+});
+
+it('resolves no reply for a caller that expects one when its duplicate was dropped', async () => {
+  const client = createCommandClient(transport);
+  transport.handle(() => new Promise(() => undefined));
+  void client.send(spec);
+
+  await expect(expectReply(client.send(spec))).resolves.toBeUndefined();
 });
