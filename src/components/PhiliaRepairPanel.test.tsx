@@ -231,6 +231,26 @@ it('keeps a failed request id for exact replay and exposes pending and error sta
     .toHaveTextContent('This repair was already recorded // 8 materials remain.');
 });
 
+it('offers no exact retry after a confirmed rejection and sends the next repair as a new request', async () => {
+  answerRepairs(
+    () => { throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' }); },
+    repairReply({ systemIds: ['reactor'] }),
+  );
+  requestIds = ['philia-repair-stable-id', 'philia-repair-fresh-id'];
+  renderPhilia();
+  const repair = screen.getByRole('region', { name: 'Philia console repair' });
+  fireEvent.click(within(repair).getByRole('checkbox', { name: 'Reactor' }));
+  fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+
+  expect(await within(repair).findByRole('alert')).toBeInTheDocument();
+  expect(within(repair).queryByRole('button', { name: 'Retry exact repair request' })).not.toBeInTheDocument();
+  expect(within(repair).queryByText(/same request id/i)).not.toBeInTheDocument();
+  fireEvent.click(within(repair).getByRole('button', { name: 'Repair selected consoles' }));
+  await waitFor(() => expect(repairCalls()).toHaveLength(2));
+  expect(repairCalls().map(({ payload }) => payload.requestId))
+    .toEqual(['philia-repair-stable-id', 'philia-repair-fresh-id']);
+});
+
 it('preserves selected consoles, waits for current projection, then retries stale state explicitly with a new request', async () => {
   const first = deferred<unknown>();
   answerRepairs(() => first.promise, repairReply());
