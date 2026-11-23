@@ -16,7 +16,7 @@ import {
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, PhiliaRepairLedger, Player, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import { memberConsoleRepairLedger } from '../../functions/src/memberSession';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 
 interface Props {
@@ -229,6 +229,8 @@ export default function PhiliaRepairPanel({ control, docking, fuelled }: Props) 
       const outcome = await commands.send(action);
       if (outcome.kind === 'dropped' || !hasCurrentPhiliaRepairAuthority(authority)) return;
       if (outcome.kind === 'error') {
+        // Only an unknown outcome may have committed, so only it keeps the exact retry.
+        if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
         setError({ checkpoint, message: outcome.error.message });
         return;
       }
