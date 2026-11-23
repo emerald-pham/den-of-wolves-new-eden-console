@@ -41,9 +41,10 @@ export default function VipHostMaintenanceRerollControl({
       setBenefit(next);
       setChecked(true);
       setError(null);
-    }, (cause) => {
+    }, () => {
       if (!active) return;
-      setError(cause.message);
+      // A listener error's text is never shown to players.
+      setError('The hosted maintenance benefit is unavailable. Refresh the ship console and try again.');
       setChecked(true);
     });
     return () => { active = false; unsubscribe(); };
