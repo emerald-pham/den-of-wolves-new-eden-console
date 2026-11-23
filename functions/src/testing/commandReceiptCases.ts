@@ -357,9 +357,9 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       ['a facilitator on a player-only action', [['active-player', 'player-role']], caller({ player: facilitator }),
         { code: 'permission-denied', message: 'Only a player may take this action.',
           details: { commandError: 'unauthorized', admissionDenial: 'not-player-role' } }],
-      ['a player on a facilitator console action', [['active-player', 'gm-role', 'console-holder']], caller(),
-        { code: 'permission-denied', message: 'Only a facilitator may take this action.',
-          details: { commandError: 'unauthorized', admissionDenial: 'not-gm-role' } }],
+      ['a player on a facilitator-only action', [['active-player', 'verified-facilitator']], caller(),
+        { code: 'permission-denied', message: 'Active GM instance required.',
+          details: { commandError: 'unauthorized', admissionDenial: 'not-verified-facilitator' } }],
     ];
 
     it.each(refusals)('%s is refused with its shared denial before the receipt or step', async (_name, declared, actor, denial) => {
