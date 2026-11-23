@@ -5,6 +5,7 @@ import { laterCycleMissionOpportunityIds, missionOpportunityDocumentPath, missio
   parseStoredMissionOpportunity, type MissionOpportunityEligibility } from './missionEligibility';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
 import { requireSignedInUid } from './actor';
+import { createBoaChoiceStore, type BoaChoiceTransaction } from './boaChoiceStore';
 import type {
   BoaMissionReclamationChoiceReply,
   BoaMissionReclamationLapsedChoice,
@@ -296,6 +297,7 @@ export interface BoaMissionReclamationCallableRequest {
 }
 
 export function createBoaMissionReclamationCallables(dependencies: BoaMissionReclamationCallableDependencies) {
+  const boaChoices = createBoaChoiceStore(dependencies.db);
   return {
     readBoaMissionReclamationWorkspace: async (
       request: BoaMissionReclamationCallableRequest,
@@ -320,7 +322,7 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
         const [navigation, opportunitiesRead, choicesRead] = await Promise.all([
           transaction.get(dependencies.db.doc(`sessions/${sessionId}/serverState/navigation`)),
           transaction.get(dependencies.db.collection(`sessions/${sessionId}/missionOpportunities`)),
-          transaction.get(dependencies.db.collection(`sessions/${sessionId}/boaMissionReclamationChoices`)),
+          boaChoices.readChoices(rawTransaction as BoaChoiceTransaction, sessionId),
         ]);
         const navigationSnapshot = requireDocument(navigation, 'Current navigation');
         if (!navigationSnapshot.exists || !isRecord(navigationSnapshot.get('shipGalacticCoordinates'))) {
@@ -328,8 +330,8 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
         }
         const coordinates = navigationSnapshot.get('shipGalacticCoordinates') as Data;
         const opportunityDocs = requireQuery(opportunitiesRead).docs;
-        const choiceDocs = requireQuery(choicesRead).docs;
-        const choicesById = new Map(choiceDocs.map((choice) => [choice.id, choice]));
+        if (!choicesRead) fail('failed-precondition', 'The mission opportunity workspace is unavailable.');
+        const choicesById = choicesRead;
         const recordedIds = new Set(opportunityDocs.filter(({ exists }) => exists).map(({ id }) => id));
         const lapsedChoices: BoaMissionReclamationLapsedChoice[] = [];
         const local = opportunityDocs.flatMap((opportunitySnapshot) => {
@@ -346,8 +348,7 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
             requireDocument(await transaction.get(dependencies.db.doc(path)), 'The mission-start record'))))
             .some(({ exists }) => exists)));
         const opportunities = local.flatMap(({ opportunity, definition }, index) => {
-          const currentChoice = choicesById.get(opportunity.id);
-          const choice = currentChoice?.data();
+          const choice = choicesById.get(opportunity.id);
           // A choice lapses only inside the deal that starts its mission, so report it before the
           // started filter below; that filter applies only to what is offered.
           if (isRecord(choice) && choice.status === 'lapsed') {
@@ -408,9 +409,6 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
         const missionOpportunityRef = dependencies.db.doc(
           missionOpportunityDocumentPath(command.sessionId, command.missionOpportunityId),
         );
-        const choiceRef = dependencies.db.doc(
-          `sessions/${command.sessionId}/boaMissionReclamationChoices/${command.missionOpportunityId}`,
-        );
         const [startPath, missionPath] = missionStartDocumentPaths(command.sessionId, command.missionOpportunityId);
         const startRef = dependencies.db.doc(startPath);
         const missionRef = dependencies.db.doc(missionPath);
@@ -425,7 +423,8 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
           dependencies.db.doc(`sessions/${command.sessionId}/fleetGroups/${groupId}`),
         ), 'The current fleet group');
         const [opportunityRead, choiceRead, startRead, missionRead, navigationRead] = await Promise.all([
-          transaction.get(missionOpportunityRef), transaction.get(choiceRef),
+          transaction.get(missionOpportunityRef),
+          boaChoices.readChoice(rawTransaction as BoaChoiceTransaction, command.sessionId, command.missionOpportunityId),
           transaction.get(startRef), transaction.get(missionRef),
           transaction.get(dependencies.db.doc(`sessions/${command.sessionId}/serverState/navigation`)),
         ]);
@@ -454,8 +453,7 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
         const definition = missionCardForCode(opportunity.siteCode);
         const task = definition?.opportunities.find(({ id }) => id === command.taskOpportunityId);
         if (!task) fail('invalid-argument', 'Choose one printed mission-card task from this location.');
-        const currentChoiceSnapshot = requireDocument(choiceRead, 'The current Boa choice');
-        const currentChoice = currentChoiceSnapshot.exists ? currentChoiceSnapshot.data() : undefined;
+        const currentChoice = choiceRead;
         const currentChoiceRevision = currentChoice === undefined ? 0 : isRecord(currentChoice) &&
           currentChoice.status === 'selected' && Number.isSafeInteger(currentChoice.revision) &&
           (currentChoice.revision as number) > 0 ? currentChoice.revision as number : -1;
@@ -482,21 +480,10 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
           status: 'committed', sessionId: command.sessionId, requestId: command.requestId,
           missionOpportunityId: opportunity.id, taskOpportunityId: task.id, choiceRevision,
         };
-        const timestamp = dependencies.serverTimestamp();
-        const nextChoice = {
-          type: 'boa-mission-reclamation-choice', schemaVersion: 1, status: 'selected',
-          sessionId: command.sessionId, opportunityId: opportunity.id,
-          groupId: opportunity.groupId, chart: opportunity.chart,
-          coordinate: opportunity.coordinate, siteCode: opportunity.siteCode,
-          sourceCycle: opportunity.sourceCycle, actorUid, actorRoleId: ROLE_ID,
-          opportunityTaskId: task.id, controlRevision: context.controlRevision,
-          revision: choiceRevision, requestId: command.requestId,
-          updatedAt: timestamp,
-        };
-        transaction.set(choiceRef, nextChoice);
-        // Facilitator-only deal-preview flag: which location has a pending choice, never which task.
-        transaction.update(sessionRef, {
-          [`boaReclamationPending.${opportunity.id}`]: true, updatedAt: timestamp,
+        boaChoices.createChoice(rawTransaction as BoaChoiceTransaction, {
+          sessionId: command.sessionId, opportunity, actorUid, taskOpportunityId: task.id,
+          controlRevision: context.controlRevision, revision: choiceRevision, requestId: command.requestId,
+          timestamp: dependencies.serverTimestamp(),
         });
         dependencies.commandMarkers.create(rawTransaction, expectedFingerprint, reply);
         return reply;

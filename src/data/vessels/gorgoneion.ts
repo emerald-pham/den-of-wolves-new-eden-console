@@ -14,6 +14,7 @@ export default defineSupplementalVessel({
   description: 'An optional frigate auxiliary vessel for an expanded fleet line-up.',
   flag: icn,
   color: 'var(--cic-faction-icn)',
+  repairDrones: { callable: 'repairGorgoneionWithDrones', materialsSpent: 3, maxConsoles: 1 },
   printedStatistics: {
     capacity: null,
     population: 1_000,

@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { localGmAccessConfiguration, localGmAccessPlugin } from './scripts/local-gm-access.mjs';
 import { castingCompanionRoutePlugin } from './scripts/casting-companion-route.mjs';
+import { productionBuildGuardPlugin } from './scripts/production-build-guard.mjs';
 import { SITE_ACCESS_CHUNK, SITE_ACCESS_SOURCE } from './scripts/verify-deployment.mjs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve as resolvePath } from 'node:path';
@@ -117,7 +118,7 @@ export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_');
 
   return {
-    plugins: [castingCompanionRoutePlugin(), localGmAccessPlugin(localGmAccessConfiguration(command, env)), react(), changelogDisplayDevAsset, changelogDisplayBuildAsset, buildVersionMetadata, serviceWorkerPrecache],
+    plugins: [productionBuildGuardPlugin(), castingCompanionRoutePlugin(), localGmAccessPlugin(localGmAccessConfiguration(command, env)), react(), changelogDisplayDevAsset, changelogDisplayBuildAsset, buildVersionMetadata, serviceWorkerPrecache],
     ...(process.env.TICKER_SMOKE_CACHE_DIR
       ? { cacheDir: resolvePath(process.env.TICKER_SMOKE_CACHE_DIR) }
       : {}),
