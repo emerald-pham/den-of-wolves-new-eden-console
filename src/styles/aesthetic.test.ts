@@ -247,6 +247,23 @@ describe('the fleet transmission', () => {
     expect(intrusion).not.toContain('translateY(calc(100% + 15rem))');
   });
 
+  it('sweeps the transmission scan like a slow, uneven analogue radar trace', () => {
+    const intrusion = SHEETS.find(({ name }) => name === 'src/styles/intrusion.css')?.css ?? '';
+    const scanRule = intrusion.match(/\.turn-start-announcement__console::after\s*\{([^}]*)\}/)?.[1] ?? '';
+    const keyframes = intrusion.match(/@keyframes turn-start-scan\s*\{([^]*?\})\s*\}/)?.[1] ?? '';
+    const stops = [...keyframes.matchAll(/top:\s*(-?[\d.]+)%?/g)].map((match) => Number(match[1]));
+
+    // Slow: at least 8 s per sweep (it was a 5.2 s digital wipe).
+    expect(Number(scanRule.match(/animation:\s*turn-start-scan\s+([\d.]+)s/)?.[1])).toBeGreaterThanOrEqual(8);
+    // Uneven: many intermediate stops, including at least one slip back up the frame.
+    expect(stops.length).toBeGreaterThanOrEqual(8);
+    expect(stops.some((top, index) => index > 0 && top < stops[index - 1]!)).toBe(true);
+    // Phosphor afterglow: a trail taller than the 1px trace, plus a stepped brightness flicker.
+    expect(scanRule).not.toMatch(/(^|[\s;])height:\s*1px/);
+    expect(scanRule).toMatch(/turn-start-scan-flicker[^;]*steps\(/);
+    expect(intrusion).toContain('@keyframes turn-start-scan-flicker');
+  });
+
   it('codifies the danger-red second-press confirmation treatment', () => {
     const cic = SHEETS.find(({ name }) => name === 'src/styles/cic.css')?.css ?? '';
     const intrusion = SHEETS.find(({ name }) => name === 'src/styles/intrusion.css')?.css ?? '';

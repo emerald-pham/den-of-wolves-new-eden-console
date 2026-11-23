@@ -34,6 +34,17 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
     ],
   },
   {
+    version: '0.5.83',
+    implementationProgress: {
+      completed: 703, total: 751, percentage: '93.61%',
+      done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
+    },
+    changes: [
+      'The scan line on the fleet transmission now sweeps like an old radar trace: slower and uneven, flickering, and leaving a fading glow behind it. With reduced motion it stays still.',
+      '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    ],
+  },
+  {
     version: '0.5.82',
     implementationProgress: {
       completed: 703, total: 751, percentage: '93.61%',
