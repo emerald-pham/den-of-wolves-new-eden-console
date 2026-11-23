@@ -145,3 +145,37 @@ test('the deploy command checks the Hosting directory it publishes', () => {
   assert.match(readFileSync('scripts/deploy-firebase-surfaces.mjs', 'utf8'),
     /deployFirebaseSurfaces\(\{[^}]*distDirectory: 'dist'/);
 });
+
+test('a Hosting release refuses a dist built for another project, before any deployment', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dow-other-project-'));
+  try {
+    const distDirectory = await castingDist(directory, '1', { projectId: 'demo-other-project' });
+    let calls = 0;
+    await assert.rejects(deployFirebaseSurfaces({ project, deployOnly: 'hosting', distDirectory,
+      run: async () => { calls += 1; }, log: () => {} }), /built for demo-other-project, not demo-deploy-batches/);
+    assert.equal(calls, 0);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('a Hosting release refuses a demo- dist wired to the emulators, before any deployment', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dow-emulator-dist-'));
+  try {
+    const distDirectory = await castingDist(directory, '1', { emulators: '1' });
+    let calls = 0;
+    await assert.rejects(deployFirebaseSurfaces({ project, deployOnly: 'hosting', distDirectory,
+      run: async () => { calls += 1; }, log: () => {} }), /VITE_USE_EMULATORS=1/);
+    assert.equal(calls, 0);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('a Hosting release refuses a dist with no build target record', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dow-unrecorded-dist-'));
+  try {
+    const distDirectory = await castingDist(directory, '1');
+    await rm(join(distDirectory, 'build-target.json'), { force: true });
+    let calls = 0;
+    await assert.rejects(deployFirebaseSurfaces({ project, deployOnly: 'hosting', distDirectory,
+      run: async () => { calls += 1; }, log: () => {} }), /build-target\.json/);
+    assert.equal(calls, 0);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
