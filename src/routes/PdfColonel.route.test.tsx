@@ -47,10 +47,6 @@ vi.mock('@/lib/sessionService', async (importOriginal) => ({
   commitWolfBoardingSpecialChoice: boardingService.commitSpecial,
   getWolfBoardingDefenceChoice: boardingService.readDefence,
 }));
-vi.mock('@/lib/pdfFighterAceService', () => ({
-  getPdfFighterAcePermissionView: aceService.read,
-  grantPdfFighterAcePermission: aceService.grant,
-}));
 vi.mock('@/lib/fleetGroupService', async (importOriginal) => ({
   ...(await importOriginal<typeof FleetGroupServiceModule>()),
   createCurrentFleetGroupActions: () => ({ relayPdfNews: relayService.relay }),
@@ -108,6 +104,8 @@ let commands: CommandClient;
 function inMemoryServer(callable: string, payload: Readonly<Record<string, unknown>>): unknown {
   if (callable === 'getWolfEscortRangeActionChoice') return rangeService.read(payload);
   if (callable === 'commitWolfEscortRangeActionChoice') return rangeService.commit(payload);
+  if (callable === 'getPdfFighterAcePermissionView') return aceService.read(payload);
+  if (callable === 'grantPdfFighterAcePermission') return aceService.grant(payload);
   throw new Error(`No in-memory reply for ${callable}.`);
 }
 
@@ -314,12 +312,17 @@ it('keeps Fighter Ace permission grantable through the range steps after targeti
   rangeService.read.mockResolvedValue(null);
   const aceView = (status: 'ready' | 'granted' | 'closed', reason: string | null = null) => ({
     type: 'pdf-fighter-ace-permission-view', sessionId: 's1', attackId: 'attack-1', turn: 1, revision: 3,
-    range: 'medium', sourceId: 'pdf-escort-fighter-wing', sourceLabel: 'P.D.F. Escort Fighter Wing',
+    range: 'medium', sourceId: 'pdf-escort-fighter-wing', sourceLabel: 'PDF Escort Fighter Wing',
     status, reason, fighters: 4, availableFighterIndexes: status === 'ready' ? [0, 1, 2, 3] : [],
   });
   let granted = false;
   aceService.read.mockImplementation(async () => granted ? aceView('granted') : aceView('ready'));
-  aceService.grant.mockImplementation(async () => { granted = true; return { status: 'committed' }; });
+  aceService.grant.mockImplementation(async (payload: Record<string, unknown>) => {
+    granted = true;
+    return { status: 'committed', type: 'pdf-fighter-ace-permission', sessionId: 's1', requestId: payload.requestId,
+      attackId: 'attack-1', turn: 1, revision: 4, sourceId: 'pdf-escort-fighter-wing', fighterIndex: 0,
+      permissionRevision: 1, actorRoleId: PDF_ROLE };
+  });
   act(() => attackFeed.publish(memberView('medium-range', 3)));
   render(<ColonelRoutes initial="/console" />);
 
@@ -331,7 +334,7 @@ it('keeps Fighter Ace permission grantable through the range steps after targeti
   const authorize = await within(ace).findByRole('button', { name: 'Authorize Fighter Ace' });
   expect(authorize).toBeEnabled();
   await user.click(authorize);
-  expect(aceService.grant).toHaveBeenCalledWith({
+  expect(aceService.grant).toHaveBeenCalledWith({ sessionId: 's1', requestId: expect.any(String),
     attackId: 'attack-1', expectedRevision: 3, sourceId: 'pdf-escort-fighter-wing', fighterIndex: 0,
   });
   expect(await within(ace).findByText('A fighter slot is already authorized for this attack.')).toBeVisible();
