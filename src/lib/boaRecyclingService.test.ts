@@ -1,20 +1,18 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { boaRecyclingAction, type BoaRecyclingCommand } from './boaRecyclingService';
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
-import { recycleWithBoa } from './boaRecyclingService';
-
+const requestId = 'boa-recycling-1';
 const command = {
-  requestId: 'boa-recycling-1', recipeId: 'food' as const,
+  recipeId: 'food' as const,
   expectedControlRevision: 2, expectedRecyclingRevision: 4,
   expectedCycle: 5, expectedHostShipId: 'aegis',
 };
 const response = (status: 'committed' | 'replayed' = 'committed') => ({
   data: {
-    status, sessionId: 's1', requestId: command.requestId, shuttleId: 'boa',
+    status, sessionId: 's1', requestId, shuttleId: 'boa',
     hostShipId: 'aegis', recipeId: 'food', resourceId: 'food', resourceCost: 6,
     hostResourceRemaining: 2, scrapRemaining: 7, cycle: 5,
     recyclingRevision: 5, exchangesThisCycle: 2,
@@ -22,7 +20,7 @@ const response = (status: 'committed' | 'replayed' = 'committed') => ({
 });
 const staleResponse = (patch: Record<string, unknown> = {}) => ({
   data: {
-    status: 'stale', sessionId: 's1', requestId: command.requestId, shuttleId: 'boa',
+    status: 'stale', sessionId: 's1', requestId, shuttleId: 'boa',
     recipeId: command.recipeId, expectedHostShipId: command.expectedHostShipId,
     expectedControlRevision: command.expectedControlRevision, currentControlRevision: 3,
     expectedRecyclingRevision: command.expectedRecyclingRevision, currentRecyclingRevision: 5,
@@ -36,8 +34,16 @@ function updateSession(patch: Record<string, unknown>): void {
   useSessionStore.getState().setSession({ ...current, ...patch });
 }
 
+let transport: InMemoryCommandTransport;
+
+/** Send one Boa exchange through the command module, answered with this wire reply. */
+function send(reply: unknown, exchange: BoaRecyclingCommand = command) {
+  transport.handle(() => reply);
+  return createCommandClient(transport, () => requestId).send(boaRecyclingAction(exchange));
+}
+
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
+  transport = createInMemoryCommandTransport();
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner', createdAt: '', updatedAt: '',
@@ -64,34 +70,27 @@ beforeEach(() => {
 });
 
 it('sends the expected docked-host command and validates its exact reply', async () => {
-  mocks.call.mockResolvedValue(response());
-  await expect(recycleWithBoa(command)).resolves.toEqual({
+  await expect(send(response().data)).resolves.toEqual({ kind: 'reply', reply: {
     status: 'committed', hostShipId: 'aegis', recipeId: 'food', resourceId: 'food',
     resourceCost: 6, hostResourceRemaining: 2, scrapRemaining: 7,
     cycle: 5, recyclingRevision: 5, exchangesThisCycle: 2,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'recycleWithBoa');
-  expect(mocks.call).toHaveBeenCalledWith({
-    sessionId: 's1', ...command,
-  });
+  } });
+  expect(transport.calls).toEqual([{ callable: 'recycleWithBoa', payload: {
+    sessionId: 's1', requestId, ...command,
+  } }]);
 });
 
-it('accepts an exact replay and rejects malformed or cache-backed calls', async () => {
-  mocks.call.mockResolvedValue(response('replayed'));
-  await expect(recycleWithBoa(command)).resolves.toMatchObject({ status: 'replayed' });
-  mocks.call.mockResolvedValue({ data: { ...response().data, requestId: 'different' } });
-  await expect(recycleWithBoa(command)).rejects.toThrow(/malformed/i);
-  await expect(recycleWithBoa({ ...command, recipeId: 'securityTeams' as never })).rejects.toThrow(/invalid/i);
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(recycleWithBoa(command)).rejects.toThrow(/live session state/i);
-  expect(mocks.call).toHaveBeenCalledTimes(2);
+it('accepts an exact replay and rejects malformed calls', async () => {
+  await expect(send(response('replayed').data))
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'replayed' } });
+  await expect(send({ ...response().data, requestId: 'different' })).resolves.toMatchObject({ kind: 'error' });
+  expect(() => boaRecyclingAction({ ...command, recipeId: 'securityTeams' as never })).toThrow(/invalid/i);
+  expect(transport.calls).toHaveLength(2);
 });
 
 it('accepts only the minimal request-bound stale revision envelope', async () => {
-  mocks.call.mockResolvedValue(staleResponse());
-  await expect(recycleWithBoa(command)).resolves.toEqual(staleResponse().data);
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'recycleWithBoa');
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1', ...command });
+  await expect(send(staleResponse().data)).resolves.toEqual({ kind: 'reply', reply: staleResponse().data });
+  expect(transport.calls).toEqual([{ callable: 'recycleWithBoa', payload: { sessionId: 's1', requestId, ...command } }]);
   expect(Object.keys(staleResponse().data).sort()).toEqual([
     'currentControlRevision', 'currentCycle', 'currentRecyclingRevision',
     'expectedControlRevision', 'expectedCycle', 'expectedHostShipId',
@@ -109,8 +108,7 @@ it.each([
   ['future revision', { currentControlRevision: 1 }],
   ['extra private field', { holderUid: 'holder' }],
 ])('rejects stale recovery with %s', async (_label, patch) => {
-  mocks.call.mockResolvedValue(staleResponse(patch));
-  await expect(recycleWithBoa(command)).rejects.toThrow(/malformed|authority/i);
+  await expect(send(staleResponse(patch).data)).resolves.toMatchObject({ kind: 'error' });
 });
 
 it.each([
@@ -128,11 +126,10 @@ it.each([
   ['Capybara disabled', () => updateSession({ capybaraEnabled: false })],
   ['Capybara removed from the active vessels', () => updateSession({ activeVesselIds: ['aegis'] })],
 ])('rejects a delayed stale response after %s', async (_label, changeAuthority) => {
-  let resolve!: (value: ReturnType<typeof staleResponse>) => void;
-  mocks.call.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-  const pending = recycleWithBoa(command);
+  let resolve!: (value: unknown) => void;
+  const pending = send(new Promise((done) => { resolve = done; }));
   await Promise.resolve();
   changeAuthority();
-  resolve(staleResponse());
-  await expect(pending).rejects.toThrow(/authority|current|reconnect/i);
+  resolve(staleResponse().data);
+  await expect(pending).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });

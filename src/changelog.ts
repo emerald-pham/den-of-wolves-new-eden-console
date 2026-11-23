@@ -27,6 +27,18 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
+      'When a Wolf attack aftermath choice cannot be recorded (Doctor Medical Aid, Warrior Salvage Drones, or Macaw or Boa Scrap collection), the panel now says what to do next in plain language instead of showing an internal server message.',
+      'Most ship and shuttle console actions now do the same when they cannot be completed: shuttle handoffs, departures, cargo, evacuation and recharges; shuttle repairs, recycling, mining, harvests and couriers; Endeavour research and devices; ship maintenance; and escort and Fighter Ace choices. A tap that timed out is retried as the same request, so it happens only once.',
+      '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    ],
+  },
+  {
+    version: '0.5.82',
+    implementationProgress: {
+      completed: 703, total: 751, percentage: '93.61%',
+      done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
+    },
+    changes: [
       'On the opening screen, every readout now stays inside its panel on wide screens, and with enlarged text the page no longer scrolls sideways: on tablets and landscape phones the readouts move to two columns, and the Settings button no longer covers the top line on a narrow phone.',
       '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
     ],

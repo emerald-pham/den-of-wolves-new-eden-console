@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { repairConsolesFromMacaw, type MacawRepairCommand } from '@/lib/macawRepairService';
+import { macawRepairAction, type MacawRepairCommand } from '@/lib/macawRepairService';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -142,6 +144,7 @@ export default function MacawRepairPanel({ control, docking, fuelled, hostName, 
   const [retry, setRetry] = useState<MacawExactRetry | null>(null);
   const [staleRecovery, setStaleRecovery] = useState<MacawStaleRecovery | null>(null);
   const pendingRef = useRef<SessionAuthorityCheckpoint | null>(null);
+  const commands = useCommandClient();
   const identity = `${session.id}:${me.uid}`;
   const authorityBase = useRef<{
     identity: string;
@@ -243,8 +246,7 @@ export default function MacawRepairPanel({ control, docking, fuelled, hostName, 
     if (retry && !hasCurrentMacawHolderAuthority(retry.binding, true)) return;
     const freshStaleRetry = staleRecovery !== null;
     if (freshStaleRetry && !canRetryStale) return;
-    const command = retry?.command ?? {
-      requestId: window.crypto.randomUUID(),
+    const command: MacawRepairCommand = retry?.command ?? {
       systemIds: [...systemIds],
       expectedControlRevision: currentControl.revision,
       expectedRepairRevision: repairRevision,
@@ -257,19 +259,20 @@ export default function MacawRepairPanel({ control, docking, fuelled, hostName, 
     pendingRef.current = checkpoint;
     setPending(true); setError(''); setMessage(''); setRetry({ command, binding }); setStaleRecovery(null);
     try {
-      const result = await repairConsolesFromMacaw(command);
-      if (result.status === 'stale') {
-        const sameSystemIds = result.systemIds.length === command.systemIds.length &&
-          result.systemIds.every((id, index) => id === [...command.systemIds].sort()[index]);
-        if (result.sessionId !== binding.sessionId || result.requestId !== command.requestId ||
-            result.shuttleId !== 'macaw' || result.expectedHostShipId !== command.expectedHostShipId ||
-            !sameSystemIds || result.expectedControlRevision !== command.expectedControlRevision ||
-            result.expectedRepairRevision !== command.expectedRepairRevision ||
-            result.expectedCycle !== command.expectedCycle) {
-          setRetry(null);
-          setError('Macaw repair returned an invalid stale request binding. Refresh before retrying.');
-          return;
+      const outcome = await commands.send(macawRepairAction(command));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        if (hasCurrentMacawHolderAuthority(binding, true)) {
+          if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
+          setError(outcome.error.message);
+        } else {
+          setRetry(null); setStaleRecovery(null);
+          setError('Macaw repair authority or Coordination changed while the request was pending.');
         }
+        return;
+      }
+      const result = outcome.reply;
+      if (result.status === 'stale') {
         if (!hasCurrentMacawHolderAuthority(binding, true)) {
           setRetry(null); setStaleRecovery(null);
           setError('Macaw repair authority or Coordination changed while the request was pending.');
@@ -289,13 +292,10 @@ export default function MacawRepairPanel({ control, docking, fuelled, hostName, 
         ? `This repair was already recorded // ${result.scrapRemaining} Scrap remain.`
         : `Repaired ${result.systemIds.length} console${result.systemIds.length === 1 ? '' : 's'} // ${result.scrapRemaining} Scrap remain.`);
       setRetry(null); setStaleRecovery(null); setSystemIds([]);
-    } catch (cause) {
-      if (hasCurrentMacawHolderAuthority(binding, true)) {
-        setError(cause instanceof Error ? cause.message : 'Macaw repair failed.');
-      } else {
-        setRetry(null); setStaleRecovery(null);
-        setError('Macaw repair authority or Coordination changed while the request was pending.');
-      }
+    } catch {
+      // Only the client-side action builder throws: the holder, selection or dock moved before sending.
+      setRetry(null); setStaleRecovery(null);
+      setError('Macaw repair authority or Coordination changed while the request was pending.');
     } finally {
       if (pendingRef.current === checkpoint) {
         pendingRef.current = null;

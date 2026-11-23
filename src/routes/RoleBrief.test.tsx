@@ -4,7 +4,12 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { useSessionStore } from '@/store/useSessionStore';
+import type { ReactNode } from 'react';
 import type { GameSession } from '@/types/game';
+import type * as MissionSupportServiceModule from '@/lib/gorgoneionMissionSupportService';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import RoleBrief from './RoleBrief';
 
 const awayMissionMocks = vi.hoisted(() => ({
@@ -14,8 +19,7 @@ const awayMissionMocks = vi.hoisted(() => ({
 }));
 
 const missionSupportMocks = vi.hoisted(() => ({
-  get: vi.fn(),
-  apply: vi.fn(),
+  confirm: vi.fn(),
   subscribe: vi.fn(),
   hasAuthority: vi.fn(),
 }));
@@ -26,25 +30,31 @@ vi.mock('@/lib/awayMissionLifecycleService', () => ({
   createCurrentAwayMissionLifecycleContext: awayMissionMocks.readContext,
 }));
 
-vi.mock('@/lib/gorgoneionMissionSupportService', () => ({
-  getGorgoneionMissionSupportProjection: missionSupportMocks.get,
-  applyGorgoneionMissionSupport: missionSupportMocks.apply,
+vi.mock('@/lib/gorgoneionMissionSupportService', async (importOriginal) => ({
+  ...(await importOriginal<typeof MissionSupportServiceModule>()),
+  confirmGorgoneionMissionSupportProjection: missionSupportMocks.confirm,
   hasCurrentGorgoneionMissionSupportAuthority: missionSupportMocks.hasAuthority,
   subscribeGorgoneionMissionSupportProjection: missionSupportMocks.subscribe,
 }));
 
-vi.mock('@/lib/vulcanLabourService', () => ({
-  runVulcanAdditionalLabour: vi.fn(async () => ({ message: 'Hydroponics: spent 1 water, generated 3 food.' })),
-}));
-const { runVulcanAdditionalLabour } = await import('@/lib/vulcanLabourService');
+// The private Gorgoneion projection is read through an in-memory command transport.
+let missionSupportTransport = createInMemoryCommandTransport();
+const missionSupportReads = () => missionSupportTransport.calls
+  .filter((call) => call.callable === 'getGorgoneionMissionSupportProjection');
+function MissionSupportCommands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={createCommandClient(missionSupportTransport)}>
+    {children}
+  </CommandClientContext.Provider>;
+}
+
 
 beforeEach(() => {
   useSessionStore.getState().reset();
-  missionSupportMocks.get.mockReset().mockResolvedValue({
-    sessionId: 's1', actorUid: 'u1', hostShipId: 'aegis', dockingRevision: 2,
+  missionSupportTransport = createInMemoryCommandTransport(() => ({
+    status: 'available', sessionId: 's1', actorUid: 'u1', hostShipId: 'aegis', dockingRevision: 2,
     dealtCount: 0, cardIds: ['Q♣', 'A♥', '5♦', 'K♥', '4♥'],
-  });
-  missionSupportMocks.apply.mockReset();
+  }));
+  missionSupportMocks.confirm.mockReset().mockImplementation(async (projection: unknown) => projection);
   missionSupportMocks.subscribe.mockReset().mockReturnValue(() => {});
   missionSupportMocks.hasAuthority.mockReset().mockReturnValue(true);
   useSessionStore.getState().setIdentity(
@@ -163,11 +173,12 @@ it('keeps Gorgoneion mission support out of the brief until its Captain is activ
         <Route path="/console" element={<p>Station catalog</p>} />
       </Routes>
     </MemoryRouter>,
+    { wrapper: MissionSupportCommands },
   );
 
   expect(screen.getByRole('heading', { name: 'Gorgoneion Captain' })).toBeVisible();
   expect(screen.queryByRole('region', { name: 'Gorgoneion Captain workspace' })).not.toBeInTheDocument();
-  expect(missionSupportMocks.get).not.toHaveBeenCalled();
+  expect(missionSupportReads()).toEqual([]);
 });
 
 it('loads the private Gorgoneion projection for the active connected current Captain', async () => {
@@ -179,11 +190,14 @@ it('loads the private Gorgoneion projection for the active connected current Cap
         <Route path="/console" element={<p>Station catalog</p>} />
       </Routes>
     </MemoryRouter>,
+    { wrapper: MissionSupportCommands },
   );
 
   const support = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
   expect(support).toBeVisible();
-  await waitFor(() => expect(missionSupportMocks.get).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(missionSupportReads()).toEqual([
+    { callable: 'getGorgoneionMissionSupportProjection', payload: { sessionId: 's1' } },
+  ]));
   expect(within(support).getByRole('group', { name: 'Card 1 — Queen of clubs' })).toBeVisible();
 });
 
@@ -196,10 +210,11 @@ it('does not read the private Gorgoneion projection for an unrelated active role
         <Route path="/console" element={<p>Station catalog</p>} />
       </Routes>
     </MemoryRouter>,
+    { wrapper: MissionSupportCommands },
   );
 
   expect(screen.getByRole('heading', { name: 'Admiral' })).toBeVisible();
-  expect(missionSupportMocks.get).not.toHaveBeenCalled();
+  expect(missionSupportReads()).toEqual([]);
 });
 
 it('teaches source-backed session ground rules and the core cycle loop from the assigned brief', () => {
@@ -563,13 +578,20 @@ it('exposes the charged Vulcan Additional Labour flow on the private role brief'
     text: 'Manage the Vulcan.', commonRules: 'Keep this brief private.', setupRevision: 1,
   });
 
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({ status: 'committed', ...payload,
+    message: 'Hydroponics: spent 1 water, generated 3 food.' }));
+
   render(
-    <MemoryRouter initialEntries={['/brief']}>
-      <Routes>
-        <Route path="/brief" element={<RoleBrief />} />
-        <Route path="/roles" element={<p>Role selection</p>} />
-      </Routes>
-    </MemoryRouter>,
+    <CommandClientContext.Provider value={createCommandClient(transport)}>
+      <MemoryRouter initialEntries={['/brief']}>
+        <Routes>
+          <Route path="/brief" element={<RoleBrief />} />
+          <Route path="/roles" element={<p>Role selection</p>} />
+        </Routes>
+      </MemoryRouter>
+    </CommandClientContext.Provider>,
   );
 
   const workspace = screen.getByRole('region', { name: 'Vulcan Captain workspace' });
@@ -579,8 +601,11 @@ it('exposes the charged Vulcan Additional Labour flow on the private role brief'
   await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target ship' }), 'dione');
   await user.selectOptions(screen.getByRole('combobox', { name: 'Additional Labour target console' }), 'hydroponics');
   await user.click(screen.getByRole('button', { name: /use additional labour/i }));
-  expect(runVulcanAdditionalLabour).toHaveBeenCalledWith('additional-labour-1', 'dione', 'hydroponics', 3, 0, undefined, undefined);
-  expect(screen.getByText(/Hydroponics: spent 1 water/i)).toBeVisible();
+  expect(transport.calls).toEqual([{ callable: 'runVulcanAdditionalLabour', payload: {
+    sessionId: 's1', requestId: expect.any(String), sourceConsoleId: 'additional-labour-1', targetShipId: 'dione',
+    targetConsoleId: 'hydroponics', expectedRevision: 3, targetExpectedRevision: 0,
+  } }]);
+  expect(await screen.findByText(/Hydroponics: spent 1 water/i)).toBeVisible();
   expect(screen.getByText(/If another action changes the session first, refresh before trying again/i)).toBeVisible();
   expect(screen.getByRole('link', { name: /return to station catalog/i })).toBeVisible();
 
@@ -591,9 +616,11 @@ it('exposes the charged Vulcan Additional Labour flow on the private role brief'
   await user.clear(ore);
   await user.type(ore, '12');
   await user.click(screen.getByRole('button', { name: /use additional labour/i }));
-  expect(runVulcanAdditionalLabour).toHaveBeenLastCalledWith(
-    'additional-labour-1', 'refinery-124', 'fuel-refinery-ii', 3, 2, undefined, 12,
-  );
+  await waitFor(() => expect(transport.calls.at(-1)).toEqual({ callable: 'runVulcanAdditionalLabour', payload: {
+    sessionId: 's1', requestId: expect.any(String), sourceConsoleId: 'additional-labour-1',
+    targetShipId: 'refinery-124', targetConsoleId: 'fuel-refinery-ii', expectedRevision: 3,
+    targetExpectedRevision: 2, productionOreAmount: 12,
+  } }));
 });
 
 it('keeps Vulcan Additional Labour guidance readable and outcome-focused', () => {

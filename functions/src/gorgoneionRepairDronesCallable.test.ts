@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { Timestamp } from 'firebase-admin/firestore';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import type { ShipResourceInventory } from './resources';
 import { advanceSmallShipMaintenance, emptySmallShipState, type SmallShipMaintenanceInput } from './smallShip';
@@ -326,4 +327,18 @@ it('rejects command-id collisions with another action and unbound historical eve
   put('sessions/s1/events/gorgoneion-repair-drones-repair-drones-1', { old: true });
   await expect(repairGorgoneionWithDrones.run(request(command))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.update).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['an escaping Gorgoneion Captain', { escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'destroyed-1', revision: 2, fleeRequestId: 'flee-1' } }],
+  ['a kicked Gorgoneion Captain', { kickedAt: 'kicked' }],
+  ['a disconnected Gorgoneion Captain', { connected: false }],
+  ['a Gorgoneion Captain with stale presence', { lastSeenAt: new Timestamp(new Date(Date.now() - 60_000)) }],
+] as const)('refuses %s before writing', async (_label, change) => {
+  Object.assign(mock.documents.get('sessions/s1/players/captain')!, change);
+  const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+  await expect(repairGorgoneionWithDrones.run(request(command))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'A connected Gorgoneion Captain is required.',
+  });
+  expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });

@@ -1,13 +1,28 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import type { WolfAttackMemberView } from '@/types/game';
 
-const mocks = vi.hoisted(() => ({ subscribe: vi.fn(), commit: vi.fn() }));
+const mocks = vi.hoisted(() => ({ subscribe: vi.fn() }));
 vi.mock('@/lib/firestore', () => ({ subscribeWolfAttackMemberView: mocks.subscribe }));
-vi.mock('@/lib/wolfAttackAftermathService', () => ({ commitWolfAttackAftermath: mocks.commit }));
 
 import WolfAttackAftermathActionPanel from './WolfAttackAftermathActionPanel';
+
+let transport: InMemoryCommandTransport;
+
+function renderPanel(operator: Parameters<typeof WolfAttackAftermathActionPanel>[0]['operator']) {
+  return render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <WolfAttackAftermathActionPanel operator={operator} />
+  </CommandClientContext.Provider>);
+}
+
+async function expectSent(choice: Readonly<Record<string, unknown>>) {
+  await waitFor(() => expect(transport.calls).toContainEqual({ callable: 'resolveWolfAttackAftermath',
+    payload: { sessionId: 's1', requestId: expect.any(String), ...choice } }));
+}
 
 let publish: ((view: WolfAttackMemberView | null) => void) | undefined;
 const member: WolfAttackMemberView = {
@@ -31,15 +46,15 @@ function installIdentity(replacementRoleId: string | null, assignedRoleId = 'adm
 }
 
 beforeEach(() => {
-  mocks.commit.mockReset().mockResolvedValue({ status: 'committed', sessionId: 's1', attackId: 'attack-7',
-    requestId: 'request-1', action: 'doctor', mitigated: [] });
+  // The in-memory server commits each request and echoes its identity.
+  transport = createInMemoryCommandTransport((_callable, payload) => ({ status: 'committed', mitigated: [], ...payload }));
   mocks.subscribe.mockReset().mockImplementation((_sessionId, callback) => { publish = callback; return vi.fn(); });
   installIdentity('doctor');
 });
 afterEach(() => { publish = undefined; });
 
 it('lets the current Doctor choose only a damaged ship and submits that server-receipted choice', async () => {
-  render(<WolfAttackAftermathActionPanel operator="doctor" />);
+  renderPanel('doctor');
   act(() => publish?.(member));
 
   const panel = screen.getByRole('region', { name: 'Doctor Medical Aid' });
@@ -47,9 +62,7 @@ it('lets the current Doctor choose only a damaged ship and submits that server-r
   fireEvent.click(target);
   fireEvent.click(within(panel).getByRole('button', { name: 'Record Medical Aid' }));
 
-  await waitFor(() => expect(mocks.commit).toHaveBeenCalledWith('attack-7', {
-    action: 'doctor', selectedShipIds: ['aegis'],
-  }, expect.any(String)));
+  await expectSent({ attackId: 'attack-7', action: 'doctor', selectedShipIds: ['aegis'] });
   expect(await within(panel).findByRole('status')).toHaveTextContent(/Medical Aid committed/i);
 });
 
@@ -60,11 +73,11 @@ it('offers server-owned Salvage Drones only to the charged current Warrior', asy
     dockingRevision: 1, population: 2_000, unrest: 0,
     cycle: { step: 5, revision: 2, results: {}, charges: ['salvage-drones'], turn: 7,
       rationBonus: 0, chargingSkipped: false } } } } as never);
-  render(<WolfAttackAftermathActionPanel operator="warrior" />);
+  renderPanel('warrior');
   act(() => publish?.(member));
   fireEvent.click(screen.getByRole('button', { name: 'Resolve Salvage Drones' }));
 
-  await waitFor(() => expect(mocks.commit).toHaveBeenCalledWith('attack-7', { action: 'warrior-salvage' }, expect.any(String)));
+  await expectSent({ attackId: 'attack-7', action: 'warrior-salvage' });
 });
 
 it('lets the current Macaw operator collect one threshold Scrap opportunity', async () => {
@@ -73,13 +86,11 @@ it('lets the current Macaw operator collect one threshold Scrap opportunity', as
   useSessionStore.getState().setSession({ ...session, shuttleControl: { macaw: { shuttleId: 'macaw',
     ownerRoleId: 'capybara-captain', ownerUid: 'actor-1', holderUid: 'actor-1', revision: 1 } },
     shuttleDockings: [{ shuttleId: 'macaw', shipId: 'aegis', dockedAt: 'SESSION START' }] } as never);
-  render(<WolfAttackAftermathActionPanel operator={{ shuttleId: 'macaw' }} />);
+  renderPanel({ shuttleId: 'macaw' });
   act(() => publish?.(member));
   fireEvent.click(screen.getByRole('button', { name: 'Collect Scrap from AEGIS' }));
 
-  await waitFor(() => expect(mocks.commit).toHaveBeenCalledWith('attack-7', {
-    action: 'collect-scrap', shuttleId: 'macaw', targetShipId: 'aegis',
-  }, expect.any(String)));
+  await expectSent({ attackId: 'attack-7', action: 'collect-scrap', shuttleId: 'macaw', targetShipId: 'aegis' });
 });
 
 function installMacawHolder(extra: Record<string, unknown>) {
@@ -93,7 +104,7 @@ function installMacawHolder(extra: Record<string, unknown>) {
 
 it('does not offer attack Scrap for a ship the current Macaw is not docked at', () => {
   installMacawHolder({ shuttleDockings: [{ shuttleId: 'macaw', shipId: 'capybara', dockedAt: 'SESSION START' }] });
-  render(<WolfAttackAftermathActionPanel operator={{ shuttleId: 'macaw' }} />);
+  renderPanel({ shuttleId: 'macaw' });
   act(() => publish?.(member));
 
   expect(screen.queryByRole('region', { name: 'Macaw Scrap collection' })).not.toBeInTheDocument();
@@ -105,15 +116,13 @@ it('offers the Scrap from a destroyed threshold ship to the Macaw retained from 
     controlRevision: 1, retainedAt: '2026-10-04T09:59:00.000Z' } } });
   const destroyed = { ...member, results: member.results.map((result) => ({ ...result,
     outcome: { ...result.outcome, destroyed: true } })) };
-  render(<WolfAttackAftermathActionPanel operator={{ shuttleId: 'macaw' }} />);
+  renderPanel({ shuttleId: 'macaw' });
   act(() => publish?.(destroyed));
 
   const collect = screen.getByRole('button', { name: 'Collect Scrap from AEGIS' });
   expect(collect).toBeEnabled();
   fireEvent.click(collect);
-  await waitFor(() => expect(mocks.commit).toHaveBeenCalledWith('attack-7', {
-    action: 'collect-scrap', shuttleId: 'macaw', targetShipId: 'aegis',
-  }, expect.any(String)));
+  await expectSent({ attackId: 'attack-7', action: 'collect-scrap', shuttleId: 'macaw', targetShipId: 'aegis' });
 });
 
 it('offers the current attack Scrap to the retained Macaw when its ship was destroyed after that attack', async () => {
@@ -121,16 +130,14 @@ it('offers the current attack Scrap to the retained Macaw when its ship was dest
     ownerRoleId: 'capybara-captain', holderUid: 'actor-1', destroyedHostShipId: 'aegis',
     controlRevision: 1, retainedAt: '2026-10-04T09:59:00.000Z' } },
   shipDamage: { aegis: { damagedSystemIds: [], destroyed: true } } });
-  render(<WolfAttackAftermathActionPanel operator={{ shuttleId: 'macaw' }} />);
+  renderPanel({ shuttleId: 'macaw' });
   // The attack record still says AEGIS survived; the later destruction is in the session ship damage.
   act(() => publish?.(member));
 
   const collect = screen.getByRole('button', { name: 'Collect Scrap from AEGIS' });
   expect(collect).toBeEnabled();
   fireEvent.click(collect);
-  await waitFor(() => expect(mocks.commit).toHaveBeenCalledWith('attack-7', {
-    action: 'collect-scrap', shuttleId: 'macaw', targetShipId: 'aegis',
-  }, expect.any(String)));
+  await expectSent({ attackId: 'attack-7', action: 'collect-scrap', shuttleId: 'macaw', targetShipId: 'aegis' });
 });
 
 it('offers no Scrap from a destroyed ship to a Macaw retained from a different host', () => {
@@ -139,7 +146,7 @@ it('offers no Scrap from a destroyed ship to a Macaw retained from a different h
     controlRevision: 1, retainedAt: '2026-10-04T09:59:00.000Z' } } });
   const destroyed = { ...member, results: member.results.map((result) => ({ ...result,
     outcome: { ...result.outcome, destroyed: true } })) };
-  render(<WolfAttackAftermathActionPanel operator={{ shuttleId: 'macaw' }} />);
+  renderPanel({ shuttleId: 'macaw' });
   act(() => publish?.(destroyed));
 
   expect(screen.queryByRole('region', { name: 'Macaw Scrap collection' })).not.toBeInTheDocument();
@@ -149,7 +156,7 @@ it('offers no pickup for a ship below the three-damage threshold', () => {
   installMacawHolder({ shuttleDockings: [{ shuttleId: 'macaw', shipId: 'aegis', dockedAt: 'SESSION START' }] });
   const belowThreshold = { ...member, results: member.results.map((result) => ({ ...result,
     outcome: { ...result.outcome, damage: 2 } })) };
-  render(<WolfAttackAftermathActionPanel operator={{ shuttleId: 'macaw' }} />);
+  renderPanel({ shuttleId: 'macaw' });
   act(() => publish?.(belowThreshold));
 
   expect(screen.queryByRole('region', { name: 'Macaw Scrap collection' })).not.toBeInTheDocument();
@@ -158,11 +165,10 @@ it('offers no pickup for a ship below the three-damage threshold', () => {
 it('holds a carried pickup while a later attack holds the fleet, then collects it once and hides it', async () => {
   installMacawHolder({ shuttleDockings: [{ shuttleId: 'macaw', shipId: 'aegis', dockedAt: 'SESSION START' }],
     attackScrapPickups: { aegis: [{ attackId: 'attack-6', turn: 6, destroyed: false }] } });
-  mocks.commit.mockResolvedValue({ status: 'committed', sessionId: 's1', attackId: 'attack-6', requestId: 'request-1',
-    action: 'collect-scrap', shuttleId: 'macaw', targetShipId: 'aegis', scrapGained: 1 });
+  transport.handle((_callable, payload) => ({ status: 'committed', ...payload, scrapGained: 1 }));
   const laterAttackInProgress = { ...member, attackId: 'attack-8', turn: 8, status: 'declared' as const,
     currentStep: 'targeting' as const, results: [] };
-  render(<WolfAttackAftermathActionPanel operator={{ shuttleId: 'macaw' }} />);
+  renderPanel({ shuttleId: 'macaw' });
   act(() => publish?.(laterAttackInProgress));
 
   // The server refuses carried Scrap while a Wolf attack holds the fleet.
@@ -170,13 +176,11 @@ it('holds a carried pickup while a later attack holds the fleet, then collects i
   expect(within(panel).getByText(/AEGIS \/\/ cycle 6 attack \/\/ 1 Scrap pickup/)).toBeInTheDocument();
   expect(within(panel).getByText(/held until the current Wolf attack resolves/i)).toBeInTheDocument();
   expect(within(panel).queryByRole('button', { name: /Collect Scrap/ })).not.toBeInTheDocument();
-  expect(mocks.commit).not.toHaveBeenCalled();
+  expect(transport.calls).toEqual([]);
 
   act(() => publish?.({ ...laterAttackInProgress, status: 'resolved', currentStep: 'resolved' }));
   fireEvent.click(within(panel).getByRole('button', { name: 'Collect Scrap from AEGIS (cycle 6 attack)' }));
-  await waitFor(() => expect(mocks.commit).toHaveBeenCalledWith('attack-6', {
-    action: 'collect-scrap', shuttleId: 'macaw', targetShipId: 'aegis',
-  }, expect.any(String)));
+  await expectSent({ attackId: 'attack-6', action: 'collect-scrap', shuttleId: 'macaw', targetShipId: 'aegis' });
   expect(await within(panel).findByRole('status')).toHaveTextContent('Macaw collected 1 Scrap from AEGIS.');
 
   const session = useSessionStore.getState().session!;
@@ -187,7 +191,7 @@ it('holds a carried pickup while a later attack holds the fleet, then collects i
 it('offers both an earlier carried pickup and the current attack pickup at the same ship', () => {
   installMacawHolder({ shuttleDockings: [{ shuttleId: 'macaw', shipId: 'aegis', dockedAt: 'SESSION START' }],
     attackScrapPickups: { aegis: [{ attackId: 'attack-6', turn: 6, destroyed: false }] } });
-  render(<WolfAttackAftermathActionPanel operator={{ shuttleId: 'macaw' }} />);
+  renderPanel({ shuttleId: 'macaw' });
   act(() => publish?.(member));
 
   const panel = screen.getByRole('region', { name: 'Macaw Scrap collection' });
@@ -198,7 +202,7 @@ it('offers both an earlier carried pickup and the current attack pickup at the s
 it('does not offer a carried pickup at a ship the Macaw is not docked at', () => {
   installMacawHolder({ shuttleDockings: [{ shuttleId: 'macaw', shipId: 'capybara', dockedAt: 'SESSION START' }],
     attackScrapPickups: { aegis: [{ attackId: 'attack-6', turn: 6, destroyed: false }] } });
-  render(<WolfAttackAftermathActionPanel operator={{ shuttleId: 'macaw' }} />);
+  renderPanel({ shuttleId: 'macaw' });
   act(() => publish?.(member));
 
   expect(screen.queryByRole('region', { name: 'Macaw Scrap collection' })).not.toBeInTheDocument();
@@ -210,9 +214,25 @@ it('treats a carried pickup as destroyed-status when its ship is destroyed even 
     controlRevision: 1, retainedAt: '2026-10-04T09:59:00.000Z' } },
   shipDamage: { aegis: { damagedSystemIds: [], destroyed: true } },
   attackScrapPickups: { aegis: [{ attackId: 'attack-6', turn: 6, destroyed: false }] } });
-  render(<WolfAttackAftermathActionPanel operator={{ shuttleId: 'macaw' }} />);
+  renderPanel({ shuttleId: 'macaw' });
   act(() => publish?.(member));
 
   const panel = screen.getByRole('region', { name: 'Macaw Scrap collection' });
   expect(within(panel).getByRole('button', { name: 'Collect Scrap from AEGIS (cycle 6 attack)' })).toBeEnabled();
+});
+
+it('shows normalised copy instead of the server text when the aftermath choice is rejected', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('attack-7 ledger revision 4 != 5 for uid actor-1'), { code: 'functions/failed-precondition' });
+  });
+  renderPanel('doctor');
+  act(() => publish?.(member));
+
+  const panel = screen.getByRole('region', { name: 'Doctor Medical Aid' });
+  fireEvent.click(within(panel).getByRole('checkbox', { name: /AEGIS/ }));
+  fireEvent.click(within(panel).getByRole('button', { name: 'Record Medical Aid' }));
+
+  expect(await within(panel).findByRole('alert'))
+    .toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
+  expect(within(panel).queryByText(/ledger revision/)).not.toBeInTheDocument();
 });

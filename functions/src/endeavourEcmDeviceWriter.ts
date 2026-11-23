@@ -1,4 +1,4 @@
-import { FieldValue, Timestamp, getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { boundCoreConsoleRole } from './consoleRolePolicy';
@@ -18,8 +18,7 @@ import {
   type NavigationState,
 } from './navigationProjection';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { parsePlayerEscapeState } from './escapeState';
-import { isPresenceStale } from './sessionLifecycle';
+import { admitActor, requireSignedInUid } from './actor';
 import { ROLE_IDS } from './roleConfiguration';
 import { parseShuttleControl } from './shuttleControl';
 import { isResourceShipId } from './resources';
@@ -74,12 +73,7 @@ function isCounter(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
-function requireUid(auth: { uid?: string } | undefined): string {
-  if (typeof auth?.uid !== 'string' || auth.uid.length === 0) {
-    throw new HttpsError('unauthenticated', 'Sign in before using the Endeavour ECM Device.');
-  }
-  return auth.uid;
-}
+const UNAUTHENTICATED_MESSAGE = 'Sign in before using the Endeavour ECM Device.';
 
 function validateReadRequest(raw: unknown): string {
   if (!isRecord(raw) || Object.keys(raw).length !== 1 ||
@@ -143,13 +137,6 @@ function legacyMutationRefs(sessionId: string, requestId: string) {
   ].map((path) => getFirestore().doc(path));
 }
 
-function activePlayer(player: DocumentSnapshot): boolean {
-  if (!player.exists || player.get('connected') !== true || player.get('kickedAt') != null) return false;
-  const lastSeenAt = player.get('lastSeenAt');
-  return lastSeenAt === undefined ||
-    (lastSeenAt instanceof Timestamp && !isPresenceStale(lastSeenAt.toDate(), new Date()));
-}
-
 async function requireCurrentScientist(
   tx: Transaction,
   session: DocumentSnapshot,
@@ -157,13 +144,13 @@ async function requireCurrentScientist(
   sessionId: string,
   uid: string,
 ): Promise<Readonly<{ controlRevision: number; groupId: string; activeVesselIds: readonly string[] }>> {
-  if (!activePlayer(actor) || actor.get('role') !== 'player' || actor.get('replacementRoleId') != null ||
+  const now = new Date();
+  if (!admitActor(['active-player', 'player-role'], { uid, player: actor, now }).admitted ||
+      actor.get('replacementRoleId') != null ||
       boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist') {
     throw new HttpsError('permission-denied', 'Only the current connected Shepherd Scientist may use the ECM Device.');
   }
-  const rawEscape = actor.get('escapeState');
-  const escape = parsePlayerEscapeState(rawEscape);
-  if ((rawEscape !== undefined && rawEscape !== null && !escape) || escape) {
+  if (!admitActor(['not-escaping'], { uid, player: actor, now }).admitted) {
     throw new HttpsError('permission-denied', 'An active Shepherd Scientist aboard a ship is required.');
   }
 
@@ -375,7 +362,7 @@ function buildWorkspace(
 export const readEndeavourEcmDeviceWorkspace = onCall<{ sessionId?: unknown }>(
   CALLABLE_RUNTIME_OPTIONS,
   async (request) => {
-    const uid = requireUid(request.auth);
+    const uid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const sessionId = validateReadRequest(request.data);
     const db = getFirestore();
     const sessionRef = db.doc(`sessions/${sessionId}`);
@@ -407,7 +394,7 @@ export const activateEndeavourEcmDevice = onCall<{
 }>(
   CALLABLE_RUNTIME_OPTIONS,
   async (request) => {
-    const uid = requireUid(request.auth);
+    const uid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const command = validateCommand(request.data);
     const fingerprint = fingerprintFor(uid, command);
     const db = getFirestore();

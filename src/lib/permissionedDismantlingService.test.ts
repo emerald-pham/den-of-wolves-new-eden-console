@@ -30,6 +30,7 @@ vi.mock('firebase/firestore', () => ({ doc: mocks.doc, onSnapshot: mocks.onSnaps
 vi.mock('./firebase', () => ({ functions: vi.fn(() => 'functions') }));
 vi.mock('./firestore', () => ({ db: vi.fn(() => 'firestore') }));
 vi.mock('./sessionMutationAuthority', () => ({
+  FRESH_SERVER_AUTHORITY_MESSAGE: 'Reconnect until the live session state returns.',
   hasFreshSessionAuthority: vi.fn(() => true),
   requireFreshSessionAuthority: vi.fn(),
 }));
@@ -37,13 +38,21 @@ vi.mock('@/store/useSessionStore', () => ({
   useSessionStore: { getState: () => mocks.current },
 }));
 
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type CommandHandler } from './inMemoryCommandTransport';
 import {
-  applyPermissionedDismantling,
   consentToPermissionedDismantling,
   declinePermissionedDismantling,
   proposePermissionedDismantling,
+  permissionedDismantlingApplyAction,
   subscribePermissionedDismantlingInbox,
 } from './permissionedDismantlingService';
+
+/** Apply a consented request through the command module, answered by this handler. */
+function apply(inbox: Parameters<typeof permissionedDismantlingApplyAction>[0], requestId: string, handler: CommandHandler) {
+  const transport = createInMemoryCommandTransport(handler);
+  return { transport, result: createCommandClient(transport, () => requestId).send(permissionedDismantlingApplyAction(inbox)) };
+}
 
 const inbox = {
   type: 'permissioned-dismantling-inbox' as const,
@@ -109,18 +118,17 @@ it('sends consent bound to the exact target revision and exposes the completed i
     activeConsoleRoleId: 'dione-engineer', replacementRoleId: null, replacementStatus: null,
   };
   const acceptedInbox = { ...inbox, status: 'consented' as const, consentId: 'consent-1' };
-  const applyCall = vi.fn().mockResolvedValue({ data: {
+  const { transport, result } = apply(acceptedInbox, 'apply-1', () => ({
     status: 'applied', sessionId: 's1', requestId: 'apply-1', proposalId: 'proposal-1',
     consentId: 'consent-1', targetShipId: 'dione', targetConsoleId: 'reactor',
     targetRevision: 10, materialGain: 3, materialsAfter: 8,
-  } });
-  mocks.callable.mockReturnValue(applyCall);
-  await expect(applyPermissionedDismantling({ inbox: acceptedInbox, requestId: 'apply-1' }))
-    .resolves.toMatchObject({ status: 'applied', targetRevision: 10, materialsAfter: 8 });
-  expect(applyCall).toHaveBeenCalledWith({
+  }));
+  await expect(result)
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'applied', targetRevision: 10, materialsAfter: 8 } });
+  expect(transport.calls).toEqual([{ callable: 'applyPermissionedDismantling', payload: {
     sessionId: 's1', requestId: 'apply-1', proposalId: 'proposal-1', consentId: 'consent-1',
     expectedTargetRevision: 9,
-  });
+  } }]);
 });
 
 it('subscribes to one exact ship inbox and clears cached or malformed projections', () => {
@@ -190,15 +198,11 @@ describe('Macaw deliberate dismantling', () => {
       targetConsoleId: 'advanced-hydroponics',
     })).resolves.toMatchObject({ status: 'proposed', scrapGain: 1 });
 
-    const applyCall = vi.fn().mockResolvedValue({ data: {
+    await expect(apply({ ...macawInbox, status: 'consented', consentId: 'consent-macaw' }, 'apply-macaw', () => ({
       status: 'applied', sessionId: 's1', requestId: 'apply-macaw', proposalId: 'proposal-macaw',
       consentId: 'consent-macaw', targetShipId: 'capybara', targetConsoleId: 'advanced-hydroponics',
       targetRevision: 3, scrapGain: 1, scrapAfter: 4,
-    } });
-    mocks.callable.mockReturnValue(applyCall);
-    await expect(applyPermissionedDismantling({
-      inbox: { ...macawInbox, status: 'consented', consentId: 'consent-macaw' }, requestId: 'apply-macaw',
-    })).resolves.toMatchObject({ status: 'applied', scrapGain: 1, scrapAfter: 4 });
+    })).result).resolves.toMatchObject({ kind: 'reply', reply: { status: 'applied', scrapGain: 1, scrapAfter: 4 } });
   });
 
   it('rejects a Macaw reply that claims an engineering material gain', async () => {

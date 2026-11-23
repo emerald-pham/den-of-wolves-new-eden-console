@@ -1,19 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render as renderUi, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Player } from '@/types/game';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import ExtraShipCaptainWorkspace from './ExtraShipCaptainWorkspace';
-
-vi.mock('@/lib/smallShipJumpService', () => ({
-  getSmallShipJumpWorkspace: vi.fn(),
-  jumpSmallShip: vi.fn(),
-  chargeSmallShipJumpDrive: vi.fn(),
-}));
 vi.mock('@/components/WolfAttackAftermathActionPanel', () => ({
   default: ({ operator }: { operator: string }) => <section aria-label={`${operator} aftermath controls`} />,
 }));
 
-const movementService = await import('@/lib/smallShipJumpService');
+let transport: InMemoryCommandTransport;
+const render = (ui: ReactElement) => renderUi(
+  <CommandClientContext.Provider value={createCommandClient(transport)}>{ui}</CommandClientContext.Provider>,
+);
+const workspaceReads = () => transport.calls.filter((call) => call.callable === 'getSmallShipJumpWorkspace');
 
 const baseSession = {
   id: 'extra-captain-jump', name: 'Captain test', joinCode: '4821', phase: 'active', currentTurn: 4,
@@ -43,12 +45,15 @@ function installCaptain(roleId: 'gorgoneion-captain' | 'capybara-small-captain' 
 }
 
 beforeEach(() => {
-  vi.mocked(movementService.getSmallShipJumpWorkspace).mockReset().mockResolvedValue({
-    viewer: 'captain', sessionId: baseSession.id, smallShipId: 'gorgoneion', hostShipId: 'aegis',
-    currentCoordinate: '0000', movementRevision: 0, dockingRevision: 1,
-    cycleRevision: 1, currentTurn: 4, phase: 'team', charged: false, hostFuel: 5,
-    knownDestinations: [], arrivalCoordinates: [],
-  } as never);
+  transport = createInMemoryCommandTransport((callable, payload) => {
+    if (callable !== 'getSmallShipJumpWorkspace') throw new Error(`No in-memory reply for ${callable}.`);
+    return {
+      viewer: 'captain', sessionId: baseSession.id, smallShipId: payload.smallShipId, hostShipId: 'aegis',
+      currentCoordinate: '0000', movementRevision: 0, dockingRevision: 1,
+      cycleRevision: 1, currentTurn: 4, phase: 'team', charged: false, hostFuel: 5,
+      knownDestinations: [], arrivalCoordinates: [],
+    };
+  });
   useSessionStore.getState().reset();
 });
 
@@ -74,7 +79,8 @@ describe('extra-ship Captain Jump Drive integration', () => {
     render(<ExtraShipCaptainWorkspace roleId={roleId} />);
 
     expect(await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' })).toBeInTheDocument();
-    expect(movementService.getSmallShipJumpWorkspace).toHaveBeenCalledWith(smallShipId);
+    expect(workspaceReads()).toEqual([{ callable: 'getSmallShipJumpWorkspace',
+      payload: { sessionId: baseSession.id, smallShipId } }]);
   });
 
   it('keeps the expansion Capybara out of the base small-craft movement workspace', () => {
@@ -86,6 +92,6 @@ describe('extra-ship Captain Jump Drive integration', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent(/different Capybara mode/i);
     expect(screen.queryByRole('region', { name: 'Small-craft Jump Drive workspace' })).not.toBeInTheDocument();
-    expect(movementService.getSmallShipJumpWorkspace).not.toHaveBeenCalled();
+    expect(workspaceReads()).toEqual([]);
   });
 });

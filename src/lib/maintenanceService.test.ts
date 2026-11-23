@@ -1,17 +1,11 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
-import { rollbackMaintenance, runMaintenance } from './maintenanceService';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { maintenanceAction, maintenanceRollbackAction } from './maintenanceService';
 
 beforeEach(() => {
-  mocks.call.mockReset();
-  mocks.callable.mockReset();
-  mocks.call.mockResolvedValue({ data: { status: 'committed' } });
-  mocks.callable.mockReturnValue(mocks.call);
   useSessionStore.getState().reset();
   useSessionStore.setState({
     connection: 'live',
@@ -29,42 +23,94 @@ beforeEach(() => {
   });
 });
 
-it('allows maintenance commands backed by a live server snapshot', async () => {
-  await runMaintenance('aegis', 'begin', 2);
-  await rollbackMaintenance('aegis', 2);
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'runMaintenance');
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'rollbackMaintenance');
+/** The in-memory server echoes each request's identity, as the maintenance callables do. */
+function committingTransport(): InMemoryCommandTransport {
+  return createInMemoryCommandTransport((_callable, payload) => ({ status: 'committed', ...payload }));
+}
+
+function unavailableOnce(transport: InMemoryCommandTransport): void {
+  transport.handle(() => {
+    transport.handle((_next, retry) => ({ status: 'committed', ...retry }));
+    throw Object.assign(new Error('unavailable'), { code: 'functions/unavailable' });
+  });
+}
+
+it('sends maintenance and rollback through their callables with the GM instance', async () => {
+  const transport = committingTransport();
+  const client = createCommandClient(transport);
+
+  await expect(client.send(maintenanceAction('aegis', 'begin', 2))).resolves.toMatchObject({ kind: 'reply' });
+  await expect(client.send(maintenanceRollbackAction('aegis', 2))).resolves.toMatchObject({ kind: 'reply' });
+
+  expect(transport.calls).toEqual([
+    { callable: 'runMaintenance', payload: { sessionId: 's1', shipId: 'aegis', action: 'begin', expectedRevision: 2,
+      instanceId: 'gm1', requestId: expect.any(String) } },
+    { callable: 'rollbackMaintenance', payload: { sessionId: 's1', shipId: 'aegis', expectedRevision: 2,
+      instanceId: 'gm1', requestId: expect.any(String) } },
+  ]);
 });
 
 it('reuses the Reactor request after a transient failure instead of charging twice', async () => {
-  mocks.call.mockRejectedValueOnce({ code: 'functions/unavailable' });
-  await expect(runMaintenance('aegis', 'reactor', 5, { consoles: ['jump-drive'] }))
-    .rejects.toMatchObject({ code: 'functions/unavailable' });
-  const firstRequest = mocks.call.mock.calls[0]?.[0];
-  expect(firstRequest.requestId).toEqual(expect.any(String));
-  await runMaintenance('aegis', 'reactor', 5, { consoles: ['jump-drive'] });
-  expect(mocks.call.mock.calls[1]?.[0]).toEqual(firstRequest);
+  const transport = committingTransport();
+  const client = createCommandClient(transport);
+  unavailableOnce(transport);
+
+  await expect(client.send(maintenanceAction('aegis', 'reactor', 5, { consoles: ['jump-drive'] })))
+    .resolves.toMatchObject({ kind: 'error', error: { code: 'unavailable' } });
+  await client.send(maintenanceAction('aegis', 'reactor', 5, { consoles: ['jump-drive'] }));
+
+  const [first, retry] = transport.calls.map((call) => call.payload);
+  expect(first?.requestId).toEqual(expect.any(String));
+  expect(retry).toEqual(first);
 });
 
 it('carries optional Capybara Scrap production through a transient retry unchanged', async () => {
-  mocks.call.mockRejectedValueOnce({ code: 'functions/unavailable' });
+  const transport = committingTransport();
+  const client = createCommandClient(transport);
+  unavailableOnce(transport);
   const choices = { productionConsoleId: 'advanced-hydroponics' as const, productionScrap: true };
-  await expect(runMaintenance('capybara', 'production', 6, choices))
-    .rejects.toMatchObject({ code: 'functions/unavailable' });
-  const firstRequest = mocks.call.mock.calls[0]?.[0];
-  expect(firstRequest).toEqual(expect.objectContaining({
+
+  await client.send(maintenanceAction('capybara', 'production', 6, choices));
+  await client.send(maintenanceAction('capybara', 'production', 6, choices));
+
+  const [first, retry] = transport.calls.map((call) => call.payload);
+  expect(first).toEqual(expect.objectContaining({
     shipId: 'capybara', action: 'production', expectedRevision: 6,
     productionConsoleId: 'advanced-hydroponics', productionScrap: true,
   }));
-  await runMaintenance('capybara', 'production', 6, choices);
-  expect(mocks.call.mock.calls[1]?.[0]).toEqual(firstRequest);
+  expect(retry).toEqual(first);
 });
 
-it.each([
-  ['maintenance', () => runMaintenance('aegis', 'begin', 2)],
-  ['rollback', () => rollbackMaintenance('aegis', 2)],
-] as const)('rejects cache-backed %s authority before creating a callable', async (_name, invoke) => {
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(invoke()).rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
+it('treats a refuel choice listed in another order as the same retried maintenance attempt', async () => {
+  const transport = committingTransport();
+  const client = createCommandClient(transport);
+  unavailableOnce(transport);
+
+  await client.send(maintenanceAction('aegis', 'bays', 3, { refuels: { 'shuttle-bay-zeta': 'boa', 'shuttle-bay-omega': 'macaw' } }));
+  await client.send(maintenanceAction('aegis', 'bays', 3, { refuels: { 'shuttle-bay-omega': 'macaw', 'shuttle-bay-zeta': 'boa' } }));
+
+  const [first, retry] = transport.calls.map((call) => call.payload.requestId);
+  expect(retry).toBe(first);
+});
+
+it('accepts a stale maintenance reply bound to this ship and action', async () => {
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({ ...payload, status: 'stale', currentRevision: 3 }));
+
+  const result = await createCommandClient(transport).send(maintenanceAction('aegis', 'storage', 2));
+
+  expect(result).toMatchObject({ kind: 'reply', reply: { status: 'stale', shipId: 'aegis', action: 'storage' } });
+});
+
+it('rejects a maintenance reply for a different ship', async () => {
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({ status: 'committed', ...payload, shipId: 'dione' }));
+
+  const result = await createCommandClient(transport).send(maintenanceAction('aegis', 'storage', 2));
+
+  expect(result).toMatchObject({ kind: 'error' });
+});
+
+it('refuses a maintenance rollback without a connected GM instance before sending', () => {
+  useSessionStore.setState({ gmInstance: null });
+
+  expect(() => maintenanceRollbackAction('aegis', 2)).toThrow('A connected GM instance is required to roll back maintenance.');
 });

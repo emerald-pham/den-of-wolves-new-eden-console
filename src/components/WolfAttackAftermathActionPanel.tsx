@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { subscribeWolfAttackMemberView } from '@/lib/firestore';
-import { commitWolfAttackAftermath, type WolfAttackAftermathChoice } from '@/lib/wolfAttackAftermathService';
+import { wolfAttackAftermathAction, type WolfAttackAftermathChoice } from '@/lib/wolfAttackAftermathService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
 import { wolfAttackHoldsFleet } from '@/lib/wolfAttackFleetHold';
 import {
@@ -36,7 +37,7 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const requestRef = useRef<{ fingerprint: string; requestId: string } | null>(null);
+  const commands = useCommandClient();
   const sessionId = session?.id;
 
   useEffect(() => {
@@ -44,7 +45,6 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
     setSelectedShipIds([]);
     setMessage('');
     setError('');
-    requestRef.current = null;
     if (!sessionId) return;
     return subscribeWolfAttackMemberView(sessionId, setView);
   }, [sessionId]);
@@ -105,14 +105,16 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
   const submit = useCallback(async (choice: WolfAttackAftermathChoice, carriedAttackId?: string) => {
     const attackId = carriedAttackId ?? (viewReady ? view?.attackId : undefined);
     if (!attackId || busy || !canAct) return;
-    const fingerprint = JSON.stringify([attackId, choice]);
-    if (requestRef.current?.fingerprint !== fingerprint) {
-      requestRef.current = { fingerprint, requestId: window.crypto.randomUUID() };
-    }
     setBusy(true);
     setError('');
     try {
-      const result = await commitWolfAttackAftermath(attackId, choice, requestRef.current.requestId);
+      const outcome = await commands.send(wolfAttackAftermathAction(attackId, choice));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setError(outcome.error.message);
+        return;
+      }
+      const result = outcome.reply;
       if (choice.action === 'doctor') {
         setMessage(`Medical Aid committed // ${result.mitigated?.length ?? 0} ship result${result.mitigated?.length === 1 ? '' : 's'}.`);
         setSelectedShipIds([]);
@@ -121,13 +123,10 @@ export default function WolfAttackAftermathActionPanel({ operator }: Readonly<{ 
       } else {
         setMessage(`${choice.shuttleId === 'macaw' ? 'Macaw' : 'Boa'} collected 1 Scrap from ${choice.targetShipId.toUpperCase()}.`);
       }
-      requestRef.current = null;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The aftermath choice was rejected.');
     } finally {
       setBusy(false);
     }
-  }, [busy, canAct, view, viewReady]);
+  }, [busy, canAct, commands, view, viewReady]);
 
   if (!sessionId || !correctRole) return null;
   if (operator === 'doctor') {

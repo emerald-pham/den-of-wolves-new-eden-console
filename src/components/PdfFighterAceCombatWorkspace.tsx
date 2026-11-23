@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { commitPdfFighterAceCombat, getPdfFighterAceCombatView } from '@/lib/pdfFighterAceService';
+import { pdfFighterAceCombatAction, pdfFighterAceCombatRead } from '@/lib/pdfFighterAceService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import type { PdfFighterAceCombatView } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
 import { PdfFighterAcePanel } from './Pc09SpecialistPresenters';
@@ -12,6 +13,7 @@ export default function PdfFighterAceCombatWorkspace() {
   const [message, setMessage] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
+  const commands = useCommandClient();
 
   const refresh = useCallback(async () => {
     if (!session || !me || connection !== 'live' || me.replacementRoleId !== 'pdf-fighter-ace' ||
@@ -21,15 +23,22 @@ export default function PdfFighterAceCombatWorkspace() {
     }
     setLoading(true);
     try {
-      setView(await getPdfFighterAceCombatView());
+      const outcome = await commands.read(pdfFighterAceCombatRead());
+      if (outcome.kind === 'error') {
+        setView(null);
+        setMessage(outcome.error.message);
+        return;
+      }
+      setView(outcome.reply);
       setMessage(null);
-    } catch (cause) {
+    } catch (guard) {
+      // Client-authored role guidance, shown before anything is sent.
       setView(null);
-      setMessage(cause instanceof Error ? cause.message : 'Current Fighter Ace combat choices are unavailable.');
+      setMessage(guard instanceof Error ? guard.message : 'Current Fighter Ace combat choices are unavailable.');
     } finally {
       setLoading(false);
     }
-  }, [connection, me, session]);
+  }, [commands, connection, me, session]);
 
   useEffect(() => { void refresh(); }, [refresh, refreshKey, session?.currentTurn, session?.turnPhase?.airspace.state]);
 
@@ -65,14 +74,17 @@ export default function PdfFighterAceCombatWorkspace() {
       onCommit={async (action) => {
         const source = view.fighterSources.find((entry) => entry.id === action.sourceId);
         if (!source) throw new Error('The authorized fighter source is no longer available.');
-        const result = await commitPdfFighterAceCombat({
+        const sent = await commands.send(pdfFighterAceCombatAction({
           attackId: view.attackId!, expectedRevision: view.revision, range: view.range!,
           sourceId: source.id, fighterIndex: source.fighterIndex,
           permissionRequestId: source.permissionRequestId, permissionRevision: source.permissionRevision,
           targetId: action.targetId,
           ...(action.targetShift === undefined ? {} : { targetShift: action.targetShift }),
           ...(action.extraTargetId === undefined ? {} : { extraTargetId: action.extraTargetId }),
-        });
+        }));
+        // The presenter shows its own static copy for a refused or duplicate action.
+        if (sent.kind !== 'reply') throw new Error(sent.kind === 'error' ? sent.error.message : 'Already sending.');
+        const result = sent.reply;
         setRefreshKey((key) => key + 1);
         const outcome = result.aceDied ? 'pilot lost'
           : result.escaped ? 'fighter lost; pilot escaped'

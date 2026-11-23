@@ -93,15 +93,6 @@ vi.mock('@/lib/firestore', async (importOriginal) => ({
   }),
 }));
 vi.mock('@/lib/versionUpgrade', () => ({ startVersionUpgradeMonitor: vi.fn(() => vi.fn()) }));
-vi.mock('@/lib/endeavourEcmDeviceService', () => ({
-  readEndeavourEcmDeviceWorkspace: vi.fn(async () => ({
-    status: 'ready', sessionId: 's1', cycle: 3, controlRevision: 4,
-    researchComplete: false, device: { status: 'ready', revision: 0 }, pursuit: { groupId: 'fleet-1', current: 8 },
-  })),
-  createEndeavourEcmDeviceAttempt: vi.fn(),
-  activateEndeavourEcmDevice: vi.fn(),
-  retryEndeavourEcmDeviceAttempt: vi.fn(),
-}));
 
 const { selectConsoleRole } = await import('@/lib/sessionService');
 

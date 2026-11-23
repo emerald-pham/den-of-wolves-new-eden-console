@@ -1,9 +1,11 @@
 import { useEffect, useId, useState } from 'react';
 import { dismantlingRewardFor, SHUTTLECRAFT, type ShuttleDismantlingReward } from '@/data/shuttles';
+import { normalizeCommandError } from '@/lib/commandErrors';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
-  applyPermissionedDismantling,
   consentToPermissionedDismantling,
   declinePermissionedDismantling,
+  permissionedDismantlingApplyAction,
   proposePermissionedDismantling,
   revokePermissionedDismantlingConsent,
   subscribePermissionedDismantlingInbox,
@@ -85,8 +87,9 @@ function clearStoredProposal(sessionId: string, uid: string, craftId: CraftId): 
   }
 }
 
+/** Normalised guidance for a server error; a client-side refusal keeps its own client copy. */
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'The dismantling request could not be completed.';
+  return error instanceof Error ? normalizeCommandError(error).message : 'The dismantling request could not be completed.';
 }
 
 /** Player-facing copy derived from the craft's typed dismantling reward. */
@@ -170,7 +173,7 @@ function ProposerPanel(props: ProposerProps) {
   const [replyStatus, setReplyStatus] = useState<'idle' | 'pending' | 'stale' | 'submitted' | 'applied'>('idle');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [applyRequestId, setApplyRequestId] = useState<string | null>(null);
+  const commands = useCommandClient();
   const targetShipId = command?.targetShipId ?? props.targetShipId;
   const subscriptionEnabled = Boolean(command && targetShipId && props.connection === 'live' && props.canAct);
   const { inbox: latestInbox, error: inboxError } = useDismantlingInbox(
@@ -217,12 +220,16 @@ function ProposerPanel(props: ProposerProps) {
 
   async function applyConsent(): Promise<void> {
     if (!inbox || inbox.status !== 'consented' || !props.canAct || busy) return;
-    const requestId = applyRequestId ?? actionId();
-    setApplyRequestId(requestId);
     setBusy(true);
     setFeedback(null);
     try {
-      const result = await applyPermissionedDismantling({ inbox, requestId });
+      const outcome = await commands.send(permissionedDismantlingApplyAction(inbox));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setFeedback(outcome.error.message);
+        return;
+      }
+      const result = outcome.reply;
       setReplyStatus('applied');
       setFeedback(scrapReward
         ? `Applied // ${result.targetConsoleId} damaged // ${result.scrapGain} Scrap // Capybara now has ${result.scrapAfter}.`
@@ -238,7 +245,6 @@ function ProposerPanel(props: ProposerProps) {
     clearStoredProposal(props.sessionId, props.currentPlayerUid, props.craftId);
     setCommand(null);
     setReplyStatus('idle');
-    setApplyRequestId(null);
     setFeedback(null);
     setTargetConsoleId('');
   }

@@ -3,6 +3,7 @@ import { functions } from './firebase';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { shuttleMovementConflictError } from './shuttleMovementConflict';
+import type { ActionSpec } from './commandClient';
 
 function requestId(): string {
   return window.crypto.randomUUID();
@@ -23,24 +24,40 @@ async function callMovement<TPayload, TResult = unknown>(
   }
 }
 
-export async function requestShuttleDeparture(
+export interface ShuttleDepartureReply {
+  readonly status: 'requested' | 'replayed';
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly shuttleId: string;
+  readonly destinationShipId: string;
+}
+
+/**
+ * One holder departure request, sent through the command module.
+ *
+ * Begin transit, retarget and arrival stay direct callables below: the first
+ * two reply with the departure's request id rather than their own, and arrival
+ * takes no request id, so none of them can be bound by the command module.
+ */
+export function requestShuttleDepartureAction(
   shuttleId: string,
   destinationShipId: string,
   expectedControlRevision: number,
   expectedCycle: number,
-): Promise<void> {
-  const { session } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before requesting shuttle departure.');
-  requireFreshSessionAuthority();
-  const payload = {
-    sessionId: session.id,
-    requestId: requestId(),
-    shuttleId,
-    destinationShipId,
-    expectedControlRevision,
-    expectedCycle,
+): ActionSpec<ShuttleDepartureReply> {
+  return {
+    callable: 'requestShuttleDeparture',
+    payload: { shuttleId, destinationShipId, expectedControlRevision, expectedCycle },
+    retryIdentity: JSON.stringify([shuttleId, destinationShipId, expectedControlRevision, expectedCycle]),
+    offline: 'fail-fast',
+    parseReply: (data, request) => {
+      if (typeof data !== 'object' || data === null) return undefined;
+      const reply = data as ShuttleDepartureReply;
+      return (reply.status === 'requested' || reply.status === 'replayed') &&
+        reply.sessionId === request.sessionId && reply.requestId === request.requestId &&
+        reply.shuttleId === shuttleId && reply.destinationShipId === destinationShipId ? reply : undefined;
+    },
   };
-  await callMovement('requestShuttleDeparture', payload, session.id, shuttleId);
 }
 
 export async function beginShuttleTransit(

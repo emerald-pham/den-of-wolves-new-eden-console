@@ -15,7 +15,7 @@ import {
 } from '@/lib/sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, PhiliaRepairLedger, Player, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
-import { memberPhiliaRepairLedger } from '../../functions/src/memberSession';
+import { memberConsoleRepairLedger } from '../../functions/src/memberSession';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -28,7 +28,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isRepairLedger(value: unknown): value is PhiliaRepairLedger | undefined {
-  if (value !== undefined && memberPhiliaRepairLedger(value)) return true;
+  if (value !== undefined && memberConsoleRepairLedger(value)) return true;
   if (value === undefined) return true;
   if (!isRecord(value) || Object.keys(value).some((key) => !['cycle', 'revision', 'hosts'].includes(key)) ||
       !Number.isSafeInteger(value.cycle) || (value.cycle as number) < 1 ||

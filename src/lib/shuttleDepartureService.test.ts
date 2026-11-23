@@ -8,10 +8,12 @@ vi.mock('./firebase', () => ({ functions: () => 'functions' }));
 import {
   beginShuttleTransit,
   completeShuttleArrival,
-  requestShuttleDeparture,
+  requestShuttleDepartureAction,
   retargetShuttleTransit,
 } from './shuttleDepartureService';
 import { ShuttleMovementConflictError } from './shuttleMovementConflict';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport } from './inMemoryCommandTransport';
 
 beforeEach(() => {
   mocks.call.mockReset();
@@ -30,19 +32,33 @@ beforeEach(() => {
 });
 
 it('sends the observed custody revision and cycle without optimistic mutation', async () => {
-  await requestShuttleDeparture('starlight', 'icebreaker', 3, 2);
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'requestShuttleDeparture');
-  expect(mocks.call).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: expect.any(String), shuttleId: 'starlight',
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({ status: 'requested', ...payload }));
+
+  const result = await createCommandClient(transport, () => 'request-1')
+    .send(requestShuttleDepartureAction('starlight', 'icebreaker', 3, 2));
+
+  expect(transport.calls).toEqual([{ callable: 'requestShuttleDeparture', payload: {
+    sessionId: 's1', requestId: 'request-1', shuttleId: 'starlight',
     destinationShipId: 'icebreaker', expectedControlRevision: 3, expectedCycle: 2,
-  });
+  } }]);
+  expect(result).toMatchObject({ kind: 'reply', reply: { status: 'requested', destinationShipId: 'icebreaker' } });
+  expect(useSessionStore.getState().session?.shuttleDockings).toBeUndefined();
 });
 
-it('rejects a cache-backed request before contacting the callable', async () => {
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(requestShuttleDeparture('starlight', 'icebreaker', 3, 2))
-    .rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
+it.each([
+  ['shuttle', { shuttleId: 'macaw' }],
+  ['destination', { destinationShipId: 'dione' }],
+  ['session', { sessionId: 's2' }],
+  ['status', { status: 'in-transit' }],
+])('rejects a departure reply for a different %s', async (_label, mismatch) => {
+  const transport = createInMemoryCommandTransport((_callable, payload) => ({
+    status: 'requested', ...payload, ...mismatch,
+  }));
+
+  const result = await createCommandClient(transport)
+    .send(requestShuttleDepartureAction('starlight', 'icebreaker', 3, 2));
+
+  expect(result).toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
 
 it('begins transit from the exact observed departure, custody revision, and cycle', async () => {
@@ -91,7 +107,7 @@ it('surfaces validated lost-race state and never retries the mutation', async ()
       },
     },
   });
-  await expect(requestShuttleDeparture('starlight', 'dione', 3, 2)).rejects.toMatchObject({
+  await expect(beginShuttleTransit('starlight', 'departure-1', 3, 2)).rejects.toMatchObject({
     name: 'ShuttleMovementConflictError',
     conflict: {
       sessionId: 's1', shuttleId: 'starlight',
@@ -99,15 +115,12 @@ it('surfaces validated lost-race state and never retries the mutation', async ()
     },
   });
   expect(mocks.call).toHaveBeenCalledTimes(1);
-  await expect(beginShuttleTransit('starlight', 'departure-1', 3, 2))
-    .rejects.toBeInstanceOf(ShuttleMovementConflictError);
-  expect(mocks.call).toHaveBeenCalledTimes(2);
   await expect(retargetShuttleTransit('starlight', 'transit-1', 'dione', 3, 2))
     .rejects.toBeInstanceOf(ShuttleMovementConflictError);
-  expect(mocks.call).toHaveBeenCalledTimes(3);
+  expect(mocks.call).toHaveBeenCalledTimes(2);
   await expect(completeShuttleArrival('starlight', 'transit-1', 3))
     .rejects.toBeInstanceOf(ShuttleMovementConflictError);
-  expect(mocks.call).toHaveBeenCalledTimes(4);
+  expect(mocks.call).toHaveBeenCalledTimes(3);
 });
 
 it('rejects cache-backed arrival completion before contacting the callable', async () => {

@@ -27,8 +27,6 @@ vi.mock('@/lib/firestore', async (importOriginal) =>
   (await import('@/test/stationLossReconnect')).stationLossMocks.firestore(await importOriginal()));
 vi.mock('@/lib/versionUpgrade', async () =>
   (await import('@/test/stationLossReconnect')).stationLossMocks.versionUpgrade());
-vi.mock('@/lib/endeavourEcmDeviceService', async () =>
-  (await import('@/test/stationLossReconnect')).stationLossMocks.endeavourEcmDevice());
 
 // Lazy route chunks can load slowly when the whole suite runs in parallel.
 const slow = { timeout: 10_000 };

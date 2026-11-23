@@ -2,13 +2,13 @@ import { useState } from 'react';
 import type { ShuttleControlEntry, ShuttleDocking } from '@/types/game';
 import {
   canRetryHighwallMiningExactly,
-  HighwallMiningUncertainError,
-  retryHighwallMiningExactly,
-  runHighwallMining,
+  captureHighwallMiningAttempt,
+  highwallMiningAction,
+  isUncertainHighwallMiningError,
   type HighwallMiningExactRetry,
   type HighwallMiningStaleReply,
 } from '@/lib/highwallMiningService';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -33,6 +33,7 @@ export default function HighwallMining({ control, docking, fuelled }: Props) {
   const me = useSessionStore((state) => state.me)!;
   const connection = useSessionStore((state) => state.connection);
   const snapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
+  const commands = useCommandClient();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [staleRecovery, setStaleRecovery] = useState<StaleRecovery>();
@@ -93,14 +94,29 @@ export default function HighwallMining({ control, docking, fuelled }: Props) {
     if (busy || (!exact && (freshRetry
       ? (!canFreshRetry || !currentControl || !session.currentTurn)
       : (unavailable || !currentControl || !session.currentTurn)))) return;
+    const attempt = exact ?? captureHighwallMiningAttempt(
+      resource, state?.revision ?? 0, currentControl!.revision, session.currentTurn!,
+    );
+    if (!attempt || !canRetryHighwallMiningExactly(attempt)) {
+      setStatus('The current Highwall holder, role, fleet group, or dock changed. Refresh before mining.');
+      return;
+    }
     setBusy(true);
     setStatus('');
     try {
-      const result = exact
-        ? await retryHighwallMiningExactly(exact)
-        : await runHighwallMining(
-          resource, state?.revision ?? 0, currentControl!.revision, session.currentTurn!,
-        );
+      const outcome = await commands.send(highwallMiningAction(attempt));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStaleRecovery(undefined);
+        if (isUncertainHighwallMiningError(outcome.error)) {
+          setExactRetry(attempt);
+          return;
+        }
+        setExactRetry(undefined);
+        setStatus(outcome.error.message);
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         setExactRetry(undefined);
         setStaleRecovery({ resource, reply: result });
@@ -111,15 +127,6 @@ export default function HighwallMining({ control, docking, fuelled }: Props) {
       setStatus(`${result.status === 'replayed' ? 'Operation replayed' : 'Operation committed'} // ` +
         `${result.operation.rolls.join(' + ')} = ${result.operation.amount} ` +
         `${resource === 'ore' ? 'strytium ore' : 'materials'}.`);
-    } catch (cause) {
-      setStaleRecovery(undefined);
-      if (cause instanceof HighwallMiningUncertainError) {
-        setExactRetry(cause.retry);
-        return;
-      }
-      setExactRetry(undefined);
-      setStatus(cause instanceof Error && !('code' in cause)
-        ? cause.message : normalizeCommandError(cause).message);
     } finally {
       setBusy(false);
     }
