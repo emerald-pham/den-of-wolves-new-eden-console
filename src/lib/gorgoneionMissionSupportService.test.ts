@@ -3,29 +3,30 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
 
 const mocks = vi.hoisted(() => ({
-  callable: vi.fn(),
-  httpsCallable: vi.fn(),
   doc: vi.fn(),
   getDocFromServer: vi.fn(),
   onSnapshot: vi.fn(),
-  functions: vi.fn(() => 'functions-instance'),
   db: vi.fn(() => 'firestore-instance'),
   onNext: undefined as ((snapshot: unknown) => void) | undefined,
   onError: undefined as ((error: unknown) => void) | undefined,
 }));
 
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.httpsCallable }));
 vi.mock('firebase/firestore', () => ({
   doc: mocks.doc, getDocFromServer: mocks.getDocFromServer, onSnapshot: mocks.onSnapshot,
 }));
-vi.mock('./firebase', () => ({ functions: mocks.functions }));
 vi.mock('./firestore', () => ({ db: mocks.db }));
 
+import { createCommandClient, type CommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 import {
-  applyGorgoneionMissionSupport,
-  getGorgoneionMissionSupportProjection,
+  confirmGorgoneionMissionSupportProjection,
+  gorgoneionMissionSupportAction,
+  gorgoneionMissionSupportRead,
   subscribeGorgoneionMissionSupportProjection,
 } from './gorgoneionMissionSupportService';
+
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
 
 const view = {
   sessionId: 's1', actorUid: 'captain', hostShipId: 'aegis', dockingRevision: 2,
@@ -60,8 +61,8 @@ function installSession(overrides: Partial<GameSession> = {}): void {
 }
 
 beforeEach(() => {
-  mocks.callable.mockReset();
-  mocks.httpsCallable.mockReset().mockReturnValue(mocks.callable);
+  transport = createInMemoryCommandTransport();
+  client = createCommandClient(transport, () => requestId);
   mocks.doc.mockReset().mockReturnValue('projection-ref');
   mocks.getDocFromServer.mockReset().mockResolvedValue({ exists: () => true, data: () => view });
   mocks.onSnapshot.mockReset().mockImplementation((_ref, _options, onNext, onError) => {
@@ -69,7 +70,6 @@ beforeEach(() => {
     mocks.onError = onError;
     return vi.fn();
   });
-  vi.spyOn(window.crypto, 'randomUUID').mockReturnValue(requestId);
   installSession();
 });
 
@@ -78,31 +78,28 @@ afterEach(() => {
 });
 
 it('loads only the exact current Captain projection from the callable response', async () => {
-  mocks.callable.mockResolvedValue({ data: { status: 'available', ...view } });
-  await expect(getGorgoneionMissionSupportProjection()).resolves.toEqual(view);
-  expect(mocks.httpsCallable).toHaveBeenCalledWith('functions-instance', 'getGorgoneionMissionSupportProjection');
-  expect(mocks.callable).toHaveBeenCalledWith({ sessionId: 's1' });
+  transport.handle(() => ({ status: 'available', ...view }));
+  await expect(client.read(gorgoneionMissionSupportRead())).resolves.toEqual({ kind: 'reply', reply: view });
+  expect(transport.calls).toEqual([{ callable: 'getGorgoneionMissionSupportProjection', payload: { sessionId: 's1' } }]);
+  await expect(confirmGorgoneionMissionSupportProjection(view)).resolves.toEqual(view);
   expect(mocks.getDocFromServer).toHaveBeenCalledWith('projection-ref');
 
-  mocks.callable.mockResolvedValue({ data: { status: 'available', ...view, actorUid: 'another-player' } });
-  await expect(getGorgoneionMissionSupportProjection()).rejects.toThrow(/malformed|authority/i);
+  transport.handle(() => ({ status: 'available', ...view, actorUid: 'another-player' }));
+  await expect(client.read(gorgoneionMissionSupportRead())).resolves.toMatchObject({ kind: 'error' });
 });
 
 it('sends the immutable projection and exact partition with a retry-stable request id', async () => {
-  mocks.callable.mockResolvedValue({
-    data: { status: 'committed', sessionId: 's1', requestId, cardCount: 5 },
-  });
-  await expect(applyGorgoneionMissionSupport({
+  transport.handle(() => ({ status: 'committed', sessionId: 's1', requestId, cardCount: 5 }));
+  await expect(client.send(gorgoneionMissionSupportAction({
     projection: view,
     topCardIds: ['Q♣', '5♦', 'K♥', '4♥'],
     bottomCardIds: ['A♥'],
-  })).resolves.toEqual({ status: 'committed', sessionId: 's1', requestId, cardCount: 5 });
-  expect(mocks.httpsCallable).toHaveBeenCalledWith('functions-instance', 'applyGorgoneionMissionSupport');
-  expect(mocks.callable).toHaveBeenCalledWith({
+  }))).resolves.toEqual({ kind: 'reply', reply: { status: 'committed', sessionId: 's1', requestId, cardCount: 5 } });
+  expect(transport.calls).toEqual([{ callable: 'applyGorgoneionMissionSupport', payload: {
     sessionId: 's1', requestId, actorUid: 'captain', hostShipId: 'aegis',
     dockingRevision: 2, dealtCount: 0, cardIds: view.cardIds,
     topCardIds: ['Q♣', '5♦', 'K♥', '4♥'], bottomCardIds: ['A♥'],
-  });
+  } }]);
 });
 
 it('does not accept cached face documents and clears the listener on server revocation', () => {
@@ -123,10 +120,11 @@ it('does not accept cached face documents and clears the listener on server revo
 
 it('rejects a delayed apply receipt if the dock authority changed while it was pending', async () => {
   let finish!: (result: unknown) => void;
-  mocks.callable.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-  const pending = applyGorgoneionMissionSupport({
+  transport.handle(() => new Promise((resolve) => { finish = resolve; }));
+  const pending = client.send(gorgoneionMissionSupportAction({
     projection: view, topCardIds: view.cardIds, bottomCardIds: [],
-  });
+  }));
+  await Promise.resolve();
   const session = useSessionStore.getState().session!;
   useSessionStore.getState().setSession({
     ...session,
@@ -135,6 +133,6 @@ it('rejects a delayed apply receipt if the dock authority changed while it was p
       gorgoneion: { ...session.smallShipStates!.gorgoneion!, dockingRevision: 3 },
     },
   } as GameSession);
-  finish({ data: { status: 'committed', sessionId: 's1', requestId, cardCount: 5 } });
-  await expect(pending).rejects.toThrow(/authority|changed/i);
+  finish({ status: 'committed', sessionId: 's1', requestId, cardCount: 5 });
+  await expect(pending).resolves.toMatchObject({ kind: 'error' });
 });

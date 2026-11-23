@@ -4,7 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { useSessionStore } from '@/store/useSessionStore';
+import type { ReactNode } from 'react';
 import type { GameSession } from '@/types/game';
+import type * as MissionSupportServiceModule from '@/lib/gorgoneionMissionSupportService';
 import { createCommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
@@ -17,8 +19,7 @@ const awayMissionMocks = vi.hoisted(() => ({
 }));
 
 const missionSupportMocks = vi.hoisted(() => ({
-  get: vi.fn(),
-  apply: vi.fn(),
+  confirm: vi.fn(),
   subscribe: vi.fn(),
   hasAuthority: vi.fn(),
 }));
@@ -29,21 +30,31 @@ vi.mock('@/lib/awayMissionLifecycleService', () => ({
   createCurrentAwayMissionLifecycleContext: awayMissionMocks.readContext,
 }));
 
-vi.mock('@/lib/gorgoneionMissionSupportService', () => ({
-  getGorgoneionMissionSupportProjection: missionSupportMocks.get,
-  applyGorgoneionMissionSupport: missionSupportMocks.apply,
+vi.mock('@/lib/gorgoneionMissionSupportService', async (importOriginal) => ({
+  ...(await importOriginal<typeof MissionSupportServiceModule>()),
+  confirmGorgoneionMissionSupportProjection: missionSupportMocks.confirm,
   hasCurrentGorgoneionMissionSupportAuthority: missionSupportMocks.hasAuthority,
   subscribeGorgoneionMissionSupportProjection: missionSupportMocks.subscribe,
 }));
 
+// The private Gorgoneion projection is read through an in-memory command transport.
+let missionSupportTransport = createInMemoryCommandTransport();
+const missionSupportReads = () => missionSupportTransport.calls
+  .filter((call) => call.callable === 'getGorgoneionMissionSupportProjection');
+function MissionSupportCommands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={createCommandClient(missionSupportTransport)}>
+    {children}
+  </CommandClientContext.Provider>;
+}
+
 
 beforeEach(() => {
   useSessionStore.getState().reset();
-  missionSupportMocks.get.mockReset().mockResolvedValue({
-    sessionId: 's1', actorUid: 'u1', hostShipId: 'aegis', dockingRevision: 2,
+  missionSupportTransport = createInMemoryCommandTransport(() => ({
+    status: 'available', sessionId: 's1', actorUid: 'u1', hostShipId: 'aegis', dockingRevision: 2,
     dealtCount: 0, cardIds: ['Q♣', 'A♥', '5♦', 'K♥', '4♥'],
-  });
-  missionSupportMocks.apply.mockReset();
+  }));
+  missionSupportMocks.confirm.mockReset().mockImplementation(async (projection: unknown) => projection);
   missionSupportMocks.subscribe.mockReset().mockReturnValue(() => {});
   missionSupportMocks.hasAuthority.mockReset().mockReturnValue(true);
   useSessionStore.getState().setIdentity(
@@ -162,11 +173,12 @@ it('keeps Gorgoneion mission support out of the brief until its Captain is activ
         <Route path="/console" element={<p>Station catalog</p>} />
       </Routes>
     </MemoryRouter>,
+    { wrapper: MissionSupportCommands },
   );
 
   expect(screen.getByRole('heading', { name: 'Gorgoneion Captain' })).toBeVisible();
   expect(screen.queryByRole('region', { name: 'Gorgoneion Captain workspace' })).not.toBeInTheDocument();
-  expect(missionSupportMocks.get).not.toHaveBeenCalled();
+  expect(missionSupportReads()).toEqual([]);
 });
 
 it('loads the private Gorgoneion projection for the active connected current Captain', async () => {
@@ -178,11 +190,14 @@ it('loads the private Gorgoneion projection for the active connected current Cap
         <Route path="/console" element={<p>Station catalog</p>} />
       </Routes>
     </MemoryRouter>,
+    { wrapper: MissionSupportCommands },
   );
 
   const support = await screen.findByRole('region', { name: 'Gorgoneion mission support' });
   expect(support).toBeVisible();
-  await waitFor(() => expect(missionSupportMocks.get).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(missionSupportReads()).toEqual([
+    { callable: 'getGorgoneionMissionSupportProjection', payload: { sessionId: 's1' } },
+  ]));
   expect(within(support).getByRole('group', { name: 'Card 1 — Queen of clubs' })).toBeVisible();
 });
 
@@ -195,10 +210,11 @@ it('does not read the private Gorgoneion projection for an unrelated active role
         <Route path="/console" element={<p>Station catalog</p>} />
       </Routes>
     </MemoryRouter>,
+    { wrapper: MissionSupportCommands },
   );
 
   expect(screen.getByRole('heading', { name: 'Admiral' })).toBeVisible();
-  expect(missionSupportMocks.get).not.toHaveBeenCalled();
+  expect(missionSupportReads()).toEqual([]);
 });
 
 it('teaches source-backed session ground rules and the core cycle loop from the assigned brief', () => {
