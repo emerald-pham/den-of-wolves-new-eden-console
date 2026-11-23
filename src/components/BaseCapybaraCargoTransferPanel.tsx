@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { SHIPS } from '@/data/ships';
 import { BASE_CAPYBARA_CARGO_TYPES, parseBaseCapybaraCargoState } from '@/lib/baseCapybaraCargoLedger';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   baseCapybaraCargoTransferAction,
@@ -259,6 +260,8 @@ export default function BaseCapybaraCargoTransferPanel() {
       const outcome = await commands.send(baseCapybaraCargoTransferAction(command));
       if (!isCurrentCaptainAuthority(checkpoint, currentIdentity) || outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {
+        // Only an unknown outcome keeps the exact retry; the module drops a confirmed rejection's request id.
+        if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
         setError({ checkpoint, message: outcome.error.message });
         return;
       }
