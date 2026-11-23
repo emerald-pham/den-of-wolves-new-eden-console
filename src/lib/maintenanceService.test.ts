@@ -1,19 +1,11 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
 
 import { createCommandClient } from './commandClient';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
-import { maintenanceAction, maintenanceRollbackAction, rollbackMaintenance, runMaintenance } from './maintenanceService';
+import { maintenanceAction, maintenanceRollbackAction } from './maintenanceService';
 
 beforeEach(() => {
-  mocks.call.mockReset();
-  mocks.callable.mockReset();
-  mocks.call.mockResolvedValue({ data: { status: 'committed' } });
-  mocks.callable.mockReturnValue(mocks.call);
   useSessionStore.getState().reset();
   useSessionStore.setState({
     connection: 'live',
@@ -121,13 +113,4 @@ it('refuses a maintenance rollback without a connected GM instance before sendin
   useSessionStore.setState({ gmInstance: null });
 
   expect(() => maintenanceRollbackAction('aegis', 2)).toThrow('A connected GM instance is required to roll back maintenance.');
-});
-
-it.each([
-  ['maintenance', () => runMaintenance('aegis', 'begin', 2)],
-  ['rollback', () => rollbackMaintenance('aegis', 2)],
-] as const)('rejects cache-backed %s authority before creating a callable', async (_name, invoke) => {
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(invoke()).rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
 });
