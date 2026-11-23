@@ -55,3 +55,15 @@ it('builds test harnesses outside the Hosting directory without the casting flag
   await expect(resolveBuild('', { outDir: join(envDir, 'dist') })).resolves.toBeDefined();
   await expect(resolveBuild('', { write: false })).resolves.toBeDefined();
 });
+
+it('records the same committed project as the web config and the Firebase CLI default when no override is set', async () => {
+  const { buildTarget } = await import('../../scripts/production-build-guard.mjs');
+  const { readFile } = await import('node:fs/promises');
+  const config = await readFile(join(root, 'src/lib/firebaseConfig.ts'), 'utf8');
+  const committed = /const committed = \{[\s\S]*?projectId: '([^']+)'/.exec(config)?.[1];
+  const firebaserc = JSON.parse(await readFile(join(root, '.firebaserc'), 'utf8')) as { projects: { default: string } };
+
+  expect(committed).toBeDefined();
+  expect(buildTarget({}).projectId).toBe(committed);
+  expect(firebaserc.projects.default).toBe(committed);
+});
