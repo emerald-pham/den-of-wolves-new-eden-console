@@ -78,3 +78,12 @@ it('drops a queued command the server refused and shows normalised copy instead 
     message: 'This command is not available to the current station.',
   });
 });
+
+it('refuses to swap the session transport outside the test build, so production code cannot redirect gameplay commands (C6)', () => {
+  vi.stubEnv('MODE', 'production');
+  try {
+    expect(() => setSessionCommandTransport(createInMemoryCommandTransport())).toThrow(/test-only/i);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
