@@ -1,6 +1,5 @@
 import { ClientGuardError } from './clientGuardError';
-import { transportCallable } from './callableCommandTransport';
-import { normalizeCommandError } from './commandErrors';
+import { commandOutcomeUnknown, type ActionSpec, type CommandClient, type CommandRequest } from './commandClient';
 import { SHIPS } from '@/data/ships';
 import { STAR_CHART_SYSTEMS } from '@/data/starChartTopology';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -19,7 +18,8 @@ import { phaseForSession, turnPhaseReadout } from './turnPhase';
 type Action = 'dock' | 'jump';
 type JumpStatus = 'jumped' | 'drive-failure' | 'integrity-locked' | 'integrity-lockout' | 'replayed';
 
-interface Command {
+/** One captured Voyage 33-0 movement choice; the command module adds the request id. */
+export interface Voyage33MovementAttempt {
   readonly action: Action;
   readonly sessionId: string;
   readonly uid: string;
@@ -31,8 +31,10 @@ interface Command {
   readonly origin: string | null;
   readonly jumpLength: JumpLength | null;
   readonly expectedFuel: number | null;
-  readonly requestId: string;
 }
+
+/** An attempt bound to the request id the command module sent it with. */
+type Command = Voyage33MovementAttempt & Readonly<{ requestId: string }>;
 
 export interface Voyage33MovementStaleReceipt {
   readonly status: 'stale';
@@ -51,32 +53,21 @@ export type Voyage33MovementReceipt =
   }>
   | Voyage33MovementStaleReceipt;
 
-interface Attempt {
-  readonly command: Command;
-  readonly signature: string;
-}
-
+/** The command outcome is unknown: the module kept its request id, so the exact action may be retried. */
 export class Voyage33MovementUncertainError extends Error {
-  constructor(readonly attempt: Readonly<Command>, message?: string) {
+  constructor(readonly attempt: Readonly<Voyage33MovementAttempt>, message?: string) {
     super(message ?? 'The Voyage 33-0 result is uncertain. Retry the exact action while the same GM instance and live session context remain active.');
     this.name = 'Voyage33MovementUncertainError';
   }
 }
 
+/** The command was confirmed rejected or not sent; its message is the module's normalised copy. */
 export class Voyage33MovementRejectedError extends Error {
-  constructor(readonly attempt: Readonly<Command>, cause: unknown) {
-    super(cause instanceof Error ? normalizeCommandError(cause).message : 'The Voyage 33-0 movement request was rejected.');
+  constructor(readonly attempt: Readonly<Voyage33MovementAttempt>, message: string) {
+    super(message);
     this.name = 'Voyage33MovementRejectedError';
   }
 }
-
-const pendingAttempts = new Map<string, Attempt>();
-const inFlightAttempts = new Map<string, Promise<Voyage33MovementReceipt>>();
-const UNCERTAIN_CODES = new Set(['cancelled', 'deadline-exceeded', 'internal', 'unknown', 'unavailable']);
-const REJECTED_CODES = new Set([
-  'aborted', 'already-exists', 'failed-precondition', 'invalid-argument', 'not-found',
-  'out-of-range', 'permission-denied', 'resource-exhausted', 'unauthenticated', 'unimplemented',
-]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -148,7 +139,7 @@ function maintenanceStateFor(session: GameSession): Voyage33MaintenanceState {
   return maintenance;
 }
 
-function capture(action: Action, value: string): Omit<Command, 'requestId'> {
+function capture(action: Action, value: string): Voyage33MovementAttempt {
   assertLiveAuthority();
   const { session, me, gmInstance } = useSessionStore.getState();
   if (!session || !me || !gmInstance) throw new ClientGuardError('A current GM session is required.');
@@ -228,29 +219,6 @@ function capture(action: Action, value: string): Omit<Command, 'requestId'> {
     jumpLength,
     expectedFuel,
   };
-}
-
-function signature(command: Omit<Command, 'requestId'>): string {
-  return JSON.stringify([
-    command.action, command.sessionId, command.uid, command.instanceId, command.hostShipId,
-    command.expectedMovementRevision, command.expectedDockingRevision, command.destination ?? null,
-  ]);
-}
-
-function requestId(): string {
-  const candidate = typeof globalThis.crypto?.randomUUID === 'function'
-    ? globalThis.crypto.randomUUID()
-    : `voyage-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return candidate.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128);
-}
-
-function attemptFor(command: Omit<Command, 'requestId'>): Attempt {
-  const key = signature(command);
-  const existing = pendingAttempts.get(key);
-  if (existing) return existing;
-  const attempt = { command: { ...command, requestId: requestId() }, signature: key };
-  pendingAttempts.set(key, attempt);
-  return attempt;
 }
 
 function matches(value: Record<string, unknown>, command: Command): boolean {
@@ -360,78 +328,74 @@ function parseReceipt(value: unknown, command: Command): Voyage33MovementReceipt
   return command.action === 'dock' ? dockReceipt(value, command) : jumpReceipt(value, command);
 }
 
-function errorCode(cause: unknown): string | undefined {
-  return isRecord(cause) && typeof cause.code === 'string' ? cause.code.replace(/^functions\//, '') : undefined;
-}
+const CONTEXT_CHANGED_MESSAGE =
+  'The GM instance or live session context changed while the request was pending. Restore the same context and retry the exact action.';
 
-function confirmedRejection(cause: unknown): boolean {
-  const code = errorCode(cause);
-  if (code && REJECTED_CODES.has(code)) return true;
-  return Boolean(code && UNCERTAIN_CODES.has(code) && isRecord(cause) &&
-    (cause.kind !== undefined || cause.details !== undefined ||
-      isRecord(cause.customData) && cause.customData.serverResponse !== undefined));
-}
-
-async function send(attempt: Attempt): Promise<Voyage33MovementReceipt> {
-  const command = attempt.command;
-  assertLiveAuthority(command.sessionId, command.uid, command.instanceId);
-  const payload = {
-    sessionId: command.sessionId,
-    shipId: VOYAGE_33_ID,
-    hostShipId: command.hostShipId,
-    ...(command.destination ? { destination: command.destination } : {}),
-    instanceId: command.instanceId,
-    requestId: command.requestId,
-    expectedMovementRevision: command.expectedMovementRevision,
-    expectedDockingRevision: command.expectedDockingRevision,
+/**
+ * One Voyage 33-0 movement action for the command module. `unconfirmed` names
+ * why a reply was refused, so an unknown outcome keeps its specific copy.
+ */
+function movementAction(attempt: Voyage33MovementAttempt): Readonly<{
+  spec: ActionSpec<Voyage33MovementReceipt>;
+  unconfirmed: () => string | undefined;
+}> {
+  let unconfirmed: string | undefined;
+  const spec: ActionSpec<Voyage33MovementReceipt> = {
+    callable: attempt.action === 'dock' ? 'dockVoyage33' : 'jumpVoyage33',
+    payload: {
+      shipId: VOYAGE_33_ID,
+      hostShipId: attempt.hostShipId,
+      ...(attempt.destination ? { destination: attempt.destination } : {}),
+      instanceId: attempt.instanceId,
+      expectedMovementRevision: attempt.expectedMovementRevision,
+      expectedDockingRevision: attempt.expectedDockingRevision,
+    },
+    offline: 'fail-fast',
+    parseReply: (data, request: CommandRequest) => {
+      try {
+        assertLiveAuthority(attempt.sessionId, attempt.uid, attempt.instanceId);
+      } catch {
+        unconfirmed = CONTEXT_CHANGED_MESSAGE;
+        return undefined;
+      }
+      try {
+        return parseReceipt(data, { ...attempt, requestId: request.requestId });
+      } catch (cause) {
+        const message = cause instanceof ClientGuardError ? cause.message : 'The Voyage 33-0 response was malformed.';
+        unconfirmed = `${message} The server outcome is unconfirmed; retry the exact action while the same GM instance remains active.`;
+        return undefined;
+      }
+    },
   };
-  let response: { readonly data: unknown };
-  try {
-    response = await transportCallable<typeof payload, unknown>(command.action === 'dock' ? 'dockVoyage33' : 'jumpVoyage33',
-    )(payload);
-  } catch (cause) {
-    if (confirmedRejection(cause)) {
-      pendingAttempts.delete(attempt.signature);
-      throw new Voyage33MovementRejectedError(command, cause);
-    }
-    throw new Voyage33MovementUncertainError(command);
-  }
-  try {
-    assertLiveAuthority(command.sessionId, command.uid, command.instanceId);
-  } catch {
-    throw new Voyage33MovementUncertainError(
-      command,
-      'The GM instance or live session context changed while the request was pending. Restore the same context and retry the exact action.',
-    );
-  }
-  try {
-    const receipt = parseReceipt(response.data, command);
-    pendingAttempts.delete(attempt.signature);
-    return receipt;
-  } catch (cause) {
-    const message = cause instanceof Error ? cause.message : 'The Voyage 33-0 response was malformed.';
-    throw new Voyage33MovementUncertainError(
-      command,
-      `${message} The server outcome is unconfirmed; retry the exact action while the same GM instance remains active.`,
-    );
-  }
+  return { spec, unconfirmed: () => unconfirmed };
 }
 
-function run(command: Omit<Command, 'requestId'>): Promise<Voyage33MovementReceipt> {
-  const attempt = attemptFor(command);
-  const inFlight = inFlightAttempts.get(attempt.signature);
-  if (inFlight) return inFlight;
-  const pending = send(attempt);
-  inFlightAttempts.set(attempt.signature, pending);
-  return pending.finally(() => {
-    if (inFlightAttempts.get(attempt.signature) === pending) inFlightAttempts.delete(attempt.signature);
-  });
+/**
+ * Send one movement action through the panel's command client. Resolves the
+ * receipt, or null when the same action is already in flight (that send reports
+ * its own outcome). Throws the builder's client guard before sending,
+ * Voyage33MovementUncertainError while the command outcome is unknown, and
+ * Voyage33MovementRejectedError when it was confirmed rejected or not sent.
+ */
+async function run(commands: CommandClient, attempt: Voyage33MovementAttempt): Promise<Voyage33MovementReceipt | null> {
+  const { spec, unconfirmed } = movementAction(attempt);
+  const outcome = await commands.send(spec);
+  if (outcome.kind === 'dropped') return null;
+  if (outcome.kind === 'reply') return outcome.reply;
+  if (commandOutcomeUnknown(outcome.error)) throw new Voyage33MovementUncertainError(attempt, unconfirmed());
+  throw new Voyage33MovementRejectedError(attempt, outcome.error.message);
 }
 
-export async function dockVoyage33Movement(hostShipId: string): Promise<Voyage33MovementReceipt> {
-  return run(capture('dock', hostShipId));
+export async function dockVoyage33Movement(
+  commands: CommandClient,
+  hostShipId: string,
+): Promise<Voyage33MovementReceipt | null> {
+  return run(commands, capture('dock', hostShipId));
 }
 
-export async function jumpVoyage33Movement(destination: string): Promise<Voyage33MovementReceipt> {
-  return run(capture('jump', destination));
+export async function jumpVoyage33Movement(
+  commands: CommandClient,
+  destination: string,
+): Promise<Voyage33MovementReceipt | null> {
+  return run(commands, capture('jump', destination));
 }
