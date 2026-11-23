@@ -59,8 +59,10 @@ export function createScoutTaxiCommunicationActions(getContext: () => ScoutTaxiC
     const outcome = await commands.send<CourierReply>({
       callable: 'sendScoutTaxiCourier',
       payload: reconciling ? { ...attempt.fields, reconcileOnly: true } : attempt.fields,
-      // A reconciliation retries the uncertain delivery, so it keeps that request id.
+      // A reconciliation retries the uncertain delivery, so it keeps that request id,
+      // even when a probe is refused: the refusal says nothing about the earlier delivery.
       retryIdentity: JSON.stringify(attempt.fields),
+      keepsUnknownRequestOnRefusal: true,
       parseReply: (reply, request) => {
         if (!record(reply) || Object.keys(reply).some(k => !REPLY_KEYS.includes(k)) ||
             !(reconciling ? ['replayed', 'not-delivered'] : ['committed', 'replayed']).includes(String(reply.status)) ||

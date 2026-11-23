@@ -744,6 +744,7 @@ export default function ShuttleControl({ control }: Props) {
       destination,
       control.revision,
       transit.cycle,
+      transit.revision,
     )).then((outcome) => {
       if (!isCurrentRetargetAttempt(attempt) || outcome.kind === 'dropped') return;
       if (outcome.kind === 'error') {

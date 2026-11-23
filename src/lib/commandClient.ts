@@ -50,6 +50,14 @@ export interface ActionSpec<Reply> {
    * to `parseReply`, and `request.requestId` there names nothing sent.
    */
   readonly sendsRequestId?: false;
+  /**
+   * Keep a request id that had an unknown outcome across a confirmed rejection
+   * of a later attempt, until a reply settles it. Off by default: a refusal the
+   * server raises before its receipt check, or on state outside the payload,
+   * would otherwise strand the id. Set it only for a reconciliation probe whose
+   * refusal says nothing about the earlier attempt (the scout taxi courier).
+   */
+  readonly keepsUnknownRequestOnRefusal?: true;
 }
 
 export type CommandResult<Reply> =
@@ -113,9 +121,8 @@ const REFUSAL_KINDS = new Set<NormalizedCommandError['kind']>([
 /**
  * Whether a failed send may still have committed. While it may, the module keeps
  * the request id, so resending the same action is an exact retry. A confirmed
- * rejection (by code or by a server-declared refusal kind) of a first attempt
- * starts the next send fresh; a confirmed rejection of a retry keeps the earlier
- * unknown attempt's id until a reply settles it. A send the module never made
+ * rejection (by code or by a server-declared refusal kind) starts the next send
+ * fresh, unless the action opts in with `keepsUnknownRequestOnRefusal`. A send the module never made
  * (`notSent`) is known. This is the one retry rule: the session outbox, its
  * attempt ledgers and every panel use it, through `causeOutcomeUnknown` for a
  * raw server failure.
@@ -157,12 +164,12 @@ export function createCommandClient(
   transport: CommandTransport,
   mintRequestId: () => string = () => window.crypto.randomUUID(),
 ): CommandClient {
-  /** The request id each retry key reuses, until a reply or a first-attempt rejection settles it. */
+  /** The request id each retry key reuses, until a reply or a confirmed rejection settles it. */
   const unsettled = new Map<string, string>();
   /**
-   * Retry keys whose request id has had an unknown outcome. Such an id may have
-   * committed, so only a reply drops it: a refused retry or reconciliation
-   * probe proves nothing about the earlier attempt.
+   * Retry keys whose request id has had an unknown outcome. Only an action that
+   * opts in (`keepsUnknownRequestOnRefusal`) keeps such an id across a confirmed
+   * rejection; every other action settles it on one.
    */
   const uncertain = new Set<string>();
   const inFlight = new Set<string>();
@@ -197,7 +204,7 @@ export function createCommandClient(
         return { kind: 'reply', reply };
       } catch (cause) {
         if (causeOutcomeUnknown(cause)) uncertain.add(key);
-        else if (!uncertain.has(key)) settle(key);
+        else if (!(spec.keepsUnknownRequestOnRefusal && uncertain.has(key))) settle(key);
         return { kind: 'error', error: normalizeCommandError(cause), cause };
       } finally {
         inFlight.delete(key);
