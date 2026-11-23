@@ -116,9 +116,13 @@ Use focused, meaningful checks appropriate to the change:
 npm test
 npm run test:rules
 npm run lint
-npm run build
+VITE_CASTING_ENABLED=1 npm run build
 npm run build --prefix functions
 ```
+
+A build into `dist/`, the Hosting directory, refuses to finish unless it
+matches CI: the casting flag set to `1` and the emulators off. Only an explicit
+`demo-` project may build with the emulators on.
 
 [CLAUDE.md](CLAUDE.md#testing-and-review) owns test-first, rendered QA and
 independent-review requirements. Documentation uses `git diff --check` and
@@ -247,7 +251,8 @@ in the meantime, and only the surfaces it touches. The owner works from a clean
 checkout of the exact `origin/main` commit, never from a working checkout, whose
 `.env.local` may set `VITE_USE_EMULATORS=1` and point every player at
 `127.0.0.1` without App Check. Exported variables take precedence over `.env`
-files, and CI builds with `VITE_CASTING_ENABLED=1`. The Firebase CLI must be
+files, and CI builds with `VITE_CASTING_ENABLED=1`. The build refuses to
+finish if the emulators are on or that flag is missing. The Firebase CLI must be
 signed in to the project, and `gcloud` must be authenticated for it, because the
 Functions capture and the deployment check call `gcloud`.
 
