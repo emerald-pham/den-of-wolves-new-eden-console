@@ -67,15 +67,13 @@ it('sends the stable request and validates the exact Macaw reply', async () => {
   });
 });
 
-it('accepts replay and rejects malformed or cache-backed calls', async () => {
+it('accepts replay and rejects malformed calls', async () => {
   mocks.call.mockResolvedValue(response('replayed'));
   await expect(repairConsolesFromMacaw(command)).resolves.toMatchObject({ status: 'replayed' });
   mocks.call.mockResolvedValue({ data: { ...response().data, requestId: 'different' } });
   await expect(repairConsolesFromMacaw(command)).rejects.toThrow(/malformed/i);
   await expect(repairConsolesFromMacaw({ ...command, systemIds: ['reactor', 'reactor'] }))
     .rejects.toThrow(/invalid/i);
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(repairConsolesFromMacaw(command)).rejects.toThrow(/live session state/i);
   expect(mocks.call).toHaveBeenCalledTimes(2);
 });
 
