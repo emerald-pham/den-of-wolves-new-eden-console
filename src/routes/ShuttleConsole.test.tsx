@@ -11,7 +11,6 @@ import { recommendedRoleIds } from '@/data/rolePresets';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
 import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairService';
-import type * as ServiceShuttleRechargeServiceModule from '@/lib/serviceShuttleRechargeService';
 import type * as ShuttleDepartureServiceModule from '@/lib/shuttleDepartureService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
@@ -33,6 +32,8 @@ function committedShuttleReply(callable: string, payload: Readonly<Record<string
       return { status: 'requested', ...payload };
     case 'transferShuttleCargoCommand':
       return cargoReply(payload);
+    case 'rechargeHostConsoleFromShuttle':
+      return rechargeReply(payload, 'Hydroponics: spent 1 water, generated 3 food.');
     default:
       throw new Error(`No in-memory reply for ${callable}.`);
   }
@@ -66,6 +67,15 @@ function staleCargoReply(payload: CommandPayload, currentControlRevision: number
     status: 'stale', sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: payload.shuttleId,
     hostShipId: cargoHost(payload.shuttleId), resourceId: payload.resourceId, direction: payload.direction,
     amount: payload.amount, expectedControlRevision: payload.expectedControlRevision, currentControlRevision,
+  };
+}
+
+function rechargeReply(payload: CommandPayload, message: string, status: 'committed' | 'replayed' = 'committed') {
+  return {
+    status, sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: payload.shuttleId,
+    hostShipId: payload.expectedHostShipId, consoleId: payload.consoleId, cycle: payload.expectedCycle,
+    maintenanceRevision: (payload.expectedMaintenanceRevision as number) + 1, rechargeRevision: 1,
+    immediate: true, message,
   };
 }
 
@@ -140,19 +150,6 @@ vi.mock('@/lib/shuttleDepartureService', async (importOriginal) => ({
   }),
   retargetShuttleTransit: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('@/lib/serviceShuttleRechargeService', async (importOriginal) => ({
-  ...(await importOriginal<typeof ServiceShuttleRechargeServiceModule>()),
-  rechargeHostConsoleFromShuttle: vi.fn().mockResolvedValue({
-    status: 'committed', sessionId: 's1', requestId: 'mock-recharge', shuttleId: 'condor',
-    hostShipId: 'quellon', consoleId: 'hydroponics', cycle: 2, maintenanceRevision: 10,
-    rechargeRevision: 1, immediate: true, message: 'Hydroponics: spent 1 water, generated 3 food.',
-  }),
-  replayServiceShuttleRecharge: vi.fn().mockResolvedValue({
-    status: 'replayed', sessionId: 's1', requestId: 'mock-recharge', shuttleId: 'condor',
-    hostShipId: 'quellon', consoleId: 'hydroponics', cycle: 2, maintenanceRevision: 10,
-    rechargeRevision: 1, immediate: true, message: 'Hydroponics: spent 1 water, generated 3 food.',
-  }),
-}));
 vi.mock('@/lib/blacksmithRepairService', async (importOriginal) => ({
   ...(await importOriginal<typeof BlacksmithRepairServiceModule>()),
   repairConsolesFromBlacksmith: vi.fn().mockResolvedValue({
@@ -173,8 +170,6 @@ const { subscribeConnectedPlayers } = await import('@/lib/firestore');
 const { subscribeShuttleDeparture } = await import('@/lib/firestore');
 const { beginShuttleTransit, completeShuttleArrival, retargetShuttleTransit } =
   await import('@/lib/shuttleDepartureService');
-const { rechargeHostConsoleFromShuttle, replayServiceShuttleRecharge } =
-  await import('@/lib/serviceShuttleRechargeService');
 const { repairConsolesFromBlacksmith } = await import('@/lib/blacksmithRepairService');
 const { runHighwallMining } = await import('@/lib/highwallMiningService');
 const { requestScout } = await import('@/lib/scoutRequestService');
@@ -299,12 +294,6 @@ beforeEach(() => {
   vi.mocked(completeShuttleArrival).mockReset();
   vi.mocked(completeShuttleArrival).mockResolvedValue({
     hostShipId: 'icebreaker', arrivedAt: '2026-09-22T12:00:00.000Z',
-  });
-  vi.mocked(rechargeHostConsoleFromShuttle).mockReset();
-  vi.mocked(rechargeHostConsoleFromShuttle).mockResolvedValue({
-    status: 'committed', sessionId: 's1', requestId: 'mock-recharge', shuttleId: 'condor',
-    hostShipId: 'quellon', consoleId: 'hydroponics', cycle: 2, maintenanceRevision: 10,
-    rechargeRevision: 1, immediate: true, message: 'Hydroponics: spent 1 water, generated 3 food.',
   });
   vi.mocked(repairConsolesFromBlacksmith).mockReset();
   vi.mocked(repairConsolesFromBlacksmith).mockResolvedValue({
@@ -2570,14 +2559,56 @@ it('lets a fuelled service-shuttle holder add one host charge during Coordinatio
   await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
   expect(within(panel).getByText(/effect resolves immediately/i)).toBeVisible();
   await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
-  expect(rechargeHostConsoleFromShuttle).toHaveBeenCalledWith(
-    expect.objectContaining({
-      requestId: expect.any(String), shuttleId: 'condor', consoleId: 'hydroponics',
-      expectedControlRevision: 4, expectedMaintenanceRevision: 9, expectedCycle: 2,
-      expectedHostShipId: 'quellon',
-    }),
-  );
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent(/spent 1 water, generated 3 food/i);
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'rechargeHostConsoleFromShuttle', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'condor', consoleId: 'hydroponics',
+    expectedControlRevision: 4, expectedMaintenanceRevision: 9, expectedCycle: 2,
+    expectedHostShipId: 'quellon',
+  } }]));
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent(/spent 1 water, generated 3 food/i);
+});
+
+it('shows normalised copy, not server text, when a service recharge is rejected', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['joint-engineering-quellon-refinery'], activeVesselIds: ['quellon', 'refinery-124'],
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2026-09-21T12:00:00.000Z',
+      openAirspaceEndsAt: '2026-09-21T12:15:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+    },
+    shuttleDockings: [{ shuttleId: 'condor', shipId: 'quellon', dockedAt: 'now' }],
+    shuttleFuelled: { condor: true },
+    shuttleControl: { condor: {
+      shuttleId: 'condor', ownerRoleId: 'quellon-engineer', ownerUid: 'u1', holderUid: 'u1', revision: 4,
+    } },
+    maintenanceCycles: { quellon: {
+      step: 0, revision: 9, turn: 2, results: { '7': 'Maintenance cycle complete.' },
+      charges: ['jump-drive'], refuelled: ['condor'], completedAt: '2026-09-21T12:00:00.000Z',
+    } },
+    shipDamage: { quellon: { damagedSystemIds: [], destroyed: false } },
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    serviceShuttleRecharges: {},
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'quellon-engineer',
+    activeConsoleRoleId: 'quellon-engineer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  answerShuttleCommands(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/permission-denied' });
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/condor']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const panel = screen.getByRole('region', { name: 'Service shuttle recharge' });
+  await user.selectOptions(within(panel).getByLabelText('Host console'), 'hydroponics');
+  await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(await within(control).findByText('This command is not available to the current station.')).toBeVisible();
+  expect(control).not.toHaveTextContent('raw server detail');
+  expect(within(panel).queryByRole('button', { name: 'Retry exact recharge request' })).not.toBeInTheDocument();
 });
 
 it('preserves a service recharge selection and waits for current revisions before explicit retry', async () => {
@@ -2613,25 +2644,16 @@ it('preserves a service recharge selection and waits for current revisions befor
   });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  vi.mocked(rechargeHostConsoleFromShuttle)
-    .mockImplementationOnce(async (command) => ({
-      status: 'stale', sessionId: 's1', requestId: command.requestId, actorUid: 'u1',
-      shuttleId: 'wobbly', expectedHostShipId: 'refinery-124', hostShipId: 'refinery-124',
-      consoleId: command.consoleId,
-      expectedControlRevision: command.expectedControlRevision, currentControlRevision: 5,
-      expectedMaintenanceRevision: command.expectedMaintenanceRevision, currentMaintenanceRevision: 10,
-      expectedCycle: command.expectedCycle, currentCycle: 2,
-      productionScrap: command.productionScrap ?? null,
-      productionOreAmount: command.productionOreAmount ?? null,
-    } as never))
-    .mockImplementationOnce(async (command) => ({
-      status: 'committed', sessionId: 's1', requestId: command.requestId,
-      shuttleId: command.shuttleId, hostShipId: command.expectedHostShipId,
-      consoleId: command.consoleId, cycle: command.expectedCycle,
-      maintenanceRevision: command.expectedMaintenanceRevision + 2,
-      rechargeRevision: 1, immediate: true,
-      message: 'Fuel Refinery: spent 4 ore, generated 4 fuel.',
-    }));
+  answerShuttleCommands((command) => ({
+    status: 'stale', sessionId: 's1', requestId: command.requestId, actorUid: 'u1',
+    shuttleId: 'wobbly', expectedHostShipId: 'refinery-124', hostShipId: 'refinery-124',
+    consoleId: command.consoleId,
+    expectedControlRevision: command.expectedControlRevision, currentControlRevision: 5,
+    expectedMaintenanceRevision: command.expectedMaintenanceRevision, currentMaintenanceRevision: 10,
+    expectedCycle: command.expectedCycle, currentCycle: 2,
+    productionScrap: command.productionScrap ?? null,
+    productionOreAmount: command.productionOreAmount ?? null,
+  }), (command) => rechargeReply(command, 'Fuel Refinery: spent 4 ore, generated 4 fuel.'));
   render(<MemoryRouter initialEntries={['/shuttles/wobbly']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -2641,8 +2663,8 @@ it('preserves a service recharge selection and waits for current revisions befor
   await user.clear(within(panel).getByLabelText('Service recharge ore to refine'));
   await user.type(within(panel).getByLabelText('Service recharge ore to refine'), '4');
   await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
-  await waitFor(() => expect(rechargeHostConsoleFromShuttle).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(rechargeHostConsoleFromShuttle).mock.calls[0]![0];
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(1));
+  const original = shuttleCommands.calls[0]!.payload;
   expect(within(panel).getByLabelText('Host console')).toHaveValue('fuel-refinery');
   expect(within(panel).getByLabelText('Service recharge ore to refine')).toHaveValue(4);
   expect(within(panel).getByText(/waiting for the live service recharge state/i)).toBeInTheDocument();
@@ -2656,15 +2678,15 @@ it('preserves a service recharge selection and waits for current revisions befor
     maintenanceCycles: { 'refinery-124': { ...current.maintenanceCycles!['refinery-124']!, revision: 10 } },
   }));
   await user.click(await within(panel).findByRole('button', { name: 'Retry recharge with current revisions' }));
-  await waitFor(() => expect(rechargeHostConsoleFromShuttle).toHaveBeenCalledTimes(2));
-  const retry = vi.mocked(rechargeHostConsoleFromShuttle).mock.calls[1]![0];
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  const retry = shuttleCommands.calls[1]!.payload;
   expect(retry).toMatchObject({
     shuttleId: 'wobbly', consoleId: 'fuel-refinery', expectedControlRevision: 5,
     expectedMaintenanceRevision: 10, expectedCycle: 2, expectedHostShipId: 'refinery-124',
     productionOreAmount: 4,
   });
   expect(retry.requestId).not.toBe(original.requestId);
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent(/spent 4 ore, generated 4 fuel/i);
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent(/spent 4 ore, generated 4 fuel/i);
 });
 
 it('retains the original request for exact replay after an uncertain result and closed Coordination', async () => {
@@ -2700,17 +2722,9 @@ it('retains the original request for exact replay after an uncertain result and 
   });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  vi.mocked(rechargeHostConsoleFromShuttle).mockRejectedValueOnce(Object.assign(
-    new Error('The recharge call is unavailable.'), { code: 'functions/unavailable' },
-  ));
-  vi.mocked(replayServiceShuttleRecharge).mockImplementationOnce(async (command) => ({
-    status: 'replayed', sessionId: 's1', requestId: command.requestId,
-    shuttleId: command.shuttleId, hostShipId: command.expectedHostShipId,
-    consoleId: command.consoleId, cycle: command.expectedCycle,
-    maintenanceRevision: command.expectedMaintenanceRevision + 1,
-    rechargeRevision: 1, immediate: true,
-    message: 'Fuel Refinery: spent 4 ore, generated 4 fuel.',
-  }));
+  answerShuttleCommands(() => {
+    throw Object.assign(new Error('The recharge call is unavailable.'), { code: 'functions/unavailable' });
+  }, (command) => rechargeReply(command, 'Fuel Refinery: spent 4 ore, generated 4 fuel.', 'replayed'));
   render(<MemoryRouter initialEntries={['/shuttles/wobbly']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -2720,9 +2734,9 @@ it('retains the original request for exact replay after an uncertain result and 
   await user.clear(within(panel).getByLabelText('Service recharge ore to refine'));
   await user.type(within(panel).getByLabelText('Service recharge ore to refine'), '4');
   await user.click(within(panel).getByRole('button', { name: 'Recharge console' }));
-  await waitFor(() => expect(rechargeHostConsoleFromShuttle).toHaveBeenCalledTimes(1));
-  const original = vi.mocked(rechargeHostConsoleFromShuttle).mock.calls[0]![0];
-  expect(within(panel).getByRole('button', { name: 'Retry exact recharge request' })).toBeVisible();
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(1));
+  const original = shuttleCommands.calls[0];
+  expect(await within(panel).findByRole('button', { name: 'Retry exact recharge request' })).toBeVisible();
 
   const current = useSessionStore.getState().session!;
   act(() => state.setSession({
@@ -2737,11 +2751,10 @@ it('retains the original request for exact replay after an uncertain result and 
     } },
   }));
   await user.click(within(panel).getByRole('button', { name: 'Retry exact recharge request' }));
-  await waitFor(() => expect(replayServiceShuttleRecharge).toHaveBeenCalledTimes(1));
-  const replay = vi.mocked(replayServiceShuttleRecharge).mock.calls[0]![0];
-  expect(replay).toEqual(original);
-  expect(replay.requestId).toBe(original.requestId);
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent(/spent 4 ore, generated 4 fuel/i);
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  // The exact replay resends the original payload, request id included.
+  expect(shuttleCommands.calls[1]).toEqual(original);
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent(/spent 4 ore, generated 4 fuel/i);
 });
 
 it.each([
@@ -2793,7 +2806,7 @@ it.each([
   });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  vi.mocked(rechargeHostConsoleFromShuttle).mockImplementationOnce(async () => {
+  answerShuttleCommands(() => {
     const current = useSessionStore.getState().session!;
     act(() => state.setSession({
       ...current, currentTurn: 3,

@@ -1,24 +1,23 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
+import type { GameSession, Player } from '@/types/game';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type CommandHandler } from './inMemoryCommandTransport';
 import {
-  rechargeHostConsoleFromShuttle,
-  replayServiceShuttleRecharge,
+  captureServiceShuttleRechargeAuthority,
+  hasCurrentServiceShuttleRechargeReplayAuthority,
+  serviceShuttleRechargeAction,
 } from './serviceShuttleRechargeService';
 
 const command = {
-  requestId: 'recharge-test-1', shuttleId: 'wobbly', consoleId: 'fuel-refinery',
+  shuttleId: 'wobbly', consoleId: 'fuel-refinery',
   expectedControlRevision: 2, expectedMaintenanceRevision: 7, expectedCycle: 3,
   expectedHostShipId: 'refinery-124', productionOreAmount: 4,
 } as const;
 
-function staleReply(overrides: Record<string, unknown> = {}) {
+function staleReply(requestId: string, overrides: Record<string, unknown> = {}) {
   return {
-    status: 'stale', sessionId: 's1', requestId: command.requestId, actorUid: 'holder',
+    status: 'stale', sessionId: 's1', requestId, actorUid: 'holder',
     shuttleId: command.shuttleId, expectedHostShipId: command.expectedHostShipId,
     hostShipId: command.expectedHostShipId, consoleId: command.consoleId,
     expectedControlRevision: command.expectedControlRevision, currentControlRevision: 3,
@@ -29,10 +28,28 @@ function staleReply(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function committedReply(requestId: string, status: 'committed' | 'replayed' = 'committed') {
+  return {
+    status, sessionId: 's1', requestId,
+    shuttleId: command.shuttleId, hostShipId: command.expectedHostShipId,
+    consoleId: command.consoleId, cycle: command.expectedCycle, maintenanceRevision: 9,
+    rechargeRevision: 1, immediate: true,
+    message: 'Fuel Refinery: spent 4 ore, generated 4 fuel.',
+  };
+}
+
+function holderAuthority() {
+  const { session, me } = useSessionStore.getState();
+  return captureServiceShuttleRechargeAuthority(session as GameSession, me as Player, command);
+}
+
+function sendRecharge(handler: CommandHandler) {
+  const transport = createInMemoryCommandTransport(handler);
+  const client = createCommandClient(transport, () => 'recharge-test-1');
+  return { transport, client, result: client.send(serviceShuttleRechargeAction(command, holderAuthority())) };
+}
+
 beforeEach(() => {
-  mocks.call.mockReset();
-  mocks.callable.mockReset();
-  mocks.callable.mockReturnValue(mocks.call);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner',
@@ -67,33 +84,34 @@ beforeEach(() => {
 });
 
 it('sends host and immediate production choices and validates the committed result', async () => {
-  mocks.call.mockResolvedValue({ data: {
-    status: 'committed', sessionId: 's1', requestId: command.requestId,
-    shuttleId: command.shuttleId, hostShipId: command.expectedHostShipId,
-    consoleId: command.consoleId, cycle: 3, maintenanceRevision: 9,
-    rechargeRevision: 1, immediate: true,
-    message: 'Fuel Refinery: spent 4 ore, generated 4 fuel.',
-  } });
+  const { transport, result } = sendRecharge((_callable, payload) => committedReply(payload.requestId as string));
 
-  await expect(rechargeHostConsoleFromShuttle(command)).resolves.toMatchObject({
+  await expect(result).resolves.toMatchObject({ kind: 'reply', reply: {
     status: 'committed', immediate: true,
     message: 'Fuel Refinery: spent 4 ore, generated 4 fuel.',
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'rechargeHostConsoleFromShuttle');
-  expect(mocks.call).toHaveBeenCalledWith({
-    sessionId: 's1', ...command,
-  });
+  } });
+  expect(transport.calls).toEqual([{ callable: 'rechargeHostConsoleFromShuttle', payload: {
+    sessionId: 's1', requestId: 'recharge-test-1', ...command,
+  } }]);
 });
 
 it('returns only a fully command- and actor-bound stale envelope', async () => {
-  mocks.call.mockResolvedValue({ data: staleReply() });
-  await expect(rechargeHostConsoleFromShuttle(command)).resolves.toMatchObject({
+  const { result } = sendRecharge((_callable, payload) => staleReply(payload.requestId as string));
+
+  await expect(result).resolves.toMatchObject({ kind: 'reply', reply: {
     status: 'stale', currentControlRevision: 3, currentMaintenanceRevision: 8,
     currentCycle: 3, hostShipId: 'refinery-124', consoleId: 'fuel-refinery',
-  });
+  } });
 });
 
 it('checks the exact original receipt after Coordination and its CAS have advanced', async () => {
+  const authority = holderAuthority();
+  const transport = createInMemoryCommandTransport(() => {
+    throw Object.assign(new Error('The recharge call is unavailable.'), { code: 'functions/unavailable' });
+  });
+  const client = createCommandClient(transport, () => 'recharge-test-1');
+  await expect(client.send(serviceShuttleRechargeAction(command, authority))).resolves.toMatchObject({ kind: 'error' });
+
   const current = useSessionStore.getState().session!;
   useSessionStore.getState().setSession({
     ...current, currentTurn: 4,
@@ -106,27 +124,24 @@ it('checks the exact original receipt after Coordination and its CAS have advanc
       ...current.maintenanceCycles!['refinery-124']!, turn: 4, revision: 8,
     } },
   } as never);
-  mocks.call.mockResolvedValue({ data: {
-    status: 'replayed', sessionId: 's1', requestId: command.requestId,
-    shuttleId: command.shuttleId, hostShipId: command.expectedHostShipId,
-    consoleId: command.consoleId, cycle: command.expectedCycle, maintenanceRevision: 8,
-    rechargeRevision: 1, immediate: true, message: 'Fuel Refinery: spent 4 ore, generated 4 fuel.',
-  } });
+  transport.handle((_callable, payload) => committedReply(payload.requestId as string, 'replayed'));
 
-  await expect(replayServiceShuttleRecharge(command)).resolves.toMatchObject({
-    status: 'replayed', requestId: command.requestId, cycle: 3,
+  await expect(client.send(serviceShuttleRechargeAction(command, authority))).resolves.toMatchObject({
+    kind: 'reply', reply: { status: 'replayed', requestId: 'recharge-test-1', cycle: 3 },
   });
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1', ...command });
+  expect(transport.calls[1]).toEqual(transport.calls[0]);
 });
 
-it('requires the current holder and host before checking an exact receipt', async () => {
+it('requires the current holder and host before checking an exact receipt', () => {
+  const authority = holderAuthority();
+  expect(hasCurrentServiceShuttleRechargeReplayAuthority(authority)).toBe(true);
+
   const current = useSessionStore.getState().session!;
   useSessionStore.getState().setSession({
     ...current,
     shuttleControl: { wobbly: { ...current.shuttleControl!.wobbly!, holderUid: 'other-player' } },
   } as never);
-  await expect(replayServiceShuttleRecharge(command)).rejects.toThrow(/holder, host, and fleet-group authority/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
+  expect(hasCurrentServiceShuttleRechargeReplayAuthority(authority)).toBe(false);
 });
 
 it.each([
@@ -142,7 +157,7 @@ it.each([
   ['production choice', { productionOreAmount: 5 }],
   ['non-advancing CAS', { currentControlRevision: 2, currentMaintenanceRevision: 7 }],
 ] as const)('rejects stale envelopes with a mismatched %s binding', async (_label, overrides) => {
-  mocks.call.mockResolvedValue({ data: staleReply(overrides) });
-  await expect(rechargeHostConsoleFromShuttle(command)).rejects.toThrow(/stale response was malformed or mismatched/i);
-});
+  const { result } = sendRecharge((_callable, payload) => staleReply(payload.requestId as string, overrides));
 
+  await expect(result).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
+});
