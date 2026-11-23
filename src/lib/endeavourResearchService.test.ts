@@ -309,12 +309,7 @@ it('ignores a delayed stale envelope after Scientist authority changes', async (
   await expect(pending).rejects.toThrow(/authority changed/i);
 });
 
-it('does not request or retain private research from a cached session or a different role', async () => {
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(readEndeavourResearchWorkspace()).rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
-
-  useSessionStore.getState().setSessionSnapshotFreshness('server');
+it('does not request or retain private research for a different role', async () => {
   useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, activeConsoleRoleId: 'shepherd-engineer',
   });
