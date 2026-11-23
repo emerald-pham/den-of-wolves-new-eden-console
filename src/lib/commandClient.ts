@@ -8,8 +8,9 @@ import {
 } from './commandErrors';
 import { FRESH_SERVER_AUTHORITY_MESSAGE, hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { callableCommandTransport, type CommandTransport } from './callableCommandTransport';
+import { ClientGuardError } from './clientGuardError';
 
-export { callableCommandTransport, type CommandTransport };
+export { callableCommandTransport, ClientGuardError, type CommandTransport };
 
 /**
  * The client command module: one way to send a game action to the server.
@@ -236,22 +237,24 @@ export async function expectReply<Reply>(
   return result.reply;
 }
 
-/** Player copy for any failure a command caller catches: a CommandFailure keeps its own copy. */
+/** Player copy for any failure a command caller catches: a CommandFailure or client guard keeps its own copy. */
 export function commandFailureMessage(cause: unknown): string {
-  return cause instanceof CommandFailure ? cause.message : normalizeCommandError(cause).message;
+  return cause instanceof CommandFailure || cause instanceof ClientGuardError
+    ? cause.message
+    : normalizeCommandError(cause).message;
 }
 
 /**
- * Player copy for any failure a panel catches, with the panel's own copy for a
- * value that is not an Error. A CommandFailure keeps its normalised copy; a
- * client-authored guard (an Error with no transport code, which never came
- * from the server) keeps its own copy; any server failure becomes normalised
- * copy, so server text never reaches the player.
+ * Player copy for any failure a panel catches. A CommandFailure keeps its
+ * normalised copy and a ClientGuardError its client-authored copy; a failure
+ * that carries a transport code becomes normalised copy, so server text never
+ * reaches the player; anything else (an engine TypeError, a plain Error, a
+ * value that is not an Error) gets the panel's own fallback.
  */
 export function caughtErrorMessage(cause: unknown, fallback: string): string {
-  if (cause instanceof CommandFailure) return cause.message;
-  if (!(cause instanceof Error)) return fallback;
-  return 'code' in cause ? normalizeCommandError(cause).message : cause.message;
+  if (cause instanceof CommandFailure || cause instanceof ClientGuardError) return cause.message;
+  if (typeof cause === 'object' && cause !== null && 'code' in cause) return normalizeCommandError(cause).message;
+  return fallback;
 }
 
 /** The client panels use unless a test supplies one built on the in-memory adapter. */

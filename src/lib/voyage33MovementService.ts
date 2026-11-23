@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { transportCallable } from './callableCommandTransport';
 import { normalizeCommandError } from './commandErrors';
 import { SHIPS } from '@/data/ships';
@@ -97,36 +98,36 @@ function assertLiveAuthority(sessionId?: string, uid?: string, instanceId?: stri
   const me = state.me;
   const instance = state.gmInstance;
   if (typeof window === 'undefined' || !window.navigator.onLine || !hasFreshSessionAuthority()) {
-    throw new Error('Reconnect until the live session state returns before changing gameplay.');
+    throw new ClientGuardError('Reconnect until the live session state returns before changing gameplay.');
   }
   if (!session || !me || me.role !== 'gm' || me.sessionId !== session.id ||
       !instance || instance.sessionId !== session.id || instance.uid !== me.uid ||
       sessionId !== undefined && session.id !== sessionId ||
       uid !== undefined && me.uid !== uid ||
       instanceId !== undefined && instance.id !== instanceId) {
-    throw new Error('Only the current authenticated GM instance may control Voyage 33-0 movement.');
+    throw new ClientGuardError('Only the current authenticated GM instance may control Voyage 33-0 movement.');
   }
   if (!state.voyage33MovementProjectionFresh) {
-    throw new Error('Wait for the fresh private Voyage 33-0 movement projection before changing gameplay.');
+    throw new ClientGuardError('Wait for the fresh private Voyage 33-0 movement projection before changing gameplay.');
   }
 }
 
 function resolvePhase(session: GameSession, action: Action): number {
   if (session.phase !== 'active' || session.singlePlayerDemo != null) {
-    throw new Error('Voyage 33-0 movement requires an active multiplayer session.');
+    throw new ClientGuardError('Voyage 33-0 movement requires an active multiplayer session.');
   }
   const turn = session.currentTurn;
   const phase = phaseForSession(session);
   const readout = turnPhaseReadout(phase);
   if (!Number.isSafeInteger(turn) || (turn ?? 0) < 1 || !phase || !readout) {
-    throw new Error('The current server phase is unavailable. Refresh before moving Voyage 33-0.');
+    throw new ClientGuardError('The current server phase is unavailable. Refresh before moving Voyage 33-0.');
   }
   if (phase.timerPause) {
-    throw new Error('Voyage 33-0 movement is paused until the facilitator resumes the cycle.');
+    throw new ClientGuardError('Voyage 33-0 movement is paused until the facilitator resumes the cycle.');
   }
   const wanted = action === 'dock' ? 'team' : 'open';
   if (readout.kind !== wanted) {
-    throw new Error(action === 'dock'
+    throw new ClientGuardError(action === 'dock'
       ? 'Voyage 33-0 host docking is available during Team Phase.'
       : 'Voyage 33-0 movement is available during Coordination Phase.');
   }
@@ -136,87 +137,87 @@ function resolvePhase(session: GameSession, action: Action): number {
 function movementStateFor(session: GameSession): Voyage33MovementState | undefined {
   if (session.voyage33Movement === undefined) return undefined;
   const movement = parseVoyage33MovementState(session.voyage33Movement);
-  if (!movement) throw new Error('The current Voyage 33-0 movement projection is malformed. Refresh before proceeding.');
+  if (!movement) throw new ClientGuardError('The current Voyage 33-0 movement projection is malformed. Refresh before proceeding.');
   return movement;
 }
 
 function maintenanceStateFor(session: GameSession): Voyage33MaintenanceState {
   if (session.voyage33Maintenance === undefined) return emptyVoyage33MaintenanceState();
   const maintenance = parseVoyage33MaintenanceState(session.voyage33Maintenance);
-  if (!maintenance) throw new Error('The current Voyage 33-0 host projection is malformed. Refresh before proceeding.');
+  if (!maintenance) throw new ClientGuardError('The current Voyage 33-0 host projection is malformed. Refresh before proceeding.');
   return maintenance;
 }
 
 function capture(action: Action, value: string): Omit<Command, 'requestId'> {
   assertLiveAuthority();
   const { session, me, gmInstance } = useSessionStore.getState();
-  if (!session || !me || !gmInstance) throw new Error('A current GM session is required.');
+  if (!session || !me || !gmInstance) throw new ClientGuardError('A current GM session is required.');
   if (!parseVoyage33Admission(session.voyage33Admission, session.id) ||
       !session.admittedVesselIds?.includes(VOYAGE_33_ID)) {
-    throw new Error('Voyage 33-0 must be admitted in the current session before movement.');
+    throw new ClientGuardError('Voyage 33-0 must be admitted in the current session before movement.');
   }
   const turn = resolvePhase(session, action);
   const movement = movementStateFor(session);
   const maintenance = maintenanceStateFor(session);
   if (maintenance.dockingRevision === Number.MAX_SAFE_INTEGER) {
-    throw new Error('Voyage 33-0 docking revision is exhausted. Refresh before proceeding.');
+    throw new ClientGuardError('Voyage 33-0 docking revision is exhausted. Refresh before proceeding.');
   }
   const active = session.activeVesselIds;
   if (!Array.isArray(active) || active.length === 0 || active.includes(VOYAGE_33_ID) ||
       new Set(active).size !== active.length) {
-    throw new Error('The current core-vessel roster is unavailable. Refresh before proceeding.');
+    throw new ClientGuardError('The current core-vessel roster is unavailable. Refresh before proceeding.');
   }
   const hostShipId = action === 'dock' ? value : maintenance.hostShipId;
   if (typeof hostShipId !== 'string' || !SHIPS.some((ship) => ship.id === hostShipId) ||
       !active.includes(hostShipId)) {
-    throw new Error('Choose an active core vessel as the Voyage 33-0 host.');
+    throw new ClientGuardError('Choose an active core vessel as the Voyage 33-0 host.');
   }
   if (action === 'dock' && maintenance.hostShipId !== null) {
-    throw new Error('Voyage 33-0 already has a host assigned. Refresh before docking again.');
+    throw new ClientGuardError('Voyage 33-0 already has a host assigned. Refresh before docking again.');
   }
   if (action === 'jump' && maintenance.hostShipId !== hostShipId) {
-    throw new Error('Voyage 33-0 is no longer docked with the current host. Refresh before moving.');
+    throw new ClientGuardError('Voyage 33-0 is no longer docked with the current host. Refresh before moving.');
   }
   const hostCoordinate = session.shipGalacticCoordinates?.[hostShipId];
   if (typeof hostCoordinate !== 'string' || !/^\d{4}$/.test(hostCoordinate)) {
-    throw new Error('The selected host has no current server-projected star-chart position.');
+    throw new ClientGuardError('The selected host has no current server-projected star-chart position.');
   }
   const damage = session.shipDamage?.[hostShipId];
   if (damage && (damage.destroyed !== false || !Array.isArray(damage.damagedSystemIds))) {
-    throw new Error('Voyage 33-0 requires a live core-vessel host with a current damage projection.');
+    throw new ClientGuardError('Voyage 33-0 requires a live core-vessel host with a current damage projection.');
   }
   const projectedCoordinates = new Set(Object.entries(session.organiserSystems ?? {})
     .filter(([nodeId, coordinate]) =>
       STAR_CHART_SYSTEMS.some((system) => system.id === nodeId) && typeof coordinate === 'string')
     .map(([, coordinate]) => coordinate));
   if (!projectedCoordinates.has(hostCoordinate)) {
-    throw new Error('The current host position is not present in the facilitator navigation projection.');
+    throw new ClientGuardError('The current host position is not present in the facilitator navigation projection.');
   }
   if (movement && action === 'dock' && movement.coordinate !== hostCoordinate) {
-    throw new Error('Voyage 33-0 can only dock with a host at its current location.');
+    throw new ClientGuardError('Voyage 33-0 can only dock with a host at its current location.');
   }
   if (movement && action === 'jump' && movement.coordinate !== hostCoordinate) {
-    throw new Error('Voyage 33-0 and its host must share the current projected location.');
+    throw new ClientGuardError('Voyage 33-0 and its host must share the current projected location.');
   }
 
   let destination: string | undefined;
   let jumpLength: JumpLength | null = null;
   let expectedFuel: number | null = null;
   if (action === 'jump') {
-    if (!movement) throw new Error('Voyage 33-0 must dock before it can jump.');
-    if (movement.jumpState.lastJumpTurn === turn) throw new Error('Voyage 33-0 has already jumped this cycle.');
+    if (!movement) throw new ClientGuardError('Voyage 33-0 must dock before it can jump.');
+    if (movement.jumpState.lastJumpTurn === turn) throw new ClientGuardError('Voyage 33-0 has already jumped this cycle.');
     destination = value;
     if (!/^\d{4}$/.test(destination) || !projectedCoordinates.has(destination)) {
-      throw new Error('Choose a destination in the current facilitator navigation projection.');
+      throw new ClientGuardError('Choose a destination in the current facilitator navigation projection.');
     }
     jumpLength = jumpLengthBetween(movement.coordinate, destination);
-    if (!jumpLength) throw new Error('Choose a legal destination from the current Voyage 33-0 location.');
+    if (!jumpLength) throw new ClientGuardError('Choose a legal destination from the current Voyage 33-0 location.');
     const fuel = session.shipResources?.[hostShipId]?.fuel;
     if (!Number.isSafeInteger(fuel) || (fuel ?? -1) < 0) {
-      throw new Error('The current host fuel projection is unavailable. Refresh before departure.');
+      throw new ClientGuardError('The current host fuel projection is unavailable. Refresh before departure.');
     }
     expectedFuel = voyage33JumpFuelCost(jumpLength);
-    if (fuel! < expectedFuel) throw new Error('The docked host does not have enough fuel for this Voyage 33-0 jump.');
+    if (fuel! < expectedFuel) throw new ClientGuardError('The docked host does not have enough fuel for this Voyage 33-0 jump.');
   }
   return {
     action, sessionId: session.id, uid: me.uid, instanceId: gmInstance.id, hostShipId,
@@ -268,7 +269,7 @@ function staleReceipt(value: Record<string, unknown>, command: Command): Voyage3
       !safeRevision(value.currentMovementRevision) || !safeRevision(value.currentDockingRevision) ||
       value.currentMovementRevision === command.expectedMovementRevision &&
         value.currentDockingRevision === command.expectedDockingRevision) {
-    throw new Error('The Voyage 33-0 stale receipt was malformed.');
+    throw new ClientGuardError('The Voyage 33-0 stale receipt was malformed.');
   }
   return {
     status: 'stale',
@@ -298,7 +299,7 @@ function dockReceipt(value: Record<string, unknown>, command: Command): Voyage33
       maintenanceState.dockingRevision !== value.currentDockingRevision ||
       value.currentDockingRevision !== command.expectedDockingRevision + 1 ||
       command.origin !== null && movementState.coordinate !== command.origin) {
-    throw new Error('The Voyage 33-0 docking receipt was malformed.');
+    throw new ClientGuardError('The Voyage 33-0 docking receipt was malformed.');
   }
   return { status: value.status, movementState, maintenanceState };
 }
@@ -340,7 +341,7 @@ function jumpReceipt(value: Record<string, unknown>, command: Command): Voyage33
           movementState.coordinate !== command.origin ||
           maintenanceState.hostShipId !== command.hostShipId ||
           value.currentDockingRevision !== command.expectedDockingRevision)) {
-    throw new Error('The Voyage 33-0 jump receipt was malformed.');
+    throw new ClientGuardError('The Voyage 33-0 jump receipt was malformed.');
   }
   return {
     status: value.status as JumpStatus,
@@ -354,7 +355,7 @@ function jumpReceipt(value: Record<string, unknown>, command: Command): Voyage33
 }
 
 function parseReceipt(value: unknown, command: Command): Voyage33MovementReceipt {
-  if (!isRecord(value) || !matches(value, command)) throw new Error('The Voyage 33-0 movement response was malformed.');
+  if (!isRecord(value) || !matches(value, command)) throw new ClientGuardError('The Voyage 33-0 movement response was malformed.');
   if (value.status === 'stale') return staleReceipt(value, command);
   return command.action === 'dock' ? dockReceipt(value, command) : jumpReceipt(value, command);
 }

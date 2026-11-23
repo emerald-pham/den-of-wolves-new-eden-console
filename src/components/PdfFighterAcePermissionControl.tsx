@@ -3,7 +3,7 @@ import type { PdfFighterAcePermissionView, PdfFighterAceSourceId } from '@/types
 import { pdfFighterAcePermissionAction, pdfFighterAcePermissionRead } from '@/lib/pdfFighterAceService';
 import { useCommandClient } from '@/lib/commandClientContext';
 import { PdfFighterAcePermissionPanel } from './Pc09SpecialistPresenters';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { caughtErrorMessage, CommandFailure } from '@/lib/commandClient';
 
 export default function PdfFighterAcePermissionControl({
   sourceId,
@@ -44,7 +44,7 @@ export default function PdfFighterAcePermissionControl({
     const outcome = await commands.send(pdfFighterAcePermissionAction(input));
     if (outcome.kind === 'dropped') return;
     // The presenter shows its own static copy for a refused grant.
-    if (outcome.kind === 'error') throw new Error(outcome.error.message);
+    if (outcome.kind === 'error') throw new CommandFailure(outcome.error);
     await refresh();
   }} />;
 }

@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { useSessionStore } from '@/store/useSessionStore';
 import { CommandFailure, type ActionSpec, type ReadSpec } from './commandClient';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
@@ -30,7 +31,7 @@ function escortAuthority(sourceId: WolfEscortSourceId): { sessionId: string; tur
       me.connected === false || me.replacementStatus != null || !me.fleetGroupId || me.activeConsoleRoleId !== roleId ||
       (me.assignedRoleId !== roleId && me.seatId !== roleId) || !positive(session.currentTurn) ||
       (sourceId === 'maliades' && (!control || control.holderUid !== me.uid || control.ownerRoleId !== roleId))) {
-    throw new Error('The current escort owner and custody are required.');
+    throw new ClientGuardError('The current escort owner and custody are required.');
   }
   return { sessionId: session.id, turn: session.currentTurn,
     key: JSON.stringify([sourceId, session.id, session.currentTurn, me.uid, me.connectionGeneration,

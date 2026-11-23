@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { transportCallable } from './callableCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, GmInstance, Player } from '@/types/game';
@@ -177,16 +178,16 @@ function requireGmContext(): Readonly<{
 }> {
   const { session, me, gmInstance } = useSessionStore.getState();
   if (!session || !me || !gmInstance) {
-    throw new Error('An active GM instance is required to inspect security-team locations.');
+    throw new ClientGuardError('An active GM instance is required to inspect security-team locations.');
   }
   if (me.role !== 'gm' || me.sessionId !== session.id ||
       gmInstance.sessionId !== session.id || gmInstance.uid !== me.uid ||
       !identifier(gmInstance.id)) {
-    throw new Error('The current live GM identity changed. Reconnect and refresh.');
+    throw new ClientGuardError('The current live GM identity changed. Reconnect and refresh.');
   }
   if (session.phase !== 'active' || !Number.isSafeInteger(session.currentTurn) ||
       (session.currentTurn ?? 0) < 1) {
-    throw new Error('Security-team locations are available only for a fresh active session.');
+    throw new ClientGuardError('Security-team locations are available only for a fresh active session.');
   }
   requireFreshSessionAuthority();
   return {
@@ -216,14 +217,14 @@ function sameGmContext(
 export async function getBoardingSecurityTeamLocations(): Promise<BoardingSecurityTeamLocationProjection> {
   const expected = requireGmContext();
   if (!hasFreshSessionAuthority()) {
-    throw new Error('Reconnect until the live session state returns before reading locations.');
+    throw new ClientGuardError('Reconnect until the live session state returns before reading locations.');
   }
   const checkpoint = captureSessionAuthority(expected.session.id, expected.me.uid);
   const payload = { sessionId: expected.session.id, instanceId: expected.instance.id };
   const value = (await transportCallable<typeof payload, unknown>('getBoardingSecurityTeamLocations',
   )(payload)).data;
   if (!isCurrentSessionAuthority(checkpoint) || !sameGmContext(expected)) {
-    throw new Error('GM authority changed while security-team locations were loading. Refresh.');
+    throw new ClientGuardError('GM authority changed while security-team locations were loading. Refresh.');
   }
   const projection = parseProjection(value, {
     session: expected.session,
@@ -231,6 +232,6 @@ export async function getBoardingSecurityTeamLocations(): Promise<BoardingSecuri
     gmInstanceId: expected.instance.id,
     cycle: expected.cycle,
   });
-  if (!projection) throw new Error('The security-team location reply is malformed or stale. Refresh.');
+  if (!projection) throw new ClientGuardError('The security-team location reply is malformed or stale. Refresh.');
   return projection;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { dismantlingRewardFor, SHUTTLECRAFT, type ShuttleDismantlingReward } from '@/data/shuttles';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { caughtErrorMessage } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   permissionedDismantlingApplyAction,
@@ -89,7 +89,7 @@ function clearStoredProposal(sessionId: string, uid: string, craftId: CraftId): 
 
 /** Normalised guidance for a server error; a client-side refusal keeps its own client copy. */
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? normalizeCommandError(error).message : 'The dismantling request could not be completed.';
+  return caughtErrorMessage(error, 'The dismantling request could not be completed.');
 }
 
 /** Player-facing copy derived from the craft's typed dismantling reward. */

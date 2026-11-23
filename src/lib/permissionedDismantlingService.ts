@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { doc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
 import { db } from './firestore';
 import type { ActionSpec } from './commandClient';
@@ -151,7 +152,7 @@ function requireActor(sessionId?: string): ActorBinding {
   const me = current.me as Player | undefined;
   if (!hasFreshSessionAuthority() || !session || !me || me.role !== 'player' ||
       me.sessionId !== session.id || (sessionId !== undefined && session.id !== sessionId)) {
-    throw new Error('Reconnect to the current live player session before using dismantling consent.');
+    throw new ClientGuardError('Reconnect to the current live player session before using dismantling consent.');
   }
   return { session, me };
 }
@@ -161,11 +162,11 @@ function currentProposalBinding(command: DismantlingProposalCommand): ProposalBi
   if (session.phase !== 'active' || me.replacementStatus != null ||
       !ID_PATTERN.test(command.proposalId) || !PERMISSIONED_DISMANTLING_CRAFT_IDS.includes(command.craftId) ||
       !ID_PATTERN.test(command.targetShipId) || !ID_PATTERN.test(command.targetConsoleId)) {
-    throw new Error('The dismantling request is invalid or gameplay is not active.');
+    throw new ClientGuardError('The dismantling request is invalid or gameplay is not active.');
   }
   const control = session.shuttleControl?.[command.craftId];
   if (!control || control.holderUid !== me.uid || !isCounter(control.revision)) {
-    throw new Error('Only the current engineering-craft holder can request dismantling.');
+    throw new ClientGuardError('Only the current engineering-craft holder can request dismantling.');
   }
   const dockings = session.shuttleDockings;
   const matchingDockings = Array.isArray(dockings)
@@ -176,7 +177,7 @@ function currentProposalBinding(command: DismantlingProposalCommand): ProposalBi
       typeof docking.dockedAt !== 'string' || !docking.dockedAt.trim() ||
       docking.inTransit === true || docking.transit === true || docking.status === 'in-transit' ||
       docking.state === 'in-transit' || docking.dockingState === 'in-transit') {
-    throw new Error('The engineering craft must be docked at the exact target ship.');
+    throw new ClientGuardError('The engineering craft must be docked at the exact target ship.');
   }
   return {
     session, me, craftId: command.craftId, targetShipId: command.targetShipId,
@@ -195,7 +196,7 @@ function requireSameProposalAuthority(binding: ProposalBinding): void {
       me.replacementStatus != null || !control || control.holderUid !== binding.uid ||
       control.revision !== binding.controlRevision || dockings.length !== 1 ||
       dockings[0]?.shipId !== binding.targetShipId || !dockings[0]?.dockedAt) {
-    throw new Error('Dismantling authority or docking changed while the request was in flight. Refresh the console.');
+    throw new ClientGuardError('Dismantling authority or docking changed while the request was in flight. Refresh the console.');
   }
 }
 
@@ -205,7 +206,7 @@ function requireSameActor(binding: ActorBinding & { readonly uid: string }): voi
   const me = current.me as Player | undefined;
   if (!hasFreshSessionAuthority() || !session || !me || session.id !== binding.session.id ||
       me.sessionId !== binding.session.id || me.uid !== binding.uid || me.role !== 'player') {
-    throw new Error('Player or session authority changed while the consent request was in flight.');
+    throw new ClientGuardError('Player or session authority changed while the consent request was in flight.');
   }
 }
 
@@ -224,7 +225,7 @@ function parseInbox(value: unknown, sessionId: string, targetShipId: string): Pe
       (value.consentId !== null && (typeof value.consentId !== 'string' || !ID_PATTERN.test(value.consentId))) ||
       (value[craftReward.after] !== null && !isCounter(value[craftReward.after])) ||
       value.updatedAt === undefined || value.updatedAt === null) {
-    throw new Error('The target-ship dismantling inbox projection is malformed.');
+    throw new ClientGuardError('The target-ship dismantling inbox projection is malformed.');
   }
   return value as unknown as PermissionedDismantlingInbox;
 }
@@ -293,7 +294,7 @@ export function permissionedDismantlingConsentAction(input: Readonly<{
   const binding = requireActor(input.inbox.sessionId);
   if (!ID_PATTERN.test(input.consentId) || input.inbox.targetShipId === '' ||
       input.inbox.status !== 'pending') {
-    throw new Error('Only a current pending dismantling request can receive consent.');
+    throw new ClientGuardError('Only a current pending dismantling request can receive consent.');
   }
   return decisionAction('consentToPermissionedDismantling', {
     proposalId: input.inbox.proposalId,
@@ -313,7 +314,7 @@ export function permissionedDismantlingRevokeAction(input: Readonly<{
   const binding = requireActor(input.inbox.sessionId);
   const consentId = input.inbox.consentId;
   if (input.inbox.status !== 'consented' || !consentId) {
-    throw new Error('Only the current target-ship consent can be revoked.');
+    throw new ClientGuardError('Only the current target-ship consent can be revoked.');
   }
   return decisionAction('revokePermissionedDismantlingConsent', {
     proposalId: input.inbox.proposalId, consentId,
@@ -330,7 +331,7 @@ export function permissionedDismantlingDeclineAction(input: Readonly<{
 }>): ActionSpec<DismantlingDeclineReply> {
   const binding = requireActor(input.inbox.sessionId);
   if (input.inbox.status !== 'pending') {
-    throw new Error('Only the current pending target-ship request can be declined.');
+    throw new ClientGuardError('Only the current pending target-ship request can be declined.');
   }
   return decisionAction('declinePermissionedDismantling', {
     proposalId: input.inbox.proposalId,
@@ -357,11 +358,11 @@ export function permissionedDismantlingApplyAction(
   });
   if (session.id !== proposalBinding.session.id || me.uid !== proposalBinding.uid ||
       inbox.status !== 'consented' || !inbox.consentId) {
-    throw new Error('Only the original engineering-craft holder can apply an exact current consent.');
+    throw new ClientGuardError('Only the original engineering-craft holder can apply an exact current consent.');
   }
   const consentId = inbox.consentId;
   const craftReward = reward(inbox.craftId);
-  if (!craftReward) throw new Error('This craft cannot perform permissioned dismantling.');
+  if (!craftReward) throw new ClientGuardError('This craft cannot perform permissioned dismantling.');
   return {
     callable: 'applyPermissionedDismantling',
     payload: { proposalId: inbox.proposalId, consentId, expectedTargetRevision: inbox.targetRevision },

@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { selectHasLiveServerSnapshot, useSessionStore } from '@/store/useSessionStore';
 import {
   sessionSnapshotAuthorityFor,
@@ -16,7 +17,7 @@ export function hasFreshSessionAuthority(): boolean {
 export function requireFreshSessionAuthority(
   message = FRESH_SERVER_AUTHORITY_MESSAGE,
 ): void {
-  if (!hasFreshSessionAuthority()) throw new Error(message);
+  if (!hasFreshSessionAuthority()) throw new ClientGuardError(message);
 }
 
 export interface SessionAuthorityCheckpoint {

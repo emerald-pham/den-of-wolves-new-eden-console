@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, Player } from '@/types/game';
 import { findShip } from '@/data/ships';
@@ -163,7 +164,7 @@ export function captureServiceShuttleRechargeAuthority(
       !control || !maintenance || typeof control.ownerRoleId !== 'string' ||
       typeof control.ownerUid !== 'string' || !control.ownerUid.trim() ||
       typeof fleetGroupId !== 'string' || !fleetGroupId.trim()) {
-    throw new Error('The current service-shuttle holder, host, or fleet group is unavailable.');
+    throw new ClientGuardError('The current service-shuttle holder, host, or fleet group is unavailable.');
   }
   const binding: ServiceShuttleRechargeAuthorityBinding = {
     sessionId: session.id, uid: me.uid, role: me.role,
@@ -184,7 +185,7 @@ export function captureServiceShuttleRechargeAuthority(
       !hasCurrentCoordination(session, command.expectedCycle) ||
       session.shuttleFuelled?.[command.shuttleId] !== true ||
       !hasCurrentServiceShuttleRechargeAuthority(binding)) {
-    throw new Error('Refresh the live service-shuttle holder, dock, fuel, and Coordination state before recharging.');
+    throw new ClientGuardError('Refresh the live service-shuttle holder, dock, fuel, and Coordination state before recharging.');
   }
   return binding;
 }

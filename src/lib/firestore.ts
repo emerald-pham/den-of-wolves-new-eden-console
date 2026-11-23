@@ -1,3 +1,4 @@
+import { ClientGuardError } from './clientGuardError';
 import { memberConsoleRepairLedger, memberRedactedCraftUse, memberSessionProjection } from '../../functions/src/memberSession';
 import { parseAwayMissionLifecyclePublicState } from './awayMissionLifecycleService';
 import {
@@ -3644,7 +3645,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     const vesselIds = parseEntityIdArray('vessel', scope.vesselIds);
     const craftIds = parseEntityIdArray('shuttle', scope.craftIds);
     if (typeof scope.groupId !== 'string' || !/^(fleet-[1-9][0-9]*|gm)$/.test(scope.groupId) || !vesselIds || !craftIds) {
-      throw new Error('The current member session scope is malformed.');
+      throw new ClientGuardError('The current member session scope is malformed.');
     }
     const projected = memberSessionProjection(session, { groupId: scope.groupId, vesselIds, craftIds });
     // The server already bound this independent craft to the current Press
@@ -4032,7 +4033,7 @@ export function subscribeSessionState(
             const scope = recordValue(data?.memberSessionScope);
             if (response?.type !== 'current-member-session' || response.sessionId !== sessionId ||
                 response.actorUid !== uid || !data || !scope || response.groupId !== scope.groupId) {
-              throw new Error('The current member read is malformed.');
+              throw new ClientGuardError('The current member read is malformed.');
             }
             const fingerprint = actorFingerprint({ fleetGroupId: response.groupId as string,
               connectionGeneration: response.connectionGeneration as number,
