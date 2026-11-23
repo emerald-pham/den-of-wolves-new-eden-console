@@ -179,10 +179,10 @@ export default function AegisCommandAndControlPanel({
           const target = view.targets.find(candidate => candidate.rosterIndex === rosterIndex);
           if (!target || result.sessionId !== view.sessionId || result.turn !== turn || result.revision !== revision + 1 ||
               result.rosterIndex !== rosterIndex || result.shipId !== target.shipId) {
-            throw new ClientGuardError('The receipt did not match the selected ship.');
+            throw new ClientGuardError('The receipt did not match the selected ship. Refresh the current targeting state before retrying.');
           }
         } catch (cause) {
-          throw new ClientGuardError(`${caughtErrorMessage(cause, 'Redirect rejected.')} Refresh the current targeting state before retrying.`);
+          throw new ClientGuardError(caughtErrorMessage(cause, 'Redirect rejected. Refresh the current targeting state before retrying.'));
         }
       },
       `${targetName(view.targets.find(candidate => candidate.rosterIndex === rosterIndex)!, view.targets)} redirected to AEGIS.`,
