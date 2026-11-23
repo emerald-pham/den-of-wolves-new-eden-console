@@ -77,18 +77,16 @@ it('mounts the actual Maliades presenter and withdraws it after custody changes'
   expect(commits()).toEqual([]);
 });
 
-it('shows normalised copy instead of the server text when an escort choice is refused', async () => {
+it('shows normalised copy instead of the server text when the escort choice cannot be read', async () => {
   connect('dione-engineer');
-  escortView = { ...common, type: 'dione-maliades-range-action-view', damage: 2, destroyed: false };
-  transport.handle((callable, payload) => {
-    if (callable === 'getWolfEscortRangeActionChoice') return escortServer(callable, payload);
+  transport.handle(() => {
     throw Object.assign(new Error('attack-2 revision 8 != 9 for maliades holder u1'), { code: 'functions/failed-precondition' });
   });
   render(<WolfEscortRangeActionPanel sourceId="maliades" range="medium-range" />);
   act(() => publish(member));
-  await userEvent.click(await screen.findByRole('button', { name: 'Pass Maliades Medium Range' }));
 
-  expect(await screen.findByText('The command could not be completed. Refresh the live state and try again.')).toBeVisible();
+  expect(await screen.findByRole('status'))
+    .toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
   expect(screen.queryByText(/revision 8/)).not.toBeInTheDocument();
 });
 
