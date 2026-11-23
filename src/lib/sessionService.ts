@@ -343,8 +343,13 @@ function deviceLabel(): string {
  */
 let sessionCommandTransport: CommandTransport = callableCommandTransport;
 
-/** Send the session module's callables through another transport adapter. Returns a restore function. */
+/**
+ * Test-only seam: send the session module's callables through another transport
+ * adapter. Returns a restore function. Outside the test build it refuses, so no
+ * production code can redirect gameplay commands.
+ */
 export function setSessionCommandTransport(transport: CommandTransport): () => void {
+  if (import.meta.env.MODE !== 'test') throw new Error('setSessionCommandTransport is a test-only seam.');
   const previous = sessionCommandTransport;
   sessionCommandTransport = transport;
   return () => { sessionCommandTransport = previous; };
