@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { Timestamp } from 'firebase-admin/firestore';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { activeVesselIdsForRoles } from './gameSetup';
 import { recommendedRoleIds } from './roleConfiguration';
@@ -471,4 +472,18 @@ it('returns the current stale repair revision without writes and still rejects o
     code: 'failed-precondition',
   });
   expect(mock.update).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['an escaping Warrior Captain', { escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'destroyed-1', revision: 2, fleeRequestId: 'flee-1' } }],
+  ['a kicked Warrior Captain', { kickedAt: 'kicked' }],
+  ['a disconnected Warrior Captain', { connected: false }],
+  ['a Warrior Captain with stale presence', { lastSeenAt: new Timestamp(new Date(Date.now() - 60_000)) }],
+] as const)('refuses %s before writing', async (_label, change) => {
+  Object.assign(mock.documents.get('sessions/s1/players/warrior-captain')!, change);
+  const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;
+  await expect(repairWarriorWithDrones.run(request(command))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'A connected Warrior Captain is required.',
+  });
+  expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });
