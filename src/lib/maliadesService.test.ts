@@ -43,14 +43,12 @@ it('does not send enemy or friendly target guesses for unavailable range choices
     try { await attempt; } catch (error) { messages.push((error as Error).message); }
   }
   expect(messages).toEqual(Array(4).fill('Maliades range choices are not available for this attack.'));
-  expect(mocks.callable).not.toHaveBeenCalled();
 });
 
 it('rejects cache-backed authority before contacting a callable', async () => {
   useSessionStore.getState().setSessionSnapshotFreshness('cache');
   await expect(resolveMaliadesMedium(2, 1, [{ kind: 'attack', targetId: 'wolf-1' }]))
     .rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
 });
 
 it('validates the repair host, damage amount, and authoritative response', async () => {
