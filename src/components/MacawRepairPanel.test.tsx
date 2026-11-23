@@ -398,3 +398,17 @@ it('shows normalised copy instead of the server text when the Macaw repair is re
     .toHaveTextContent('This command is not available to the current station.');
   expect(within(repair).queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
+
+it('offers no exact retry after the server clearly refuses the Macaw repair, so the next choice starts fresh', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' });
+  });
+  renderMacaw();
+  const panel = screen.getByRole('region', { name: 'Macaw console repair' });
+  fireEvent.click(within(panel).getByRole('checkbox', { name: 'Reactor' }));
+  fireEvent.click(within(panel).getByRole('button', { name: 'Repair selected consoles' }));
+
+  expect(await within(panel).findByRole('alert')).toBeInTheDocument();
+  expect(within(panel).queryByRole('button', { name: /Retry exact repair request/ })).not.toBeInTheDocument();
+  expect(within(panel).queryByText(/Retry it safely with the same request id/)).not.toBeInTheDocument();
+});

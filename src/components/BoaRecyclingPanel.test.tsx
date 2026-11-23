@@ -309,3 +309,16 @@ it('shows normalised copy instead of the server text when the exchange is reject
     .toHaveTextContent('This command is not available to the current station.');
   expect(within(panel).queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
+
+it('offers no exact retry after the server clearly refuses the Boa recycling exchange, so the next choice starts fresh', async () => {
+  transport.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/failed-precondition' });
+  });
+  renderBoaPanel();
+  const panel = screen.getByRole('region', { name: 'Boa recycling' });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Recycle 6 Food for 1 Scrap' }));
+
+  expect(await within(panel).findByRole('alert')).toBeInTheDocument();
+  expect(within(panel).queryByRole('button', { name: /Retry exact recycling request/ })).not.toBeInTheDocument();
+  expect(within(panel).queryByText(/Retry it safely with the same request id/)).not.toBeInTheDocument();
+});
