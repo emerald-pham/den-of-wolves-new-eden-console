@@ -339,3 +339,36 @@ it('shows normalised copy instead of the server text when the transfer is reject
   expect(await within(panel).findByRole('alert')).toHaveTextContent('This command is not available to the current station.');
   expect(within(panel).queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
+
+it('offers no exact retry after a confirmed rejection, and the next transfer starts with a fresh request id (C2)', async () => {
+  requestIds = ['first-request-id', 'second-request-id'];
+  transport.handle(() => { throw Object.assign(new Error('cargo rev 4 != 5'), { code: 'functions/failed-precondition' }); });
+  render(<BaseCapybaraCargoTransferPanel />);
+  const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
+  expect(await within(panel).findByRole('alert'))
+    .toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
+
+  expect(within(panel).queryByRole('button', { name: 'Retry exact cargo request' })).not.toBeInTheDocument();
+  expect(within(panel).queryByText(/original request id/i)).not.toBeInTheDocument();
+  transport.handle(committed());
+  fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)?.requestId).toBe('second-request-id');
+});
+
+it('treats a code-less transport failure as unknown: normalised copy and an exact retry with the same request id (C7)', async () => {
+  requestIds = ['first-request-id', 'second-request-id'];
+  transport.handle(() => { throw new Error('socket hang up while reading cargo ledger rev 4'); });
+  render(<BaseCapybaraCargoTransferPanel />);
+  const panel = screen.getByRole('region', { name: 'Cargo Transfer' });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Transfer cargo' }));
+
+  expect(await within(panel).findByRole('alert'))
+    .toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
+  expect(within(panel).queryByText(/socket hang up/)).not.toBeInTheDocument();
+  transport.handle(committed({ status: 'replayed' }));
+  fireEvent.click(within(panel).getByRole('button', { name: 'Retry exact cargo request' }));
+  await waitFor(() => expect(transport.calls).toHaveLength(2));
+  expect(sent(1)?.requestId).toBe('first-request-id');
+});
