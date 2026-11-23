@@ -3859,8 +3859,8 @@ function playerEscapeState(player: Pick<DocumentSnapshot, 'get'>): PlayerEscapeS
   return parsed;
 }
 
-/** Player ship actions are revoked by the authoritative escape transition. */
-function requirePlayerShipActionAuthority(player: DocumentSnapshot): void {
+/** A player waiting for a replacement role takes no ship action. */
+function requirePlayerReplacementSettled(player: DocumentSnapshot): void {
   if (player.get('role') !== 'player') return;
   if (player.get('replacementStatus') != null) {
     throw commandError(
@@ -3869,6 +3869,12 @@ function requirePlayerShipActionAuthority(player: DocumentSnapshot): void {
       'conflict',
     );
   }
+}
+
+/** Player ship actions are revoked by the authoritative escape transition. */
+function requirePlayerShipActionAuthority(player: DocumentSnapshot): void {
+  requirePlayerReplacementSettled(player);
+  if (player.get('role') !== 'player') return;
   if (playerEscapeState(player)) {
     throw commandError(
       'failed-precondition',
@@ -37015,6 +37021,7 @@ async function requireConsoleAuthority(
   tx: Transaction, sessionId: string, player: DocumentSnapshot, targetRole: string,
   instanceId?: string,
   allowMutinyResolution = false,
+  actorAdmitted = false,
 ): Promise<void> {
   const session = await tx.get(db.doc(`sessions/${sessionId}`));
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
@@ -37025,7 +37032,8 @@ async function requireConsoleAuthority(
   const activeRoleIds = configuredRoleIds(session);
   const ownRole = player.get('activeConsoleRoleId');
   const replacementRoleId = player.get('replacementRoleId');
-  requirePlayerShipActionAuthority(player);
+  if (actorAdmitted) requirePlayerReplacementSettled(player);
+  else requirePlayerShipActionAuthority(player);
   if (player.get('role') !== 'gm' && !replacementAuthorityAllowsRole(
     replacementRoleId, targetRole, player.get('replacementStatus'),
   )) {
@@ -37035,9 +37043,11 @@ async function requireConsoleAuthority(
     if (!instanceId) {
       throw new HttpsError('permission-denied', 'Active GM instance required.');
     }
-    const instance = await tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`));
-    if (!isLiveGmInstance(instance, player, player.id)) {
-      throw new HttpsError('permission-denied', 'Active GM instance required.');
+    if (!actorAdmitted) {
+      const instance = await tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`));
+      if (!isLiveGmInstance(instance, player, player.id)) {
+        throw new HttpsError('permission-denied', 'Active GM instance required.');
+      }
     }
     const targetShip = shipForRole(targetRole);
     const grant = await tx.get(gmShipConsoleWriteGrantRef(sessionId, instanceId));
@@ -37064,6 +37074,18 @@ async function requireConsoleAuthority(
   if (!canOperateRole(ownRole, targetRole, roles, activeRoleIds)) {
     throw new HttpsError('permission-denied', 'This console is read only while the full crew is connected.');
   }
+}
+
+/**
+ * The console checks an admission row cannot express, for an action whose
+ * declared actor path already refused an escaping player and verified the
+ * live GM instance: a pending replacement, a mutinous ship, the replacement
+ * and active-role rules, and a GM's scoped ship write grant.
+ */
+function requireConsoleSpecificAuthority(
+  tx: Transaction, sessionId: string, player: DocumentSnapshot, targetRole: string, instanceId?: string,
+): Promise<void> {
+  return requireConsoleAuthority(tx, sessionId, player, targetRole, instanceId, false, true);
 }
 
 async function requirePresidentActionAuthority(
@@ -39290,7 +39312,6 @@ export const buildFighter = onCall<{
         ? Promise.resolve(undefined)
         : tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
     ]);
-    await requireConsoleAuthority(tx, change.sessionId, player, 'wing-commander', change.instanceId);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const currentRevision = vesselActionRevision(session, 'aegis');
     const capacity = fighterWingCapacity(session.get('shipUpgrades'));
@@ -39315,6 +39336,9 @@ export const buildFighter = onCall<{
           facilitatorInstance,
           now: new Date(),
         },
+        authorize: () => requireConsoleSpecificAuthority(
+          tx, change.sessionId, player, 'wing-commander', change.instanceId,
+        ),
         preconditions: () => requireActionPhase(
           session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player',
         ),
