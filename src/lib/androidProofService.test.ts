@@ -1,34 +1,38 @@
-import { beforeEach, expect, it, vi } from 'vitest';
-import { httpsCallable } from 'firebase/functions';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-import { revealAndroidProof } from './androidProofService';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { androidProofAction } from './androidProofService';
 
-const call = vi.fn();
+let transport: InMemoryCommandTransport;
 
-vi.mock('firebase/functions', () => ({ httpsCallable: vi.fn() }));
-vi.mock('./firebase', () => ({ functions: vi.fn(() => ({ name: 'functions' })) }));
-vi.mock('./sessionMutationAuthority', () => ({ requireFreshSessionAuthority: vi.fn() }));
+function seed(session: Record<string, unknown>) {
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({ id: 's1', name: 'Table', joinCode: '4821', ownerUid: 'gm1',
+    createdAt: '', updatedAt: '', ...session } as never,
+  { uid: 'u1', sessionId: 's1', displayName: 'Holder', role: 'player', seatId: null, joinedAt: '' });
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+}
 
 beforeEach(() => {
-  call.mockReset();
-  vi.mocked(httpsCallable).mockReturnValue(call as never);
-  useSessionStore.getState().reset();
-  useSessionStore.getState().setSession({ id: 's1' } as never);
+  // The server answers with the disclosure flag, which carries no request id.
+  transport = createInMemoryCommandTransport(() => ({ disclosed: true }));
+  seed({ phase: 'active', currentTurn: 1 });
   useSessionStore.getState().setPrivateLoyalty({ kind: 'android', suspicion: null });
 });
 
 it('calls the server-owned Android disclosure action with the current session', async () => {
-  call.mockResolvedValue({ data: { disclosed: true } });
+  const sent = await createCommandClient(transport).send(androidProofAction());
 
-  await expect(revealAndroidProof()).resolves.toEqual({ disclosed: true });
-
-  expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'revealAndroidProof');
-  expect(call).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', requestId: expect.any(String) }));
+  expect(sent).toEqual({ kind: 'reply', reply: { disclosed: true } });
+  expect(transport.calls).toEqual([{ callable: 'revealAndroidProof',
+    payload: { sessionId: 's1', requestId: expect.any(String) } }]);
 });
 
-it('does not call the server for a non-Android private card', async () => {
+it('does not call the server for a non-Android private card', () => {
   useSessionStore.getState().setPrivateLoyalty({ kind: 'fleet-loyalist', suspicion: 0 });
 
-  await expect(revealAndroidProof()).rejects.toThrow(/only the Android holder/i);
-  expect(call).not.toHaveBeenCalled();
+  expect(() => androidProofAction()).toThrow(/only the Android holder/i);
+  expect(transport.calls).toEqual([]);
 });

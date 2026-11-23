@@ -1,50 +1,42 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
+import { intelligenceInvestigationAction } from './intelligenceInvestigationService';
 
-vi.mock('firebase/functions', () => ({ httpsCallable: vi.fn() }));
-vi.mock('./firebase', () => ({ functions: vi.fn(() => ({ kind: 'functions' })) }));
+let transport: InMemoryCommandTransport;
 
-const { httpsCallable } = await import('firebase/functions');
-const { investigatePlayer } = await import('./intelligenceInvestigationService');
-
-beforeEach(() => {
-  vi.mocked(httpsCallable).mockReset();
+function seed(session: Record<string, unknown>) {
   useSessionStore.getState().reset();
-  useSessionStore.getState().setIdentity(
-    {
-      id: 's1', name: 'Table', joinCode: '4821', phase: 'active', currentTurn: 2,
-      ownerUid: 'gm1', createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-    },
-    {
-      uid: 'u1', sessionId: 's1', displayName: 'Agent', role: 'player', seatId: null,
-      joinedAt: '2026-01-01T00:00:00.000Z',
-    },
-  );
-  useSessionStore.getState().setPrivateLoyalty({ kind: 'intelligence-agent', suspicion: 6 });
+  useSessionStore.getState().setIdentity({ id: 's1', name: 'Table', joinCode: '4821', ownerUid: 'gm1',
+    createdAt: '', updatedAt: '', ...session } as never,
+  { uid: 'u1', sessionId: 's1', displayName: 'Holder', role: 'player', seatId: null, joinedAt: '' });
   useSessionStore.getState().setConnection('live');
   useSessionStore.getState().setSessionSnapshotFreshness('server');
+}
+
+beforeEach(() => {
+  transport = createInMemoryCommandTransport((_callable, payload) => ({
+    status: 'committed', type: 'intelligence-investigation', sessionId: 's1',
+    requestId: payload.requestId, cycle: 2, revision: 1, investigatorUid: 'u1',
+    targetUid: 'u2', targetDisplayName: 'Target', reportedWolf: false,
+  }));
+  seed({ phase: 'active', currentTurn: 2 });
+  useSessionStore.getState().setPrivateLoyalty({ kind: 'intelligence-agent', suspicion: 6 });
 });
 
 it('sends only target identity and current cycle, never a claimed answer', async () => {
-  const call = vi.fn().mockResolvedValue({ data: {
-    status: 'committed', type: 'intelligence-investigation', sessionId: 's1',
-    requestId: 'req-1', cycle: 2, revision: 1, investigatorUid: 'u1',
-    targetUid: 'u2', targetDisplayName: 'Target', reportedWolf: false,
-  } });
-  vi.mocked(httpsCallable).mockReturnValue(call as never);
+  const sent = await createCommandClient(transport).send(intelligenceInvestigationAction('u2'));
 
-  await expect(investigatePlayer('u2', 'req-1')).resolves.toMatchObject({
-    reportedWolf: false,
-  });
-  expect(call).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: 'req-1', expectedCycle: 2, targetUid: 'u2',
-  });
-  expect(call.mock.calls[0]?.[0]).not.toHaveProperty('reportedWolf');
+  expect(sent).toMatchObject({ kind: 'reply', reply: { reportedWolf: false } });
+  expect(transport.calls).toEqual([{ callable: 'investigateAsIntelligenceAgent', payload: {
+    sessionId: 's1', requestId: expect.any(String), expectedCycle: 2, targetUid: 'u2' } }]);
+  expect(transport.calls[0]?.payload).not.toHaveProperty('reportedWolf');
 });
 
-it('fails locally outside an active Intelligence Agent card', async () => {
+it('fails locally outside an active Intelligence Agent card', () => {
   useSessionStore.getState().setPrivateLoyalty({ kind: 'fleet-loyalist', suspicion: 5 });
-  await expect(investigatePlayer('u2', 'req-1')).rejects.toThrow(/Intelligence Agent/i);
-  expect(httpsCallable).not.toHaveBeenCalled();
+
+  expect(() => intelligenceInvestigationAction('u2')).toThrow(/Intelligence Agent/i);
+  expect(transport.calls).toEqual([]);
 });
