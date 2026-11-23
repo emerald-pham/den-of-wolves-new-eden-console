@@ -15,8 +15,8 @@ export { callableCommandTransport, type CommandTransport };
  * The client command module: one way to send a game action to the server.
  *
  * A caller supplies an action spec. The module checks session freshness,
- * mints the request id (reusing it only while an earlier attempt's outcome is
- * unknown), binds the reply to the request, and returns the parsed reply or a
+ * mints the request id (reusing it while an earlier attempt's outcome is
+ * unknown, until a reply settles it), binds the reply to the request, and returns the parsed reply or a
  * normalised, player-safe error. Server authority is unchanged: the server
  * re-authorizes every command, and this module adds no client write.
  */
@@ -110,8 +110,9 @@ export function causeOutcomeUnknown(cause: unknown): boolean {
 
 /**
  * Whether a failed send may still have committed. While it may, the module keeps
- * the request id, so resending the same action is an exact retry; after a
- * confirmed rejection the next send starts fresh.
+ * the request id, so resending the same action is an exact retry. A confirmed
+ * rejection of a first attempt starts the next send fresh; a confirmed rejection
+ * of a retry keeps the earlier unknown attempt's id until a reply settles it.
  */
 export function commandOutcomeUnknown(error: NormalizedCommandError): boolean {
   return !CONFIRMED_REJECTION_CODES.has(error.code) &&
@@ -145,9 +146,19 @@ export function createCommandClient(
   transport: CommandTransport,
   mintRequestId: () => string = () => window.crypto.randomUUID(),
 ): CommandClient {
-  /** Request ids whose outcome is unknown, by retry key. */
+  /** The request id each retry key reuses, until a reply or a first-attempt rejection settles it. */
   const unsettled = new Map<string, string>();
+  /**
+   * Retry keys whose request id has had an unknown outcome. Such an id may have
+   * committed, so only a reply drops it: a refused retry or reconciliation
+   * probe proves nothing about the earlier attempt.
+   */
+  const uncertain = new Set<string>();
   const inFlight = new Set<string>();
+  const settle = (key: string) => {
+    unsettled.delete(key);
+    uncertain.delete(key);
+  };
 
   return {
     transport,
@@ -167,11 +178,15 @@ export function createCommandClient(
           : { sessionId, ...spec.payload });
         const bound = !sendsRequestId || spec.replyEchoesRequest === false || echoesRequest(data, requestId);
         const reply = bound ? spec.parseReply(data, { sessionId, requestId }) : undefined;
-        if (reply === undefined) return { kind: 'error', error: UNBOUND_REPLY_ERROR };
-        unsettled.delete(key);
+        if (reply === undefined) {
+          uncertain.add(key);
+          return { kind: 'error', error: UNBOUND_REPLY_ERROR };
+        }
+        settle(key);
         return { kind: 'reply', reply };
       } catch (cause) {
-        if (!causeOutcomeUnknown(cause)) unsettled.delete(key);
+        if (causeOutcomeUnknown(cause)) uncertain.add(key);
+        else if (!uncertain.has(key)) settle(key);
         return { kind: 'error', error: normalizeCommandError(cause), cause };
       } finally {
         inFlight.delete(key);
