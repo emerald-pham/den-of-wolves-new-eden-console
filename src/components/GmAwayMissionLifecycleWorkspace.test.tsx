@@ -2,6 +2,9 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import GmAwayMissionLifecycleWorkspace from './GmAwayMissionLifecycleWorkspace';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 const mocks = vi.hoisted(() => ({ open: vi.fn(), create: vi.fn() }));
 vi.mock('@/lib/awayMissionLifecycleService', () => ({
   createCurrentAwayMissionLifecycleActions: mocks.create,
@@ -31,10 +34,14 @@ function seed() {
 }
 it('mounts the real facilitator lifecycle action without reading or rendering any participant hand', () => {
   seed();
-  render(<GmAwayMissionLifecycleWorkspace />);
+  const transport = createInMemoryCommandTransport();
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <GmAwayMissionLifecycleWorkspace />
+  </CommandClientContext.Provider>);
   fireEvent.click(screen.getByRole('button', { name: 'Open private discards' }));
   expect(mocks.open).toHaveBeenCalledOnce();
-  expect(mocks.create).toHaveBeenCalledWith(expect.any(Function), 's1', 'gm1');
+  // The facilitator actions send through the panel's command transport.
+  expect(mocks.create).toHaveBeenCalledWith(expect.any(Function), 's1', 'gm1', transport);
   expect(screen.queryByRole('region', { name: 'Your private mission cards' })).toBeNull();
 });
 it('closes facilitator controls when the accepted session projection is stale', () => {

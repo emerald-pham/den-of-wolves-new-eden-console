@@ -9,12 +9,15 @@ import type * as FirebaseModule from '@/lib/firebase';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as SessionServiceModule from '@/lib/sessionService';
 import type * as MissionServiceModule from '@/lib/awayMissionLifecycleService';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import SessionMode from './SessionMode';
 import RoleBrief from './RoleBrief';
 
 const COLONEL = 'refinery-124-pdf-colonel';
 
-// Mimics the participant's private mission listener; the callable below is the real client command path.
+// Mimics the participant's private mission listener; the lifecycle command is answered by the in-memory command transport.
 const missionFeed = vi.hoisted(() => ({
   call: vi.fn(),
   listener: undefined as ((state: unknown) => void) | undefined,
@@ -25,11 +28,13 @@ const missionFeed = vi.hoisted(() => ({
   },
 }));
 
+// Other route callables answer null; the mission command must not reach the Functions SDK.
 vi.mock('firebase/functions', () => ({
-  httpsCallable: vi.fn((_functions: unknown, name: string) => name === 'commitAwayMissionLifecycleCommand'
-    ? missionFeed.call
-    : vi.fn().mockResolvedValue({ data: null })),
+  httpsCallable: vi.fn(() => vi.fn().mockResolvedValue({ data: null })),
 }));
+const missionCommands = createInMemoryCommandTransport((callable, payload) =>
+  callable === 'commitAwayMissionLifecycleCommand' ? missionFeed.call(payload) : null);
+const commandClient = createCommandClient(missionCommands);
 vi.mock('@/lib/firebase', async (importOriginal) => ({
   ...(await importOriginal<typeof FirebaseModule>()),
   auth: () => ({ currentUser: { uid: 'u1' } }),
@@ -137,12 +142,14 @@ function seedColonelSession(): void {
 
 function ColonelRoutes({ initial }: { readonly initial: string }) {
   return (
-    <MemoryRouter initialEntries={[initial]}>
-      <Routes>
-        <Route path="/console" element={<SessionMode mode="console" />} />
-        <Route path="/brief" element={<RoleBrief />} />
-      </Routes>
-    </MemoryRouter>
+    <CommandClientContext.Provider value={commandClient}>
+      <MemoryRouter initialEntries={[initial]}>
+        <Routes>
+          <Route path="/console" element={<SessionMode mode="console" />} />
+          <Route path="/brief" element={<RoleBrief />} />
+        </Routes>
+      </MemoryRouter>
+    </CommandClientContext.Provider>
   );
 }
 
@@ -195,14 +202,15 @@ it('retries an interrupted Colonel assignment with the identical request and kee
   await user.selectOptions(within(mission).getByLabelText('Opportunity for A♥'), 'L-2');
   missionFeed.call.mockRejectedValueOnce(interrupted());
   await user.click(within(mission).getByRole('button', { name: 'Submit mission assignments' }));
-  expect(await within(mission).findByRole('alert')).toHaveTextContent(/uplink was interrupted/i);
+  expect(await within(mission).findByRole('alert')).toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
+  expect(within(mission).getByRole('alert')).not.toHaveTextContent(/uplink was interrupted/i);
 
   missionFeed.call.mockImplementationOnce(async (payload: { requestId: string }) => {
     act(() => missionFeed.publish(missionReady(resolvedPublic, resolvedHand)));
-    return { data: {
+    return {
       status: 'replayed', sessionId: 's1', missionId: 'mission-pdf', requestId: payload.requestId,
       revision: 4, publicState: resolvedPublic, privateState: resolvedHand,
-    } };
+    };
   });
   await user.click(within(mission).getByRole('button', { name: 'Submit mission assignments' }));
   await waitFor(() => expect(missionFeed.call).toHaveBeenCalledTimes(2));
@@ -236,7 +244,8 @@ it('shows the Colonel the server-committed result after a reconnect instead of s
   await user.selectOptions(within(mission).getByLabelText('Opportunity for A♥'), 'L-2');
   missionFeed.call.mockRejectedValueOnce(interrupted());
   await user.click(within(mission).getByRole('button', { name: 'Submit mission assignments' }));
-  expect(await within(mission).findByRole('alert')).toHaveTextContent(/uplink was interrupted/i);
+  expect(await within(mission).findByRole('alert')).toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
+  expect(within(mission).getByRole('alert')).not.toHaveTextContent(/uplink was interrupted/i);
 
   setConnection('offline');
   setConnection('live');
