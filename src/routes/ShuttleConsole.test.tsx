@@ -14,7 +14,7 @@ import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairServi
 import type * as ShuttleDepartureServiceModule from '@/lib/shuttleDepartureService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
-import { createCommandClient, defaultCommandClient } from '@/lib/commandClient';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import ShuttleConsole from './ShuttleConsole';
@@ -43,6 +43,9 @@ function committedShuttleReply(callable: string, payload: Readonly<Record<string
       return endeavourEcmMocks.read(payload);
     case 'activateEndeavourEcmDevice':
       return endeavourEcmMocks.activate(payload);
+    // The scouting-report controller reads its private inbox through the same client; it starts empty.
+    case 'listMyScoutReports':
+      return [];
     default:
       throw new Error(`No in-memory reply for ${callable}.`);
   }
@@ -98,8 +101,15 @@ function cargoPayload(transfer: Readonly<{
   return { callable: 'transferShuttleCargoCommand', payload: { sessionId: 's1', requestId: expect.any(String), ...transfer } };
 }
 
+/** The command client the rendered console sends through, so a test can assert a panel used it. */
+let shuttleClient: CommandClient;
+
+/** The shuttle commands sent, without the scouting-report inbox read that the console's report controller makes. */
+const sentShuttleCommands = () => shuttleCommands.calls.filter(({ callable }) => callable !== 'listMyScoutReports');
+
 function render(ui: ReactElement) {
   const commands = createCommandClient(shuttleCommands);
+  shuttleClient = commands;
   return renderView(ui, { wrapper: ({ children }: { children: ReactNode }) =>
     <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider> });
 }
@@ -549,7 +559,7 @@ it('gives the Press Officer a dispatch desk that publishes to the fleet ticker',
   expect(publish).toBeDisabled();
   await user.type(screen.getByRole('textbox', { name: 'Dispatch' }), 'Convoy arrival confirmed');
   await user.click(publish);
-  expect(publishPressDispatch).toHaveBeenCalledWith('Convoy arrival confirmed', defaultCommandClient);
+  expect(publishPressDispatch).toHaveBeenCalledWith('Convoy arrival confirmed', shuttleClient);
   expect(desk).toHaveTextContent('Dispatch transmitted');
 });
 
@@ -571,7 +581,7 @@ it('keeps the claimed Press Officer dispatch desk actionable during Turn 0', asy
   expect(textbox).toBeEnabled();
   await user.type(textbox, 'Turn Zero press check');
   await user.click(publish);
-  expect(publishPressDispatch).toHaveBeenCalledWith('Turn Zero press check', defaultCommandClient);
+  expect(publishPressDispatch).toHaveBeenCalledWith('Turn Zero press check', shuttleClient);
   expect(desk).toHaveTextContent('Dispatch transmitted');
   expect(screen.queryByText('Turn 0 // Awaiting Iris Authentication')).not.toBeInTheDocument();
 });
@@ -605,7 +615,7 @@ it('shows every current dispatch and dismisses only the selected dispatch', asyn
     name: 'Dismiss dispatch: SNN // Convoy arrival confirmed',
   }));
 
-  expect(dismissPressDispatch).toHaveBeenCalledWith('dispatch-1', defaultCommandClient);
+  expect(dismissPressDispatch).toHaveBeenCalledWith('dispatch-1', shuttleClient);
   expect(desk).toHaveTextContent('Dispatch dismissed');
   expect(desk).toHaveTextContent('SNN // Convoy arrival confirmed');
   expect(desk).toHaveTextContent('SNN // Water rationing lifted');
@@ -2005,7 +2015,7 @@ it.each([
   // The panel records the request through its command client's transport.
   await waitFor(() => expect(requestScout).toHaveBeenCalledWith(expect.objectContaining({
     entitlementId: shuttleId, targetCoordinate: '5143', requestId: expect.any(String),
-  }), defaultCommandClient.transport));
+  }), shuttleClient.transport));
   expect(await within(controls).findByText(/request recorded\. your private scouting report will arrive automatically/i)).toBeVisible();
 });
 
@@ -2947,7 +2957,7 @@ it('lets the current holder request a local departure during open airspace witho
   await user.selectOptions(screen.getByLabelText('Destination ship'), 'icebreaker');
   await user.click(screen.getByRole('button', { name: 'Request departure' }));
 
-  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'requestShuttleDeparture', payload: {
+  await waitFor(() => expect(sentShuttleCommands()).toEqual([{ callable: 'requestShuttleDeparture', payload: {
     sessionId: 's1', requestId: expect.any(String), shuttleId: 'starlight',
     destinationShipId: 'icebreaker', expectedControlRevision: 4, expectedCycle: 2,
   } }]));
@@ -3040,7 +3050,7 @@ it('disables departure as soon as the airspace deadline passes without a session
     expect(destination).toBeDisabled();
     expect(departure).toBeDisabled();
     expect(screen.getByText('Departure requests open when airspace is open.')).toBeVisible();
-    expect(shuttleCommands.calls).toEqual([]);
+    expect(sentShuttleCommands()).toEqual([]);
   } finally {
     unmount();
     vi.useRealTimers();
