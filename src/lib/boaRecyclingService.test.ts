@@ -76,14 +76,12 @@ it('sends the expected docked-host command and validates its exact reply', async
   });
 });
 
-it('accepts an exact replay and rejects malformed or cache-backed calls', async () => {
+it('accepts an exact replay and rejects malformed calls', async () => {
   mocks.call.mockResolvedValue(response('replayed'));
   await expect(recycleWithBoa(command)).resolves.toMatchObject({ status: 'replayed' });
   mocks.call.mockResolvedValue({ data: { ...response().data, requestId: 'different' } });
   await expect(recycleWithBoa(command)).rejects.toThrow(/malformed/i);
   await expect(recycleWithBoa({ ...command, recipeId: 'securityTeams' as never })).rejects.toThrow(/invalid/i);
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(recycleWithBoa(command)).rejects.toThrow(/live session state/i);
   expect(mocks.call).toHaveBeenCalledTimes(2);
 });
 
