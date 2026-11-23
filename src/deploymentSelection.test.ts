@@ -243,7 +243,8 @@ describe('Functions inputs outside the import graph', () => {
     const files = ['firebase.json', 'functions/src/dice.ts'];
     const tree = withChanges(DICE_CHANGE);
     const selectWith = (firebaseJsonChange?: { beforeFirebase: unknown; afterFirebase: unknown }) => deploymentSelector({
-      before: 'base', after: 'candidate', targets: ['hosting', 'functions'], files, firebaseJsonChange,
+      before: 'base', after: 'candidate', targets: ['hosting', 'functions'], files,
+      ...(firebaseJsonChange ? { firebaseJsonChange } : {}),
       sourceAtRevision: (revision, file) => (revision === 'base' ? BASE_TREE : tree)[file] ?? '',
       isAncestor: () => false,
     });
@@ -386,7 +387,7 @@ describe('Functions sources no Function reaches', () => {
   });
 
   it('keeps Hosting and drops the Functions deploy when both graphs prove a changed source reaches no Function', () => {
-    const changed = { ...unreached, 'functions/src/clientShared.ts': 'export const CLIENT_LIMIT = 4;\n' };
+    const changed: SourceTree = { ...unreached, 'functions/src/clientShared.ts': 'export const CLIENT_LIMIT = 4;\n' };
     expect(select(changed, unreached).deployOnly).toBe('hosting');
 
     const result = classifyDeploymentRange({
