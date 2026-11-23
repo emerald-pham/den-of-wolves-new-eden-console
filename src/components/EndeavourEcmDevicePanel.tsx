@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourEcmDeviceAttempt,
@@ -44,10 +45,6 @@ function currentResult(value: EndeavourEcmDeviceWorkspace): EndeavourEcmDevicePr
 }
 
 /** Rejections that prove the server did not commit; any other failure leaves the outcome uncertain. */
-const DEFINITIVE_REJECTION_CODES: ReadonlySet<string> = new Set([
-  'unauthenticated', 'permission-denied', 'invalid-argument', 'not-found', 'failed-precondition',
-]);
-
 /** Client-authored guard copy from a spec builder that refused to send. */
 function guardMessage(guard: unknown, fallback: string): string {
   return guard instanceof Error && guard.message ? guard.message : fallback;
@@ -150,7 +147,7 @@ export default function EndeavourEcmDevicePanel({ control }: { readonly control:
         setLastSuccess({ identityKey, value: outcome.reply });
         setPendingAttempt(null);
         await reload();
-      } else if (DEFINITIVE_REJECTION_CODES.has(outcome.error.code)) {
+      } else if (!commandOutcomeUnknown(outcome.error)) {
         setPendingAttempt(null);
         await reload();
         if (isCurrentScientistHolder(sessionId, uid)) setError(outcome.error.message);

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourScienceDeviceAttempt,
@@ -12,10 +13,6 @@ import {
 import EndeavourScienceDeviceChoices, { ENDEAVOUR_SCIENCE_DEVICE_NAMES } from './EndeavourScienceDeviceChoices';
 
 /** Rejections that prove the server did not commit; any other failure leaves the purchase uncertain. */
-const DEFINITIVE_REJECTION_CODES: ReadonlySet<string> = new Set([
-  'unauthenticated', 'permission-denied', 'invalid-argument', 'not-found', 'failed-precondition',
-]);
-
 /** Client-authored guard copy from a spec builder that refused to send. */
 function guardMessage(guard: unknown): string {
   return guard instanceof Error && guard.message ? guard.message : 'The science device purchase could not be confirmed.';
@@ -75,7 +72,7 @@ export default function EndeavourScienceDevicePanel({ workspace, liveTeamPhase, 
       const outcome = await commands.send(spec);
       if (outcome.kind === 'dropped' || !current()) return;
       if (outcome.kind === 'error') {
-        const definitive = DEFINITIVE_REJECTION_CODES.has(outcome.error.code);
+        const definitive = !commandOutcomeUnknown(outcome.error);
         if (definitive) setPending(null);
         setFeedback({ identityKey, notice: '', error: outcome.error.message });
         if (definitive) await onRefresh();

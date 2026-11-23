@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
-import { expectReply } from '@/lib/commandClient';
+import { commandOutcomeUnknown, expectReply } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourResearchAttempt,
@@ -53,10 +53,6 @@ function staleReplyMatchesCurrentSession(reply: EndeavourResearchStaleReply): bo
 }
 
 /** Rejections that prove the server did not commit; after any other failure the exact request may be retried. */
-const DEFINITIVE_REJECTION_CODES: ReadonlySet<string> = new Set([
-  'unauthenticated', 'permission-denied', 'invalid-argument', 'not-found', 'failed-precondition', 'already-exists',
-]);
-
 function hasLiveTeamPhase(session: ReturnType<typeof useSessionStore.getState>['session'], workspace: EndeavourResearchWorkspace): boolean {
   if (!session || session.phase !== 'active' || session.currentTurn !== workspace.cycle) return false;
   const phase = session.turnPhase;
@@ -287,7 +283,7 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       const outcome = await commands.send(spec);
       if (outcome.kind === 'dropped' || !isCurrentScientistHolder(sessionId, uid)) return;
       if (outcome.kind === 'error') {
-        const mayRetryExactRequest = !DEFINITIVE_REJECTION_CODES.has(outcome.error.code);
+        const mayRetryExactRequest = commandOutcomeUnknown(outcome.error);
         setPendingAttempt(mayRetryExactRequest ? { identityKey, attempt } : null);
         setFeedback({ identityKey, notice: '', error: outcome.error.message });
         await reload();
