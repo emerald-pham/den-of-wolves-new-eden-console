@@ -428,7 +428,7 @@ function atomicWrite(path, contents) {
 }
 
 /** Read one complete tracker snapshot and overlay only issue-owned mutable prompt status. */
-export async function readGitHubPromptCatalog({ sourceBytes, transport, crosswalk, refinementPublication = [], completionDecisions = {}, cwd = process.cwd(), allowInvalidCatalog = false } = {}) {
+export async function readGitHubPromptCatalog({ sourceBytes, transport, crosswalk, refinementPublication = [], completionDecisions = {}, cwd = process.cwd(), allowInvalidCatalog = false, now = () => new Date() } = {}) {
   if (typeof transport?.listIssues !== 'function' || typeof transport?.getRelationships !== 'function') {
     throw new Error('Tracker transport must provide listIssues and getRelationships');
   }
@@ -638,7 +638,7 @@ export async function readGitHubPromptCatalog({ sourceBytes, transport, crosswal
     catalogValidationErrors,
     trackerSnapshot: {
       schemaVersion: 1,
-      generatedAt: new Date().toISOString(),
+      generatedAt: now().toISOString(),
       originSourceSha256: crosswalk.sourceSha256,
       catalogSha256: sha256(stableCatalogJson(catalog)),
       issueStates,
@@ -1004,16 +1004,80 @@ function validateCutoverCrosswalk(crosswalk) {
   }
 }
 
+const TRACKER_TRANSPORT_METHODS = ['listIssues', 'getRelationships', 'getIssue', 'listComments', 'createComment', 'patchIssue'];
+
+/**
+ * The CLI's GitHub transport. It reads the `gh` token and builds the REST transport on the first tracker
+ * request, so a command that fails its local checks, or never contacts GitHub, reads no credential.
+ */
 function createCommandTransport() {
   const [owner, repo] = TRACKER_REPOSITORY.split('/');
-  return createGitHubPromptTrackerTransport({
-    owner,
-    repo,
-    token: readGitHubCliToken(),
-  });
+  let transport;
+  const connect = () => {
+    transport ??= createGitHubPromptTrackerTransport({ owner, repo, token: readGitHubCliToken() });
+    return transport;
+  };
+  return Object.fromEntries(TRACKER_TRANSPORT_METHODS.map((name) => [name, (...args) => connect()[name](...args)]));
 }
 
-async function runCommand({ command, options, cwd = process.cwd() }) {
+/**
+ * The saved snapshot set: the files refresh and update write from one complete GitHub readback, in the
+ * order refresh --check compares them. Adding a snapshot file is one member here. The generated views
+ * have no `stale` check, as before: `generate-prompt-views --check` compares them with the saved catalog.
+ */
+const SNAPSHOT_SET = [
+  {
+    write: ({ cwd, paths, readback }) => atomicWrite(resolve(cwd, paths.catalog), readback.catalogSource),
+    stale: ({ sourceBytes, readback }) => stableCatalogJson(loadPromptCatalog({ source: sourceBytes })) !== readback.catalogSource
+      && 'Saved GitHub catalog snapshot is stale; run refresh to export current tracker state',
+  },
+  {
+    write: ({ cwd, paths, readback }) => atomicWrite(resolve(cwd, paths.trackerSnapshot), `${JSON.stringify(readback.trackerSnapshot, null, 2)}\n`),
+    stale: ({ cwd, paths, readback }) => {
+      let saved;
+      try { saved = JSON.parse(readCatalogSnapshot(paths.trackerSnapshot, cwd)); } catch {
+        return 'Saved GitHub tracker-state snapshot is missing or invalid; run refresh to export current tracker state';
+      }
+      const current = saved.schemaVersion === 1
+        && saved.originSourceSha256 === readback.trackerSnapshot.originSourceSha256
+        && saved.catalogSha256 === readback.trackerSnapshot.catalogSha256
+        && sameFields({ issueStates: saved.issueStates }, { issueStates: readback.trackerSnapshot.issueStates });
+      return !current && 'Saved GitHub tracker-state snapshot is stale; run refresh to export current tracker state';
+    },
+  },
+  {
+    write: ({ cwd, readback }) => writeDefinitionSnapshots({ cwd, snapshots: readback.definitionSnapshots }),
+    stale: ({ cwd, readback }) => {
+      const stale = staleDefinitionSnapshots({ cwd, snapshots: readback.definitionSnapshots });
+      return stale.length > 0 && `Saved definition snapshots are stale (${stale.join(', ')}); run refresh to export current issue definitions`;
+    },
+  },
+  {
+    write: async ({ cwd, readback }) => {
+      const { generatePromptViews } = await import('./generate-prompt-views.mjs');
+      await generatePromptViews({ cwd, catalog: readback.catalog });
+    },
+  },
+];
+
+async function writeSnapshotSet(context) {
+  for (const member of SNAPSHOT_SET) await member.write(context);
+}
+
+/** Throw the first member's drift message when a saved snapshot differs from the readback. */
+function checkSnapshotSet(context) {
+  for (const member of SNAPSHOT_SET) {
+    const drift = member.stale?.(context);
+    if (drift) throw new Error(drift);
+  }
+}
+
+/**
+ * Run one tracker command (`export`, `refresh` or `update`) with its parsed CLI options against the given
+ * tracker transport and working directory. `now` stamps the saved tracker-state snapshot. `export` needs no
+ * transport; `refresh` and `update` use only the one they are given.
+ */
+export async function runTrackerCommand({ command, options = {}, transport, cwd = process.cwd(), now = () => new Date() } = {}) {
   const sourcePath = options.source ?? 'docs/implementation-prompts.json';
   const catalogPath = options.catalog ?? sourcePath;
   const sourceBytes = readCatalogSnapshot(sourcePath, cwd);
@@ -1023,37 +1087,22 @@ async function runCommand({ command, options, cwd = process.cwd() }) {
     const result = await generatePromptViews({ cwd, catalog });
     return { message: `Exported the saved GitHub catalog snapshot to generated views (${result.promptCount} prompts).`, result };
   }
+  if (!['refresh', 'update'].includes(command)) throw new Error('Use export, refresh or update');
 
   const crosswalkPath = options.crosswalk ?? 'docs/tracker/github-crosswalk.json';
-  const trackerSnapshotPath = options.snapshot ?? 'docs/tracker/github-snapshot.json';
+  const paths = { catalog: catalogPath, trackerSnapshot: options.snapshot ?? 'docs/tracker/github-snapshot.json' };
   const crosswalk = JSON.parse(readCatalogSnapshot(crosswalkPath, cwd));
   validateCutoverCrosswalk(crosswalk);
   const refinementPublication = parseRefinementPublication(readCatalogSnapshot(options.publication ?? REFINEMENT_PUBLICATION_PATH, cwd));
-  const transport = createCommandTransport();
+  if (!transport || typeof transport !== 'object') throw new Error(`${command} requires a tracker transport`);
+  const readAll = (readTransport, extra = {}) => readGitHubPromptCatalog({ sourceBytes, transport: readTransport, crosswalk, refinementPublication, cwd, now, ...extra });
   if (command === 'refresh') {
-    const result = await readGitHubPromptCatalog({ sourceBytes, transport, crosswalk, refinementPublication, cwd });
+    const result = await readAll(transport);
     if (options.check) {
-      const currentSource = stableCatalogJson(loadPromptCatalog({ source: sourceBytes }));
-      if (currentSource !== result.catalogSource) throw new Error('Saved GitHub catalog snapshot is stale; run refresh to export current tracker state');
-      let savedTrackerSnapshot;
-      try { savedTrackerSnapshot = JSON.parse(readCatalogSnapshot(trackerSnapshotPath, cwd)); } catch { throw new Error('Saved GitHub tracker-state snapshot is missing or invalid; run refresh to export current tracker state'); }
-      if (savedTrackerSnapshot.schemaVersion !== 1
-          || savedTrackerSnapshot.originSourceSha256 !== result.trackerSnapshot.originSourceSha256
-          || savedTrackerSnapshot.catalogSha256 !== result.trackerSnapshot.catalogSha256
-          || !sameFields({ issueStates: savedTrackerSnapshot.issueStates }, { issueStates: result.trackerSnapshot.issueStates })) {
-        throw new Error('Saved GitHub tracker-state snapshot is stale; run refresh to export current tracker state');
-      }
-      const staleDefinitions = staleDefinitionSnapshots({ cwd, snapshots: result.definitionSnapshots });
-      if (staleDefinitions.length) {
-        throw new Error(`Saved definition snapshots are stale (${staleDefinitions.join(', ')}); run refresh to export current issue definitions`);
-      }
+      checkSnapshotSet({ cwd, paths, sourceBytes, readback: result });
       return { message: `Tracker snapshot is current (${result.issueCount} issues; source ${result.sourceSha256.slice(0, 12)}).`, result };
     }
-    atomicWrite(resolve(cwd, trackerSnapshotPath), `${JSON.stringify(result.trackerSnapshot, null, 2)}\n`);
-    atomicWrite(resolve(cwd, catalogPath), result.catalogSource);
-    writeDefinitionSnapshots({ cwd, snapshots: result.definitionSnapshots });
-    const { generatePromptViews } = await import('./generate-prompt-views.mjs');
-    await generatePromptViews({ cwd, catalog: result.catalog });
+    await writeSnapshotSet({ cwd, paths, readback: result });
     return { message: `Refreshed ${result.issueCount} GitHub issues, ${result.definitionSnapshots.length} definition snapshots and generated catalog views.`, result };
   }
 
@@ -1094,7 +1143,7 @@ async function runCommand({ command, options, cwd = process.cwd() }) {
   // issue in the batch, so a per-issue update does not list the whole repository again.
   let listedIssues;
   const listingTransport = { ...transport, async listIssues() { listedIssues = await transport.listIssues(); return listedIssues; } };
-  const baseline = await readGitHubPromptCatalog({ sourceBytes, transport: listingTransport, crosswalk, refinementPublication, cwd, allowInvalidCatalog: true });
+  const baseline = await readAll(listingTransport, { allowInvalidCatalog: true });
   const batchTransport = { ...transport, async listIssues() { return listedIssues; } };
   const projected = structuredClone(baseline.catalog);
   const updated = [];
@@ -1130,12 +1179,7 @@ async function runCommand({ command, options, cwd = process.cwd() }) {
   if (failure && updated.length === 0) throw failure;
 
   // One full re-read after the batch refreshes every saved snapshot and generated view.
-  const refreshedIssues = await readGitHubPromptCatalog({ sourceBytes, transport, crosswalk, refinementPublication, cwd });
-  atomicWrite(resolve(cwd, trackerSnapshotPath), `${JSON.stringify(refreshedIssues.trackerSnapshot, null, 2)}\n`);
-  atomicWrite(resolve(cwd, catalogPath), refreshedIssues.catalogSource);
-  writeDefinitionSnapshots({ cwd, snapshots: refreshedIssues.definitionSnapshots });
-  const { generatePromptViews } = await import('./generate-prompt-views.mjs');
-  await generatePromptViews({ cwd, catalog: refreshedIssues.catalog });
+  await writeSnapshotSet({ cwd, paths, readback: await readAll(transport) });
   const landed = updated.map(({ record }) => `#${record.issueNumber}`).join(', ');
   if (failure) {
     const stopped = issueNumbers[updated.length];
@@ -1166,7 +1210,9 @@ async function main() {
       ].join('\n'));
       return;
     }
-    const result = await runCommand(parseCommand(process.argv.slice(2)));
+    const { command, options } = parseCommand(process.argv.slice(2));
+    const transport = command === 'export' ? undefined : createCommandTransport();
+    const result = await runTrackerCommand({ command, options, transport });
     console.log(result.message);
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'GitHub prompt tracker operation failed');

@@ -231,6 +231,10 @@ Investigate any mismatch before updating an issue.
 The adapter remains one module because its public reader, writer, and REST
 transport share reconciliation rules and a single injected transport seam;
 splitting it during the authority transition would add boundaries without
-reducing the number of concepts a caller must understand. Risk-gate path
+reducing the number of concepts a caller must understand. Its exported
+command entry point takes that same transport, a working directory and a
+clock, and one snapshot-set definition owns what `refresh` and `update` write
+and `refresh --check` compares; the CLI only builds the `gh`-backed transport,
+so tests run commands in-process against the in-memory fake. Risk-gate path
 classification now uses one shared helper, and held-brief tests share one
 fixture builder so provenance wording has a single source.

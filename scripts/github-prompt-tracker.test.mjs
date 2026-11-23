@@ -1165,48 +1165,6 @@ async function savedRefinementIssues() {
   }));
 }
 
-const bp1CliPreload = String.raw`
-import { appendFileSync, readFileSync } from 'node:fs';
-const logPath = process.env.BP1_FETCH_LOG;
-const fixturePath = process.env.BP1_FIXTURE_DATA;
-if (!logPath || !fixturePath) throw new Error('BP1 fetch log and fixture data are required');
-const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
-const byNumber = new Map(fixture.issues.map((issue) => [issue.number, issue]));
-const byId = new Map(fixture.issues.map((issue) => [issue.id, issue]));
-const reply = (value, status = 200) => new Response(JSON.stringify(value), {
-  status,
-  headers: { 'content-type': 'application/json' },
-});
-globalThis.fetch = async (input, init = {}) => {
-  const url = new URL(String(input));
-  const method = init.method ?? 'GET';
-  appendFileSync(logPath, method + ' ' + url.pathname + url.search + '\n');
-  if (url.origin !== 'https://api.github.com') throw new Error('Blocked unexpected network origin');
-  if (method !== 'GET') throw new Error('Blocked GitHub write in reproduction fixture');
-  if (url.pathname.endsWith('/issues')) {
-    const page = Number(url.searchParams.get('page') ?? '1');
-    const start = (page - 1) * 100;
-    return reply(fixture.issues.slice(start, start + 100));
-  }
-  const parentMatch = url.pathname.match(/\/issues\/(\d+)\/parent$/);
-  if (parentMatch) {
-    const issue = byNumber.get(Number(parentMatch[1]));
-    if (!issue) return reply({}, 404);
-    const parentId = fixture.relations[String(issue.number)]?.parentIssueIds?.[0];
-    return parentId ? reply(byId.get(parentId)) : reply({}, 404);
-  }
-  const blockedMatch = url.pathname.match(/\/issues\/(\d+)\/dependencies\/blocked_by$/);
-  if (blockedMatch) {
-    const issue = byNumber.get(Number(blockedMatch[1]));
-    if (!issue) return reply({}, 404);
-    const blockedIds = fixture.relations[String(issue.number)]?.blockedByIssueIds ?? [];
-    return reply(blockedIds.map((id) => byId.get(id)));
-  }
-  if (/\/issues\/\d+\/comments$/.test(url.pathname)) return reply([]);
-  throw new Error('Blocked unrecognized GitHub path: ' + url.pathname + url.search);
-};
-`;
-
 test('approved BP1 historical evidence round-trips through the exported reader unchanged', async () => {
   const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
   const savedTrackerSnapshot = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-snapshot.json'), 'utf8'));
@@ -1229,67 +1187,6 @@ test('approved BP1 historical evidence round-trips through the exported reader u
   assert.deepEqual(result.issueStates, savedTrackerSnapshot.issueStates);
   assert.equal(result.trackerSnapshot.originSourceSha256,
     '8536b573f44cde0e480b12cf427c3bb5668f33d6564f393572964f1679086f3f');
-});
-test('normal refresh check accepts BP1 history with complete read-only GitHub transport', async () => {
-  const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
-  const savedTrackerSnapshot = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-snapshot.json'), 'utf8'));
-  const fixture = makeBp1TrackerFixture(crosswalk, savedTrackerSnapshot);
-  const candidateSnapshot = {
-    ...savedTrackerSnapshot,
-    catalogSha256: createHash('sha256').update(stableCatalogJson(sourceCatalog)).digest('hex'),
-  };
-  const cwd = await mkdtemp(resolve(tmpdir(), 'bp1-tracker-cli-'));
-  try {
-    const bin = resolve(cwd, 'bin');
-    await mkdir(bin, { recursive: true });
-    const fixturePath = resolve(cwd, 'transport.json');
-    const snapshotPath = resolve(cwd, 'candidate-snapshot.json');
-    const preloadPath = resolve(cwd, 'preload.mjs');
-    const fetchLogPath = resolve(cwd, 'fetch.log');
-    const refinements = await savedRefinementIssues();
-    assert.equal(refinements.length, 237);
-    await writeFile(fixturePath, JSON.stringify({ issues: [...fixture.issues, ...refinements], relations: fixture.relations }));
-    await writeFile(snapshotPath, JSON.stringify(candidateSnapshot));
-    await writeFile(preloadPath, bp1CliPreload);
-    await writeFile(fetchLogPath, '');
-    await writeFile(resolve(bin, 'gh'), '#!/bin/sh\n[ "$1" = "auth" ] && [ "$2" = "token" ] && printf "fixture-token\\n"\n', { mode: 0o755 });
-
-    const runCheck = () => spawnSync('npm', [
-      'run', 'prompt-tracker', '--', 'refresh', '--check', '--snapshot', snapshotPath,
-    ], {
-      cwd: process.cwd(),
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PATH: bin + ':' + (process.env.PATH ?? ''),
-        NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preloadPath].filter(Boolean).join(' '),
-        BP1_FIXTURE_DATA: fixturePath,
-        BP1_FETCH_LOG: fetchLogPath,
-      },
-    });
-    const result = runCheck();
-    const calls = (await readFile(fetchLogPath, 'utf8')).split(/\r?\n/).filter(Boolean);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /Tracker snapshot is current \(148 issues; source 6b12e82a03c4\)/);
-    assert.ok(calls.some((call) => call.includes('/issues?state=all&per_page=100&page=1')));
-    assert.ok(calls.some((call) => call.includes('/issues/26/comments?per_page=100&page=1')));
-    assert.ok(calls.every((call) => call.startsWith('GET /')));
-    assert.equal(calls.filter((call) => call.includes('/issues?state=all')).length, 4);
-    assert.equal(calls.length, 448);
-    assert.equal(calls.filter((call) => /\/issues\/\d+\/parent$/.test(call)).length, 148);
-    assert.equal(calls.filter((call) => /\/issues\/\d+\/dependencies\/blocked_by(?:\?|$)/.test(call)).length, 148);
-    assert.equal(calls.filter((call) => /\/issues\/\d+\/comments\?/.test(call)).length, 148);
-
-    const [edited, ...unchanged] = refinements;
-    const editedPath = edited.body.match(/^Source reference: (.+)$/m)[1];
-    const editedIssue = { ...edited, body: edited.body.replace('<!-- DOW-DEFINITION-END -->', 'Edited on GitHub.\n<!-- DOW-DEFINITION-END -->') };
-    await writeFile(fixturePath, JSON.stringify({ issues: [...fixture.issues, editedIssue, ...unchanged], relations: fixture.relations }));
-    const stale = runCheck();
-    assert.equal(stale.status, 1, stale.stdout + stale.stderr);
-    assert.match(stale.stdout + stale.stderr, new RegExp('Saved definition snapshots are stale \\(' + editedPath + '\\)'));
-  } finally {
-    await rm(cwd, { recursive: true, force: true });
-  }
 });
 
 async function readBeforeTrackerTransport(source, crosswalk) {
@@ -1350,208 +1247,301 @@ test('BP1 compatibility rejects a missing evidence row or either required histor
   }
 });
 
-/** A stateful GitHub REST double for CLI runs: writes persist to the fixture file between processes. */
-const writableTrackerPreload = String.raw`
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-const logPath = process.env.TRACKER_FETCH_LOG;
-const fixturePath = process.env.TRACKER_FIXTURE_DATA;
-if (!logPath || !fixturePath) throw new Error('Tracker fetch log and fixture data are required');
-const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
-fixture.comments ??= {};
-const byNumber = new Map(fixture.issues.map((issue) => [issue.number, issue]));
-const byId = new Map(fixture.issues.map((issue) => [issue.id, issue]));
-const save = () => writeFileSync(fixturePath, JSON.stringify(fixture));
-const reply = (value, status = 200) => new Response(JSON.stringify(value), {
-  status,
-  headers: { 'content-type': 'application/json' },
-});
-globalThis.fetch = async (input, init = {}) => {
-  const url = new URL(String(input));
-  const method = init.method ?? 'GET';
-  appendFileSync(logPath, method + ' ' + url.pathname + url.search + '\n');
-  if (url.origin !== 'https://api.github.com') throw new Error('Blocked unexpected network origin');
-  const page = Number(url.searchParams.get('page') ?? '1');
-  if (url.pathname.endsWith('/issues') && method === 'GET') {
-    return reply(fixture.issues.slice((page - 1) * 100, page * 100));
-  }
-  const issueMatch = url.pathname.match(/\/issues\/(\d+)$/);
-  if (issueMatch) {
-    const issue = byNumber.get(Number(issueMatch[1]));
-    if (!issue) return reply({}, 404);
-    if (method === 'PATCH') {
-      const patch = JSON.parse(init.body);
-      issue.state = patch.state;
-      issue.state_reason = patch.state_reason;
-      save();
-    } else if (method !== 'GET') throw new Error('Blocked unexpected issue write');
-    return reply(issue);
-  }
-  const parentMatch = url.pathname.match(/\/issues\/(\d+)\/parent$/);
-  if (parentMatch) {
-    const issue = byNumber.get(Number(parentMatch[1]));
-    const parentId = issue && fixture.relations[String(issue.number)]?.parentIssueIds?.[0];
-    return parentId ? reply(byId.get(parentId)) : reply({}, 404);
-  }
-  const blockedMatch = url.pathname.match(/\/issues\/(\d+)\/dependencies\/blocked_by$/);
-  if (blockedMatch) {
-    const blockedIds = fixture.relations[blockedMatch[1]]?.blockedByIssueIds ?? [];
-    return reply(blockedIds.map((id) => byId.get(id)));
-  }
-  const commentsMatch = url.pathname.match(/\/issues\/(\d+)\/comments$/);
-  if (commentsMatch) {
-    const rows = fixture.comments[commentsMatch[1]] ?? [];
-    if (method === 'POST') {
-      const comment = {
-        id: 9_000_000 + Object.values(fixture.comments).flat().length,
-        body: JSON.parse(init.body).body,
-        created_at: new Date().toISOString(),
-        user: { login: 'emerald-pham' },
-      };
-      fixture.comments[commentsMatch[1]] = [...rows, comment];
-      save();
-      return reply(comment, 201);
-    }
-    return reply(rows.slice((page - 1) * 100, page * 100));
-  }
-  throw new Error('Blocked unrecognized GitHub path: ' + method + ' ' + url.pathname + url.search);
-};
-`;
+const TRACKER_CLOCK = '2026-11-22T12:00:00.000Z';
+const SNAPSHOT_SET_PATHS = [
+  'docs/implementation-prompts.json',
+  'docs/tracker/github-snapshot.json',
+  'docs/IMPLEMENTATION_PLAN.md',
+  'docs/IMPLEMENTATION_PROGRESS.md',
+  'docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md',
+];
 
-/** Run the real tracker CLI in a disposable copy of docs/ against the stateful GitHub double. */
-async function withTrackerCli(run) {
+/**
+ * Run tracker commands in-process in a disposable copy of docs/ against the in-memory GitHub fake,
+ * loaded with issues that reproduce the saved tracker state. `editIssues` changes that GitHub state first.
+ */
+async function withTrackerCommands(run, { editIssues = (issues) => issues, initialComments = [] } = {}) {
   const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
   const savedTrackerSnapshot = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-snapshot.json'), 'utf8'));
   const fixture = makeBp1TrackerFixture(crosswalk, savedTrackerSnapshot);
   const refinements = await savedRefinementIssues();
-  const cwd = await mkdtemp(resolve(tmpdir(), 'prompt-tracker-update-cli-'));
+  const issues = editIssues([...fixture.issues, ...refinements]);
+  const transport = fakeTransport(issues, fixture.issues.map(({ id, number }) => [id, fixture.relations[String(number)]]), { initialComments });
+  // Commands see a recording view of the fake, so a test can count tracker requests; tests inspect `transport` itself.
+  const requests = [];
+  const recording = Object.fromEntries(['listIssues', 'getRelationships', 'getIssue', 'listComments', 'createComment', 'patchIssue']
+    .map((name) => [name, (...args) => { requests.push([name, ...args]); return transport[name](...args); }]));
+  const cwd = await mkdtemp(resolve(tmpdir(), 'prompt-tracker-commands-'));
   try {
     await cp(resolve(process.cwd(), 'docs'), resolve(cwd, 'docs'), { recursive: true });
-    const bin = resolve(cwd, 'bin');
-    await mkdir(bin, { recursive: true });
-    const fixturePath = resolve(cwd, 'transport.json');
-    const preloadPath = resolve(cwd, 'preload.mjs');
-    const fetchLogPath = resolve(cwd, 'fetch.log');
-    await writeFile(fixturePath, JSON.stringify({ issues: [...fixture.issues, ...refinements], relations: fixture.relations, comments: {} }));
-    await writeFile(preloadPath, writableTrackerPreload);
-    await writeFile(resolve(bin, 'gh'), '#!/bin/sh\n[ "$1" = "auth" ] && [ "$2" = "token" ] && printf "fixture-token\\n"\n', { mode: 0o755 });
-    const scriptPath = resolve(process.cwd(), 'scripts/github-prompt-tracker.mjs');
-    const cli = async (...args) => {
-      await writeFile(fetchLogPath, '');
-      const result = spawnSync(process.execPath, [scriptPath, ...args], {
-        cwd,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: bin + ':' + (process.env.PATH ?? ''),
-          NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preloadPath].filter(Boolean).join(' '),
-          TRACKER_FIXTURE_DATA: fixturePath,
-          TRACKER_FETCH_LOG: fetchLogPath,
-        },
-      });
-      const calls = (await readFile(fetchLogPath, 'utf8')).split(/\r?\n/).filter(Boolean);
-      return { ...result, output: result.stdout + result.stderr, calls };
-    };
-    const github = async () => JSON.parse(await readFile(fixturePath, 'utf8'));
-    await run({ cli, github, cwd });
+    const command = (name, options = {}) => tracker.runTrackerCommand({
+      command: name,
+      options,
+      transport: recording,
+      cwd,
+      now: () => new Date(TRACKER_CLOCK),
+    });
+    const read = (path) => readFile(resolve(cwd, path), 'utf8');
+    const saved = async (paths = SNAPSHOT_SET_PATHS) => Object.fromEntries(await Promise.all(paths.map(async (path) => [path, await read(path)])));
+    await run({ command, read, saved, transport, requests, cwd });
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
 }
 
-const FULL_TRACKER_READ_REQUESTS = 448;
+/** Give one issue a new definition block, as an owner edit on GitHub would. */
+const withDefinition = (issues, number, definition) => issues.map((issue) => {
+  if (issue.number !== number) return issue;
+  const body = issue.body.includes('<!-- DOW-DEFINITION-START -->')
+    ? issue.body.replace(/<!-- DOW-DEFINITION-START -->[\s\S]*<!-- DOW-DEFINITION-END -->/, definitionBlock(definition))
+    : `${definitionBlock(definition)}\n\n${issue.body}`;
+  return { ...issue, body };
+});
+const firstRefinementNumber = (issues) => issues.find(({ title }) => title.startsWith('Refinement #')).number;
+const editedPromptDefinition = '### Title\n\nCreate the Wing Commander workspace on GitHub.\n\n### Acceptance\n\nEdited acceptance.';
+
+test('refresh writes the catalog, tracker-state and definition snapshots and the generated views from one readback', async () => {
+  let refinementNumber;
+  await withTrackerCommands(async ({ command, read, saved }) => {
+    const before = await saved();
+    const result = await command('refresh');
+    assert.match(result.message, /^Refreshed 148 GitHub issues, \d+ definition snapshots and generated catalog views\.$/);
+
+    const catalogSource = await read('docs/implementation-prompts.json');
+    assert.equal(loadPromptCatalog({ source: catalogSource }).prompts.find(({ id }) => id === '181').definition.title,
+      'Create the Wing Commander workspace on GitHub.');
+    const trackerSnapshot = JSON.parse(await read('docs/tracker/github-snapshot.json'));
+    assert.equal(trackerSnapshot.generatedAt, TRACKER_CLOCK);
+    assert.equal(trackerSnapshot.catalogSha256, createHash('sha256').update(catalogSource).digest('hex'));
+    assert.match(await read('docs/IMPLEMENTATION_PLAN.md'),
+      /^- \*\*Prompt 181 — \[[^\]]+\] Create the Wing Commander workspace on GitHub\.\*\* Acceptance: Edited acceptance\.$/m);
+    const after = await saved();
+    for (const path of ['docs/implementation-prompts.json', 'docs/tracker/github-snapshot.json', 'docs/IMPLEMENTATION_PLAN.md']) {
+      assert.notEqual(after[path], before[path], `${path} is rewritten from the GitHub readback`);
+    }
+
+    const publication = tracker.parseRefinementPublication(await read('docs/tracker/EXECUTION_REFINEMENTS_20261028.md'));
+    const { sourcePath } = publication.find(({ issueNumber }) => issueNumber === refinementNumber);
+    assert.equal(await read(sourcePath), `${snapshotHeader(refinementNumber)}Edited on GitHub.\n`);
+  }, {
+    editIssues: (issues) => {
+      refinementNumber = firstRefinementNumber(issues);
+      return withDefinition(withDefinition(issues, 26, editedPromptDefinition), refinementNumber, 'Edited on GitHub.');
+    },
+  });
+});
+
+test('refresh --check passes on clean snapshots and writes nothing', async () => {
+  await withTrackerCommands(async ({ command, read, saved }) => {
+    const before = await saved();
+    const catalogSha256 = createHash('sha256').update(await read('docs/implementation-prompts.json')).digest('hex');
+    const result = await command('refresh', { check: true });
+    assert.equal(result.message, `Tracker snapshot is current (148 issues; source ${catalogSha256.slice(0, 12)}).`);
+    assert.deepEqual(await saved(), before);
+  });
+});
+
+test('refresh --check names each kind of drift and writes nothing', async () => {
+  const drifts = [
+    [(issues) => withDefinition(issues, 26, editedPromptDefinition), () => /Saved GitHub catalog snapshot is stale; run refresh/],
+    [(issues) => issues.map((issue) => issue.number === 91 ? { ...issue, body: issue.body.replace(/^Readiness: .*$/m, 'Readiness: blocked') } : issue),
+      () => /Saved GitHub tracker-state snapshot is stale; run refresh/],
+    [(issues) => withDefinition(issues, firstRefinementNumber(issues), 'Edited on GitHub.'),
+      () => /Saved definition snapshots are stale \(docs\/pc10-tickets\/[^,)]+\.md\); run refresh/],
+  ];
+  for (const [editIssues, message] of drifts) {
+    await withTrackerCommands(async ({ command, saved }) => {
+      const before = await saved();
+      await assert.rejects(command('refresh', { check: true }), message());
+      assert.deepEqual(await saved(), before);
+    }, { editIssues });
+  }
+});
+
+test('update writes the same snapshot set a refresh of the same GitHub state writes', async () => {
+  await withTrackerCommands(async ({ command, read, saved, transport }) => {
+    const result = await command('update', { issue: ['91'], readiness: 'blocked' });
+    assert.equal(result.message, 'Updated DOW-BRIEF-16-R1 with verified GitHub readback.');
+    const comments = await transport.listComments(91);
+    assert.equal(comments.length, 1);
+    const trackerSnapshot = JSON.parse(await read('docs/tracker/github-snapshot.json'));
+    assert.equal(trackerSnapshot.generatedAt, TRACKER_CLOCK);
+    assert.equal(trackerSnapshot.issueStates.find(({ migrationId }) => migrationId === 'DOW-BRIEF-16-R1').readiness, 'blocked');
+
+    const afterUpdate = await saved();
+    await command('refresh');
+    assert.deepEqual(await saved(), afterUpdate);
+    await command('refresh', { check: true });
+  });
+});
+
+test('a malformed owner-authored state comment stops refresh and update before they write', async () => {
+  const initialComments = [[91, [{ id: 1, body: '<!-- DOW-TRACKER-STATE:v1 -->\n{broken', authorLogin: 'emerald-pham' }]]];
+  await withTrackerCommands(async ({ command, saved, transport }) => {
+    const before = await saved();
+    await assert.rejects(command('refresh'), /tracker-owned state comment is malformed/);
+    await assert.rejects(command('update', { issue: ['91'], readiness: 'blocked' }), /tracker-owned state comment is malformed/);
+    assert.deepEqual(await saved(), before);
+    assert.deepEqual(transport.calls, []);
+    assert.equal((await transport.listComments(91)).length, 1);
+  }, { initialComments });
+});
+
+test('an update whose evidence path is missing fails before any GitHub write', async () => {
+  await withTrackerCommands(async ({ command, saved, transport }) => {
+    const before = await saved();
+    await assert.rejects(command('update', {
+      issue: ['91'], 'close-as': 'completed', reviewed: true, accepted: true, evidence: ['docs/no-such-report.md#result'],
+    }), /Evidence for #91 must be reviewed, accepted local references/);
+    assert.deepEqual(await saved(), before);
+    assert.deepEqual(transport.calls, []);
+    assert.deepEqual(await transport.listComments(91), []);
+  });
+});
+
+test('the CLI wires refresh to the gh-backed transport and fails closed without gh authentication', async () => {
+  const bin = await mkdtemp(resolve(tmpdir(), 'prompt-tracker-gh-'));
+  try {
+    await writeFile(resolve(bin, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const result = spawnSync(process.execPath, ['scripts/github-prompt-tracker.mjs', 'refresh', '--check'], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      env: { ...process.env, PATH: bin + ':' + (process.env.PATH ?? ''), GH_TOKEN: '', GITHUB_TOKEN: '' },
+    });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(result.stderr.trim(), 'GitHub CLI authentication is unavailable; run gh auth login and retry');
+  } finally {
+    await rm(bin, { recursive: true, force: true });
+  }
+});
+
+test('normal refresh check accepts BP1 history with complete read-only GitHub transport', async () => {
+  const savedTrackerSnapshot = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-snapshot.json'), 'utf8'));
+  const candidateSnapshot = {
+    ...savedTrackerSnapshot,
+    catalogSha256: createHash('sha256').update(stableCatalogJson(sourceCatalog)).digest('hex'),
+  };
+  const check = { check: true, snapshot: 'candidate-snapshot.json' };
+  await withTrackerCommands(async ({ command, read, requests, cwd }) => {
+    await writeFile(resolve(cwd, 'candidate-snapshot.json'), JSON.stringify(candidateSnapshot));
+    const savedCatalogSha256 = createHash('sha256').update(await read('docs/implementation-prompts.json')).digest('hex');
+    const result = await command('refresh', check);
+    assert.equal(result.message, `Tracker snapshot is current (148 issues; source ${savedCatalogSha256.slice(0, 12)}).`);
+    const count = (name) => requests.filter(([request]) => request === name).length;
+    assert.ok(requests.some(([name, issueNumber]) => name === 'listComments' && issueNumber === 26));
+    assert.equal(count('patchIssue') + count('createComment'), 0, 'refresh --check only reads GitHub');
+    assert.equal(count('listIssues'), 1);
+    assert.equal(count('getRelationships'), 148);
+    assert.equal(count('listComments'), 148);
+    assert.equal(requests.length, 297);
+  });
+
+  let editedPath;
+  await withTrackerCommands(async ({ command, cwd }) => {
+    await writeFile(resolve(cwd, 'candidate-snapshot.json'), JSON.stringify(candidateSnapshot));
+    await assert.rejects(command('refresh', check), new RegExp('Saved definition snapshots are stale \\(' + editedPath + '\\)'));
+  }, {
+    editIssues: (issues) => issues.map((issue) => {
+      if (!issue.title.startsWith('Refinement #') || editedPath) return issue;
+      editedPath = issue.body.match(/^Source reference: (.+)$/m)[1];
+      return { ...issue, body: issue.body.replace('<!-- DOW-DEFINITION-END -->', 'Edited on GitHub.\n<!-- DOW-DEFINITION-END -->') };
+    }),
+  });
+});
+
+/** One full read: the issue listing plus one relationship read and one comment read per crosswalked issue. */
+const FULL_TRACKER_READ_REQUESTS = 1 + 148 + 148;
+const requestCount = (requests, name) => requests.filter(([request]) => request === name).length;
+const writeRequests = (requests) => requests.filter(([name]) => ['patchIssue', 'createComment'].includes(name));
+/** Issue numbers that carry any comment on the GitHub fake. */
+async function commentedIssues(github) {
+  const numbers = (await github.listIssues()).map(({ number }) => number);
+  const counts = await Promise.all(numbers.map(async (number) => (await github.listComments(number)).length));
+  return numbers.filter((_, index) => counts[index] > 0);
+}
+const stateSet = (comment) => JSON.parse(comment.body.split('\n')[1]).set;
 
 test('one update closes several briefs with their own evidence and refreshes the snapshot once', async () => {
-  await withTrackerCli(async ({ cli, github }) => {
+  await withTrackerCommands(async ({ command, transport: github, requests }) => {
     const evidence = {
       91: 'docs/PC10_4_EXECUTION_RECORD.md#acceptance-matrix',
       92: 'docs/README.md#tracker',
       93: 'docs/agents/issue-tracker.md#normal-commands',
       94: 'docs/PC10_4_EXECUTION_RECORD.md#residual-notes-not-gaps',
     };
-    const result = await cli('update', '--issue', '91,92,93,94', '--close-as', 'completed', '--reviewed', '--accepted',
-      ...Object.entries(evidence).flatMap(([number, reference]) => ['--evidence', `${number}=${reference}`]));
-    assert.equal(result.status, 0, result.output);
-    assert.match(result.stdout, /Updated 4 issues \(#91, #92, #93, #94\) with verified GitHub readback/);
+    const result = await command('update', {
+      issue: ['91,92,93,94'], 'close-as': 'completed', reviewed: true, accepted: true,
+      evidence: Object.entries(evidence).map(([number, reference]) => `${number}=${reference}`),
+    });
+    assert.equal(result.message, 'Updated 4 issues (#91, #92, #93, #94) with verified GitHub readback.');
 
-    const after = await github();
     for (const [number, reference] of Object.entries(evidence)) {
-      const issue = after.issues.find((row) => row.number === Number(number));
+      const issue = await github.getIssue(Number(number));
       assert.deepEqual([issue.state, issue.state_reason], ['closed', 'completed'], `#${number} is closed as completed`);
-      const comments = after.comments[number] ?? [];
+      const comments = await github.listComments(Number(number));
       assert.equal(comments.length, 1, `#${number} has one tracker-state comment`);
-      const state = JSON.parse(comments[0].body.split('\n')[1]);
-      assert.deepEqual(state.set, { Completion: 'reviewed-accepted', 'Evidence references': reference });
+      assert.deepEqual(stateSet(comments[0]), { Completion: 'reviewed-accepted', 'Evidence references': reference });
     }
 
-    assert.equal(result.calls.filter((call) => call.startsWith('GET /') && call.includes('/issues?state=all&per_page=100&page=1')).length, 2,
-      'the full issue list is read once before and once after the batch');
-    assert.equal(result.calls.filter((call) => /\/issues\/\d+\/comments\?/.test(call) && call.startsWith('GET')).length, 148 * 2 + 4 * 3);
-    assert.ok(result.calls.length <= 2 * FULL_TRACKER_READ_REQUESTS + 15 * 4,
-      `four issues cost ${result.calls.length} requests, within two full reads plus a small per-issue budget`);
+    assert.equal(requestCount(requests, 'listIssues'), 2, 'the full issue list is read once before and once after the batch');
+    assert.equal(requestCount(requests, 'listComments'), 148 * 2 + 4 * 3);
+    assert.ok(requests.length <= 2 * FULL_TRACKER_READ_REQUESTS + 15 * 4,
+      `four issues cost ${requests.length} requests, within two full reads plus a small per-issue budget`);
 
-    const check = await cli('refresh', '--check');
-    assert.equal(check.status, 0, check.output);
-    assert.match(check.stdout, /Tracker snapshot is current \(148 issues;/);
+    const check = await command('refresh', { check: true });
+    assert.match(check.message, /Tracker snapshot is current \(148 issues;/);
   });
 });
 
 test('a multi-issue update rejects missing or invalid evidence for any listed issue before writing', async () => {
-  await withTrackerCli(async ({ cli, github }) => {
-    const close = ['update', '--issue', '91,92', '--close-as', 'completed', '--reviewed', '--accepted'];
+  await withTrackerCommands(async ({ command, transport: github, requests }) => {
+    const close = { issue: ['91,92'], 'close-as': 'completed', reviewed: true, accepted: true };
     for (const [evidence, message] of [
-      [['--evidence', '91=docs/README.md#tracker'], /Per-issue --evidence is missing for #92/],
-      [['--evidence', '91=docs/README.md#tracker', '--evidence', '92=docs/no-such-report.md#result'], /Evidence for #92 must be reviewed, accepted local references/],
-      [['--evidence', '91=docs/README.md#tracker', '--evidence', '93=docs/README.md#tracker'], /--evidence names #93, which is not a listed --issue/],
-      [['--evidence', 'docs/README.md#tracker', '--evidence', '92=docs/README.md#tracker'], /Do not mix shared --evidence with per-issue/],
+      [['91=docs/README.md#tracker'], /Per-issue --evidence is missing for #92/],
+      [['91=docs/README.md#tracker', '92=docs/no-such-report.md#result'], /Evidence for #92 must be reviewed, accepted local references/],
+      [['91=docs/README.md#tracker', '93=docs/README.md#tracker'], /--evidence names #93, which is not a listed --issue/],
+      [['docs/README.md#tracker', '92=docs/README.md#tracker'], /Do not mix shared --evidence with per-issue/],
     ]) {
-      const result = await cli(...close, ...evidence);
-      assert.equal(result.status, 1, result.output);
-      assert.match(result.output, message);
-      assert.deepEqual(result.calls.filter((call) => !call.startsWith('GET ')), [], 'no GitHub write happens');
+      await assert.rejects(command('update', { ...close, evidence }), message);
+      assert.deepEqual(writeRequests(requests), [], 'no GitHub write happens');
     }
-    const after = await github();
-    assert.deepEqual(after.issues.filter(({ number }) => [91, 92].includes(number)).map(({ state }) => state), ['open', 'open']);
-    assert.deepEqual(after.comments, {});
+    assert.deepEqual([(await github.getIssue(91)).state, (await github.getIssue(92)).state], ['open', 'open']);
+    assert.deepEqual(await commentedIssues(github), []);
   });
 });
 
 test('one shared evidence reference applies to every listed issue', async () => {
-  await withTrackerCli(async ({ cli, github }) => {
-    const result = await cli('update', '--issue', '91', '--issue', '92', '--close-as', 'completed', '--reviewed', '--accepted',
-      '--evidence', 'docs/PC10_4_EXECUTION_RECORD.md#acceptance-matrix');
-    assert.equal(result.status, 0, result.output);
-    const after = await github();
-    for (const number of ['91', '92']) {
-      const state = JSON.parse(after.comments[number][0].body.split('\n')[1]);
-      assert.equal(state.set['Evidence references'], 'docs/PC10_4_EXECUTION_RECORD.md#acceptance-matrix');
+  await withTrackerCommands(async ({ command, transport: github }) => {
+    await command('update', {
+      issue: ['91', '92'], 'close-as': 'completed', reviewed: true, accepted: true,
+      evidence: ['docs/PC10_4_EXECUTION_RECORD.md#acceptance-matrix'],
+    });
+    for (const number of [91, 92]) {
+      const [comment] = await github.listComments(number);
+      assert.equal(stateSet(comment)['Evidence references'], 'docs/PC10_4_EXECUTION_RECORD.md#acceptance-matrix');
     }
   });
 });
 
 test('a batch that fails part-way keeps the landed updates, refreshes the snapshot and names where it stopped', async () => {
-  await withTrackerCli(async ({ cli, github }) => {
-    const result = await cli('update', '--issue', '91,26,92', '--close-as', 'completed', '--reviewed', '--accepted',
-      '--evidence', 'docs/README.md#tracker');
-    assert.equal(result.status, 1, result.output);
-    assert.match(result.output, /Updated #91 and refreshed the snapshot, then stopped at #26 \(later issues were not attempted\): Prompt completion requires a reviewed status update/);
-    const after = await github();
-    const states = Object.fromEntries(after.issues.filter(({ number }) => [91, 92, 26].includes(number)).map(({ number, state }) => [number, state]));
+  await withTrackerCommands(async ({ command, transport: github }) => {
+    await assert.rejects(command('update', {
+      issue: ['91,26,92'], 'close-as': 'completed', reviewed: true, accepted: true, evidence: ['docs/README.md#tracker'],
+    }), /Updated #91 and refreshed the snapshot, then stopped at #26 \(later issues were not attempted\): Prompt completion requires a reviewed status update/);
+    const states = Object.fromEntries(await Promise.all([91, 92, 26].map(async (number) => [number, (await github.getIssue(number)).state])));
     assert.deepEqual(states, { 26: 'open', 91: 'closed', 92: 'open' });
-    assert.deepEqual(Object.keys(after.comments), ['91']);
+    assert.deepEqual(await commentedIssues(github), [91]);
 
-    const check = await cli('refresh', '--check');
-    assert.equal(check.status, 0, check.output);
+    await command('refresh', { check: true });
   });
 });
 
 test('a single-issue readiness update ignores a stray --evidence, as before multi-issue updates', async () => {
-  await withTrackerCli(async ({ cli, github }) => {
-    const result = await cli('update', '--issue', '91', '--readiness', 'blocked', '--evidence', 'docs/no-such-report.md#result');
-    assert.equal(result.status, 0, result.output);
-    assert.match(result.stdout, /Updated DOW-BRIEF-16-R1 with verified GitHub readback/);
-    const after = await github();
-    assert.equal(after.issues.find(({ number }) => number === 91).state, 'open');
-    const state = JSON.parse(after.comments['91'][0].body.split('\n')[1]);
-    assert.deepEqual(state.set, { Readiness: 'blocked' });
+  await withTrackerCommands(async ({ command, transport: github }) => {
+    const result = await command('update', { issue: ['91'], readiness: 'blocked', evidence: ['docs/no-such-report.md#result'] });
+    assert.equal(result.message, 'Updated DOW-BRIEF-16-R1 with verified GitHub readback.');
+    assert.equal((await github.getIssue(91)).state, 'open');
+    const [comment] = await github.listComments(91);
+    assert.deepEqual(stateSet(comment), { Readiness: 'blocked' });
   });
 });
