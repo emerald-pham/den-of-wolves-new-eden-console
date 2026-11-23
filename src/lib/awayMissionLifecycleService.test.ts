@@ -6,6 +6,9 @@ import {
   parseAwayMissionLifecyclePublicState,
   type AwayMissionLifecycleClientContext,
 } from './awayMissionLifecycleService';
+import { CommandFailure } from './commandClient';
+import { createInMemoryCommandTransport } from './inMemoryCommandTransport';
+import { useSessionStore } from '@/store/useSessionStore';
 
 const publicState = {
   missionId: 'mission-1',
@@ -46,6 +49,24 @@ const playerContext: AwayMissionLifecycleClientContext = {
   sessionIsActive: true,
   hasFreshServerAuthority: true,
 };
+
+function seedLiveSession(): void {
+  useSessionStore.getState().reset();
+  useSessionStore.setState({
+    session: { id: 's1', phase: 'active' } as never,
+    me: { uid: 'bob', sessionId: 's1', role: 'player' } as never,
+    connection: 'live',
+    sessionSnapshotFreshness: 'server',
+  });
+}
+
+function committedReply(requestId: string) {
+  return {
+    status: 'committed', sessionId: 's1', missionId: 'mission-1', requestId, revision: 4,
+    publicState: { ...publicState, revision: 4 },
+    privateState: { ...privateState, revision: 4 },
+  };
+}
 
 describe('away mission lifecycle client service', () => {
   it('accepts only a boolean private assignment commitment and preserves legacy projections', () => {
@@ -153,6 +174,44 @@ describe('away mission lifecycle client service', () => {
     });
   });
 
+  it('sends each lifecycle command through the command transport it is given', async () => {
+    seedLiveSession();
+    const transport = createInMemoryCommandTransport(() => committedReply('request-1'));
+    const actions = createAwayMissionLifecycleActions(
+      () => playerContext,
+      { transport, createRequestId: () => 'request-1' },
+    );
+
+    await actions.requestExtraCards(1);
+
+    expect(transport.calls).toEqual([{ callable: 'commitAwayMissionLifecycleCommand', payload: {
+      sessionId: 's1', missionId: 'mission-1', requestId: 'request-1', expectedRevision: 3,
+      type: 'requestExtraCards', count: 1,
+    } }]);
+  });
+
+  it('turns a refused server error into normalised copy and settles the refused request', async () => {
+    seedLiveSession();
+    const transport = createInMemoryCommandTransport(() => {
+      throw Object.assign(new Error('mission-1 hand ledger shard 7 rejected bob'), { code: 'functions/failed-precondition' });
+    });
+    const requestIds = ['request-refused', 'request-next'];
+    const actions = createAwayMissionLifecycleActions(
+      () => playerContext,
+      { transport, createRequestId: () => requestIds.shift()! },
+    );
+
+    const failure = await actions.requestExtraCards(1).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(CommandFailure);
+    expect((failure as Error).message).toBe('The command could not be completed. Refresh the live state and try again.');
+    expect((failure as Error).message).not.toMatch(/shard 7/);
+    // A refused command did not commit, so a different command may follow it.
+    transport.handle(() => committedReply('request-next'));
+    await expect(actions.requestExtraCards(2)).resolves.toBeUndefined();
+    expect(transport.calls[1]?.payload).toMatchObject({ requestId: 'request-next', count: 2 });
+  });
+
   it('blocks commands from cached authority or a different authenticated player', async () => {
     const invoke = vi.fn();
     const cached = createAwayMissionLifecycleActions(
@@ -186,7 +245,7 @@ describe('away mission lifecycle client service', () => {
       { invoke, createRequestId: () => 'request-stable' },
     );
 
-    await expect(actions.requestExtraCards(1)).rejects.toMatchObject({ code: 'functions/unavailable' });
+    await expect(actions.requestExtraCards(1)).rejects.toMatchObject({ name: 'CommandFailure', error: { code: 'unavailable' } });
     await expect(actions.requestExtraCards(2)).rejects.toThrow(/same away-mission request/i);
     await actions.requestExtraCards(1);
 
@@ -212,7 +271,7 @@ describe('away mission lifecycle client service', () => {
       { invoke, createRequestId: () => 'request-before-reconnect' },
     );
 
-    await expect(actions.requestExtraCards(1)).rejects.toMatchObject({ code: 'functions/deadline-exceeded' });
+    await expect(actions.requestExtraCards(1)).rejects.toMatchObject({ name: 'CommandFailure', error: { code: 'deadline-exceeded' } });
     context = { ...context, revision: 4 };
     await actions.requestExtraCards(1);
 
@@ -281,7 +340,7 @@ it('retries the Wing Commander’s interrupted final choice exactly and accepts 
   const actions = createAwayMissionLifecycleActions(() => wingContext, { invoke, createRequestId: () => 'wing-choice' });
   const choice = [{ cardId: '4♦', opportunityId: 'A-1' }];
 
-  await expect(actions.assignCards(choice)).rejects.toMatchObject({ code: 'functions/deadline-exceeded' });
+  await expect(actions.assignCards(choice)).rejects.toMatchObject({ name: 'CommandFailure', error: { code: 'deadline-exceeded' } });
   await expect(actions.assignCards([])).rejects.toThrow(/same away-mission request/i);
   await expect(actions.assignCards(choice)).rejects.toThrow(/invalid private away-mission projection/i);
   await expect(actions.assignCards(choice)).resolves.toBeUndefined();
