@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useConsoleAccess } from '@/lib/consoleAccess';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { phaseForSession } from '@/lib/turnPhase';
-import { drawVipCard, rerollVipUnrest, transferVipCard } from '@/lib/vipCardService';
+import { drawVipCardAction, rerollVipUnrestAction, transferVipCardAction } from '@/lib/vipCardService';
 import type { Player, VipHand } from '@/types/game';
 
 export default function DioneVipCards({
@@ -26,6 +26,7 @@ export default function DioneVipCards({
   const role = useSessionStore((state) => state.me?.role);
   const gmInstanceId = useSessionStore((state) => state.gmInstance?.id);
   const access = useConsoleAccess();
+  const commands = useCommandClient();
   const [hand, setHand] = useState<VipHand | null>(null);
   const [players, setPlayers] = useState<readonly Player[]>([]);
   const [targetUid, setTargetUid] = useState('');
@@ -84,28 +85,30 @@ export default function DioneVipCards({
   async function draw(): Promise<void> {
     if (drawBlocked || !cycle) return;
     setPending(true); setError('');
-    try { await drawVipCard(cycle.revision, access.roleId); }
-    catch (cause) { setError(normalizeCommandError(cause).message); }
-    finally { setPending(false); }
+    try {
+      const outcome = await commands.send(drawVipCardAction(cycle.revision, access.roleId));
+      if (outcome.kind === 'error') setError(outcome.error.message);
+    } finally { setPending(false); }
   }
 
   async function transfer(): Promise<void> {
     if (transferBlocked || !targetUid || !cardId || !hand) return;
     setPending(true); setError('');
-    try { await transferVipCard(cardId, targetUid, hand.revision); }
-    catch (cause) { setError(normalizeCommandError(cause).message); }
-    finally { setPending(false); }
+    try {
+      const outcome = await commands.send(transferVipCardAction(cardId, targetUid, hand.revision));
+      if (outcome.kind === 'error') setError(outcome.error.message);
+    } finally { setPending(false); }
   }
 
   async function reroll(): Promise<void> {
     if (rerollBlocked || !cycle || (rerollDieIndex !== '0' && rerollDieIndex !== '1')) return;
     setPending(true); setError('');
     try {
-      await rerollVipUnrest(shipId, rerollCardId, Number(rerollDieIndex) as 0 | 1,
-        cycle.revision, access.roleId);
-      setRerollCardId(''); setRerollDieIndex('');
-    } catch (cause) { setError(normalizeCommandError(cause).message); }
-    finally { setPending(false); }
+      const outcome = await commands.send(rerollVipUnrestAction(shipId, rerollCardId, Number(rerollDieIndex) as 0 | 1,
+        cycle.revision, access.roleId));
+      if (outcome.kind === 'error') setError(outcome.error.message);
+      else if (outcome.kind === 'reply') { setRerollCardId(''); setRerollDieIndex(''); }
+    } finally { setPending(false); }
   }
 
   const showDioneDraw = isDione && Boolean(cycle?.charges.includes('vip-lounge'));
