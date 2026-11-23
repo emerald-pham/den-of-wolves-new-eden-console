@@ -77,3 +77,15 @@ it('shows normalised copy instead of the server text when the hosted reroll is r
   expect(transport.calls).toHaveLength(1);
   expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
 });
+
+it('shows static copy instead of the listener text when the hosted benefit cannot be read', async () => {
+  mocks.onSnapshot.mockReset().mockImplementation((_reference, _onNext, onError: (cause: Error) => void) => {
+    onError(new Error('raw server detail: Missing or insufficient permissions for vipHostMaintenanceBenefits/aegis'));
+    return vi.fn();
+  });
+  renderControl();
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'The hosted maintenance benefit is unavailable. Refresh the ship console and try again.');
+  expect(screen.queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
