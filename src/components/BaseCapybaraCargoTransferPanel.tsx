@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { SHIPS } from '@/data/ships';
 import { BASE_CAPYBARA_CARGO_TYPES, parseBaseCapybaraCargoState } from '@/lib/baseCapybaraCargoLedger';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
-  transferBaseCapybaraCargo,
+  baseCapybaraCargoTransferAction,
+  isValidBaseCapybaraCargoTransfer,
   type BaseCapybaraCargoTransferCommand,
   type BaseCapybaraCargoTransferStaleResult,
 } from '@/lib/baseCapybaraCargoService';
@@ -52,7 +54,6 @@ function staleReplyMatchesCommand(
   sessionId: string,
 ): boolean {
   return reply.status === 'stale' && reply.sessionId === sessionId &&
-    reply.requestId === command.requestId &&
     reply.expectedCycle === command.expectedCycle && reply.currentCycle === command.expectedCycle &&
     reply.expectedHostShipId === command.expectedHostShipId &&
     reply.currentHostShipId === command.expectedHostShipId &&
@@ -85,6 +86,7 @@ export default function BaseCapybaraCargoTransferPanel() {
   const id = useId();
   const session = useSessionStore((state) => state.session) as GameSession | null;
   const me = useSessionStore((state) => state.me);
+  const commands = useCommandClient();
   const [resourceId, setResourceId] = useState<(typeof BASE_CAPYBARA_CARGO_TYPES)[number]>('food');
   const [direction, setDirection] = useState<'load' | 'unload'>('load');
   const [amountText, setAmountText] = useState('1');
@@ -222,7 +224,6 @@ export default function BaseCapybaraCargoTransferPanel() {
           !latestShip?.hostShipId || !Number.isSafeInteger(latestShip.dockingRevision)) return;
       command = {
         ...activeStaleRecovery.command,
-        requestId: window.crypto.randomUUID(),
         expectedCycle: latestSession.currentTurn ?? 0,
         expectedRevision: latestCargo.revision,
         expectedDockingRevision: latestShip.dockingRevision,
@@ -232,7 +233,6 @@ export default function BaseCapybaraCargoTransferPanel() {
       command = activeRetry.command;
     } else {
       command = {
-        requestId: window.crypto.randomUUID(),
         expectedCycle: currentCycle,
         expectedRevision: cargo?.revision ?? -1,
         expectedDockingRevision: ship?.dockingRevision ?? -1,
@@ -244,6 +244,11 @@ export default function BaseCapybaraCargoTransferPanel() {
       if (!canSubmit) return;
     }
 
+    if (!isValidBaseCapybaraCargoTransfer(command)) {
+      setError({ checkpoint, message: 'The Cargo Transfer request is invalid. Refresh the console and try again.' });
+      return;
+    }
+
     pendingRef.current = { checkpoint, authorityIdentity: currentIdentity };
     setPending(true);
     setRetry({ command, checkpoint, authorityIdentity: currentIdentity });
@@ -251,8 +256,13 @@ export default function BaseCapybaraCargoTransferPanel() {
     setError(null);
     setStatus(null);
     try {
-      const result = await transferBaseCapybaraCargo(command);
-      if (!isCurrentCaptainAuthority(checkpoint, currentIdentity)) return;
+      const outcome = await commands.send(baseCapybaraCargoTransferAction(command));
+      if (!isCurrentCaptainAuthority(checkpoint, currentIdentity) || outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setError({ checkpoint, message: outcome.error.message });
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         const latest = useSessionStore.getState().session as GameSession | null;
         if (!staleReplyMatchesCommand(result, command, latest?.id ?? '') ||
@@ -275,12 +285,6 @@ export default function BaseCapybaraCargoTransferPanel() {
       setRetry(null);
       setStaleRecovery(null);
       setAmountText('1');
-    } catch (cause) {
-      if (!isCurrentCaptainAuthority(checkpoint, currentIdentity)) return;
-      setError({
-        checkpoint,
-        message: cause instanceof Error ? cause.message : 'Capybara Cargo Transfer failed.',
-      });
     } finally {
       if (isCurrentCaptainAuthority(checkpoint, currentIdentity) &&
           pendingRef.current?.checkpoint === checkpoint &&
