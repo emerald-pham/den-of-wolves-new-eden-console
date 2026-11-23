@@ -1,4 +1,5 @@
 import { transportCallable } from './callableCommandTransport';
+import { normalizeCommandError } from './commandErrors';
 import { SHIPS } from '@/data/ships';
 import { STAR_CHART_SYSTEMS } from '@/data/starChartTopology';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -63,7 +64,7 @@ export class Voyage33MovementUncertainError extends Error {
 
 export class Voyage33MovementRejectedError extends Error {
   constructor(readonly attempt: Readonly<Command>, cause: unknown) {
-    super(cause instanceof Error ? cause.message : 'The Voyage 33-0 movement request was rejected.');
+    super(cause instanceof Error ? normalizeCommandError(cause).message : 'The Voyage 33-0 movement request was rejected.');
     this.name = 'Voyage33MovementRejectedError';
   }
 }
