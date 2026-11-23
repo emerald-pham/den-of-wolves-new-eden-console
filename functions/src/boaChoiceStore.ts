@@ -90,6 +90,18 @@ export interface SettleBoaChoiceAtDealInput {
   readonly deleteField: unknown;
 }
 
+/** A pending mission arrival that a fleet partition re-keys to another group. */
+export interface BoaChoiceArrivalMigration {
+  readonly fromId: string;
+  readonly opportunity: Readonly<{ id: string; groupId: string }>;
+}
+
+/** The choices that move with a partition's arrivals. */
+export type BoaChoiceMigrationPlan =
+  | Readonly<{ status: 'ready'; moves: readonly Readonly<{ fromId: string; toId: string; value: Data }>[] }>
+  /** A moving arrival has a choice that is not server-shaped: the partition fails closed. */
+  | Readonly<{ status: 'malformed' }>;
+
 const ROLE_ID = 'capybara-recycler';
 
 function isRecord(value: unknown): value is Data {
@@ -217,6 +229,54 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
         consumedAt: input.timestamp,
       });
       return { [pendingFlagField(input.opportunityId)]: input.deleteField };
+    },
+
+    /**
+     * Read the choices on arrivals a fleet partition moves. A pending choice is
+     * keyed by its arrival, so a selected one moves with that arrival (and
+     * lapses at the deal if its Recycler is not on that group's mission); a
+     * settled one stays bound to its original location.
+     */
+    async readMigrations(
+      transaction: BoaChoiceTransaction,
+      sessionId: string,
+      migrations: readonly BoaChoiceArrivalMigration[],
+    ): Promise<BoaChoiceMigrationPlan> {
+      const snapshots = await Promise.all(migrations.map(({ fromId }) =>
+        transaction.get(db.doc(choicePath(sessionId, fromId)))));
+      const moves: Readonly<{ fromId: string; toId: string; value: Data }>[] = [];
+      for (const [index, migration] of migrations.entries()) {
+        const snapshot = snapshots[index] as Snapshot;
+        if (!snapshot.exists) continue;
+        const choice = parseStoredBoaReclamationChoice(snapshot.data(), sessionId);
+        if (!choice) return { status: 'malformed' };
+        if (choice.status !== 'selected') continue;
+        moves.push({ fromId: migration.fromId, toId: migration.opportunity.id, value: {
+          ...(snapshot.data() as Data), opportunityId: migration.opportunity.id,
+          groupId: migration.opportunity.groupId, migratedFromOpportunityId: migration.fromId,
+        } });
+      }
+      return { status: 'ready', moves };
+    },
+
+    /**
+     * Move each planned choice and its facilitator flag. Returns the session
+     * fields that move the flags; the partition merges them into its own
+     * session update.
+     */
+    applyMigrations(
+      transaction: BoaChoiceTransaction,
+      sessionId: string,
+      plan: Extract<BoaChoiceMigrationPlan, { status: 'ready' }>,
+      write: Readonly<{ timestamp: unknown; deleteField: unknown }>,
+    ): Data {
+      for (const move of plan.moves) {
+        transaction.set(db.doc(choicePath(sessionId, move.toId)), { ...move.value, updatedAt: write.timestamp });
+        transaction.delete(db.doc(choicePath(sessionId, move.fromId)));
+      }
+      return Object.fromEntries(plan.moves.flatMap(({ fromId, toId }) => [
+        [pendingFlagField(fromId), write.deleteField], [pendingFlagField(toId), true],
+      ]));
     },
   };
 }

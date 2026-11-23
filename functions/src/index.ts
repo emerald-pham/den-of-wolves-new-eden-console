@@ -76,7 +76,7 @@ import { missionCraftIdsCarriedByShip, nextMissionCraftCommitments, parseMission
 import { planBoaMissionRewardDelivery, planMissionRewardDelivery } from './missionRewardDelivery';
 import { createBoaMissionReclamationCallables } from './boaMissionReclamationCallable';
 import type { BoaMissionReclamationLapseReason } from './boaMissionReclamationContract';
-import { halvedBoaReclamationDifficulty, parseStoredBoaReclamationChoice } from './boaMissionReclamation';
+import { halvedBoaReclamationDifficulty } from './boaMissionReclamation';
 import { createBoaChoiceStore } from './boaChoiceStore';
 import { createAwayMissionLifecycleCallables } from './awayMissionLifecycleCallable';
 import { deriveAwayMissionParticipantCraftSnapshots } from './awayMissionCraftSnapshot';
@@ -18147,21 +18147,11 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
     } catch (error) {
       throw commandError('failed-precondition', error instanceof Error ? error.message : 'Pending mission authority is malformed.', 'conflict');
     }
-    // A pending Boa choice is keyed by its arrival, so it moves with that arrival
-    // (and lapses at the deal if its Recycler is not on that group's mission).
-    const boaChoiceSnapshots = await Promise.all(missionMigrations.map(({ fromId }) =>
-      tx.get(db.doc(`sessions/${data.sessionId}/boaMissionReclamationChoices/${fromId}`))));
-    const boaChoiceMigrations = missionMigrations.flatMap((migration, index) => {
-      const snapshot = boaChoiceSnapshots[index]!;
-      if (!snapshot.exists) return [];
-      const choice = parseStoredBoaReclamationChoice(snapshot.data(), data.sessionId);
-      if (!choice) throw commandError('failed-precondition', 'A pending Boa mission choice is malformed.', 'conflict');
-      if (choice.status !== 'selected') return [];
-      return [{ fromId: migration.fromId, toId: migration.opportunity.id, value: {
-        ...snapshot.data(), opportunityId: migration.opportunity.id, groupId: migration.opportunity.groupId,
-        migratedFromOpportunityId: migration.fromId, updatedAt: FieldValue.serverTimestamp(),
-      } }];
-    });
+    // A pending Boa choice moves with its partitioned arrival.
+    const boaChoiceMigrations = await boaChoices.readMigrations(tx, data.sessionId, missionMigrations);
+    if (boaChoiceMigrations.status === 'malformed') {
+      throw commandError('failed-precondition', 'A pending Boa mission choice is malformed.', 'conflict');
+    }
     const shuttleAudienceChanges: { readonly shuttleId: string; readonly fromGroupId: string; readonly toGroupId: string }[] = [];
     for (let index = 0; index < shuttleIds.length; index += 1) {
       const shuttleId = shuttleIds[index]!;
@@ -18197,11 +18187,12 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
     const revision = data.expectedNavigationRevision + (changed ? 1 : 0);
     const nextPartitionRevision = (partitionRevision as number) + (changed ? 1 : 0);
     if (changed) {
+      const boaChoiceSessionFields = boaChoices.applyMigrations(tx, data.sessionId, boaChoiceMigrations, {
+        timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
+      });
       tx.update(db.doc(`sessions/${data.sessionId}`), {
         fleetPartitionRevision: nextPartitionRevision,
-        ...Object.fromEntries(boaChoiceMigrations.flatMap(({ fromId, toId }) => [
-          [`boaReclamationPending.${fromId}`, FieldValue.delete()], [`boaReclamationPending.${toId}`, true],
-        ])),
+        ...boaChoiceSessionFields,
         updatedAt: FieldValue.serverTimestamp(),
       });
       for (const group of plan.groups) tx.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`), {
@@ -18226,10 +18217,6 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
       for (const migration of missionMigrations) {
         writeMissionOpportunity(tx, data.sessionId, migration.opportunity);
         tx.delete(db.doc(missionOpportunityDocumentPath(data.sessionId, migration.fromId)));
-      }
-      for (const choice of boaChoiceMigrations) {
-        tx.set(db.doc(`sessions/${data.sessionId}/boaMissionReclamationChoices/${choice.toId}`), choice.value);
-        tx.delete(db.doc(`sessions/${data.sessionId}/boaMissionReclamationChoices/${choice.fromId}`));
       }
       for (const change of shuttleAudienceChanges) {
         tx.update(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${change.shuttleId}`), { fleetGroupId: change.toGroupId });
