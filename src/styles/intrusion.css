@@ -163,16 +163,30 @@
   content: "";
   position: absolute;
   inset: 0 0 auto;
-  height: 1px;
+  /* The trace is the bottom edge; the phosphor afterglow trails up behind it. */
+  height: 2.75rem;
+  transform: translateY(-100%);
   pointer-events: none;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--cic-cyan-hot) 78%, transparent) 48%,
-    transparent
-  );
-  box-shadow: 0 0 12px color-mix(in srgb, var(--cic-cyan) 65%, transparent);
-  animation: turn-start-scan 5.2s linear infinite;
+  background:
+    linear-gradient(
+      90deg,
+      transparent,
+      color-mix(in srgb, var(--cic-cyan-hot) 78%, transparent) 48%,
+      transparent
+    ) bottom / 100% 1px no-repeat,
+    linear-gradient(
+      180deg,
+      transparent calc(100% - 5px),
+      color-mix(in srgb, var(--cic-cyan) 34%, transparent)
+    ),
+    linear-gradient(
+      180deg,
+      transparent,
+      color-mix(in srgb, var(--cic-cyan) 7%, transparent) 70%,
+      color-mix(in srgb, var(--cic-cyan) 15%, transparent)
+    );
+  mask-image: linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
+  animation: turn-start-scan 9.6s linear infinite, turn-start-scan-flicker 2.3s steps(1, end) infinite;
 }
 
 .turn-start-announcement__header {
@@ -336,9 +350,33 @@
   to { opacity: 0; }
 }
 
+/* An analogue sweep: it hesitates, slips back, lurches, then its afterglow
+   decays at the bottom edge before the next pass. */
 @keyframes turn-start-scan {
-  from { top: 0; }
-  to { top: 100%; }
+  from { top: 0; opacity: 1; }
+  11% { top: 9%; }
+  15% { top: 9.6%; }
+  29% { top: 27%; }
+  31% { top: 26.2%; }
+  47% { top: 45%; }
+  53% { top: 46.2%; }
+  68% { top: 66%; }
+  69% { top: 70%; }
+  84% { top: 86%; }
+  88% { top: 86.8%; }
+  93% { top: 100%; opacity: 1; }
+  to { top: 100%; opacity: 0; }
+}
+
+@keyframes turn-start-scan-flicker {
+  0% { filter: brightness(1); }
+  7% { filter: brightness(0.55); }
+  9% { filter: brightness(1.2); }
+  38% { filter: brightness(0.8); }
+  41% { filter: brightness(1); }
+  73% { filter: brightness(0.45); }
+  75% { filter: brightness(1.1); }
+  78% { filter: brightness(1); }
 }
 
 @media (max-height: 31rem) {
