@@ -34,6 +34,8 @@ One reviewed row per server action saying which actors it admits, whether a
 Wolf attack holds it and whether it needs the current revision. The
 command-receipt module enforces the row for each action that runs through it;
 for every other action the row records behaviour the action still checks itself.
+Authorization a row cannot express, such as "only the session owner", stays
+before the receipt is read, because a replay skips the action's preconditions.
 _Avoid_: Permission list, access rules
 
 **Command (client)**:

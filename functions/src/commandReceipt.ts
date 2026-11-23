@@ -23,7 +23,8 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * The command-receipt module runs the envelope every game action shares, inside
  * the action's own Firestore transaction:
  *
- * 1. admit the caller through one of the action's declared actor paths;
+ * 1. admit the caller through one of the action's declared actor paths, then
+ *    run the action's own authorization for anything its row cannot express;
  * 2. read the command receipt and its standardized audit;
  * 3. recognise a retry, refusing a foreign actor or a changed command;
  * 4. on replay, validate the audit or backfill a missing one;
@@ -38,7 +39,8 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * snapshots the action read inside the same transaction; the existing
  * attack-state predicate stays the one definition of "an attack blocks this";
  * a revision mismatch stores the action's stale reply with no audit. Each
- * failed requirement is refused with one shared denial.
+ * failed requirement is refused with one shared denial code and slug; an
+ * action may keep the wording its players already see.
  *
  * An action supplies its declared name, its actor snapshots, its current
  * revision and stale reply, its fingerprint, its domain step and its audit
@@ -127,9 +129,20 @@ export type CommandAdmission<R> = Readonly<{
   /**
    * Call-site checks the row does not declare, such as the action's phase
    * window. They refuse a new command before the declared hold and revision;
-   * a replay skips them.
+   * a replay skips them, so authorization never belongs here.
    */
   preconditions?: () => void;
+  /**
+   * Authorization the row's actor paths cannot express. It runs after the
+   * declared actor and before the receipt read, so a replay is refused too.
+   * Required when the row records `handlerAuthorization`.
+   */
+  authorize?: () => void | Promise<void>;
+  /**
+   * The action's own wording for a shared denial its players already know,
+   * such as its Wolf-attack hold. The code and denial slug stay shared.
+   */
+  denialWording?: Readonly<Partial<Record<AdmissionDenial, string>>>;
 }>;
 
 export type CommandReceiptInput<R> = Readonly<{
@@ -206,9 +219,13 @@ const ADMISSION_DENIALS: Readonly<Record<AdmissionDenial, DenialWording>> = {
   'missing-revision': ['invalid-argument', 'malformed-input', 'expectedRevision must be a non-negative integer.'],
 };
 
-function admissionDenied(denial: AdmissionDenial, label = 'this action'): HttpsError {
+function admissionDenied(
+  denial: AdmissionDenial,
+  label = 'this action',
+  own?: Readonly<Partial<Record<AdmissionDenial, string>>>,
+): HttpsError {
   const [code, kind, wording] = ADMISSION_DENIALS[denial];
-  const message = typeof wording === 'function' ? wording(label) : wording;
+  const message = own?.[denial] ?? (typeof wording === 'function' ? wording(label) : wording);
   return new HttpsError(code, message, { commandError: kind, admissionDenial: denial });
 }
 
@@ -235,7 +252,7 @@ function enforceDeclaredActor<R>(admission: CommandAdmission<R>, actorUid: strin
   const facilitator = admission.actor.player?.exists === true && admission.actor.player.get('role') === 'gm';
   const reported = denials.find(([path]) => isFacilitatorPath(path) === facilitator) ?? denials[0];
   if (!reported) throw new Error(`${admission.action} declares no actor path.`);
-  throw admissionDenied(reported[1]);
+  throw admissionDenied(reported[1], undefined, admission.denialWording);
 }
 
 /** Refuse while the existing predicate says an attack blocks a holding action. */
@@ -248,7 +265,9 @@ function enforceDeclaredHold<R>(
   if (row.wolfAttack === 'allowed') return;
   const state = attack?.exists === true ? attack.data() : undefined;
   if (row.wolfAttack === 'holds') {
-    if (attack?.exists === true && wolfAttackBlocksNormalMovement(state)) throw admissionDenied('wolf-attack-hold', label);
+    if (attack?.exists === true && wolfAttackBlocksNormalMovement(state)) {
+      throw admissionDenied('wolf-attack-hold', label, admission.denialWording);
+    }
     return;
   }
   if (!admission.wolfAttackException) {
@@ -313,6 +332,10 @@ export async function runCommandReceipt<R>(
   // cannot read back an earlier reply either.
   enforceDeclaredActor(input.admission, fingerprint.actorUid);
   const row: ActionAdmissionDeclaration = ACTION_ADMISSION[input.admission.action];
+  if (row.handlerAuthorization !== undefined && !input.admission.authorize) {
+    throw new Error(`${input.admission.action} authorizes more than its actor paths express but supplied no authorize.`);
+  }
+  await input.admission.authorize?.();
   const bound = { ...fingerprint, sessionId };
   const receiptRef = db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);

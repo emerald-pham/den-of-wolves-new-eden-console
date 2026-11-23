@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { BUILD_TARGET_FILE } from './production-build-guard.mjs';
 
 // Firebase recommends at most ten named Functions per deployment to avoid
 // mutation-rate and startup-capacity quotas. Keep the audited selector intact.
@@ -54,6 +55,26 @@ export function builtCastingRefusal(distDirectory) {
   return null;
 }
 
+// The build records its project and emulator wiring (production-build-guard.mjs).
+// A demo- build may point at the emulators, so only a dist built for this
+// project, with the emulators off, may publish.
+export function builtTargetRefusal(distDirectory, project) {
+  let target;
+  try { target = JSON.parse(readFileSync(join(distDirectory, BUILD_TARGET_FILE), 'utf8')); } catch {
+    return 'Hosting deployment refused: ' + distDirectory + ' has no readable ' + BUILD_TARGET_FILE +
+      ' saying which project it was built for. Rebuild with npm run build.';
+  }
+  if (target?.projectId !== project) {
+    return 'Hosting deployment refused: ' + distDirectory + ' was built for ' + String(target?.projectId) +
+      ', not ' + project + '. Rebuild for this project.';
+  }
+  if (target.useEmulators !== false) {
+    return 'Hosting deployment refused: ' + distDirectory + ' was built with VITE_USE_EMULATORS=1, so every ' +
+      'player would reach local emulators. Rebuild with the emulators off.';
+  }
+  return null;
+}
+
 function runCommand(command, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: 'inherit', shell: false });
@@ -72,7 +93,7 @@ export async function deployFirebaseSurfaces({ project, deployOnly, distDirector
   }
   const batches = deploymentBatches(deployOnly);
   if (distDirectory !== undefined && batches.flat().includes('hosting')) {
-    const refusal = builtCastingRefusal(distDirectory);
+    const refusal = builtCastingRefusal(distDirectory) ?? builtTargetRefusal(distDirectory, project);
     if (refusal) throw new Error(refusal);
   }
   for (const [index, targets] of batches.entries()) {

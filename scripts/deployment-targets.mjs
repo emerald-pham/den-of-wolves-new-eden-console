@@ -65,8 +65,13 @@ function isDocumentation(file) {
   return /(?:^|\/)(?:README(?:\..*)?|.*\.md)$/i.test(file);
 }
 
+// functions/src/testing/ holds the shared Functions test fakes and case tables;
+// the reach analysis refuses a runtime module that imports one.
+const FUNCTIONS_TEST_HELPERS = 'functions/src/testing/';
+
 function isTestFile(file) {
-  return /(?:^|\/)(?:__tests__|tests)(?:\/|$)/i.test(file) ||
+  return file.startsWith(FUNCTIONS_TEST_HELPERS) ||
+    /(?:^|\/)(?:__tests__|tests)(?:\/|$)/i.test(file) ||
     /(?:^|\/)[^/]+\.(?:test|spec)\.[^/]+$/i.test(file);
 }
 
@@ -245,6 +250,7 @@ export function classifyDeploymentRange({
   verificationVersionMetadataOnly,
   cwd = process.cwd(),
   isAncestor = revisionIsAncestor,
+  sourceAtRevision = null,
   explain = null,
 } = {}) {
   const currentTip = Boolean(after && currentMainTip && after === currentMainTip);
@@ -293,16 +299,17 @@ export function classifyDeploymentRange({
   }
   const files = changedFiles ?? filesFromGit(before, after, cwd);
   const metadataOnly = versionMetadataOnly ?? versionMetadataOnlyForRange(before, after, files, cwd);
+  const firebaseJsonChange = files.includes('firebase.json') ? {
+    beforeFirebase: jsonAtRevision(before, 'firebase.json', cwd),
+    afterFirebase: jsonAtRevision(after, 'firebase.json', cwd),
+  } : undefined;
   const classification = classifyChangedFiles(files, {
     versionMetadataOnly: metadataOnly,
     packageJsonChange: files.includes('package.json') ? {
       beforePackage: jsonAtRevision(before, 'package.json', cwd),
       afterPackage: jsonAtRevision(after, 'package.json', cwd),
     } : undefined,
-    firebaseJsonChange: files.includes('firebase.json') ? {
-      beforeFirebase: jsonAtRevision(before, 'firebase.json', cwd),
-      afterFirebase: jsonAtRevision(after, 'firebase.json', cwd),
-    } : undefined,
+    firebaseJsonChange,
   });
   const verificationBaselineAncestry = Boolean(
     verificationBefore && isAncestor(verificationBefore, after),
@@ -328,7 +335,12 @@ export function classifyDeploymentRange({
   if (classification.targets.includes('functions') && !classification.targets.includes('hosting')) {
     classification.targets = ['hosting', ...classification.targets];
   }
-  const deployOnly = deploymentSelector({ before, after, files, targets: classification.targets, cwd, explain });
+  const deployOnly = deploymentSelector({
+    before, after, files, targets: classification.targets, cwd, firebaseJsonChange, sourceAtRevision, explain,
+  });
+  if (!deployOnly.split(',').some(target => target.startsWith('functions:'))) {
+    classification.targets = classification.targets.filter(target => target !== 'functions');
+  }
   return {
     ...classification,
     deployOnly,
@@ -753,6 +765,26 @@ function soleCallInitializer(tokens, nameIndex) {
   return callee;
 }
 
+/**
+ * Bindings a declaration's initializer calls a method on while the module
+ * loads (`registry.set(...)` in `const x = registry.set(...)`). Such a call may
+ * mutate the receiver, so whoever uses the receiver depends on the declaration.
+ * Calls inside a nested function body run later and are not counted.
+ */
+function initializerReceivers(tokens, start) {
+  const receivers = new Set();
+  for (let index = start; index < tokens.length - 3; index += 1) {
+    const token = tokens[index];
+    if (token.depth !== 0 || !isWord(token)) continue;
+    const before = tokens[index - 1];
+    if (before?.type === 'punct' && (before.value === '.' || before.value === '?.')) continue;
+    const dot = tokens[index + 1];
+    if (dot.type !== 'punct' || (dot.value !== '.' && dot.value !== '?.')) continue;
+    if (isWord(tokens[index + 2]) && tokens[index + 3]?.value === '(') receivers.add(token.value);
+  }
+  return receivers;
+}
+
 /** The runtime shape of one parsed source: bindings, declarations, exports and edges. */
 function parseModule(source, file) {
   const tokens = tokenize(source, file);
@@ -780,8 +812,15 @@ function parseModule(source, file) {
       const token = tokensOfStatement[index];
       if (token.type !== 'word') continue;
       const before = tokensOfStatement[index - 1];
-      if (before?.type === 'punct' && (before.value === '.' || before.value === '?.')) continue;
       const after = tokensOfStatement[index + 1];
+      const member = before?.type === 'punct' && (before.value === '.' || before.value === '?.');
+      // `module.require(...)`, `x?.require(...)` and `createRequire(...)` load a
+      // module this analysis cannot see, so they are refused, not skipped.
+      if ((member && token.value === 'require' && (after?.value === '(' || after?.value === '?.')) ||
+          token.value === 'createRequire') {
+        throw unattributable(file, `a require it cannot read (${member ? `.${token.value}` : token.value})`);
+      }
+      if (member) continue;
       if (token.value === 'import' && after?.value === '(') {
         throw unattributable(file, 'a dynamic import()');
       }
@@ -852,6 +891,7 @@ function parseModule(source, file) {
       kind = callee ? 'call' : keyword === 'const' ? 'value' : 'variable';
       names = callee ? [tokensOfStatement[index + 1].value] : [...declaratorNames(tokensOfStatement, index + 1)];
       statement.callee = callee;
+      statement.mutates = initializerReceivers(tokensOfStatement, index + 1);
     }
     if (!kind) {
       if (exported) throw unattributable(file, `an export it cannot read (${statement.text.slice(0, 60)})`);
@@ -956,6 +996,7 @@ function functionsGraphAtRevision(revision, read) {
       if (!isLocalSpec(spec)) continue;
       const target = resolve(file, spec);
       if (target === FUNCTIONS_ENTRYPOINT) throw unattributable(file, 'it imports the Functions entrypoint');
+      if (target.startsWith(FUNCTIONS_TEST_HELPERS)) throw unattributable(file, `it imports the test-only ${target}`);
       module.resolved.set(spec, target);
       targets.add(target);
       visit(target);
@@ -1123,12 +1164,48 @@ function partGraph(graph) {
       refsOf(entries.map(entry => entry.statement), nodeId(file, `decl:${name}`));
     }
     const load = nodeId(file, 'global');
+    link(load);
+    // A declaration whose initializer may mutate a receiver is used by every
+    // part that uses the receiver. One that nothing in its module uses and
+    // that is not exported runs only for its side effect when the module loads.
+    const referenced = new Set();
+    for (const statement of module.statements) {
+      for (const ref of statement.refs) if (!statement.declares.includes(ref)) referenced.add(ref);
+    }
+    for (const clause of module.exportClauses) for (const entry of clause.entries) referenced.add(entry.local);
+    for (const [name, entries] of module.declarations) {
+      const declaration = nodeId(file, `decl:${name}`);
+      for (const entry of entries) {
+        for (const receiver of entry.statement.mutates ?? []) {
+          if (receiver === name) continue;
+          if (module.declarations.has(receiver)) link(nodeId(file, `decl:${receiver}`), declaration);
+          const binding = module.bindings.get(receiver);
+          const target = binding && !binding.typeOnly ? module.resolved.get(binding.spec) : undefined;
+          if (!binding || binding.typeOnly) continue;
+          link(nodeId(file, `import:${receiver}`), declaration);
+          if (target && binding.imported !== '*' && binding.imported !== 'default') {
+            link(exportedNode(graph, target, binding.imported), declaration);
+          } else if (target) link(nodeId(target, 'module'), declaration);
+        }
+      }
+      if (!referenced.has(name) && entries.every(entry => !entry.exported) &&
+          entries.some(entry => entry.kind === 'call')) link(load, declaration);
+    }
     refsOf(module.globals.filter(statement => statement.kind !== 'import'), load);
     for (const declaration of module.imports) {
       if (declaration.sideEffect && module.resolved.has(declaration.spec)) {
         link(load, nodeId(module.resolved.get(declaration.spec), 'module'));
       }
     }
+    // Using anything a module imports or re-exports loads that module first,
+    // so its load-time statements reach every part that uses the binding, and
+    // the importing module's own load. Start-up modules already reach every
+    // Function; this carries the lazily required bundle's load-time changes.
+    const loadsOf = (target) => {
+      const loaded = graph.modules.get(target);
+      return loaded && !loaded.leaf && !loaded.artifact ? nodeId(target, 'global') : null;
+    };
+    for (const target of new Set(module.resolved.values())) link(load, loadsOf(target));
     for (const [local, binding] of module.bindings) {
       const from = nodeId(file, `import:${local}`);
       link(from);
@@ -1136,6 +1213,7 @@ function partGraph(graph) {
       if (binding.typeOnly || !target) continue;
       link(from, binding.imported === '*' || binding.imported === 'default'
         ? nodeId(target, 'module') : exportedNode(graph, target, binding.imported));
+      link(from, loadsOf(target));
     }
     for (const clause of module.exportClauses) {
       for (const entry of clause.entries) {
@@ -1144,7 +1222,10 @@ function partGraph(graph) {
         if (entry.typeOnly) continue;
         if (clause.spec) {
           const target = module.resolved.get(clause.spec);
-          if (target) link(from, exportedNode(graph, target, entry.local));
+          if (target) {
+            link(from, exportedNode(graph, target, entry.local));
+            link(from, loadsOf(target));
+          }
           continue;
         }
         if (module.declarations.has(entry.local)) link(from, nodeId(file, `decl:${entry.local}`));
@@ -1274,8 +1355,16 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   const previous = analyzeFunctionsAt(before, read);
   const current = analyzeFunctionsAt(after, read);
   const analyses = [previous, current];
-  const changedFiles = [...new Set(files.map(normalizeFile).filter(Boolean))]
-    .filter(file => analyses.some(analysis => analysis.graph.modules.has(file))).sort();
+  const normalized = [...new Set(files.map(normalizeFile).filter(Boolean))].sort();
+  const changedFiles = normalized.filter(file => analyses.some(analysis => analysis.graph.modules.has(file)));
+  // A source neither revision's graph reaches is loaded by no Function.
+  const unreached = new Set();
+  for (const file of normalized) {
+    if (changedFiles.includes(file) || !file.startsWith('functions/')) continue;
+    if (isDocumentation(file) || isTestFile(file)) continue;
+    if (file.startsWith('functions/src/') && PARSED_SOURCE.test(file)) { unreached.add(file); continue; }
+    throw needsFullFunctionsDeploy(file);
+  }
   const starts = new Map();
   for (const file of changedFiles) {
     for (const key of changedParts(file, previous, current)) {
@@ -1320,36 +1409,65 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   }
   const names = [...reasons.keys()].sort();
   if (explain) for (const name of names) for (const reason of [...reasons.get(name)].sort()) explain(name, reason);
-  return names;
+  return { names, unreached };
 }
 
-export function deploymentSelector({ before, after, files, targets, cwd = process.cwd(), manual = false, sourceAtRevision = null, isAncestor = (ancestor, descendant) => revisionIsAncestor(ancestor, descendant, cwd), filesSinceBaseline, explain = null } = {}) {
+/**
+ * A changed file every Function is built or configured from, which no import
+ * graph attributes: the Functions package, lockfile and compiler settings, any
+ * other non-source file under functions/, and the firebase.json functions
+ * section. Deploying only the changed sources' consumers would leave every
+ * other Function on the old inputs, so the automatic selector refuses.
+ */
+function needsFullFunctionsDeploy(file) {
+  return new Error(`Functions changed but no named callable deployment could be proven: ${file} is an input ` +
+    'of every Function, so this range needs a full batched Functions deploy (the manual Deploy dispatch).');
+}
+
+function firebaseJsonFromSources(before, after, cwd, sourceAtRevision) {
+  const read = functionsSourceReader(cwd, sourceAtRevision);
+  const parse = (revision) => {
+    try { return JSON.parse(read(revision, 'firebase.json') ?? ''); } catch { return undefined; }
+  };
+  return { beforeFirebase: parse(before), afterFirebase: parse(after) };
+}
+
+export function deploymentSelector({ before, after, files, targets, cwd = process.cwd(), manual = false, sourceAtRevision = null, isAncestor = (ancestor, descendant) => revisionIsAncestor(ancestor, descendant, cwd), filesSinceBaseline, firebaseJsonChange, explain = null } = {}) {
   if (!targets?.includes('functions')) return (targets ?? []).join(',');
   if (manual) throw new Error('Manual deployment with Functions requires an audited named-function selector.');
   if (!before || !after) throw new Error('Functions deployment requires a known successful deployment baseline.');
+  if ((files ?? []).map(normalizeFile).includes('firebase.json')) {
+    // An unreadable comparison cannot prove the functions section unchanged.
+    const sections = firebaseJsonSectionTargets(firebaseJsonChange ?? firebaseJsonFromSources(before, after, cwd, sourceAtRevision));
+    if (!sections || sections.has('functions')) throw needsFullFunctionsDeploy('firebase.json');
+  }
   let callableBaseline = before;
   for (const receipt of VERIFIED_LIVE_FUNCTION_BASELINES) {
     if (receipt.sha === before || !isAncestor(before, receipt.sha) || !isAncestor(receipt.sha, after)) continue;
     const priorFiles = filesFromGit(before, receipt.sha, cwd);
     const priorCallables = callablesChangedInRange({
       before, after: receipt.sha, files: priorFiles, cwd, sourceAtRevision,
-    }).sort();
+    }).names;
     if (priorCallables.join('|') !== [...receipt.callables].sort().join('|')) {
       throw new Error(`Changes before verified live Function baseline ${receipt.sha} do not match its audited callable receipt.`);
     }
     callableBaseline = receipt.sha;
     break;
   }
-  const selected = callablesChangedInRange({
-    before: callableBaseline,
-    after,
-    files: callableBaseline === before ? files : filesSinceBaseline ?? filesFromGit(callableBaseline, after, cwd),
-    cwd,
-    sourceAtRevision,
-    explain,
+  const rangeFiles = callableBaseline === before ? files : filesSinceBaseline ?? filesFromGit(callableBaseline, after, cwd);
+  const { names: selected, unreached } = callablesChangedInRange({
+    before: callableBaseline, after, files: rangeFiles, cwd, sourceAtRevision, explain,
   });
-  if (selected.length === 0) throw new Error('Functions changed but no named callable deployment could be proven.');
   const deployTargets = (targets ?? []).filter((target) => target !== 'functions');
+  if (selected.length === 0) {
+    // Every file that asked for Functions is a source both graphs prove no
+    // Function loads: nothing to deploy there, but Hosting may still ship it.
+    const inputs = [...new Set((rangeFiles ?? []).map(normalizeFile).filter(Boolean))]
+      .filter(file => file !== 'firebase.json' && classifyChangedFiles([file]).targets.includes('functions'));
+    if (!inputs.length || !inputs.every(file => unreached.has(file))) {
+      throw new Error('Functions changed but no named callable deployment could be proven.');
+    }
+  }
   if (!deployTargets.includes('hosting')) deployTargets.unshift('hosting');
   deployTargets.push(...selected.map((name) => `functions:${name}`));
   return deployTargets.join(',');
