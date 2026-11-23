@@ -11,7 +11,6 @@ import { recommendedRoleIds } from '@/data/rolePresets';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
 import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairService';
-import type * as ShuttleDepartureServiceModule from '@/lib/shuttleDepartureService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
 import { createCommandClient, type CommandClient } from '@/lib/commandClient';
@@ -22,8 +21,35 @@ import ShuttleConsole from './ShuttleConsole';
 /** The in-memory server for the shuttle-control commands this console sends through the command module. */
 let shuttleCommands: InMemoryCommandTransport;
 
+/**
+ * The shuttle movement callables on the in-memory server. Each test answers them by payload; a
+ * resolved value adds or overrides fields of the movement reply built for that request.
+ */
+const movementServer = vi.hoisted(() => ({
+  beginShuttleTransit: vi.fn(), retargetShuttleTransit: vi.fn(), completeShuttleArrival: vi.fn(),
+}));
+
+/** The wire reply a movement callable returns for this exact request. */
+function movementReply(callable: keyof typeof movementServer, payload: Readonly<Record<string, unknown>>) {
+  const shared = { sessionId: payload.sessionId, shuttleId: payload.shuttleId };
+  switch (callable) {
+    case 'beginShuttleTransit':
+      return { status: 'in-transit', ...shared, requestId: payload.expectedDepartureRequestId, transitRequestId: payload.requestId };
+    case 'retargetShuttleTransit':
+      return { status: 'in-transit', ...shared, requestId: 'departure-1', transitRequestId: payload.transitRequestId,
+        destinationShipId: payload.destinationShipId };
+    case 'completeShuttleArrival':
+      return { status: 'arrived', ...shared, transitRequestId: payload.transitRequestId };
+  }
+}
+
 function committedShuttleReply(callable: string, payload: Readonly<Record<string, unknown>>): unknown {
   switch (callable) {
+    case 'beginShuttleTransit':
+    case 'retargetShuttleTransit':
+    case 'completeShuttleArrival':
+      return Promise.resolve(movementServer[callable](payload)).then((extra: unknown) =>
+        ({ ...movementReply(callable, payload), ...(extra as object | undefined) }));
     case 'transferShuttleControlCommand':
       return { status: 'committed', ...payload, holderUid: payload.targetUid };
     case 'evacuateShuttleSurvivorsCommand':
@@ -151,14 +177,6 @@ vi.mock('@/lib/firestore', async (importOriginal) => ({
     return vi.fn();
   }),
 }));
-vi.mock('@/lib/shuttleDepartureService', async (importOriginal) => ({
-  ...(await importOriginal<typeof ShuttleDepartureServiceModule>()),
-  beginShuttleTransit: vi.fn().mockResolvedValue(undefined),
-  completeShuttleArrival: vi.fn().mockResolvedValue({
-    hostShipId: 'icebreaker', arrivedAt: '2026-09-22T12:00:00.000Z',
-  }),
-  retargetShuttleTransit: vi.fn().mockResolvedValue(undefined),
-}));
 vi.mock('@/lib/blacksmithRepairService', async (importOriginal) => ({
   ...(await importOriginal<typeof BlacksmithRepairServiceModule>()),
   repairConsolesFromBlacksmith: vi.fn().mockResolvedValue({
@@ -170,8 +188,6 @@ const { dismissPressDispatch, publishPressDispatch } = await import('@/lib/press
 const { releaseConsoleRole, selectConsoleRole } = await import('@/lib/sessionService');
 const { subscribeConnectedPlayers } = await import('@/lib/firestore');
 const { subscribeShuttleDeparture } = await import('@/lib/firestore');
-const { beginShuttleTransit, completeShuttleArrival, retargetShuttleTransit } =
-  await import('@/lib/shuttleDepartureService');
 const { repairConsolesFromBlacksmith } = await import('@/lib/blacksmithRepairService');
 const { requestScout } = await import('@/lib/scoutRequestService');
 
@@ -288,12 +304,12 @@ beforeEach(() => {
     return vi.fn();
   });
   shuttleCommands = createInMemoryCommandTransport(committedShuttleReply);
-  vi.mocked(beginShuttleTransit).mockReset();
-  vi.mocked(beginShuttleTransit).mockResolvedValue(undefined);
-  vi.mocked(retargetShuttleTransit).mockReset();
-  vi.mocked(retargetShuttleTransit).mockResolvedValue(undefined);
-  vi.mocked(completeShuttleArrival).mockReset();
-  vi.mocked(completeShuttleArrival).mockResolvedValue({
+  movementServer.beginShuttleTransit.mockReset();
+  movementServer.beginShuttleTransit.mockResolvedValue(undefined);
+  movementServer.retargetShuttleTransit.mockReset();
+  movementServer.retargetShuttleTransit.mockResolvedValue(undefined);
+  movementServer.completeShuttleArrival.mockReset();
+  movementServer.completeShuttleArrival.mockResolvedValue({
     hostShipId: 'icebreaker', arrivedAt: '2026-09-22T12:00:00.000Z',
   });
   vi.mocked(repairConsolesFromBlacksmith).mockReset();
@@ -3131,7 +3147,7 @@ it('shows an authorized departure as awaiting transit and hides departure contro
 it('lets the holder enter transit from an authorized departure without a duplicate request', async () => {
   const user = userEvent.setup();
   const transitRequest = deferred<void>();
-  vi.mocked(beginShuttleTransit).mockReturnValueOnce(transitRequest.promise);
+  movementServer.beginShuttleTransit.mockReturnValueOnce(transitRequest.promise);
   const state = useSessionStore.getState();
   state.setSession({
     ...state.session!, phase: 'active', currentTurn: 2,
@@ -3170,7 +3186,8 @@ it('lets the holder enter transit from an authorized departure without a duplica
     .toHaveTextContent('Departure requested to Icebreaker; ready to begin transit.');
   expect(screen.queryByRole('button', { name: 'Request departure' })).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Begin transit' }));
-  expect(beginShuttleTransit).toHaveBeenCalledWith('starlight', 'departure-1', 3, 2);
+  expect(movementServer.beginShuttleTransit).toHaveBeenCalledWith({ sessionId: 's1', requestId: expect.any(String),
+    shuttleId: 'starlight', expectedDepartureRequestId: 'departure-1', expectedControlRevision: 3, expectedCycle: 2 });
   expect(screen.getByText('Shuttle action pending. Waiting for the server to confirm this action.'))
     .toBeVisible();
   await act(async () => transitRequest.resolve());
@@ -3179,7 +3196,7 @@ it('lets the holder enter transit from an authorized departure without a duplica
 
 it('shows normalised copy, not server text, when beginning transit is rejected', async () => {
   const user = userEvent.setup();
-  vi.mocked(beginShuttleTransit).mockRejectedValueOnce(Object.assign(new Error('raw server detail'), {
+  movementServer.beginShuttleTransit.mockRejectedValueOnce(Object.assign(new Error('raw server detail'), {
     code: 'functions/permission-denied',
   }));
   const state = useSessionStore.getState();
@@ -3248,7 +3265,7 @@ it('shows authoritative transit without a docking or departure action', () => {
   expect(screen.getByText('Shuttle location // In transit')).toBeVisible();
   expect(screen.getByRole('region', { name: 'Shuttle departure' })).toHaveTextContent('In transit to Icebreaker.');
   expect(screen.queryByRole('button', { name: /request departure|begin transit/i })).not.toBeInTheDocument();
-  expect(completeShuttleArrival).not.toHaveBeenCalled();
+  expect(movementServer.completeShuttleArrival).not.toHaveBeenCalled();
 });
 
 it('lets the current holder retarget an active shuttle leg without client position input', async () => {
@@ -3293,7 +3310,8 @@ it('lets the current holder retarget an active shuttle leg without client positi
   const departure = screen.getByRole('region', { name: 'Shuttle departure' });
   await user.selectOptions(within(departure).getByLabelText('New destination ship'), 'dione');
   await user.click(within(departure).getByRole('button', { name: 'Retarget shuttle' }));
-  expect(retargetShuttleTransit).toHaveBeenCalledWith('starlight', 'transit-1', 'dione', 3, 2);
+  expect(movementServer.retargetShuttleTransit).toHaveBeenCalledWith({ sessionId: 's1', requestId: expect.any(String),
+    shuttleId: 'starlight', transitRequestId: 'transit-1', destinationShipId: 'dione', expectedControlRevision: 3, expectedCycle: 2 });
   await waitFor(() => expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' }))
     .toHaveTextContent('Course changed to Dione.'));
 });
@@ -3303,7 +3321,7 @@ it.each(['success', 'error'] as const)(
   async (oldOutcome) => {
     const first = deferred<void>();
     const second = deferred<void>();
-    vi.mocked(retargetShuttleTransit).mockReturnValueOnce(first.promise)
+    movementServer.retargetShuttleTransit.mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
     const state = useSessionStore.getState();
     state.setSession({
@@ -3341,7 +3359,7 @@ it.each(['success', 'error'] as const)(
     const departure = screen.getByRole('region', { name: 'Shuttle departure' });
     await userEvent.setup().selectOptions(within(departure).getByLabelText('New destination ship'), 'dione');
     await userEvent.setup().click(within(departure).getByRole('button', { name: 'Retarget shuttle' }));
-    await waitFor(() => expect(retargetShuttleTransit).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(movementServer.retargetShuttleTransit).toHaveBeenCalledTimes(1));
 
     const current = useSessionStore.getState();
     const currentControl = current.session!.shuttleControl?.starlight;
@@ -3360,7 +3378,7 @@ it.each(['success', 'error'] as const)(
     </Routes></MemoryRouter>);
     const nextDeparture = screen.getByRole('region', { name: 'Shuttle departure' });
     await userEvent.setup().click(within(nextDeparture).getByRole('button', { name: 'Retarget shuttle' }));
-    await waitFor(() => expect(retargetShuttleTransit).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(movementServer.retargetShuttleTransit).toHaveBeenCalledTimes(2));
     expect(within(nextDeparture).getByRole('button', { name: 'Retarget shuttle' })).toBeDisabled();
 
     await act(async () => {
@@ -3407,7 +3425,8 @@ it('completes a reached transit automatically and exposes the server-confirmed d
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
 
-  await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledWith('starlight', 'transit-arrived', 3));
+  await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledWith({ sessionId: 's1',
+    shuttleId: 'starlight', transitRequestId: 'transit-arrived', expectedControlRevision: 3 }));
   expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Shuttle arrived at Icebreaker.');
 });
 
@@ -3415,7 +3434,7 @@ it.each(['success', 'error'] as const)(
   'ignores a deferred old-session automatic arrival %s and lets the new identity arrive', async (outcome) => {
     const oldResponse = deferred<{ hostShipId: string; arrivedAt: string }>();
     const newResponse = deferred<{ hostShipId: string; arrivedAt: string }>();
-    vi.mocked(completeShuttleArrival).mockReturnValueOnce(oldResponse.promise)
+    movementServer.completeShuttleArrival.mockReturnValueOnce(oldResponse.promise)
       .mockReturnValueOnce(newResponse.promise);
     const state = useSessionStore.getState();
     state.setSession({
@@ -3440,7 +3459,7 @@ it.each(['success', 'error'] as const)(
       <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
     </Routes></MemoryRouter>);
 
-    await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledTimes(1));
     const current = useSessionStore.getState();
     const currentControl = current.session!.shuttleControl?.starlight;
     if (!currentControl) throw new Error('Expected the active shuttle control.');
@@ -3456,7 +3475,7 @@ it.each(['success', 'error'] as const)(
     view.rerender(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
       <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
     </Routes></MemoryRouter>);
-    await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledTimes(2));
     const arrival = screen.getByRole('region', { name: 'Shuttle departure' });
     expect(within(arrival).getByRole('button', { name: 'Retry arrival' })).toBeDisabled();
 
@@ -3480,7 +3499,7 @@ it.each(['success', 'error'] as const)(
 it('ignores a deferred manual retry after identity changes and preserves the new arrival pending state', async () => {
   const manualResponse = deferred<{ hostShipId: string; arrivedAt: string }>();
   const newResponse = deferred<{ hostShipId: string; arrivedAt: string }>();
-  vi.mocked(completeShuttleArrival).mockRejectedValueOnce(new Error('Retry arrival.'))
+  movementServer.completeShuttleArrival.mockRejectedValueOnce(new Error('Retry arrival.'))
     .mockReturnValueOnce(manualResponse.promise)
     .mockReturnValueOnce(newResponse.promise);
   const state = useSessionStore.getState();
@@ -3510,7 +3529,7 @@ it('ignores a deferred manual retry after identity changes and preserves the new
     .toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
   const arrival = screen.getByRole('region', { name: 'Shuttle departure' });
   await userEvent.setup().click(within(arrival).getByRole('button', { name: 'Retry arrival' }));
-  await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledTimes(2));
   expect(within(arrival).getByRole('button', { name: 'Retry arrival' })).toBeDisabled();
 
   const current = useSessionStore.getState();
@@ -3528,7 +3547,7 @@ it('ignores a deferred manual retry after identity changes and preserves the new
   view.rerender(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
-  await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(movementServer.completeShuttleArrival).toHaveBeenCalledTimes(3));
   expect(within(screen.getByRole('region', { name: 'Shuttle control' })).queryByRole('status', { name: '' })).not.toBeInTheDocument();
   expect(within(screen.getByRole('region', { name: 'Shuttle departure' }))
     .getByRole('button', { name: 'Retry arrival' })).toBeDisabled();
