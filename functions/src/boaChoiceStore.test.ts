@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createBoaChoiceStore, type BoaChoiceTransaction } from './boaChoiceStore';
+import { createBoaChoiceStore, type BoaChoiceDealFacts, type BoaChoiceTransaction } from './boaChoiceStore';
 
 type Fields = Record<string, unknown>;
 const DELETE_FIELD = Symbol('delete-field');
@@ -93,6 +93,91 @@ describe('Boa choice store', () => {
 
     expect(memory.session()).toEqual({
       boaReclamationPending: { [ARRIVAL]: true }, updatedAt: 'server-time',
+    });
+  });
+
+  describe('at the deal', () => {
+    const MISSION_TASK_IDS = ['L-1', 'L-2', 'L-3'];
+    const APPLICABLE: BoaChoiceDealFacts = {
+      boaControl: { holderUid: 'boa-player', ownerRoleId: 'capybara-recycler', revision: 2 },
+      recycler: { active: true, role: 'player', assignedRoleId: 'capybara-recycler', replacementStatus: undefined },
+      participantRoleId: 'capybara-recycler', participantCraftIds: ['boa'], carrierCraftIds: ['boa', 'raptor-1'],
+    };
+    const DEAL = { sessionId: SESSION, opportunityId: ARRIVAL, missionId: `mission-${ARRIVAL}`,
+      requestId: 'deal-1', cycle: 2, timestamp: 'server-time', deleteField: DELETE_FIELD };
+
+    async function dealSelection(location = OPPORTUNITY) {
+      return store.selectionForDeal(
+        await store.readChoice(memory.transaction, SESSION, ARRIVAL), SESSION, location, MISSION_TASK_IDS);
+    }
+
+    /** Settle the choice the way the deal does: its session fields join the deal's own session update. */
+    async function settle(location = OPPORTUNITY, facts = APPLICABLE) {
+      const selection = await dealSelection(location);
+      if (selection.status !== 'pending') throw new Error(`Expected a pending choice, got ${selection.status}`);
+      const lapseReason = store.lapseReasonAtDeal(selection, facts);
+      const sessionFields = store.settleAtDeal(memory.transaction, { ...DEAL, lapseReason });
+      memory.transaction.update({ path: `sessions/${SESSION}`, collection: false }, sessionFields);
+      return { selection, lapseReason };
+    }
+
+    it('consumes a choice its Recycler can still apply and clears the facilitator flag', async () => {
+      createSelectedChoice();
+
+      const { selection, lapseReason } = await settle();
+
+      expect(selection).toEqual({ status: 'pending', actorUid: 'boa-player', taskOpportunityId: 'L-1',
+        controlRevision: 2, revision: 1, mismatched: false });
+      expect(lapseReason).toBeUndefined();
+      await expect(store.readChoice(memory.transaction, SESSION, ARRIVAL)).resolves.toMatchObject({
+        status: 'consumed', missionId: `mission-${ARRIVAL}`, consumedByRequestId: 'deal-1', consumedAt: 'server-time',
+      });
+      expect(memory.session().boaReclamationPending).toEqual({});
+    });
+
+    it('lapses a choice whose stored location no longer matches the dealt location', async () => {
+      createSelectedChoice();
+
+      const { lapseReason } = await settle({ ...OPPORTUNITY, groupId: 'fleet-2' });
+
+      expect(lapseReason).toBe('location-changed');
+      await expect(store.readChoice(memory.transaction, SESSION, ARRIVAL)).resolves.toMatchObject({
+        status: 'lapsed', missionId: `mission-${ARRIVAL}`, lapseReason: 'location-changed', lapsedCycle: 2,
+        lapsedByRequestId: 'deal-1', lapsedAt: 'server-time',
+      });
+      expect(memory.session().boaReclamationPending).toEqual({});
+    });
+
+    it.each([
+      ['Boa changed hands after the choice', { boaControl: { ...APPLICABLE.boaControl!, revision: 3 } },
+        'boa-control-changed'],
+      ['the Recycler is no longer an active player', { recycler: { ...APPLICABLE.recycler!, active: false } },
+        'recycler-unavailable'],
+      ['the Recycler is not on the mission roster', { participantRoleId: undefined, participantCraftIds: undefined },
+        'recycler-not-on-mission'],
+      ['Boa is not a carrier for the mission', { carrierCraftIds: ['raptor-1'] }, 'recycler-not-on-mission'],
+    ] as const)('lapses the choice at the deal when %s', async (_label, change, reason) => {
+      createSelectedChoice();
+
+      const { lapseReason } = await settle(OPPORTUNITY, { ...APPLICABLE, ...change });
+
+      expect(lapseReason).toBe(reason);
+      await expect(store.readChoice(memory.transaction, SESSION, ARRIVAL)).resolves.toMatchObject({
+        status: 'lapsed', lapseReason: reason, lapsedCycle: 2,
+      });
+    });
+
+    it('reports no choice when nobody chose the dealt location', async () => {
+      await expect(dealSelection()).resolves.toEqual({ status: 'none' });
+    });
+
+    it('reports a malformed stored choice so the deal fails closed', async () => {
+      store.createChoice(memory.transaction, {
+        sessionId: SESSION, opportunity: OPPORTUNITY, actorUid: 'boa-player', taskOpportunityId: 'L-99',
+        controlRevision: 2, revision: 1, requestId: 'boa-choice-1', timestamp: 'server-time',
+      });
+
+      await expect(dealSelection()).resolves.toEqual({ status: 'malformed' });
     });
   });
 });
