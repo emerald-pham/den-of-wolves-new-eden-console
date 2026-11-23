@@ -7,6 +7,7 @@ import { commandReceiptDisposition, type CommandFingerprint } from './commandIde
 import { parseEndeavourEcmDeviceState } from './endeavourEcmDevice';
 import { endeavourScienceDeviceBuildCost, parseEndeavourScienceDevicesState,
   resolveEndeavourScienceDeviceBuild, type EndeavourScienceDeviceId } from './endeavourScienceDevices';
+import { isEndeavourScienceDeviceBuildCost } from './endeavourScienceDeviceCosts';
 import { parseEndeavourResearchCadenceState } from './endeavourResearchCadence';
 import { fleetGroupRecord } from './fleetGroups';
 import { boundCoreConsoleRole } from './consoleRolePolicy';
@@ -129,8 +130,7 @@ function safeCommittedResult(value: unknown, command: BuildCommand): value is Fi
       value.cycle !== command.expectedCycle || value.deviceId !== command.deviceId || value.built !== true ||
       value.deviceRevision !== command.expectedDeviceRevision + 1 || !counter(value.shepherdMaterials) ||
       !counter(value.materialCost)) return false;
-  const validCosts = command.deviceId === 'ecm-device' ? [18, 13, 9, 7, 5] : [18, 12, 10];
-  return validCosts.includes(value.materialCost as number);
+  return isEndeavourScienceDeviceBuildCost(command.deviceId, value.materialCost);
 }
 
 /** Charge the printed construction price and persist Built in one private transaction. */
