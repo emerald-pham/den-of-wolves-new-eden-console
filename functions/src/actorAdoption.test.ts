@@ -27,7 +27,7 @@ const OWN_ACTOR_CHECK = [
   /\bfunction\s+(requireUid|requireActorUid|activePlayer|isActivePlayer|connectedPlayer|activeMember)\s*\(/,
   /\bisPresenceStale\(/,
   /\bauth\?\.uid\b/,
-  /\.get\('kickedAt'\)/,
+  /\.get\('connected'\) !== true/,
 ];
 
 describe('actor module adoption', () => {

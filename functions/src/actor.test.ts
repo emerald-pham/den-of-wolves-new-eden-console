@@ -2,6 +2,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { describe, expect, it } from 'vitest';
 import {
   admitActor,
+  playerRecordMeets,
   requireSignedInUid,
   type ActorDenial,
   type ActorRecord,
@@ -106,5 +107,25 @@ describe('signed-in uid', () => {
     expect(() => requireSignedInUid(auth, 'Sign in before repairing consoles.')).toThrow(
       expect.objectContaining({ code: 'unauthenticated', message: 'Sign in before repairing consoles.' }),
     );
+  });
+});
+
+describe('another player\'s record', () => {
+  it('meets the record requirements an action asks of a named other player', () => {
+    expect(playerRecordMeets(['active-player', 'player-role', 'not-escaping'], player(), NOW)).toBe(true);
+  });
+
+  it.each([
+    ['a stale crew member', player({ lastSeenAt: secondsAgo(45) })],
+    ['an escaping crew member', player({ escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'e1', revision: 1 } })],
+    ['an observer', player({ role: 'observer' })],
+    ['a missing record', record(undefined, 'crew')],
+  ])('refuses %s', (_label, crew) => {
+    expect(playerRecordMeets(['active-player', 'player-role', 'not-escaping'], crew, NOW)).toBe(false);
+  });
+
+  it('does not depend on the record carrying an id', () => {
+    const anonymous: ActorRecord = { exists: true, get: (field) => ({ role: 'player', connected: true })[field] };
+    expect(playerRecordMeets(['active-player', 'player-role'], anonymous, NOW)).toBe(true);
   });
 });
