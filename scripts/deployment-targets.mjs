@@ -801,8 +801,15 @@ function parseModule(source, file) {
       const token = tokensOfStatement[index];
       if (token.type !== 'word') continue;
       const before = tokensOfStatement[index - 1];
-      if (before?.type === 'punct' && (before.value === '.' || before.value === '?.')) continue;
       const after = tokensOfStatement[index + 1];
+      const member = before?.type === 'punct' && (before.value === '.' || before.value === '?.');
+      // `module.require(...)`, `x?.require(...)` and `createRequire(...)` load a
+      // module this analysis cannot see, so they are refused, not skipped.
+      if ((member && token.value === 'require' && (after?.value === '(' || after?.value === '?.')) ||
+          token.value === 'createRequire') {
+        throw unattributable(file, `a require it cannot read (${member ? `.${token.value}` : token.value})`);
+      }
+      if (member) continue;
       if (token.value === 'import' && after?.value === '(') {
         throw unattributable(file, 'a dynamic import()');
       }
