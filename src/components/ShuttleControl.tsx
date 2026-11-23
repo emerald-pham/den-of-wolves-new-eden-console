@@ -51,6 +51,7 @@ import {
   type SessionAuthorityCheckpoint,
 } from '@/lib/sessionMutationAuthority';
 import { readSessionDraft, writeSessionDraft, type SessionDraftScope } from '@/lib/sessionDraftStorage';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 interface Props {
   readonly control: ShuttleControlEntry;
@@ -1002,7 +1003,7 @@ export default function ShuttleControl({ control }: Props) {
       try {
         authority = captureServiceShuttleRechargeAuthority(liveSession, liveMe, command);
       } catch (cause) {
-        setStatus(cause instanceof Error ? cause.message : 'Refresh the live service-shuttle authority before recharging.');
+        setStatus(caughtErrorMessage(cause, 'Refresh the live service-shuttle authority before recharging.'));
         return;
       }
     }
@@ -1057,7 +1058,7 @@ export default function ShuttleControl({ control }: Props) {
     try {
       authority = captureBlacksmithRepairAuthority(session as GameSession, me as Player, command);
     } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Refresh the live Blacksmith authority before repairing.');
+      setStatus(caughtErrorMessage(cause, 'Refresh the live Blacksmith authority before repairing.'));
       return;
     }
     if (retry) setRepairRecovery(null);
@@ -1075,7 +1076,7 @@ export default function ShuttleControl({ control }: Props) {
         setRepairSystemIds([]);
       }
     } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Blacksmith repair failed.');
+      setStatus(caughtErrorMessage(cause, 'Blacksmith repair failed.'));
     } finally {
       setPending(false);
     }

@@ -1,5 +1,4 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
+import { transportCallable } from './callableCommandTransport';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { SMALL_SHIPS } from '@/data/ships';
@@ -120,7 +119,7 @@ export async function repairWithDrones(
   }
   const { systemIds, ...rest } = command;
   const payload = { sessionId: session.id, ...rest, ...wireSelection(profile, systemIds) };
-  const response = await httpsCallable<typeof payload, unknown>(functions(), profile.callable)(payload);
+  const response = await transportCallable<typeof payload, unknown>(profile.callable)(payload);
   const result = response.data;
   if (!record(result)) {
     throw new Error('The Repair Drones response was malformed.');

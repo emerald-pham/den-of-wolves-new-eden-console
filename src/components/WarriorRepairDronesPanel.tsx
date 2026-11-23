@@ -14,6 +14,7 @@ import {
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
 const ROLE_ID = 'warrior-captain';
 
@@ -259,7 +260,7 @@ export default function WarriorRepairDronesPanel() {
       if (!isCurrentSessionAuthority(checkpoint)) return;
       setError({
         checkpoint,
-        message: cause instanceof Error ? cause.message : 'Warrior Repair Drones failed.',
+        message: caughtErrorMessage(cause, 'Warrior Repair Drones failed.'),
       });
     } finally {
       if (pendingRef.current?.checkpoint === checkpoint) {
