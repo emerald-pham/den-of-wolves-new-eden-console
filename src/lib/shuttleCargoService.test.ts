@@ -1,11 +1,8 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
-import { transferShuttleCargo } from './shuttleCargoService';
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type CommandHandler } from './inMemoryCommandTransport';
+import { shuttleCargoTransferAction, type ShuttleCargoTransferAuthorityBinding } from './shuttleCargoService';
 
 const committedReply = {
   status: 'committed', sessionId: 's1', requestId: 'cargo-request-1', shuttleId: 'hummingbird',
@@ -20,8 +17,22 @@ const staleReply = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+function holderAuthority(expectedControlRevision = 3): ShuttleCargoTransferAuthorityBinding {
+  return {
+    sessionId: 's1', uid: 'holder', role: 'player', assignedRoleId: 'quellon-explorer',
+    activeConsoleRoleId: 'quellon-explorer', replacementRoleId: undefined, replacementStatus: undefined,
+    seatId: null, fleetGroupId: 'fleet-1', shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer',
+    ownerUid: 'holder', holderUid: 'holder', hostShipId: 'quellon', expectedControlRevision,
+  };
+}
+
+function sendCargo(handler: CommandHandler, authority = holderAuthority(), mint = () => 'cargo-request-1') {
+  const transport = createInMemoryCommandTransport(handler);
+  const client = createCommandClient(transport, mint);
+  return { transport, client, result: client.send(shuttleCargoTransferAction(authority, 'food', 'load', 2)) };
+}
+
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner', createdAt: '', updatedAt: '',
@@ -32,35 +43,22 @@ beforeEach(() => {
   });
   useSessionStore.getState().setConnection('live');
   useSessionStore.getState().setSessionSnapshotFreshness('server');
-  useSessionStore.getState().setSession({
-    ...useSessionStore.getState().session!,
-    activeRoleIds: ['quellon-explorer'], activeVesselIds: ['quellon'],
-    shuttleDockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'SESSION START' }],
-    shuttleControl: { hummingbird: {
-      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'holder',
-      holderUid: 'holder', revision: 3,
-    } },
-  } as never);
-  vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'cargo-request-1') });
 });
 
-afterEach(() => vi.unstubAllGlobals());
-
 it('sends the exact cargo direction, amount, and custody revision', async () => {
-  mocks.call.mockResolvedValue({ data: committedReply });
-  await transferShuttleCargo('hummingbird', 'food', 'load', 2, 3);
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'transferShuttleCargoCommand');
-  expect(mocks.call).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: expect.any(String), shuttleId: 'hummingbird', resourceId: 'food',
+  const { transport, result } = sendCargo(() => committedReply);
+
+  await expect(result).resolves.toEqual({ kind: 'reply', reply: { status: 'committed' } });
+  expect(transport.calls).toEqual([{ callable: 'transferShuttleCargoCommand', payload: {
+    sessionId: 's1', requestId: 'cargo-request-1', shuttleId: 'hummingbird', resourceId: 'food',
     direction: 'load', amount: 2, expectedControlRevision: 3,
-  });
+  } }]);
 });
 
 it('accepts only a target and request bound stale revision for the current holder', async () => {
-  mocks.call.mockResolvedValue({ data: staleReply() });
-  await expect(transferShuttleCargo('hummingbird', 'food', 'load', 2, 3)).resolves.toEqual({
+  await expect(sendCargo(() => staleReply()).result).resolves.toEqual({ kind: 'reply', reply: {
     status: 'stale', hostShipId: 'quellon', currentControlRevision: 4,
-  });
+  } });
 
   for (const mismatch of [
     { sessionId: 's2' }, { requestId: 'other-request' }, { shuttleId: 'macaw' },
@@ -68,34 +66,47 @@ it('accepts only a target and request bound stale revision for the current holde
     { amount: 1 }, { expectedControlRevision: 2 }, { currentControlRevision: 3 },
     { actorUid: 'holder' }, { holderUid: 'holder' }, { groupRoster: ['holder'] },
   ]) {
-    mocks.call.mockResolvedValue({ data: staleReply(mismatch) });
-    await expect(transferShuttleCargo('hummingbird', 'food', 'load', 2, 3))
-      .rejects.toThrow(/malformed/i);
+    await expect(sendCargo(() => staleReply(mismatch)).result)
+      .resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
   }
 });
 
-it('uses a fresh request id and the newest observed control revision for an explicit retry', async () => {
-  vi.stubGlobal('crypto', {
-    randomUUID: vi.fn().mockReturnValueOnce('cargo-request-1').mockReturnValueOnce('cargo-request-2'),
-  });
-  mocks.call.mockResolvedValueOnce({ data: staleReply() });
-  mocks.call.mockResolvedValueOnce({
-    data: { ...committedReply, requestId: 'cargo-request-2' },
-  });
+it.each([
+  ['no data', undefined],
+  ['a committed reply with an extra field', { ...committedReply, holderUid: 'holder' }],
+  ['a committed reply for another host', { ...committedReply, hostShipId: 'capybara' }],
+  ['a negative ship amount', { ...committedReply, shipAmount: -1 }],
+])('rejects a malformed cargo reply with %s', async (_label, reply) => {
+  await expect(sendCargo(() => reply).result).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
+});
 
-  await expect(transferShuttleCargo('hummingbird', 'food', 'load', 2, 3))
-    .resolves.toMatchObject({ status: 'stale', currentControlRevision: 4 });
-  useSessionStore.getState().setSession({
-    ...useSessionStore.getState().session!,
-    shuttleControl: { hummingbird: {
-      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'holder',
-      holderUid: 'holder', revision: 4,
-    } },
-  } as never);
-  await expect(transferShuttleCargo('hummingbird', 'food', 'load', 2, 4))
-    .resolves.toEqual({ status: 'committed' });
-  expect(mocks.call.mock.calls.map(([payload]) => payload)).toEqual([
+it('uses a fresh request id and the newest observed control revision for an explicit retry', async () => {
+  const ids = ['cargo-request-1', 'cargo-request-2'];
+  const transport = createInMemoryCommandTransport((_callable, payload) => payload.expectedControlRevision === 3
+    ? staleReply()
+    : { ...committedReply, requestId: payload.requestId });
+  const client = createCommandClient(transport, () => ids.shift()!);
+
+  await expect(client.send(shuttleCargoTransferAction(holderAuthority(3), 'food', 'load', 2)))
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'stale', currentControlRevision: 4 } });
+  await expect(client.send(shuttleCargoTransferAction(holderAuthority(4), 'food', 'load', 2)))
+    .resolves.toEqual({ kind: 'reply', reply: { status: 'committed' } });
+  expect(transport.calls.map(({ payload }) => payload)).toEqual([
     expect.objectContaining({ requestId: 'cargo-request-1', expectedControlRevision: 3 }),
     expect.objectContaining({ requestId: 'cargo-request-2', expectedControlRevision: 4 }),
   ]);
+});
+
+it('retries the exact cargo request after an uncertain transport result without a new request id', async () => {
+  const ids = ['cargo-request-1', 'cargo-request-2'];
+  const transport = createInMemoryCommandTransport(() => {
+    throw Object.assign(new Error('The callable timed out.'), { code: 'functions/deadline-exceeded' });
+  });
+  const client = createCommandClient(transport, () => ids.shift()!);
+  const action = () => shuttleCargoTransferAction(holderAuthority(3), 'food', 'load', 2);
+
+  await expect(client.send(action())).resolves.toMatchObject({ kind: 'error' });
+  transport.handle(() => ({ ...committedReply, status: 'replayed' }));
+  await expect(client.send(action())).resolves.toEqual({ kind: 'reply', reply: { status: 'replayed' } });
+  expect(transport.calls[1]?.payload).toEqual(transport.calls[0]?.payload);
 });

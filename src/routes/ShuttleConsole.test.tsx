@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { useSessionStore } from '@/store/useSessionStore';
-import { SHUTTLECRAFT } from '@/data/shuttles';
+import { dockingForShuttle, SHUTTLECRAFT } from '@/data/shuttles';
 import { findConsoleRole } from '@/data/roles';
 import { consoleRoleRoute } from '@/lib/consoleRole';
 import { recommendedRoleIds } from '@/data/rolePresets';
@@ -31,9 +31,52 @@ function committedShuttleReply(callable: string, payload: Readonly<Record<string
       return { status: 'committed', ...payload };
     case 'requestShuttleDeparture':
       return { status: 'requested', ...payload };
+    case 'transferShuttleCargoCommand':
+      return cargoReply(payload);
     default:
       throw new Error(`No in-memory reply for ${callable}.`);
   }
+}
+
+type CommandPayload = Readonly<Record<string, unknown>>;
+
+/** Answer the next commands in order, then fall back to committed replies. */
+function answerShuttleCommands(...answers: ((payload: CommandPayload) => unknown)[]): void {
+  shuttleCommands.handle((callable, payload) => {
+    const answer = answers.shift();
+    return answer ? answer(payload) : committedShuttleReply(callable, payload);
+  });
+}
+
+function cargoHost(shuttleId: unknown): string | undefined {
+  const session = useSessionStore.getState().session;
+  return session && typeof shuttleId === 'string' ? dockingForShuttle(session, shuttleId)?.shipId : undefined;
+}
+
+function cargoReply(payload: CommandPayload, status: 'committed' | 'replayed' = 'committed') {
+  return {
+    status, sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: payload.shuttleId,
+    hostShipId: cargoHost(payload.shuttleId), resourceId: payload.resourceId, direction: payload.direction,
+    amount: payload.amount, shipAmount: 0, shuttleAmount: 0,
+  };
+}
+
+function staleCargoReply(payload: CommandPayload, currentControlRevision: number) {
+  return {
+    status: 'stale', sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: payload.shuttleId,
+    hostShipId: cargoHost(payload.shuttleId), resourceId: payload.resourceId, direction: payload.direction,
+    amount: payload.amount, expectedControlRevision: payload.expectedControlRevision, currentControlRevision,
+  };
+}
+
+function callableTimeout(): Error {
+  return Object.assign(new Error('The callable timed out.'), { code: 'functions/deadline-exceeded' });
+}
+
+function cargoPayload(transfer: Readonly<{
+  shuttleId: string; resourceId: string; direction: 'load' | 'unload'; amount: number; expectedControlRevision: number;
+}>) {
+  return { callable: 'transferShuttleCargoCommand', payload: { sessionId: 's1', requestId: expect.any(String), ...transfer } };
 }
 
 function render(ui: ReactElement) {
@@ -97,11 +140,6 @@ vi.mock('@/lib/shuttleDepartureService', async (importOriginal) => ({
   }),
   retargetShuttleTransit: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('@/lib/shuttleCargoService', () => ({
-  canReplayShuttleCargoTransfer: vi.fn(() => true),
-  transferShuttleCargo: vi.fn().mockResolvedValue(undefined),
-  replayShuttleCargoTransfer: vi.fn().mockResolvedValue({ status: 'replayed' }),
-}));
 vi.mock('@/lib/serviceShuttleRechargeService', async (importOriginal) => ({
   ...(await importOriginal<typeof ServiceShuttleRechargeServiceModule>()),
   rechargeHostConsoleFromShuttle: vi.fn().mockResolvedValue({
@@ -135,8 +173,6 @@ const { subscribeConnectedPlayers } = await import('@/lib/firestore');
 const { subscribeShuttleDeparture } = await import('@/lib/firestore');
 const { beginShuttleTransit, completeShuttleArrival, retargetShuttleTransit } =
   await import('@/lib/shuttleDepartureService');
-const { canReplayShuttleCargoTransfer, transferShuttleCargo, replayShuttleCargoTransfer } =
-  await import('@/lib/shuttleCargoService');
 const { rechargeHostConsoleFromShuttle, replayServiceShuttleRecharge } =
   await import('@/lib/serviceShuttleRechargeService');
 const { repairConsolesFromBlacksmith } = await import('@/lib/blacksmithRepairService');
@@ -264,12 +300,6 @@ beforeEach(() => {
   vi.mocked(completeShuttleArrival).mockResolvedValue({
     hostShipId: 'icebreaker', arrivedAt: '2026-09-22T12:00:00.000Z',
   });
-  vi.mocked(transferShuttleCargo).mockReset();
-  vi.mocked(transferShuttleCargo).mockResolvedValue(undefined as never);
-  vi.mocked(canReplayShuttleCargoTransfer).mockReset();
-  vi.mocked(canReplayShuttleCargoTransfer).mockReturnValue(true);
-  vi.mocked(replayShuttleCargoTransfer).mockReset();
-  vi.mocked(replayShuttleCargoTransfer).mockResolvedValue({ status: 'replayed' } as never);
   vi.mocked(rechargeHostConsoleFromShuttle).mockReset();
   vi.mocked(rechargeHostConsoleFromShuttle).mockResolvedValue({
     status: 'committed', sessionId: 's1', requestId: 'mock-recharge', shuttleId: 'condor',
@@ -833,8 +863,42 @@ it('lets the current holder transfer only Hummingbird printed cargo while docked
   await user.clear(screen.getByLabelText('Amount'));
   await user.type(screen.getByLabelText('Amount'), '2');
   await user.click(screen.getByRole('button', { name: 'Load shuttle' }));
-  expect(transferShuttleCargo).toHaveBeenCalledWith('hummingbird', 'food', 'load', 2, 3);
-  expect(screen.getByText('Loaded 2 Food.')).toHaveAttribute('role', 'status');
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 3 })]));
+  expect(await screen.findByText('Loaded 2 Food.')).toHaveAttribute('role', 'status');
+});
+
+it('shows normalised copy, not server text, and no exact retry when the server rejects a cargo transfer', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', ...cargoPhase('lifted'), activeRoleIds: ['quellon-explorer'], activeVesselIds: ['quellon'],
+    shipResources: { quellon: { ore: 0, fuel: 3, food: 10, water: 8, materials: 0, securityTeams: 2 } },
+    shuttleCargo: { hummingbird: { food: 1, water: 2 } },
+    shuttleDockings: [{ shuttleId: 'hummingbird', shipId: 'quellon', dockedAt: 'SESSION START' }],
+    shuttleControl: { hummingbird: {
+      shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1', revision: 3,
+    } },
+  });
+  state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  answerShuttleCommands(() => {
+    throw Object.assign(new Error('raw server detail'), {
+      code: 'functions/unavailable', details: { commandError: 'stale-revision' },
+    });
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
+  await user.selectOptions(within(cargo).getByLabelText('Resource'), 'food');
+  await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
+  await waitFor(() => expect(within(cargo).getByRole('status')).toHaveTextContent(
+    'The live session changed before this command committed. Refresh the live state and retry.',
+  ));
+  expect(cargo).not.toHaveTextContent('raw server detail');
+  expect(within(cargo).queryByRole('button', { name: 'Retry exact cargo request' })).not.toBeInTheDocument();
 });
 
 it('keeps docked cargo transfers truthful outside the Coordination window for every shuttle', async () => {
@@ -866,7 +930,7 @@ it('keeps docked cargo transfers truthful outside the Coordination window for ev
     'Cargo transfers are closed during Team Phase. They open when the Coordination Phase begins.',
   )).toBeVisible();
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
-  expect(transferShuttleCargo).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
 
   act(() => useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!, ...cargoPhase('lifted'),
@@ -888,7 +952,7 @@ it('keeps docked cargo transfers truthful outside the Coordination window for ev
   expect(within(chepu).getByRole('button', { name: 'Load shuttle' })).toBeDisabled();
   expect(within(chepu).getByText('Cargo transfers open during the Coordination Phase.')).toBeVisible();
   expect(screen.getByRole('link', { name: /back to refinery 124 p.d.f. colonel console/i })).toBeVisible();
-  expect(transferShuttleCargo).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
 });
 
 it('shows cargo transfer pending and retries an uncertain result with the exact receipt identity', async () => {
@@ -907,26 +971,9 @@ it('shows cargo transfer pending and retries an uncertain result with the exact 
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const originalMe = useSessionStore.getState().me!;
-  const response = deferred<unknown>();
-  const exactAttempt = {
-    command: {
-      sessionId: 's1', requestId: 'cargo-request-1', shuttleId: 'hummingbird',
-      resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 3,
-    },
-    authority: {
-      sessionId: 's1', uid: 'u1', role: 'player',
-      assignedRoleId: originalMe.assignedRoleId,
-      activeConsoleRoleId: originalMe.activeConsoleRoleId,
-      replacementRoleId: originalMe.replacementRoleId,
-      seatId: originalMe.seatId,
-      fleetGroupId: 'fleet-1',
-      shuttleId: 'hummingbird', hostShipId: 'quellon', expectedControlRevision: 3,
-      ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1',
-    },
-  };
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(response.promise as never);
-  vi.mocked(replayShuttleCargoTransfer).mockResolvedValueOnce({ status: 'replayed' } as never);
+  const response = deferred<void>();
+  answerShuttleCommands(() => response.promise.then(() => { throw callableTimeout(); }),
+    (payload) => cargoReply(payload, 'replayed'));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -939,16 +986,16 @@ it('shows cargo transfer pending and retries an uncertain result with the exact 
   expect(await within(cargo).findByRole('status')).toHaveTextContent(/transferring 2 food/i);
   expect(within(cargo).getByRole('button', { name: 'Load shuttle' })).toBeDisabled();
 
-  await act(async () => response.reject(Object.assign(new Error('The callable timed out.'), {
-    name: 'ShuttleCargoTransferUncertainError', attempt: exactAttempt,
-  })));
+  await act(async () => response.resolve());
   expect(await within(cargo).findByRole('button', { name: 'Retry exact cargo request' })).toBeVisible();
   expect(within(cargo).getByRole('status')).toHaveTextContent(/result is uncertain/i);
 
   await user.click(within(cargo).getByRole('button', { name: 'Retry exact cargo request' }));
-  await waitFor(() => expect(replayShuttleCargoTransfer).toHaveBeenCalledWith(exactAttempt));
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(1);
-  expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 2 Food.');
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[0]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 3 }));
+  // The exact retry reuses the original request id, so the server reads that receipt.
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
+  await waitFor(() => expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 2 Food.'));
 });
 
 it('lets an already-sent uncertain cargo transfer replay its receipt after the Coordination window closes', async () => {
@@ -967,27 +1014,7 @@ it('lets an already-sent uncertain cargo transfer replay its receipt after the C
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const originalMe = useSessionStore.getState().me!;
-  const exactAttempt = {
-    command: {
-      sessionId: 's1', requestId: 'cargo-request-late', shuttleId: 'hummingbird',
-      resourceId: 'food', direction: 'load', amount: 1, expectedControlRevision: 3,
-    },
-    authority: {
-      sessionId: 's1', uid: 'u1', role: 'player',
-      assignedRoleId: originalMe.assignedRoleId,
-      activeConsoleRoleId: originalMe.activeConsoleRoleId,
-      replacementRoleId: originalMe.replacementRoleId,
-      seatId: originalMe.seatId,
-      fleetGroupId: 'fleet-1',
-      shuttleId: 'hummingbird', hostShipId: 'quellon', expectedControlRevision: 3,
-      ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1',
-    },
-  };
-  vi.mocked(transferShuttleCargo).mockRejectedValueOnce(Object.assign(new Error('The callable timed out.'), {
-    name: 'ShuttleCargoTransferUncertainError', attempt: exactAttempt,
-  }));
-  vi.mocked(replayShuttleCargoTransfer).mockResolvedValueOnce({ status: 'replayed' } as never);
+  answerShuttleCommands(() => { throw callableTimeout(); }, (payload) => cargoReply(payload, 'replayed'));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
     <Route path="/console" element={<p>Role selection</p>} />
@@ -1007,9 +1034,10 @@ it('lets an already-sent uncertain cargo transfer replay its receipt after the C
   const retry = within(cargo).getByRole('button', { name: 'Retry exact cargo request' });
   expect(retry).toBeEnabled();
   await user.click(retry);
-  await waitFor(() => expect(replayShuttleCargoTransfer).toHaveBeenCalledWith(exactAttempt));
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(1);
-  expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 1 Food.');
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[0]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 1, expectedControlRevision: 3 }));
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
+  await waitFor(() => expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 1 Food.'));
   await user.click(screen.getByRole('link', { name: /back to/i }));
   expect(screen.getByText(/owner console|role selection/i)).toBeVisible();
 });
@@ -1033,26 +1061,9 @@ it('scopes uncertain cargo recovery to its holder and reconciles a fresh transfe
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
   const originalMe = useSessionStore.getState().me!;
-  const response = deferred<unknown>();
-  const exactAttempt = {
-    command: {
-      sessionId: 's1', requestId: 'cargo-request-original', shuttleId: 'hummingbird',
-      resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 3,
-    },
-    authority: {
-      sessionId: 's1', uid: 'u1', role: 'player',
-      assignedRoleId: originalMe.assignedRoleId,
-      activeConsoleRoleId: originalMe.activeConsoleRoleId,
-      replacementRoleId: originalMe.replacementRoleId,
-      seatId: originalMe.seatId,
-      fleetGroupId: 'fleet-1', shuttleId: 'hummingbird',
-      ownerRoleId: 'quellon-explorer', ownerUid: 'u1', holderUid: 'u1',
-      hostShipId: 'quellon', expectedControlRevision: 3,
-    },
-  };
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(response.promise as never);
-  vi.mocked(transferShuttleCargo).mockResolvedValueOnce({ status: 'committed' } as never);
-  vi.mocked(replayShuttleCargoTransfer).mockResolvedValueOnce({ status: 'replayed' } as never);
+  const response = deferred<void>();
+  answerShuttleCommands(() => response.promise.then(() => { throw callableTimeout(); }),
+    (payload) => cargoReply(payload), (payload) => cargoReply(payload, 'replayed'));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1062,9 +1073,7 @@ it('scopes uncertain cargo recovery to its holder and reconciles a fresh transfe
   await user.clear(within(cargo).getByLabelText('Amount'));
   await user.type(within(cargo).getByLabelText('Amount'), '2');
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
-  await act(async () => response.reject(Object.assign(new Error('The callable timed out.'), {
-    name: 'ShuttleCargoTransferUncertainError', attempt: exactAttempt,
-  })));
+  await act(async () => response.resolve());
   expect(within(cargo).getByRole('button', { name: 'Retry exact cargo request' })).toBeVisible();
 
   act(() => {
@@ -1104,11 +1113,10 @@ it('scopes uncertain cargo recovery to its holder and reconciles a fresh transfe
   await user.clear(within(cargo).getByLabelText('Amount'));
   await user.type(within(cargo).getByLabelText('Amount'), '1');
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
-  await waitFor(() => expect(transferShuttleCargo).toHaveBeenLastCalledWith(
-    'hummingbird', 'food', 'load', 1, 4,
-  ));
-  expect(replayShuttleCargoTransfer).not.toHaveBeenCalled();
-  expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 1 Food.');
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 1, expectedControlRevision: 4 }));
+  expect(shuttleCommands.calls[1]?.payload.requestId).not.toBe(shuttleCommands.calls[0]?.payload.requestId);
+  await waitFor(() => expect(within(cargo).getByRole('status')).toHaveTextContent('Loaded 1 Food.'));
 
   act(() => {
     state.setSession({
@@ -1126,8 +1134,9 @@ it('scopes uncertain cargo recovery to its holder and reconciles a fresh transfe
   expect(within(cargo).getByRole('button', { name: 'Retry exact cargo request' })).toBeVisible();
   expect(within(cargo).getByRole('status')).toHaveTextContent(/result is uncertain/i);
   await user.click(within(cargo).getByRole('button', { name: 'Retry exact cargo request' }));
-  await waitFor(() => expect(replayShuttleCargoTransfer).toHaveBeenCalledWith(exactAttempt));
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(3));
+  expect(shuttleCommands.calls[0]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 3 }));
+  expect(shuttleCommands.calls[2]).toEqual(shuttleCommands.calls[0]);
 });
 
 it('keeps the cargo draft and waits for the newer control snapshot when stale result arrives first', async () => {
@@ -1146,9 +1155,8 @@ it('keeps the cargo draft and waits for the newer control snapshot when stale re
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const pending = deferred<unknown>();
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(pending.promise as never);
-  vi.mocked(transferShuttleCargo).mockResolvedValueOnce({ status: 'committed' } as never);
+  const pending = deferred<void>();
+  answerShuttleCommands((payload) => pending.promise.then(() => staleCargoReply(payload, 4)));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1158,13 +1166,11 @@ it('keeps the cargo draft and waits for the newer control snapshot when stale re
   await user.clear(within(cargo).getByLabelText('Amount'));
   await user.type(within(cargo).getByLabelText('Amount'), '2');
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
-  await act(async () => pending.resolve({
-    status: 'stale', hostShipId: 'quellon', currentControlRevision: 4,
-  }));
+  await act(async () => pending.resolve());
 
   expect(within(cargo).getByLabelText('Resource')).toHaveValue('food');
   expect(within(cargo).getByLabelText('Amount')).toHaveValue(2);
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(1);
+  expect(shuttleCommands.calls).toHaveLength(1);
   expect(within(cargo).queryByRole('button', { name: /retry cargo transfer/i })).not.toBeInTheDocument();
   expect(within(cargo).getByRole('status')).toHaveTextContent(/waiting for the live shuttle control/i);
 
@@ -1177,9 +1183,8 @@ it('keeps the cargo draft and waits for the newer control snapshot when stale re
   }));
   const retry = await within(cargo).findByRole('button', { name: 'Retry cargo transfer with current revision' });
   await user.click(retry);
-  await waitFor(() => expect(transferShuttleCargo).toHaveBeenLastCalledWith(
-    'hummingbird', 'food', 'load', 2, 4,
-  ));
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 4 }));
 });
 
 it('uses an already-arrived newer control snapshot when stale response arrives later', async () => {
@@ -1198,9 +1203,8 @@ it('uses an already-arrived newer control snapshot when stale response arrives l
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const pending = deferred<unknown>();
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(pending.promise as never);
-  vi.mocked(transferShuttleCargo).mockResolvedValueOnce({ status: 'committed' } as never);
+  const pending = deferred<void>();
+  answerShuttleCommands((payload) => pending.promise.then(() => staleCargoReply(payload, 4)));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1217,19 +1221,16 @@ it('uses an already-arrived newer control snapshot when stale response arrives l
       holderUid: 'u1', revision: 4,
     } },
   }));
-  await act(async () => pending.resolve({
-    status: 'stale', hostShipId: 'quellon', currentControlRevision: 4,
-  }));
+  await act(async () => pending.resolve());
 
   expect(within(cargo).getByLabelText('Resource')).toHaveValue('food');
   expect(within(cargo).getByLabelText('Amount')).toHaveValue(2);
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(1);
+  expect(shuttleCommands.calls).toHaveLength(1);
   await user.click(await within(cargo).findByRole('button', {
     name: 'Retry cargo transfer with current revision',
   }));
-  await waitFor(() => expect(transferShuttleCargo).toHaveBeenLastCalledWith(
-    'hummingbird', 'food', 'load', 2, 4,
-  ));
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[1]).toEqual(cargoPayload({ shuttleId: 'hummingbird', resourceId: 'food', direction: 'load', amount: 2, expectedControlRevision: 4 }));
 });
 
 it('drops stale cargo recovery when the acting role changes while the request is pending', async () => {
@@ -1248,8 +1249,8 @@ it('drops stale cargo recovery when the acting role changes while the request is
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const pending = deferred<unknown>();
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(pending.promise as never);
+  const pending = deferred<void>();
+  answerShuttleCommands((payload) => pending.promise.then(() => staleCargoReply(payload, 4)));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1262,9 +1263,7 @@ it('drops stale cargo recovery when the acting role changes while the request is
   act(() => useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, activeConsoleRoleId: 'another-role',
   }));
-  await act(async () => pending.resolve({
-    status: 'stale', hostShipId: 'quellon', currentControlRevision: 4,
-  }));
+  await act(async () => pending.resolve());
 
   expect(within(cargo).queryByRole('button', { name: /retry cargo transfer/i })).not.toBeInTheDocument();
   expect(within(cargo).queryByText(/Loaded 2 Food/i)).not.toBeInTheDocument();
@@ -1286,8 +1285,8 @@ it('drops stale cargo recovery when the fleet group changes while the request is
   state.setMe({ ...state.me!, activeConsoleRoleId: 'quellon-explorer', fleetGroupId: 'fleet-1' });
   state.setConnection('live');
   state.setSessionSnapshotFreshness('server');
-  const pending = deferred<unknown>();
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(pending.promise as never);
+  const pending = deferred<void>();
+  answerShuttleCommands((payload) => pending.promise.then(() => staleCargoReply(payload, 4)));
   render(<MemoryRouter initialEntries={['/shuttles/hummingbird']}><Routes>
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
@@ -1309,9 +1308,7 @@ it('drops stale cargo recovery when the fleet group changes while the request is
       } },
     });
   });
-  await act(async () => pending.resolve({
-    status: 'stale', hostShipId: 'quellon', currentControlRevision: 4,
-  }));
+  await act(async () => pending.resolve());
 
   expect(within(cargo).queryByRole('button', { name: /retry cargo transfer/i })).not.toBeInTheDocument();
   expect(within(cargo).queryByText(/Loaded 2 Food/i)).not.toBeInTheDocument();
@@ -1950,7 +1947,7 @@ it('opens Chacau on its Refinery 124 Engineer route with its repair and cargo en
   await user.clear(within(cargo).getByLabelText('Amount'));
   await user.type(within(cargo).getByLabelText('Amount'), '1');
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
-  expect(transferShuttleCargo).toHaveBeenCalledWith('chacau', 'ore', 'load', 1, 1);
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([cargoPayload({ shuttleId: 'chacau', resourceId: 'ore', direction: 'load', amount: 1, expectedControlRevision: 1 })]));
   expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Loaded 1 Strytium Ore.');
 
   const back = screen.getByRole('link', { name: /back to refinery 124 engineer console/i });
@@ -2182,7 +2179,7 @@ function renderColonelWorkspaceWithChepu(initialEntry: string) {
 it('lets the Colonel open Chepu from the workspace, move only security teams, and see the committed result', async () => {
   const user = userEvent.setup();
   prepareColonelChepuState();
-  vi.mocked(transferShuttleCargo).mockImplementationOnce(async () => {
+  answerShuttleCommands((payload) => {
     act(() => useSessionStore.getState().setSession({
       ...useSessionStore.getState().session!,
       shipResources: { 'refinery-124': {
@@ -2190,7 +2187,7 @@ it('lets the Colonel open Chepu from the workspace, move only security teams, an
       } },
       shuttleCargo: { chepu: { securityTeams: 3 } },
     }));
-    return { status: 'committed' } as never;
+    return cargoReply(payload);
   });
   renderColonelWorkspaceWithChepu('/ships/refinery-124/roles/refinery-124-pdf-colonel');
 
@@ -2213,7 +2210,7 @@ it('lets the Colonel open Chepu from the workspace, move only security teams, an
   await user.type(within(cargo).getByLabelText('Amount'), '2');
   await user.click(within(cargo).getByRole('button', { name: 'Load shuttle' }));
 
-  expect(transferShuttleCargo).toHaveBeenCalledExactlyOnceWith('chepu', 'securityTeams', 'load', 2, 5);
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([cargoPayload({ shuttleId: 'chepu', resourceId: 'securityTeams', direction: 'load', amount: 2, expectedControlRevision: 5 })]));
   expect(await within(cargo).findByRole('status')).toHaveTextContent('Loaded 2 Security Teams.');
   expect(cargo).toHaveTextContent('Host // 2 // Shuttle // 3');
 
@@ -2231,7 +2228,7 @@ it('shows the Colonel truthful Chepu authority when another player holds it or i
   expect(within(control).getByRole('button', { name: 'Reclaim control' })).toBeEnabled();
   expect(within(control).queryByRole('region', { name: 'Shuttle cargo transfer' })).not.toBeInTheDocument();
   expect(within(control).queryByRole('region', { name: 'Shuttle departure' })).not.toBeInTheDocument();
-  expect(transferShuttleCargo).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
   view.unmount();
 
   prepareColonelChepuState();
@@ -2248,21 +2245,9 @@ it('shows the Colonel truthful Chepu authority when another player holds it or i
 it('keeps a Chepu security-team transfer pending and replays an uncertain result with its exact receipt', async () => {
   const user = userEvent.setup();
   prepareColonelChepuState();
-  const me = useSessionStore.getState().me!;
-  const response = deferred<unknown>();
-  const exactAttempt = {
-    command: {
-      sessionId: 's1', requestId: 'chepu-cargo-1', shuttleId: 'chepu',
-      resourceId: 'securityTeams', direction: 'unload', amount: 1, expectedControlRevision: 5,
-    },
-    authority: {
-      sessionId: 's1', uid: 'u1', role: 'player', assignedRoleId: me.assignedRoleId,
-      activeConsoleRoleId: me.activeConsoleRoleId, replacementRoleId: me.replacementRoleId,
-      seatId: me.seatId, fleetGroupId: 'fleet-1', shuttleId: 'chepu', hostShipId: 'refinery-124',
-      expectedControlRevision: 5, ownerRoleId: 'refinery-124-pdf-colonel', ownerUid: 'u1', holderUid: 'u1',
-    },
-  };
-  vi.mocked(transferShuttleCargo).mockReturnValueOnce(response.promise as never);
+  const response = deferred<void>();
+  answerShuttleCommands(() => response.promise.then(() => { throw callableTimeout(); }),
+    (payload) => cargoReply(payload, 'replayed'));
   renderColonelWorkspaceWithChepu('/shuttles/chepu');
 
   const cargo = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
@@ -2271,14 +2256,13 @@ it('keeps a Chepu security-team transfer pending and replays an uncertain result
   expect(await within(cargo).findByRole('status')).toHaveTextContent(/transferring 1 security teams/i);
   expect(within(cargo).getByRole('button', { name: 'Unload shuttle' })).toBeDisabled();
 
-  await act(async () => response.reject(Object.assign(new Error('The callable timed out.'), {
-    name: 'ShuttleCargoTransferUncertainError', attempt: exactAttempt,
-  })));
+  await act(async () => response.resolve());
   expect(within(cargo).getByRole('status')).toHaveTextContent(/result is uncertain/i);
   await user.click(within(cargo).getByRole('button', { name: 'Retry exact cargo request' }));
-  await waitFor(() => expect(replayShuttleCargoTransfer).toHaveBeenCalledWith(exactAttempt));
-  expect(transferShuttleCargo).toHaveBeenCalledTimes(1);
-  expect(within(cargo).getByRole('status')).toHaveTextContent('Unloaded 1 Security Teams.');
+  await waitFor(() => expect(shuttleCommands.calls).toHaveLength(2));
+  expect(shuttleCommands.calls[0]).toEqual(cargoPayload({ shuttleId: 'chepu', resourceId: 'securityTeams', direction: 'unload', amount: 1, expectedControlRevision: 5 }));
+  expect(shuttleCommands.calls[1]).toEqual(shuttleCommands.calls[0]);
+  await waitFor(() => expect(within(cargo).getByRole('status')).toHaveTextContent('Unloaded 1 Security Teams.'));
 });
 
 it('keeps the Colonel\'s unsent Chepu cargo choice through Back to the Colonel console without sending it', async () => {
@@ -2299,7 +2283,7 @@ it('keeps the Colonel\'s unsent Chepu cargo choice through Back to the Colonel c
   expect(within(restored).getByLabelText('Amount')).toHaveValue(2);
   expect(within(restored).getByRole('button', { name: 'Load shuttle' })).toBeEnabled();
   expect(within(restored).queryByRole('status')).not.toBeInTheDocument();
-  expect(transferShuttleCargo).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
 });
 
 it('keeps an unsent Chepu cargo choice private to its own player, craft and dock', async () => {
@@ -2332,7 +2316,7 @@ it('keeps an unsent Chepu cargo choice private to its own player, craft and dock
   const moved = screen.getByRole('region', { name: 'Shuttle cargo transfer' });
   expect(within(moved).getByLabelText('Resource')).toHaveValue('');
   expect(within(moved).getByLabelText('Amount')).toHaveValue(1);
-  expect(transferShuttleCargo).not.toHaveBeenCalled();
+  expect(shuttleCommands.calls).toEqual([]);
 });
 
 it('keeps a GM-controlled Union shuttle out of the default roster', () => {
