@@ -183,6 +183,45 @@ export async function formatCargo(): Promise<number> {
 
     expect(functions).toEqual(['loadCargo', 'repairHull']);
   });
+
+  it('selects the casting callable when a source of the bundle it requires changes', () => {
+    const index = BASE_TREE['functions/src/index.ts'] ?? '';
+    const castingTree = withChanges({
+      'functions/src/index.ts': `import { createCastingCommands } from './castingCompanionCallable';
+import { castingCallableTransport as auditedOnCall } from './castingCallableTransport';
+${index}
+const castingCompanionCommands = createCastingCommands();
+export const castingCompanionCommand = auditedOnCall((request) => castingCompanionCommands.handle(request));
+`,
+      'functions/src/castingCompanionCallable.ts': `type Core = { handle(request: unknown): unknown };
+const castingCore = (): Core => require('../lib/casting-companion-core.cjs') as Core;
+export function createCastingCommands() {
+  return { handle: (request: unknown) => castingCore().handle(request) };
+}
+`,
+      'functions/src/castingCallableTransport.ts': `import { onCall } from 'firebase-functions/v2/https';
+export function castingCallableTransport(handler: (request: unknown) => unknown) {
+  return onCall(handler);
+}
+`,
+      'functions/casting-companion-entry.mjs': "export { CastingService } from '../companion/casting.mjs';\n",
+      'companion/casting.mjs': `import { parseCsv } from './csv.mjs';
+export class CastingService {
+  load(text) { return parseCsv(text); }
+}
+`,
+      'companion/csv.mjs': "export function parseCsv(text) {\n  return text.split(',');\n}\n",
+      'scripts/build-casting-companion-core.mjs': "await build({ entryPoints: ['functions/casting-companion-entry.mjs'] });\n",
+    });
+    const changed = (file: string, source: string) => select({ ...castingTree, [file]: source }, castingTree);
+
+    const csv = changed('companion/csv.mjs', "export function parseCsv(text) {\n  return text.split(';');\n}\n");
+    expect(csv.functions).toEqual(['castingCompanionCommand']);
+    expect(csv.reasons.get('castingCompanionCommand')).toEqual(['reaches companion/csv.mjs']);
+    expect(changed('scripts/build-casting-companion-core.mjs',
+      "await build({ entryPoints: ['functions/casting-companion-entry.mjs'], minify: true });\n").functions)
+      .toEqual(['castingCompanionCommand']);
+  });
 });
 
 // Each recorded range must still select at least the callables its verified
