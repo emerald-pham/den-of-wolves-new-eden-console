@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { subscribeConnectedPlayers, subscribeShuttleDeparture } from '@/lib/firestore';
-import { transferShuttleControl } from '@/lib/shuttleControlService';
+import { transferShuttleControlAction } from '@/lib/shuttleControlService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
   beginShuttleTransit,
   completeShuttleArrival,
@@ -287,6 +288,7 @@ export default function ShuttleControl({ control }: Props) {
   const session = useSessionStore((state) => state.session)!;
   const me = useSessionStore((state) => state.me)!;
   const connection = useSessionStore((state) => state.connection);
+  const commands = useCommandClient();
   const snapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const [deadlineClock, setDeadlineClock] = useState(() => Date.now());
   const [players, setPlayers] = useState<readonly Player[]>([]);
@@ -692,16 +694,19 @@ export default function ShuttleControl({ control }: Props) {
     setPending(true);
     setStatus('');
     try {
-      await transferShuttleControl(
+      const outcome = await commands.send(transferShuttleControlAction(
         control.shuttleId,
         action,
         control.revision,
         action === 'handoff' ? targetUid : undefined,
-      );
+      ));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        setStatus(outcome.error.message);
+        return;
+      }
       setStatus(action === 'reclaim' ? 'Shuttle control reclaimed.' : 'Shuttle control handed off.');
       setTargetUid('');
-    } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : 'Shuttle control transfer failed.');
     } finally {
       setPending(false);
     }
