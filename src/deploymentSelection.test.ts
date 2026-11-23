@@ -277,9 +277,13 @@ const HISTORY = JSON.parse(readFileSync('scripts/deployment-selection-history.js
   }>;
 };
 
+// Each case blocks its worker for seconds (git plus a whole-tree analysis). Under
+// full-suite load the cases together outlast vitest's 60-second worker RPC
+// timeout, so each one first yields a macrotask turn for pending RPC replies.
 describe('recorded deployment ranges', () => {
   for (const range of HISTORY.ranges) {
-    it(`the ${range.label} range still selects every callable its deployment needed`, () => {
+    it(`the ${range.label} range still selects every callable its deployment needed`, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const files = execFileSync('git', ['diff', '--name-only', range.before, range.after], { encoding: 'utf8' })
         .split('\n').filter(Boolean);
       const selected = deploymentSelector({
