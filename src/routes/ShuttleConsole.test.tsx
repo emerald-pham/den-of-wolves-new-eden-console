@@ -31,13 +31,11 @@ vi.mock('@/lib/scoutRequestService', async (importOriginal) => ({
   ...(await importOriginal<typeof ScoutRequestServiceModule>()),
   requestScout: scoutRequestMock.request,
 }));
-vi.mock('@/lib/endeavourResearchService', () => ({
-  readEndeavourResearchWorkspace: endeavourResearchMocks.read,
-  advanceEndeavourResearchTrack: endeavourResearchMocks.advance,
-}));
-// The Endeavour callable boundary: the real ECM Device specs and command module answer from these replies.
+// The Endeavour callable boundary: the real research and ECM Device specs and command module answer from these replies.
 vi.mock('firebase/functions', () => ({
   httpsCallable: (_functions: unknown, name: string) => async (data: Record<string, unknown>) => {
+    if (name === 'readEndeavourResearchWorkspace') return { data: await endeavourResearchMocks.read(data) };
+    if (name === 'advanceEndeavourResearchTrack') return { data: await endeavourResearchMocks.advance(data) };
     if (name === 'readEndeavourEcmDeviceWorkspace') return { data: await endeavourEcmMocks.read(data) };
     if (name === 'activateEndeavourEcmDevice') return { data: await endeavourEcmMocks.activate(data) };
     throw Object.assign(new Error(`Unexpected callable ${name}`), { code: 'functions/unimplemented' });
