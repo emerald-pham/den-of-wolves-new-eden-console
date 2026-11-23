@@ -2,27 +2,23 @@ import { useEffect, useRef, useState } from 'react';
 import type { GameSession, HummingbirdHarvest as HummingbirdHarvestState, Player, ShuttleDocking } from '@/types/game';
 import { subscribeHummingbirdHarvest } from '@/lib/firestore';
 import {
-  allocateHummingbirdHarvest,
-  rollHummingbirdHarvest,
+  allocateHummingbirdHarvestAction,
+  rollHummingbirdHarvestAction,
 } from '@/lib/hummingbirdHarvestService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
   captureHummingbirdHarvestAuthority,
   isCurrentHummingbirdHarvestAuthority,
   type HummingbirdHarvestAuthority,
 } from '@/lib/hummingbirdHarvestAuthority';
 import { phaseForSession } from '@/lib/turnPhase';
-import { commandErrorCode, normalizeCommandError } from '@/lib/commandErrors';
+import type { NormalizedCommandError } from '@/lib/commandErrors';
 import { useSessionStore } from '@/store/useSessionStore';
 import HummingbirdHarvestChoices, { type HummingbirdHarvestAttempt } from './HummingbirdHarvestChoices';
 
 interface Props {
   readonly docking?: ShuttleDocking | undefined;
   readonly fuelled: boolean;
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && !('code' in error)) return error.message;
-  return normalizeCommandError(error).message;
 }
 
 function uniqueHummingbirdHost(session: GameSession | null): string | undefined {
@@ -45,9 +41,9 @@ function authorityForCurrentStore(expectedHostShipId: string): HummingbirdHarves
   }
 }
 
-function isUncertainTransportFailure(error: unknown): boolean {
+function isUncertainTransportFailure(error: NormalizedCommandError): boolean {
   return ['aborted', 'cancelled', 'deadline-exceeded', 'internal', 'unknown', 'unavailable']
-    .includes(commandErrorCode(error));
+    .includes(error.code);
 }
 
 function newerHarvest(
@@ -63,6 +59,7 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
   const me = useSessionStore((state) => state.me);
   const connection = useSessionStore((state) => state.connection);
   const sessionSnapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
+  const commands = useCommandClient();
   const coordinationBlocked = phaseForSession(session)?.airspace.state !== 'lifted';
   const [harvest, setHarvest] = useState<HummingbirdHarvestState | null>(null);
   const harvestRef = useRef<HummingbirdHarvestState | null>(null);
@@ -173,21 +170,25 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
     setError('');
     setNotice('');
     try {
-      const reply = attempt.kind === 'roll'
-        ? await rollHummingbirdHarvest(attempt.expectedRevision, attempt.requestId)
-        : await allocateHummingbirdHarvest(
-          attempt.expectedRevision,
-          attempt.foodDieIndex,
-          attempt.requestId,
-        );
-      if (!isCurrentHummingbirdHarvestAuthority(authority)) {
+      const outcome = await commands.send(attempt.kind === 'roll'
+        ? rollHummingbirdHarvestAction(attempt.expectedRevision, authority)
+        : allocateHummingbirdHarvestAction(attempt.expectedRevision, attempt.foodDieIndex, authority));
+      if (!isCurrentHummingbirdHarvestAuthority(authority) || outcome.kind === 'dropped') {
         setAttempt(null);
         return;
       }
-      if (!reply) {
-        setAttempt(null);
+      if (outcome.kind === 'error') {
+        if (isUncertainTransportFailure(outcome.error)) {
+          setAttempt(attempt);
+          if (attempt.kind === 'allocate') setSelectedFoodDieIndex(attempt.foodDieIndex);
+          setError('Outcome uncertain // retry this same request to check its result.');
+        } else {
+          setAttempt(null);
+          setError(outcome.error.message);
+        }
         return;
       }
+      const reply = outcome.reply;
       const latest = acceptHarvest(reply.harvest);
       setAttempt(null);
       if (latest?.status === 'resolved') {
@@ -199,19 +200,6 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
         setNotice(latest?.status === 'resolved'
           ? 'Harvest changed // the current private result is shown.'
           : 'Harvest changed // review the current private roll before choosing again.');
-      }
-    } catch (cause) {
-      if (!isCurrentHummingbirdHarvestAuthority(authority)) {
-        setAttempt(null);
-        return;
-      }
-      if (isUncertainTransportFailure(cause)) {
-        setAttempt(attempt);
-        if (attempt.kind === 'allocate') setSelectedFoodDieIndex(attempt.foodDieIndex);
-        setError('Outcome uncertain // retry this same request to check its result.');
-      } else {
-        setAttempt(null);
-        setError(errorMessage(cause));
       }
     } finally {
       setBusy(false);
@@ -226,7 +214,6 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
       : {
         kind: 'roll' as const,
         expectedRevision: actorHarvest?.revision ?? 0,
-        requestId: window.crypto.randomUUID(),
       };
     return runAttempt(attempt);
   }
@@ -242,7 +229,6 @@ export default function HummingbirdHarvest({ docking, fuelled }: Props) {
         kind: 'allocate' as const,
         expectedRevision: visibleHarvest.revision,
         foodDieIndex,
-        requestId: window.crypto.randomUUID(),
       };
     setSelectedFoodDieIndex(attempt.foodDieIndex);
     return runAttempt(attempt);
