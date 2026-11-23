@@ -1,6 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec, CommandRequest } from './commandClient';
+import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { BoaRecyclingRecipeId } from '../../functions/src/boaRecycling';
 import {
@@ -19,8 +18,8 @@ const RECIPE_COSTS: Readonly<Record<BoaRecyclingRecipeId, Readonly<{
   fuel: { resourceId: 'fuel', cost: 6 },
 };
 
+/** One Boa recycling exchange; the command module adds the session and request id. */
 export interface BoaRecyclingCommand {
-  readonly requestId: string;
   readonly recipeId: BoaRecyclingRecipeId;
   readonly expectedControlRevision: number;
   readonly expectedRecyclingRevision: number;
@@ -47,75 +46,53 @@ function isSafeCounter(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
-export async function recycleWithBoa(command: BoaRecyclingCommand): Promise<BoaRecyclingResult> {
-  const { session, me } = useSessionStore.getState();
-  if (!session || !me) throw new Error('Reconnect before recycling with Boa.');
-  requireFreshSessionAuthority();
-  const sessionId = session.id;
-  const uid = me.uid;
-  const fleetGroupId = me.fleetGroupId;
-  if (!/^[\w-]{1,128}$/.test(command.requestId) ||
-      !['food', 'water', 'ore', 'materials', 'fuel'].includes(command.recipeId) ||
-      !isSafeCounter(command.expectedControlRevision) ||
-      !Number.isSafeInteger(command.expectedRecyclingRevision) || command.expectedRecyclingRevision < 0 ||
-      command.expectedRecyclingRevision >= Number.MAX_SAFE_INTEGER ||
-      !Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
-      !/^[\w-]{1,128}$/.test(command.expectedHostShipId)) {
-    throw new Error('The Boa recycling request is invalid. Refresh the console and try again.');
-  }
-  const payload = {
-    sessionId: session.id,
-    requestId: command.requestId,
-    recipeId: command.recipeId,
-    expectedControlRevision: command.expectedControlRevision,
-    expectedRecyclingRevision: command.expectedRecyclingRevision,
-    expectedCycle: command.expectedCycle,
-    expectedHostShipId: command.expectedHostShipId,
-  };
-  const response = await httpsCallable<typeof payload, unknown>(functions(), 'recycleWithBoa')(payload);
-  const value = response.data;
-  if (typeof value === 'object' && value !== null && !Array.isArray(value) &&
-      (value as Record<string, unknown>).status === 'stale') {
-    if (!isBoaRecyclingCallableStaleReply(value, { sessionId, ...command })) {
-      throw new Error('The Boa recycling stale response was malformed.');
-    }
-    const current = useSessionStore.getState();
-    const currentSession = current.session;
-    const currentMe = current.me;
-    const control = currentSession?.shuttleControl?.boa;
-    const ledger = currentSession?.boaRecycling;
-    const currentLedgerRevision = ledger === undefined ? 0 : ledger?.revision;
-    const boaDockings = currentSession?.shuttleDockings?.filter((entry) => entry.shuttleId === 'boa') ?? [];
-    const currentCycle = currentSession?.currentTurn;
-    if (!hasFreshSessionAuthority() || currentSession?.id !== sessionId ||
-        currentMe?.sessionId !== sessionId || currentMe.uid !== uid || currentMe.role !== 'player' ||
-        currentMe.assignedRoleId !== 'capybara-recycler' || currentMe.fleetGroupId !== fleetGroupId ||
-        typeof fleetGroupId !== 'string' || !fleetGroupId || currentSession.phase !== 'active' ||
-        !currentSession.activeRoleIds?.includes('capybara-captain') ||
-        !currentSession.activeRoleIds.includes('capybara-recycler') ||
-        currentSession.capybaraEnabled === false || !currentSession.activeVesselIds?.includes('capybara') ||
-        control?.shuttleId !== 'boa' || control.ownerRoleId !== 'capybara-recycler' ||
-        control.holderUid !== uid || !isSafeCounter(control.revision) ||
-        !Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
-        currentLedgerRevision === undefined || !isSafeCounter(currentLedgerRevision) ||
-        boaDockings.length !== 1 || boaDockings[0]?.shipId !== command.expectedHostShipId ||
-        !currentSession.activeVesselIds?.includes(command.expectedHostShipId)) {
-      throw new Error('The Boa recycling authority changed while the request was pending. Refresh before retrying.');
-    }
-    return value;
-  }
+interface BoaRecyclingAttempt {
+  readonly sessionId: string;
+  readonly uid: string;
+  readonly fleetGroupId: string | null | undefined;
+}
+
+/** The stale reply is accepted only while the same Recycler still holds Boa at the expected host. */
+function hasCurrentBoaRecyclerAuthority(attempt: BoaRecyclingAttempt, command: BoaRecyclingCommand): boolean {
+  const { sessionId, uid, fleetGroupId } = attempt;
+  const current = useSessionStore.getState();
+  const currentSession = current.session;
+  const currentMe = current.me;
+  const control = currentSession?.shuttleControl?.boa;
+  const ledger = currentSession?.boaRecycling;
+  const currentLedgerRevision = ledger === undefined ? 0 : ledger?.revision;
+  const boaDockings = currentSession?.shuttleDockings?.filter((entry) => entry.shuttleId === 'boa') ?? [];
+  const currentCycle = currentSession?.currentTurn;
+  return hasFreshSessionAuthority() && currentSession?.id === sessionId &&
+    currentMe?.sessionId === sessionId && currentMe.uid === uid && currentMe.role === 'player' &&
+    currentMe.assignedRoleId === 'capybara-recycler' && currentMe.fleetGroupId === fleetGroupId &&
+    typeof fleetGroupId === 'string' && Boolean(fleetGroupId) && currentSession.phase === 'active' &&
+    currentSession.activeRoleIds?.includes('capybara-captain') === true &&
+    currentSession.activeRoleIds.includes('capybara-recycler') &&
+    currentSession.capybaraEnabled !== false && currentSession.activeVesselIds?.includes('capybara') === true &&
+    control?.shuttleId === 'boa' && control.ownerRoleId === 'capybara-recycler' &&
+    control.holderUid === uid && isSafeCounter(control.revision) &&
+    Number.isSafeInteger(currentCycle) && (currentCycle as number) >= 1 &&
+    currentLedgerRevision !== undefined && isSafeCounter(currentLedgerRevision) &&
+    boaDockings.length === 1 && boaDockings[0]?.shipId === command.expectedHostShipId &&
+    currentSession.activeVesselIds.includes(command.expectedHostShipId);
+}
+
+function parseCommittedResult(
+  value: unknown,
+  { sessionId, requestId }: CommandRequest,
+  command: BoaRecyclingCommand,
+): BoaRecyclingCommittedResult | undefined {
   const fields = [
     'status', 'sessionId', 'requestId', 'shuttleId', 'hostShipId', 'recipeId',
     'resourceId', 'resourceCost', 'hostResourceRemaining', 'scrapRemaining',
     'cycle', 'recyclingRevision', 'exchangesThisCycle',
   ];
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('The Boa recycling response was malformed.');
-  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const result = value as Record<string, unknown>;
   if (Object.keys(result).length !== fields.length || fields.some((key) => !Object.hasOwn(result, key)) ||
       (result.status !== 'committed' && result.status !== 'replayed') ||
-      result.sessionId !== session.id || result.requestId !== command.requestId || result.shuttleId !== 'boa' ||
+      result.sessionId !== sessionId || result.requestId !== requestId || result.shuttleId !== 'boa' ||
       result.hostShipId !== command.expectedHostShipId || result.recipeId !== command.recipeId ||
       result.resourceId !== RECIPE_COSTS[command.recipeId].resourceId ||
       result.resourceCost !== RECIPE_COSTS[command.recipeId].cost ||
@@ -124,7 +101,7 @@ export async function recycleWithBoa(command: BoaRecyclingCommand): Promise<BoaR
       result.recyclingRevision !== command.expectedRecyclingRevision + 1 ||
       !Number.isSafeInteger(result.exchangesThisCycle) ||
       (result.exchangesThisCycle as number) < 1 || (result.exchangesThisCycle as number) > 2) {
-    throw new Error('The Boa recycling response was malformed.');
+    return undefined;
   }
   return {
     status: result.status,
@@ -137,5 +114,43 @@ export async function recycleWithBoa(command: BoaRecyclingCommand): Promise<BoaR
     cycle: result.cycle as number,
     recyclingRevision: result.recyclingRevision as number,
     exchangesThisCycle: result.exchangesThisCycle as number,
+  };
+}
+
+/**
+ * One Boa recycling exchange, sent through the command module. It refuses an
+ * invalid exchange before sending, and accepts a stale reply only while the
+ * same Recycler still holds Boa at the expected host.
+ */
+export function boaRecyclingAction(command: BoaRecyclingCommand): ActionSpec<BoaRecyclingResult> {
+  const { session, me } = useSessionStore.getState();
+  if (!session || !me) throw new Error('Reconnect before recycling with Boa.');
+  if (!['food', 'water', 'ore', 'materials', 'fuel'].includes(command.recipeId) ||
+      !isSafeCounter(command.expectedControlRevision) ||
+      !Number.isSafeInteger(command.expectedRecyclingRevision) || command.expectedRecyclingRevision < 0 ||
+      command.expectedRecyclingRevision >= Number.MAX_SAFE_INTEGER ||
+      !Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
+      !/^[\w-]{1,128}$/.test(command.expectedHostShipId)) {
+    throw new Error('The Boa recycling request is invalid. Refresh the console and try again.');
+  }
+  const attempt: BoaRecyclingAttempt = { sessionId: session.id, uid: me.uid, fleetGroupId: me.fleetGroupId };
+  return {
+    callable: 'recycleWithBoa',
+    payload: {
+      recipeId: command.recipeId,
+      expectedControlRevision: command.expectedControlRevision,
+      expectedRecyclingRevision: command.expectedRecyclingRevision,
+      expectedCycle: command.expectedCycle,
+      expectedHostShipId: command.expectedHostShipId,
+    },
+    offline: 'fail-fast',
+    parseReply: (value, request) => {
+      if (typeof value === 'object' && value !== null && !Array.isArray(value) &&
+          (value as Record<string, unknown>).status === 'stale') {
+        return isBoaRecyclingCallableStaleReply(value, { ...request, ...command }) &&
+          hasCurrentBoaRecyclerAuthority(attempt, command) ? value : undefined;
+      }
+      return parseCommittedResult(value, request, command);
+    },
   };
 }
