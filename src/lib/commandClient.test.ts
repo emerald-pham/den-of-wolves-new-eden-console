@@ -108,6 +108,15 @@ it('blocks a stale session before sending, with the shared freshness message', a
     error: { message: 'Reconnect until the live session state returns before changing gameplay.' } });
 });
 
+it('reports a send it blocked on a stale session as never sent, so no panel claims it may have committed (C5)', async () => {
+  const client = createCommandClient(transport);
+  useSessionStore.getState().setConnection('offline');
+
+  const result = await client.send(spec);
+
+  expect(result.kind === 'error' && commandOutcomeUnknown(result.error)).toBe(false);
+});
+
 it('rejects a reply that echoes another request id', async () => {
   const client = createCommandClient(transport);
   transport.handle((_callable, payload) => ({ status: 'committed', ...payload, requestId: 'someone-else' }));
