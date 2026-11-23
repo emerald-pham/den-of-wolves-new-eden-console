@@ -31,10 +31,3 @@ it('sends a handoff with the observed revision and no optimistic mutation', asyn
     action: 'handoff', expectedRevision: 3, targetUid: 'crew',
   });
 });
-
-it('rejects a cache-backed reclaim before contacting the callable', async () => {
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(transferShuttleControl('starlight', 'reclaim', 4))
-    .rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
-});

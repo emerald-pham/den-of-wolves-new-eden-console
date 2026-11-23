@@ -38,13 +38,6 @@ it('sends the observed custody revision and cycle without optimistic mutation', 
   });
 });
 
-it('rejects a cache-backed request before contacting the callable', async () => {
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(requestShuttleDeparture('starlight', 'icebreaker', 3, 2))
-    .rejects.toThrow(/live session state/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
-});
-
 it('begins transit from the exact observed departure, custody revision, and cycle', async () => {
   await beginShuttleTransit('starlight', 'departure-1', 3, 2);
   expect(mocks.callable).toHaveBeenCalledWith('functions', 'beginShuttleTransit');

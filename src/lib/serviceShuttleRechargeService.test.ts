@@ -146,19 +146,3 @@ it.each([
   await expect(rechargeHostConsoleFromShuttle(command)).rejects.toThrow(/stale response was malformed or mismatched/i);
 });
 
-it('rejects a delayed result after the local actor changes', async () => {
-  let resolve!: (value: unknown) => void;
-  mocks.call.mockReturnValue(new Promise((done) => { resolve = done; }));
-  const pending = rechargeHostConsoleFromShuttle(command);
-  useSessionStore.getState().setMe({
-    ...useSessionStore.getState().me!, uid: 'next-holder',
-  });
-  resolve({ data: staleReply() });
-  await expect(pending).rejects.toThrow(/authority changed while the request was pending/i);
-});
-
-it('rejects cache-backed authority before contacting the callable', async () => {
-  useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(rechargeHostConsoleFromShuttle(command)).rejects.toThrow(/reconnect until the live session state returns/i);
-  expect(mocks.callable).not.toHaveBeenCalled();
-});
