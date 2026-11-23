@@ -166,4 +166,37 @@ describe('Small Ship Jump Drive workspace', () => {
     expect(await within(workspace).findByRole('alert')).toHaveTextContent('This command is not available to the current station.');
     expect(within(workspace).queryByText(/raw server detail/)).not.toBeInTheDocument();
   });
+  it('offers no exact retry after a confirmed rejection, so a stale request is never resent without projection checks (C2)', async () => {
+    const user = userEvent.setup();
+    jumpReply = () => {
+      throw Object.assign(new Error('raw server detail: movement rev 2 != 3'), { code: 'functions/failed-precondition' });
+    };
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await user.selectOptions(within(workspace).getByRole('combobox', { name: 'Known destination' }), '5143');
+    await user.click(within(workspace).getByRole('button', { name: 'Execute jump' }));
+
+    expect(await within(workspace).findByRole('alert'))
+      .toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
+    expect(within(workspace).queryByRole('button', { name: 'Retry exact jump' })).not.toBeInTheDocument();
+    expect(within(workspace).queryByText(/result is uncertain/i)).not.toBeInTheDocument();
+  });
+
+  it('offers no exact retry when the client refuses to build the jump (C2)', async () => {
+    const user = userEvent.setup();
+    // The projection names a host the live craft state does not, so the builder refuses before sending.
+    workspaceProjection = { ...projection, hostShipId: 'dione' };
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await user.selectOptions(within(workspace).getByRole('combobox', { name: 'Known destination' }), '5143');
+    await user.click(within(workspace).getByRole('button', { name: 'Execute jump' }));
+
+    expect(await within(workspace).findByRole('alert'))
+      .toHaveTextContent('The small-craft Jump Drive projection changed. Refresh before departing.');
+    expect(within(workspace).queryByRole('button', { name: 'Retry exact jump' })).not.toBeInTheDocument();
+    expect(within(workspace).queryByText(/result is uncertain/i)).not.toBeInTheDocument();
+    expect(jumps()).toEqual([]);
+  });
 });
