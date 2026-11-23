@@ -8,6 +8,7 @@ import ArrestPosseCalculator from '@/components/ArrestPosseCalculator';
 import GmVipHostVisitControl from '@/components/GmVipHostVisitControl';
 import { resolveArrestPosse } from '@/lib/arrestPosseService';
 import { resolveArrestCaseDisposition } from '@/lib/arrestCaseDispositionService';
+import { ClientGuardError } from '@/lib/clientGuardError';
 import EmergencyTimerPauseControl from '@/components/EmergencyTimerPauseControl';
 import WolfAttackRecoveryControl from '@/components/WolfAttackRecoveryControl';
 import DradisEffectControls from '@/components/DradisEffectControls';
@@ -1875,7 +1876,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     const authorityKey = currentCrisisAuthorityKey();
     if (!crisis || crisis.crisisKind !== 'approaching-vessel' || crisis.state !== 'debated' ||
         !authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
-      throw new Error('Record the response only for the current debated Approaching Vessel crisis with live GM authority.');
+      throw new ClientGuardError('Record the response only for the current debated Approaching Vessel crisis with live GM authority.');
     }
     await recordApproachingVesselResponse(response, expectedResponseRevision);
   }
@@ -2285,7 +2286,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
   ) {
     if (typeof session?.setupRevision !== 'number' || !Number.isSafeInteger(session.setupRevision) ||
         session.setupRevision < 0) {
-      throw new Error('Reconnect to load the current setup revision before ruling on this case.');
+      throw new ClientGuardError('Reconnect to load the current setup revision before ruling on this case.');
     }
     const result = await resolveArrestCaseDisposition({
       targetUid, disposition, expectedCycle, expectedRevision,
