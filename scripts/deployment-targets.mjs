@@ -1124,12 +1124,22 @@ function partGraph(graph) {
       refsOf(entries.map(entry => entry.statement), nodeId(file, `decl:${name}`));
     }
     const load = nodeId(file, 'global');
+    link(load);
     refsOf(module.globals.filter(statement => statement.kind !== 'import'), load);
     for (const declaration of module.imports) {
       if (declaration.sideEffect && module.resolved.has(declaration.spec)) {
         link(load, nodeId(module.resolved.get(declaration.spec), 'module'));
       }
     }
+    // Using anything a module imports or re-exports loads that module first,
+    // so its load-time statements reach every part that uses the binding, and
+    // the importing module's own load. Start-up modules already reach every
+    // Function; this carries the lazily required bundle's load-time changes.
+    const loadsOf = (target) => {
+      const loaded = graph.modules.get(target);
+      return loaded && !loaded.leaf && !loaded.artifact ? nodeId(target, 'global') : null;
+    };
+    for (const target of new Set(module.resolved.values())) link(load, loadsOf(target));
     for (const [local, binding] of module.bindings) {
       const from = nodeId(file, `import:${local}`);
       link(from);
@@ -1137,6 +1147,7 @@ function partGraph(graph) {
       if (binding.typeOnly || !target) continue;
       link(from, binding.imported === '*' || binding.imported === 'default'
         ? nodeId(target, 'module') : exportedNode(graph, target, binding.imported));
+      link(from, loadsOf(target));
     }
     for (const clause of module.exportClauses) {
       for (const entry of clause.entries) {
@@ -1145,7 +1156,10 @@ function partGraph(graph) {
         if (entry.typeOnly) continue;
         if (clause.spec) {
           const target = module.resolved.get(clause.spec);
-          if (target) link(from, exportedNode(graph, target, entry.local));
+          if (target) {
+            link(from, exportedNode(graph, target, entry.local));
+            link(from, loadsOf(target));
+          }
           continue;
         }
         if (module.declarations.has(entry.local)) link(from, nodeId(file, `decl:${entry.local}`));
