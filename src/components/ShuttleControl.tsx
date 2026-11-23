@@ -33,9 +33,9 @@ import { RESOURCE_DEFINITIONS, type ResourceId } from '@/data/resources';
 import { SERVICE_SHUTTLE_IDS, serviceRechargeConsoleOptions } from '@/data/serviceShuttleRecharge';
 import type { NormalizedCommandError } from '@/lib/commandErrors';
 import {
+  blacksmithRepairAction,
   captureBlacksmithRepairAuthority,
   hasCurrentBlacksmithRepairAuthority,
-  repairConsolesFromBlacksmith,
 } from '@/lib/blacksmithRepairService';
 import type {
   BlacksmithRepairAuthorityBinding,
@@ -1045,15 +1045,17 @@ export default function ShuttleControl({ control }: Props) {
         !Number.isSafeInteger(session.currentTurn) || !repairSelectionEligible ||
         (retry ? !repairRetryReady : repairRecovery !== null)) return;
     const command = {
-      requestId: window.crypto.randomUUID(),
       systemIds: [...repairSystemIds],
       expectedControlRevision: control.revision,
       expectedRepairRevision: blacksmithRepairRevision,
       expectedCycle: session.currentTurn as number,
       expectedHostShipId: docking.shipId,
     };
+    let action: ReturnType<typeof blacksmithRepairAction>;
     let authority: BlacksmithRepairAuthorityBinding;
     try {
+      // The builder refuses a selection or holder that cannot repair now, before anything is sent.
+      action = blacksmithRepairAction(command);
       authority = captureBlacksmithRepairAuthority(session as GameSession, me as Player, command);
     } catch (cause) {
       setStatus(caughtErrorMessage(cause, 'Refresh the live Blacksmith authority before repairing.'));
@@ -1063,7 +1065,18 @@ export default function ShuttleControl({ control }: Props) {
     setPending(true);
     setStatus('');
     try {
-      const result = await repairConsolesFromBlacksmith(command);
+      const outcome = await commands.send(action);
+      if (outcome.kind === 'dropped') return;
+      if (!hasCurrentBlacksmithRepairAuthority(authority)) {
+        setRepairRecovery(null);
+        setStatus('Blacksmith repair authority changed. Refresh the live console before retrying.');
+        return;
+      }
+      if (outcome.kind === 'error') {
+        setStatus(outcome.error.message);
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         setRepairRecovery({ stale: result, authority });
         setRepairSystemIds([...command.systemIds]);
@@ -1073,8 +1086,6 @@ export default function ShuttleControl({ control }: Props) {
         setStatus(`Repaired ${result.systemIds.length} console${result.systemIds.length === 1 ? '' : 's'} // ${result.materialsRemaining} materials remain.`);
         setRepairSystemIds([]);
       }
-    } catch (cause) {
-      setStatus(caughtErrorMessage(cause, 'Blacksmith repair failed.'));
     } finally {
       setPending(false);
     }

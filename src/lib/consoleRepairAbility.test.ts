@@ -1,11 +1,8 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
-import { consoleRepairAbilityFor, repairConsolesWithShuttle } from './consoleRepairAbility';
+import { ClientGuardError, createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type CommandHandler } from './inMemoryCommandTransport';
+import { consoleRepairAbilityFor, consoleRepairAction } from './consoleRepairAbility';
 
 /** Seat a holder aboard the shuttle's printed owner ship with the shuttle docked at home. */
 function seat(shuttleId: 'philia' | 'blacksmith', ownerRoleId: string, homeShipId: string, consoleRoleId = ownerRoleId) {
@@ -39,19 +36,17 @@ function seat(shuttleId: 'philia' | 'blacksmith', ownerRoleId: string, homeShipI
 }
 
 const commandFor = (hostShipId: string) => ({
-  requestId: 'repair-1', systemIds: ['storage', 'reactor'],
+  systemIds: ['storage', 'reactor'],
   expectedControlRevision: 2, expectedRepairRevision: 2,
   expectedCycle: 4, expectedHostShipId: hostShipId,
 });
 
-const committed = (shuttleId: string, hostShipId: string) => ({ data: {
-  status: 'committed', sessionId: 's1', requestId: 'repair-1', shuttleId,
+const committed = (shuttleId: string, hostShipId: string): CommandHandler => (_callable, payload) => ({
+  status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId, shuttleId,
   hostShipId, systemIds: ['reactor', 'storage'], materialsRemaining: 4, cycle: 4, repairRevision: 3,
-} });
-
-beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
 });
+
+beforeEach(() => useSessionStore.getState().reset());
 
 it('reads each console-repair craft owner and home ship from the vessel registry', () => {
   expect(consoleRepairAbilityFor('philia')).toMatchObject({
@@ -67,32 +62,41 @@ it('reads each console-repair craft owner and home ship from the vessel registry
 
 it('repairs from the reference Philia through its own callable and validates the reply', async () => {
   seat('philia', 'dione-engineer', 'dione');
-  mocks.call.mockResolvedValue(committed('philia', 'dione'));
-  await expect(repairConsolesWithShuttle('philia', commandFor('dione'))).resolves.toEqual({
+  const transport = createInMemoryCommandTransport(committed('philia', 'dione'));
+
+  const result = await createCommandClient(transport, () => 'repair-1')
+    .send(consoleRepairAction('philia', commandFor('dione')));
+
+  expect(transport.calls).toEqual([{ callable: 'repairConsolesFromPhilia', payload: {
+    sessionId: 's1', requestId: 'repair-1', ...commandFor('dione'),
+  } }]);
+  expect(result).toEqual({ kind: 'reply', reply: {
     status: 'committed', hostShipId: 'dione', systemIds: ['reactor', 'storage'],
     materialsRemaining: 4, cycle: 4, repairRevision: 3,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'repairConsolesFromPhilia');
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1', ...commandFor('dione') });
+  } });
 });
 
 it('lets a handed-off Blacksmith holder repair from another console', async () => {
   seat('blacksmith', 'icebreaker-engineer', 'icebreaker', 'icebreaker-captain');
-  mocks.call.mockResolvedValue(committed('blacksmith', 'icebreaker'));
-  await expect(repairConsolesWithShuttle('blacksmith', commandFor('icebreaker')))
-    .resolves.toMatchObject({ status: 'committed', hostShipId: 'icebreaker' });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'repairConsolesFromBlacksmith');
+  const transport = createInMemoryCommandTransport(committed('blacksmith', 'icebreaker'));
+
+  const result = await createCommandClient(transport)
+    .send(consoleRepairAction('blacksmith', commandFor('icebreaker')));
+
+  expect(result).toMatchObject({ kind: 'reply', reply: { status: 'committed', hostShipId: 'icebreaker' } });
+  expect(transport.calls.map(({ callable }) => callable)).toEqual(['repairConsolesFromBlacksmith']);
 });
 
-it('keeps Philia repairs on the Dione Engineer console before calling the backend', async () => {
+it('keeps Philia repairs on the Dione Engineer console before sending', () => {
   seat('philia', 'dione-engineer', 'dione', 'dione-captain');
-  await expect(repairConsolesWithShuttle('philia', commandFor('dione')))
-    .rejects.toThrow('Only the current Dione Engineer holding Philia at its in-group dock may repair during Coordination.');
-  expect(mocks.call).not.toHaveBeenCalled();
+
+  const build = () => consoleRepairAction('philia', commandFor('dione'));
+  expect(build).toThrow(ClientGuardError);
+  expect(build).toThrow('Only the current Dione Engineer holding Philia at its in-group dock may repair during Coordination.');
 });
 
-it('refuses a craft without a declared console-repair ability', async () => {
+it('refuses a craft without a declared console-repair ability', () => {
   seat('philia', 'dione-engineer', 'dione');
-  await expect(repairConsolesWithShuttle('macaw', commandFor('dione'))).rejects.toThrow(/no console repair/i);
-  expect(mocks.call).not.toHaveBeenCalled();
+
+  expect(() => consoleRepairAction('macaw', commandFor('dione'))).toThrow(/no console repair/i);
 });
