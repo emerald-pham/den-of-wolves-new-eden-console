@@ -190,8 +190,8 @@ it('keeps a failed request id for exact replay and exposes pending and error sta
   expect(within(repair).getByRole('button', { name: 'Repairing consoles…' })).toBeDisabled();
   const firstCommand = mocks.repair.mock.calls[0]![0];
 
-  await act(async () => rejectFirst(new Error('Connection lost before confirmation.')));
-  expect(await within(repair).findByRole('alert')).toHaveTextContent('Connection lost before confirmation.');
+  await act(async () => rejectFirst(Object.assign(new Error('Connection lost before confirmation.'), { code: 'functions/unavailable' })));
+  expect(await within(repair).findByRole('alert')).toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
   const retry = within(repair).getByRole('button', { name: 'Retry exact repair request' });
   fireEvent.click(retry);
   await waitFor(() => expect(mocks.repair).toHaveBeenCalledTimes(2));
