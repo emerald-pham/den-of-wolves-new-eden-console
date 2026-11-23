@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PdfFighterAcePermissionView, PdfFighterAceSourceId } from '@/types/game';
-import { getPdfFighterAcePermissionView, grantPdfFighterAcePermission } from '@/lib/pdfFighterAceService';
+import { pdfFighterAcePermissionAction, pdfFighterAcePermissionRead } from '@/lib/pdfFighterAceService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { PdfFighterAcePermissionPanel } from './Pc09SpecialistPresenters';
 
 export default function PdfFighterAcePermissionControl({
@@ -10,18 +11,26 @@ export default function PdfFighterAcePermissionControl({
 }: Readonly<{ sourceId: PdfFighterAceSourceId; enabled: boolean; refreshKey?: number }>) {
   const [view, setView] = useState<PdfFighterAcePermissionView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const commands = useCommandClient();
 
   const refresh = useCallback(async () => {
     if (!enabled) return;
-    try {
-      const next = await getPdfFighterAcePermissionView(sourceId);
-      setView(next);
-      setLoadError(null);
-    } catch (cause) {
+    let spec;
+    try { spec = pdfFighterAcePermissionRead(sourceId); } catch (guard) {
+      // Client-authored role guidance, shown before anything is sent.
       setView(null);
-      setLoadError(cause instanceof Error ? cause.message : 'Fighter Ace permission is unavailable.');
+      setLoadError(guard instanceof Error ? guard.message : 'Fighter Ace permission is unavailable.');
+      return;
     }
-  }, [enabled, sourceId]);
+    const outcome = await commands.read(spec);
+    if (outcome.kind === 'error') {
+      setView(null);
+      setLoadError(outcome.error.message);
+      return;
+    }
+    setView(outcome.reply);
+    setLoadError(null);
+  }, [commands, enabled, sourceId]);
 
   useEffect(() => { void refresh(); }, [refresh, refreshKey]);
 
@@ -31,7 +40,10 @@ export default function PdfFighterAcePermissionControl({
   </section>;
 
   return <PdfFighterAcePermissionPanel view={view} onGrant={async (input) => {
-    await grantPdfFighterAcePermission(input);
+    const outcome = await commands.send(pdfFighterAcePermissionAction(input));
+    if (outcome.kind === 'dropped') return;
+    // The presenter shows its own static copy for a refused grant.
+    if (outcome.kind === 'error') throw new Error(outcome.error.message);
     await refresh();
   }} />;
 }
