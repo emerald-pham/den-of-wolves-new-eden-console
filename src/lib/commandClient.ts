@@ -123,9 +123,10 @@ const REFUSAL_KINDS = new Set<NormalizedCommandError['kind']>([
  * the request id, so resending the same action is an exact retry. A confirmed
  * rejection (by code or by a server-declared refusal kind) starts the next send
  * fresh, unless the action opts in with `keepsUnknownRequestOnRefusal`. A send the module never made
- * (`notSent`) is known. This is the one retry rule: the session outbox, its
- * attempt ledgers and every panel use it, through `causeOutcomeUnknown` for a
- * raw server failure.
+ * (`notSent`) is known. The session module's attempt ledgers and every panel
+ * use this rule, through `causeOutcomeUnknown` for a raw server failure. The
+ * session outbox does not: it decides what to queue for replay with its own
+ * transient-error rule, `isTransientCommandError` in `sessionService.ts`.
  */
 export function commandOutcomeUnknown(error: NormalizedCommandError): boolean {
   return error.notSent !== true && !CONFIRMED_REJECTION_CODES.has(error.code) && !REFUSAL_KINDS.has(error.kind);
