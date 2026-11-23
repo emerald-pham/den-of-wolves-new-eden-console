@@ -12,6 +12,7 @@ import type * as FirestoreModule from '@/lib/firestore';
 import type * as ScoutRequestServiceModule from '@/lib/scoutRequestService';
 import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairService';
 import type * as ServiceShuttleRechargeServiceModule from '@/lib/serviceShuttleRechargeService';
+import type * as ShuttleDepartureServiceModule from '@/lib/shuttleDepartureService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
 import { createCommandClient } from '@/lib/commandClient';
@@ -28,6 +29,8 @@ function committedShuttleReply(callable: string, payload: Readonly<Record<string
       return { status: 'committed', ...payload, holderUid: payload.targetUid };
     case 'evacuateShuttleSurvivorsCommand':
       return { status: 'committed', ...payload };
+    case 'requestShuttleDeparture':
+      return { status: 'requested', ...payload };
     default:
       throw new Error(`No in-memory reply for ${callable}.`);
   }
@@ -86,12 +89,12 @@ vi.mock('@/lib/firestore', async (importOriginal) => ({
     return vi.fn();
   }),
 }));
-vi.mock('@/lib/shuttleDepartureService', () => ({
+vi.mock('@/lib/shuttleDepartureService', async (importOriginal) => ({
+  ...(await importOriginal<typeof ShuttleDepartureServiceModule>()),
   beginShuttleTransit: vi.fn().mockResolvedValue(undefined),
   completeShuttleArrival: vi.fn().mockResolvedValue({
     hostShipId: 'icebreaker', arrivedAt: '2026-09-22T12:00:00.000Z',
   }),
-  requestShuttleDeparture: vi.fn().mockResolvedValue(undefined),
   retargetShuttleTransit: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@/lib/shuttleCargoService', () => ({
@@ -130,7 +133,7 @@ const { dismissPressDispatch, publishPressDispatch } = await import('@/lib/press
 const { releaseConsoleRole, selectConsoleRole } = await import('@/lib/sessionService');
 const { subscribeConnectedPlayers } = await import('@/lib/firestore');
 const { subscribeShuttleDeparture } = await import('@/lib/firestore');
-const { beginShuttleTransit, completeShuttleArrival, requestShuttleDeparture, retargetShuttleTransit } =
+const { beginShuttleTransit, completeShuttleArrival, retargetShuttleTransit } =
   await import('@/lib/shuttleDepartureService');
 const { canReplayShuttleCargoTransfer, transferShuttleCargo, replayShuttleCargoTransfer } =
   await import('@/lib/shuttleCargoService');
@@ -253,8 +256,6 @@ beforeEach(() => {
     return vi.fn();
   });
   shuttleCommands = createInMemoryCommandTransport(committedShuttleReply);
-  vi.mocked(requestShuttleDeparture).mockReset();
-  vi.mocked(requestShuttleDeparture).mockResolvedValue(undefined);
   vi.mocked(beginShuttleTransit).mockReset();
   vi.mocked(beginShuttleTransit).mockResolvedValue(undefined);
   vi.mocked(retargetShuttleTransit).mockReset();
@@ -2950,9 +2951,54 @@ it('lets the current holder request a local departure during open airspace witho
   await user.selectOptions(screen.getByLabelText('Destination ship'), 'icebreaker');
   await user.click(screen.getByRole('button', { name: 'Request departure' }));
 
-  expect(requestShuttleDeparture).toHaveBeenCalledWith('starlight', 'icebreaker', 4, 2);
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent('Departure requested to Icebreaker.');
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'requestShuttleDeparture', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'starlight',
+    destinationShipId: 'icebreaker', expectedControlRevision: 4, expectedCycle: 2,
+  } }]));
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Departure requested to Icebreaker.');
   expect(screen.getByText('Shuttle location // Docked // AEGIS')).toBeVisible();
+});
+
+it('shows static movement copy, not server text, when the server reports a shuttle movement conflict', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['wing-commander', 'icebreaker-miner'], activeVesselIds: ['aegis', 'icebreaker'],
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2026-01-01T00:05:00.000Z', openAirspaceEndsAt: '2099-01-01T00:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
+    shuttleDockings: [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-01-01T00:00:00.000Z' }],
+    shuttleControl: { starlight: {
+      shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u1', holderUid: 'u1', revision: 4,
+    } },
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander',
+    fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  shuttleCommands.handle(() => {
+    throw Object.assign(new Error('raw server detail'), {
+      code: 'functions/failed-precondition',
+      details: { commandError: 'conflict', movementConflict: {
+        type: 'shuttle-movement-conflict', sessionId: 's1', shuttleId: 'starlight',
+        current: { status: 'docked', docking: {
+          shuttleId: 'starlight', shipId: 'aegis', dockedAt: '2026-01-01T00:00:00.000Z',
+        } },
+      } },
+    });
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  await user.selectOptions(screen.getByLabelText('Destination ship'), 'icebreaker');
+  await user.click(screen.getByRole('button', { name: 'Request departure' }));
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(await within(control).findByText('Shuttle movement changed; the current server location is available.'))
+    .toBeVisible();
+  expect(control).not.toHaveTextContent('raw server detail');
 });
 
 it('disables departure as soon as the airspace deadline passes without a session update', () => {
@@ -2998,7 +3044,7 @@ it('disables departure as soon as the airspace deadline passes without a session
     expect(destination).toBeDisabled();
     expect(departure).toBeDisabled();
     expect(screen.getByText('Departure requests open when airspace is open.')).toBeVisible();
-    expect(requestShuttleDeparture).not.toHaveBeenCalled();
+    expect(shuttleCommands.calls).toEqual([]);
   } finally {
     unmount();
     vi.useRealTimers();
@@ -3042,9 +3088,10 @@ it('lets the SNN holder request departure during AEGIS-authorized restricted air
   await user.selectOptions(within(departure).getByLabelText('Destination ship'), 'icebreaker');
   await user.click(within(departure).getByRole('button', { name: 'Request departure' }));
 
-  expect(requestShuttleDeparture).toHaveBeenCalledWith(
-    'snn-press-shuttle', 'icebreaker', 4, 2,
-  );
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'requestShuttleDeparture', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'snn-press-shuttle',
+    destinationShipId: 'icebreaker', expectedControlRevision: 4, expectedCycle: 2,
+  } }]));
 });
 
 it('shows an authorized departure as awaiting transit and hides departure controls from a non-holder', () => {
@@ -3122,6 +3169,44 @@ it('lets the holder enter transit from an authorized departure without a duplica
     .toBeVisible();
   await act(async () => transitRequest.resolve());
   expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent('Transit begun to Icebreaker.');
+});
+
+it('shows normalised copy, not server text, when beginning transit is rejected', async () => {
+  const user = userEvent.setup();
+  vi.mocked(beginShuttleTransit).mockRejectedValueOnce(Object.assign(new Error('raw server detail'), {
+    code: 'functions/permission-denied',
+  }));
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['wing-commander', 'icebreaker-miner'], activeVesselIds: ['aegis', 'icebreaker'],
+    turnPhase: {
+      turn: 2, teamPhaseEndsAt: '2026-01-01T00:05:00.000Z', openAirspaceEndsAt: '2099-01-01T00:20:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+    },
+    shuttleControl: { starlight: {
+      shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u1', holderUid: 'u1', revision: 3,
+    } },
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander' });
+  vi.mocked(subscribeShuttleDeparture).mockImplementation((_sessionId, _shuttleId, onDeparture) => {
+    onDeparture({
+      status: 'requested', requestId: 'departure-1', shuttleId: 'starlight', holderUid: 'u1',
+      fleetGroupId: 'fleet-1', originShipId: 'aegis', destinationShipId: 'icebreaker', cycle: 2,
+      controlRevision: 3, requestedAt: '2026-01-01T00:10:00.000Z',
+    });
+    return vi.fn();
+  });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  render(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  await user.click(screen.getByRole('button', { name: 'Begin transit' }));
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(await within(control).findByText('This command is not available to the current station.')).toBeVisible();
+  expect(control).not.toHaveTextContent('raw server detail');
 });
 
 it('shows authoritative transit without a docking or departure action', () => {
@@ -3415,7 +3500,8 @@ it('ignores a deferred manual retry after identity changes and preserves the new
     <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
   </Routes></MemoryRouter>);
 
-  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Retry arrival.');
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' }))
+    .toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
   const arrival = screen.getByRole('region', { name: 'Shuttle departure' });
   await userEvent.setup().click(within(arrival).getByRole('button', { name: 'Retry arrival' }));
   await waitFor(() => expect(completeShuttleArrival).toHaveBeenCalledTimes(2));
