@@ -48,7 +48,9 @@ async function componentScript() {
     plugins: [{
       name: 'proof-smoke-access-ports',
       setup(builder) {
-        builder.onResolve({ filter: /^@\/(store\/useSessionStore|lib\/(consoleAccess|fleetAlertService|commandErrors))$/ }, args => ({
+        // The control sends through the client command module (#486), so the inert
+        // ports are the action builder and the injected command client.
+        builder.onResolve({ filter: /^@\/(store\/useSessionStore|lib\/(consoleAccess|fleetAlertService|commandClientContext))$/ }, args => ({
           path: args.path,
           namespace: 'proof-port',
         }));
@@ -58,9 +60,9 @@ async function componentScript() {
             ? 'export const useSessionStore=select=>select(window.__proofState);'
             : args.path.endsWith('consoleAccess')
               ? 'export const useConsoleAccess=()=>window.__proofAccess;'
-              : args.path.endsWith('commandErrors')
-                ? 'export const normalizeCommandError=error=>({message:error.message});'
-                : 'export async function setFleetRedAlert(active,text){window.__proofCalls.push({active,...(text===undefined?{}:{text})});}',
+              : args.path.endsWith('commandClientContext')
+                ? 'export const useCommandClient=()=>({async send(spec){window.__proofCalls.push(spec.payload);return {kind:"reply",reply:{}};}});'
+                : 'export const fleetRedAlertAction=(active,text)=>({callable:"setFleetRedAlert",payload:{active,...(text===undefined?{}:{text})}});',
         }));
       },
     }],
