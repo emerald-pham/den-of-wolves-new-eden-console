@@ -17,6 +17,7 @@ import {
   type SameTableTradeResource,
 } from './sameTableTradePolicy';
 import { replacementRoleFor } from './replacementRoles';
+import { playerRecordMeets, requireSignedInUid } from './actor';
 
 type TradeDatabase = Pick<Firestore, 'doc' | 'collection' | 'runTransaction'>;
 type Data = Record<string, unknown>;
@@ -50,7 +51,6 @@ interface InventoryRecord {
 
 export interface SameTableTradeCallableDependencies {
   readonly db: TradeDatabase;
-  readonly requireUid: (auth: { readonly uid: string } | undefined) => string;
   readonly requireNonterminalSessionPhase: (phase: unknown) => void;
   readonly requireFacilitatorInstance: (
     tx: Transaction,
@@ -58,7 +58,6 @@ export interface SameTableTradeCallableDependencies {
     uid: string,
     instanceId: string,
   ) => Promise<unknown>;
-  readonly isActivePlayer: (player: DocumentSnapshot) => boolean;
   readonly shipForRole: (roleId: unknown) => string | undefined;
   readonly serverTimestamp: () => unknown;
 }
@@ -286,15 +285,20 @@ interface RosterPlayer {
   readonly fleetGroupId: string | null;
 }
 
+/** A trading player: an active, present player record (actor.ts). */
+function isActiveTradingPlayer(player: DocumentSnapshot, now: Date): boolean {
+  return playerRecordMeets(['active-player', 'player-role'], player, now);
+}
+
 function readRoster(
   snapshot: QuerySnapshot,
-  isActivePlayer: (player: DocumentSnapshot) => boolean,
   shipForRole: (roleId: unknown) => string | undefined,
 ): RosterPlayer[] {
+  const now = new Date();
   return snapshot.docs.map((player) => {
     const data = player.data() ?? {};
     const role = typeof data.role === 'string' ? data.role : null;
-    const active = role === 'player' && isActivePlayer(player);
+    const active = isActiveTradingPlayer(player, now);
     const rawGroup = data.fleetGroupId;
     const fleetGroupId = typeof rawGroup === 'string' && rawGroup.trim() === rawGroup &&
       rawGroup.length > 0 && rawGroup.length <= 128 ? rawGroup : null;
@@ -310,7 +314,8 @@ function readRoster(
   });
 }
 
-function requireActivePlayer(
+/** The roster entry of an active trading player who has a ship table and fleet group. */
+function requireSeatedTrader(
   roster: readonly RosterPlayer[],
   uid: string,
   label: string,
@@ -367,12 +372,8 @@ async function handleErrors<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-function authenticatedUid(
-  dependencies: SameTableTradeCallableDependencies,
-  request: RawCallableRequest,
-): string {
-  const uid = request.auth?.uid;
-  return dependencies.requireUid(typeof uid === 'string' && uid.length > 0 ? { uid } : undefined);
+function authenticatedUid(request: RawCallableRequest): string {
+  return requireSignedInUid(request.auth, 'Sign in before joining a session.');
 }
 
 function requireSessionId(data: Data): string {
@@ -441,7 +442,7 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
 
   const attestPlayerHeldTokenBaseline = async (request: RawCallableRequest) => handleErrors(async () => {
     const data = requireRequestData(request.data);
-    const uid = authenticatedUid(dependencies, request);
+    const uid = authenticatedUid(request);
     const sessionId = requireSessionId(data);
     const targetUid = safeSegment(data.targetUid, 'targetUid');
     const instanceId = safeSegment(data.instanceId, 'instanceId');
@@ -456,8 +457,7 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
       const stateRef = db.doc(stateDocPath(sessionId));
       const state = await readRevision(tx, stateRef, sessionId);
       ensureSessionExists(sessionSnapshot);
-      if (!targetSnapshot.exists || !dependencies.isActivePlayer(targetSnapshot) ||
-          targetSnapshot.get('role') !== 'player') {
+      if (!isActiveTradingPlayer(targetSnapshot, new Date())) {
         throw new HttpsError('failed-precondition', 'The baseline target must be an active player.');
       }
       if (inventorySnapshot.exists) {
@@ -507,7 +507,7 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
 
   const createSameTableTradeOffer = async (request: RawCallableRequest) => handleErrors(async () => {
     const data = requireRequestData(request.data);
-    const uid = authenticatedUid(dependencies, request);
+    const uid = authenticatedUid(request);
     const sessionId = requireSessionId(data);
     const offerId = canonicalUuid(data.offerId, 'offerId');
     const toUid = safeSegment(data.recipientUid, 'recipientUid');
@@ -519,8 +519,8 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
       const existingOfferSnapshot = await tx.get(offerRef);
       ensureSessionExists(sessionSnapshot);
       const playersSnapshot = await tx.get(db.collection(`sessions/${sessionId}/players`)) as QuerySnapshot;
-      const roster = readRoster(playersSnapshot, dependencies.isActivePlayer, dependencies.shipForRole);
-      const sender = requireActivePlayer(roster, uid, 'sender');
+      const roster = readRoster(playersSnapshot, dependencies.shipForRole);
+      const sender = requireSeatedTrader(roster, uid, 'sender');
       if (existingOfferSnapshot.exists) {
         const existingOffer = requireOfferData(existingOfferSnapshot.data(), sessionId, offerId);
         if (!offerRequestMatches(existingOffer, uid, toUid, quantities)) {
@@ -538,7 +538,7 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
       const stateRef = db.doc(stateDocPath(sessionId));
       const state = await readRevision(tx, stateRef, sessionId);
 
-      const recipient = requireActivePlayer(roster, toUid, 'recipient');
+      const recipient = requireSeatedTrader(roster, toUid, 'recipient');
       requireSameTableAndFleet(sender, recipient);
       const senderInventory = requireInventoryRecord(senderInventorySnapshot, sessionId, uid);
       const recipientInventory = requireInventoryRecord(recipientInventorySnapshot, sessionId, toUid);
@@ -579,7 +579,7 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
 
   const acceptSameTableTradeOffer = async (request: RawCallableRequest) => handleErrors(async () => {
     const data = requireRequestData(request.data);
-    const uid = authenticatedUid(dependencies, request);
+    const uid = authenticatedUid(request);
     const sessionId = requireSessionId(data);
     const offerId = canonicalUuid(data.offerId, 'offerId');
     return db.runTransaction(async (tx) => {
@@ -595,8 +595,8 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
       // Exact recovery still requires the requesting recipient's current access.
       // The other participant may have left the historical table after commit.
       const playersSnapshot = await tx.get(db.collection(`sessions/${sessionId}/players`)) as QuerySnapshot;
-      const roster = readRoster(playersSnapshot, dependencies.isActivePlayer, dependencies.shipForRole);
-      const recipient = requireActivePlayer(roster, uid, 'recipient');
+      const roster = readRoster(playersSnapshot, dependencies.shipForRole);
+      const recipient = requireSeatedTrader(roster, uid, 'recipient');
 
       const receiptRef = db.doc(receiptDocPath(sessionId, offerId));
       const receiptSnapshot = await tx.get(receiptRef);
@@ -646,7 +646,7 @@ export function createSameTableTradeCallables(dependencies: SameTableTradeCallab
         precondition('This offer is no longer pending and has no matching receipt.');
       }
       dependencies.requireNonterminalSessionPhase(sessionSnapshot.get('phase'));
-      const sender = requireActivePlayer(roster, storedOffer.fromUid, 'sender');
+      const sender = requireSeatedTrader(roster, storedOffer.fromUid, 'sender');
       requireSameTableAndFleet(sender, recipient);
       requireRevisionCoversInventories(state.revision, senderInventory, recipientInventory);
       if (sender.tableId !== storedOffer.tableId || recipient.tableId !== storedOffer.tableId ||

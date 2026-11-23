@@ -884,10 +884,8 @@ const db = getFirestore();
 
 const sameTableTradeCallables = createSameTableTradeCallables({
   db,
-  requireUid,
   requireNonterminalSessionPhase,
   requireFacilitatorInstance,
-  isActivePlayer,
   shipForRole,
   serverTimestamp: () => FieldValue.serverTimestamp(),
 });
