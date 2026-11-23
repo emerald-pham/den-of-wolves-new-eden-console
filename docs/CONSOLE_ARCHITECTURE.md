@@ -22,6 +22,7 @@ defaults.
 | Fleet command wording, core telemetry and status strip | `src/components/FleetRoleConsoleTemplate.tsx` |
 | Shuttle guards and role selection | `src/routes/ShuttleConsole.tsx` |
 | Shuttle layout, position display and capability slots | `src/components/ShuttleConsoleTemplate.tsx` |
+| Shared vessel abilities: engineering-shuttle console Repair and small-ship Repair Drones | Opt-in `consoleRepair` / `repairDrones` in the vessel definition, read by `src/lib/consoleRepairAbility.ts` and `src/lib/repairDronesAbility.ts` |
 
 The existing resources, population and role catalogs are derived views of the
 vessel definitions. Consumers keep importing those public catalogs; editing a
@@ -123,6 +124,12 @@ capability map in `ShuttleConsoleTemplate`. Each capability declares workspace
 or instrument placement there. Role actions use `RoleConsoleTemplate` beneath
 the captain assignment in the shared ship gameplay pane; status and auxiliary
 instruments remain in the DRADIS rail.
+
+A vessel that shares a printed ability with an existing one declares its
+values (callable, ledger or cost, console limits and copy) in that ability's
+opt-in configuration; owner roles and home ships come from the registry. Add a
+thin binding beside the existing ones rather than copying the ability module.
+Each vessel keeps the actor rule its callable enforces.
 
 The initial manifest and visits are derived from the vessel definition. A
 missing server docking field uses that initial manifest for legacy sessions;
