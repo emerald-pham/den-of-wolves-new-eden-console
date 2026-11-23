@@ -44,6 +44,14 @@ Its transport is the only client code that calls the Functions SDK; the
 session outbox sends its queued commands through the same transport.
 _Avoid_: Callable call, request, mutation
 
+**Command receipt**:
+The private server record of one game action's request id: the command's
+fingerprint and the reply it committed, replied stale or left unchanged. A retry
+with the same fingerprint replays that reply; any other reuse is refused. The
+command-receipt module runs the receipt, replay, audit and stale steps inside
+the action's own transaction.
+_Avoid_: Idempotency record, request log
+
 ### Facilitator
 
 **Facilitator feed**:

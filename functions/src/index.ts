@@ -801,6 +801,12 @@ import {
   type CommandPayloadValue,
 } from './commandIdempotency';
 import {
+  legacyCommandPaths,
+  runCommandReceipt,
+  type CommandReplayAudit,
+  type CommandStepResult,
+} from './commandReceipt';
+import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
   FLEET_TICKER_PRIORITIES,
@@ -1720,18 +1726,6 @@ type TurnAdvanceEvent = Readonly<{
   reason: 'expiry' | 'override';
 }>;
 
-function txSetIfSupported(
-  tx: Transaction,
-  reference: DocumentReference,
-  value: Record<string, unknown>,
-): void {
-  // A few legacy unit fixtures model only update/get transactions. Production
-  // Firestore transactions always expose set; keeping the compatibility guard
-  // lets those fixtures continue to exercise the authority path.
-  const setter = (tx as unknown as { set?: (ref: DocumentReference, data: Record<string, unknown>) => void }).set;
-  if (typeof setter === 'function') setter.call(tx, reference, value);
-}
-
 function writeFleetTickerAudit(
   tx: Transaction,
   sessionId: string,
@@ -1740,7 +1734,7 @@ function writeFleetTickerAudit(
   messageId: string | undefined,
   serverTime: string,
 ): void {
-  txSetIfSupported(tx, db.doc(`sessions/${sessionId}/events/fleet-ticker-${stream.revision}`),
+  tx.set(db.doc(`sessions/${sessionId}/events/fleet-ticker-${stream.revision}`),
     buildPrivacySafeEventRecord({
       type: 'fleet-ticker',
       payload: {
@@ -4864,7 +4858,7 @@ function writeVesselActionAudit(
   requestId: string,
   revision: number,
 ): void {
-  txSetIfSupported(tx, auditRef, buildActionAuditRecord({
+  tx.set(auditRef, buildActionAuditRecord({
     sessionId, actorUid, actorRoleId, action, phase, requestId, revision,
     outcome: 'committed', resolutionSource: 'facilitator',
     createdAt: FieldValue.serverTimestamp(),
@@ -4911,8 +4905,7 @@ function writeActionAuditDetail(
   binding: ReceiptBoundActionAudit,
   detail: ActionAuditDetail,
 ): void {
-  txSetIfSupported(
-    tx,
+  tx.set(
     db.doc(`sessions/${binding.sessionId}/actionAuditDetails/${binding.requestId}`),
     buildActionAuditDetailRecord(binding, detail, FieldValue.serverTimestamp()),
   );
@@ -4942,7 +4935,7 @@ function writeShipDamageActionAudit(
   requestId: string,
   revision: number,
 ): void {
-  txSetIfSupported(tx, auditRef, buildActionAuditRecord({
+  tx.set(auditRef, buildActionAuditRecord({
     sessionId, actorUid, actorRoleId, action: 'ship-damage', phase, requestId, revision,
     outcome: 'committed', resolutionSource: 'server-random',
     createdAt: FieldValue.serverTimestamp(),
@@ -5013,7 +5006,7 @@ function ensureVesselActionAuditForReplay(
 
   // Older receipts predate standardized action audits. Replays may safely add
   // their original metadata once, using the bound receipt envelope only.
-  txSetIfSupported(tx, auditRef, record);
+  tx.set(auditRef, record);
 }
 
 function ensureShipDamageActionAuditForReplay(
@@ -5102,7 +5095,7 @@ function ensureShipDamageActionAuditForReplay(
     return;
   }
 
-  txSetIfSupported(tx, auditRef, record);
+  tx.set(auditRef, record);
 }
 
 function ensureRepairAllShipDamageActionAuditForReplay(
@@ -5141,38 +5134,33 @@ function ensureRepairAllShipDamageActionAuditForReplay(
   );
 }
 
-function ensureFighterConstructionActionAuditForReplay(
-  tx: Transaction,
-  auditSnapshot: DocumentSnapshot,
-  auditRef: DocumentReference,
-  sessionId: string,
+/**
+ * A fighter build receipt replays only for its own request, wing and revision.
+ * A stale reply was never audited; a committed one binds its original revision,
+ * role and phase. Construction is the printed Construction Bay rule applied to
+ * the Wing Commander's choice, whether a player or a GM console instance
+ * submits it.
+ */
+function fighterConstructionReplayAudit(
+  result: Record<string, unknown>,
   actorUid: string,
+  sessionId: string,
   requestId: string,
   wingId: string,
   expectedRevision: number,
-  result: Record<string, unknown>,
-): void {
-  const mismatch = () => commandError(
-    'failed-precondition',
-    'This fighter construction receipt does not match its standardized audit request.',
-    'conflict',
-  );
+): CommandReplayAudit {
   if (result.sessionId !== sessionId || result.requestId !== requestId ||
+      result.actorUid !== actorUid || result.idempotencyKey !== requestId ||
       result.vesselId !== 'aegis' || result.auditId !== `fighter-build-${requestId}` ||
       result.wingId !== wingId) {
-    throw mismatch();
+    return { kind: 'mismatch' };
   }
   if (result.status === 'stale') {
-    if (result.currentRevision !== result.revision || result.revision === expectedRevision) throw mismatch();
-  } else if (result.status !== 'committed' || result.revision !== expectedRevision + 1) {
-    throw mismatch();
+    return result.currentRevision === result.revision && result.revision !== expectedRevision
+      ? { kind: 'unaudited' } : { kind: 'mismatch' };
   }
-  // Construction is the printed Construction Bay rule applied to the Wing
-  // Commander's choice, whether a player or a GM console instance submits it.
-  ensureVesselActionAuditForReplay(
-    tx, auditSnapshot, auditRef, sessionId, actorUid,
-    'fighter-construction', requestId, result,
-  );
+  if (result.status !== 'committed' || result.revision !== expectedRevision + 1) return { kind: 'mismatch' };
+  return { kind: 'committed', revision: expectedRevision + 1, actorRoleId: result.actorRoleId, phase: result.phase };
 }
 
 function ensureFighterWingCountActionAuditForReplay(
@@ -5725,27 +5713,12 @@ function vesselActionReceiptReply(
 }
 
 /**
- * Before commandReceipts existed, M1 callables stored replay state in several
- * action-specific collections (or only in a public event). A request ID is a
- * single namespace across those actions, so a new callable must fail closed
- * when any foreign legacy record already owns it. The caller may allow its own
+ * A new callable must fail closed when a foreign legacy M1 record already owns
+ * its request id (see `legacyCommandPaths`). The caller may allow its own
  * legacy receipt/event so the retained, fully bound domain replay can run.
  */
 function legacyM1CommandRefs(sessionId: string, requestId: string): readonly DocumentReference[] {
-  return [
-    db.doc(`sessions/${sessionId}/setupMutationRequests/${requestId}`),
-    db.doc(`sessions/${sessionId}/gmResponsibilityRequests/${requestId}`),
-    db.doc(`sessions/${sessionId}/seatMutationRequests/${requestId}`),
-    db.doc(`sessions/${sessionId}/loyaltyAssignmentRequests/${requestId}`),
-    db.doc(`sessionStartRequests/${sessionId}_${requestId}`),
-    db.doc(`sessions/${sessionId}/events/setup-confirm-${requestId}`),
-    db.doc(`sessions/${sessionId}/events/gm-responsibility-${requestId}`),
-    db.doc(`sessions/${sessionId}/events/start-${requestId}`),
-    db.doc(`sessions/${sessionId}/events/seat-claim-${requestId}`),
-    db.doc(`sessions/${sessionId}/events/seat-release-${requestId}`),
-    db.doc(`sessions/${sessionId}/events/${requestId}`),
-    db.doc(`sessions/${sessionId}/events/press-availability-${requestId}`),
-  ];
+  return legacyCommandPaths(sessionId, requestId).map((path) => db.doc(path));
 }
 
 async function rejectForeignLegacyM1Command(
@@ -16738,7 +16711,7 @@ export const setCandidatePlanCheckpoint = onCall<{
       checkedAt,
       revision,
     };
-    txSetIfSupported(tx, receiptRef, {
+    tx.set(receiptRef, {
       fingerprint,
       result,
       createdAt: FieldValue.serverTimestamp(),
@@ -19660,7 +19633,7 @@ export const moveShipToLocation = onCall<{
         identity.requestId, 'move-ship');
       const stale = { status: 'stale' as const, shipId: change.shipId,
         currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     // The request ID is the durable audit identity. It also makes navigation
@@ -19779,7 +19752,7 @@ export const moveShipToLocation = onCall<{
       ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
         identity.requestId, 'move-ship'),
     };
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
@@ -20054,7 +20027,7 @@ export const jumpShip = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'jump-ship');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     if (change.shipId === 'capybara' && session.get('capybaraEnabled') === false) {
@@ -20191,7 +20164,7 @@ export const jumpShip = onCall<{
         phase: vesselActionPhase(session), revision: currentRevision, outcome: 'not-charged',
         occurredAt: now.toISOString(),
       });
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
 
@@ -20411,7 +20384,7 @@ export const jumpShip = onCall<{
           ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
             identity.requestId, 'jump-ship'),
         };
-        txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+        tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
         return reply;
       } catch (cause) {
         if (cause instanceof HttpsError) throw cause;
@@ -20452,7 +20425,7 @@ export const jumpShip = onCall<{
           phase: vesselActionPhase(session), revision: currentRevision, outcome: 'fuel-shortage',
           occurredAt: now.toISOString(), payload: { length: attemptedLength },
         });
-        txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+        tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
         return reply;
       }
     }
@@ -20501,7 +20474,7 @@ export const jumpShip = onCall<{
         phase: vesselActionPhase(session), revision: currentRevision, outcome: 'integrity-locked',
         occurredAt: now.toISOString(),
       });
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
     if (result.status === 'integrity-lockout') {
@@ -20535,7 +20508,7 @@ export const jumpShip = onCall<{
         phase: vesselActionPhase(session), revision, outcome: 'wrong-destination',
         occurredAt: now.toISOString(),
       });
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
     if (result.status === 'drive-failure') {
@@ -20570,7 +20543,7 @@ export const jumpShip = onCall<{
           failureThreshold: upgraded ? 1 : 3,
         },
       });
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
 
@@ -20733,7 +20706,7 @@ export const jumpShip = onCall<{
         ...(ramScoopOreGain > 0 ? { ramScoopOreGain } : {}),
       },
     });
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -20867,7 +20840,7 @@ export const adjudicateFailedJump = onCall<{
         ...vesselActionEnvelope(session, player, uid, shipId, currentRevision,
           change.requestId, 'adjudicate-failed-jump'),
       };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     requireNavigableShip(session, shipId);
@@ -20892,7 +20865,7 @@ export const adjudicateFailedJump = onCall<{
         ...vesselActionEnvelope(session, player, uid, shipId, currentRevision,
           change.requestId, 'adjudicate-failed-jump'),
       };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     if (currentJumpState.lastJumpTurn === currentTurn) {
@@ -20943,7 +20916,7 @@ export const adjudicateFailedJump = onCall<{
         ...vesselActionEnvelope(session, player, uid, shipId, revision,
           change.requestId, 'adjudicate-failed-jump', undefined, null),
       };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: delayed, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: delayed, createdAt: FieldValue.serverTimestamp() });
       return delayed;
     }
     if (!change.destination) {
@@ -21125,7 +21098,7 @@ export const adjudicateFailedJump = onCall<{
       ...vesselActionEnvelope(session, player, uid, shipId, revision,
         change.requestId, 'adjudicate-failed-jump', undefined, null),
     };
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -21167,7 +21140,7 @@ export const setShipConsoleLock = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'console-lock');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const revision = currentRevision + 1;
@@ -21186,7 +21159,7 @@ export const setShipConsoleLock = onCall<{
       ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
         identity.requestId, 'console-lock'),
     };
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
@@ -36968,7 +36941,7 @@ function writeCommissarPurgeAuthorityViews(
 ): void {
   for (const player of players.docs) {
     const projection = commissarPurgeAuthorityProjection(session, player, state, revisions);
-    if (projection) txSetIfSupported(tx, commissarPurgeAuthorityRef(sessionId, player.id), projection);
+    if (projection) tx.set(commissarPurgeAuthorityRef(sessionId, player.id), projection);
   }
 }
 
@@ -37219,7 +37192,7 @@ export const scavengeDestroyedShipStores = onCall<{
           'scavenge-destroyed-ship-stores',
         ),
       };
-      txSetIfSupported(tx, receiptRef, {
+      tx.set(receiptRef, {
         fingerprint, result: stale, createdAt: FieldValue.serverTimestamp(),
       });
       return stale;
@@ -37338,7 +37311,7 @@ export const scavengeDestroyedShipStores = onCall<{
       'ship-store-scavenge', vesselActionPhase(session), change.requestId,
       revisions[change.sourceShipId]!,
     );
-    txSetIfSupported(tx, receiptRef, {
+    tx.set(receiptRef, {
       fingerprint, result, createdAt: FieldValue.serverTimestamp(),
     });
     return result;
@@ -37388,7 +37361,7 @@ export const adjustShipResource = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'adjust-resource');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const inventories = shipResources(session.get('shipResources'));
@@ -37413,7 +37386,7 @@ export const adjustShipResource = onCall<{
       'ship-resource-adjustment', vesselActionPhase(session), identity.requestId,
       currentRevision + 1,
     );
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
@@ -37461,7 +37434,7 @@ export const adjustShipUnrest = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'adjust-unrest');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
@@ -37502,7 +37475,7 @@ export const adjustShipUnrest = onCall<{
       'ship-unrest-adjustment', vesselActionPhase(session), identity.requestId,
       currentRevision + 1,
     );
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -37548,7 +37521,7 @@ export const consentCommissarPurge = onCall<{
           consent.requestId, 'commissar-consent',
         ),
       };
-      txSetIfSupported(tx, receiptRef, {
+      tx.set(receiptRef, {
         fingerprint, result: stale, createdAt: FieldValue.serverTimestamp(),
       });
       return stale;
@@ -37570,7 +37543,7 @@ export const consentCommissarPurge = onCall<{
         captainRoleId,
         vesselRevision: currentRevision,
       };
-      txSetIfSupported(tx, commissarPurgeStateRef(consent.sessionId), {
+      tx.set(commissarPurgeStateRef(consent.sessionId), {
         type: 'commissar-purge-state',
         consents,
         ledger,
@@ -37591,7 +37564,7 @@ export const consentCommissarPurge = onCall<{
         consent.requestId, 'commissar-consent',
       ),
     };
-    txSetIfSupported(tx, receiptRef, {
+    tx.set(receiptRef, {
       fingerprint, result, createdAt: FieldValue.serverTimestamp(),
     });
     return result;
@@ -37638,7 +37611,7 @@ export const applyCommissarPurge = onCall<{
           purge.requestId, 'commissar-purge',
         ),
       };
-      txSetIfSupported(tx, receiptRef, {
+      tx.set(receiptRef, {
         fingerprint, result: stale, createdAt: FieldValue.serverTimestamp(),
       });
       return stale;
@@ -37715,7 +37688,7 @@ export const applyCommissarPurge = onCall<{
       updatedAt: FieldValue.serverTimestamp(),
     });
     const nextState = { consents: nextConsents, ledger: nextLedger };
-    txSetIfSupported(tx, commissarPurgeStateRef(purge.sessionId), {
+    tx.set(commissarPurgeStateRef(purge.sessionId), {
       type: 'commissar-purge-state',
       ...nextState,
       updatedAt: FieldValue.serverTimestamp(),
@@ -37745,7 +37718,7 @@ export const applyCommissarPurge = onCall<{
       unrestBefore: unrest,
       unrestAfter: unrestResult.amount,
     }));
-    txSetIfSupported(tx, receiptRef, {
+    tx.set(receiptRef, {
       fingerprint, result, createdAt: FieldValue.serverTimestamp(),
     });
     return result;
@@ -37771,7 +37744,7 @@ export const getCommissarPurgeAuthority = onCall<{
     const state = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
     const projection = commissarPurgeAuthorityProjection(session, player, state);
     if (!projection) throw new HttpsError('permission-denied', 'The current Commissar or captain role is required.');
-    txSetIfSupported(tx, commissarPurgeAuthorityRef(authorityRequest.sessionId, uid), projection);
+    tx.set(commissarPurgeAuthorityRef(authorityRequest.sessionId, uid), projection);
     return projection;
   });
 });
@@ -37804,7 +37777,7 @@ export const dismissUnrestAlert = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, dismissal.shipId, currentRevision,
         identity.requestId, 'dismiss-unrest');
       const stale = { status: 'stale' as const, shipId: dismissal.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
@@ -37812,7 +37785,7 @@ export const dismissUnrestAlert = onCall<{
     if (!alert) {
       const result = { dismissed: true, ...vesselActionEnvelope(session, player, uid,
         dismissal.shipId, currentRevision, identity.requestId, 'dismiss-unrest') };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
       return result;
     }
     const nextAlerts = { ...alerts };
@@ -37821,7 +37794,7 @@ export const dismissUnrestAlert = onCall<{
     tx.update(sessionRef, { unrestAlerts: nextAlerts, ...vesselActionRevisionPatch(dismissal.shipId, revision), updatedAt: FieldValue.serverTimestamp() });
     const result = { dismissed: true, ...vesselActionEnvelope(session, player, uid,
       dismissal.shipId, revision, identity.requestId, 'dismiss-unrest') };
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
@@ -38477,7 +38450,7 @@ export const addShipDamage = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'add-damage');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     drawEntropy ??= randomInt(0, entropyRange);
@@ -38515,7 +38488,7 @@ export const addShipDamage = onCall<{
       const reply = { destroyed: true,
         ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
           identity.requestId, 'add-damage') };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
 
@@ -38606,7 +38579,7 @@ export const addShipDamage = onCall<{
           requestId: identity.requestId, revision,
         }, { choice: fingerprint.payload, result: reply });
       }
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
     if (nextPopulation !== currentPopulation) {
@@ -38642,7 +38615,7 @@ export const addShipDamage = onCall<{
       sessionId: change.sessionId, actorUid: uid, action: 'ship-damage',
       requestId: identity.requestId, revision: currentRevision + 1,
     }, { choice: fingerprint.payload, result: reply });
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -38758,7 +38731,7 @@ export const adjustShipPopulation = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'adjust-population');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
@@ -38827,7 +38800,7 @@ export const adjustShipPopulation = onCall<{
       'ship-population-adjustment', vesselActionPhase(session), identity.requestId,
       currentRevision + 1,
     );
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -38934,7 +38907,7 @@ export const applyShipCounterSteps = onCall<{
         currentRevision,
         ...envelope,
       };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const revision = currentRevision + 1;
@@ -38958,7 +38931,7 @@ export const applyShipCounterSteps = onCall<{
         tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
         'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
       );
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
 
@@ -39003,7 +38976,7 @@ export const applyShipCounterSteps = onCall<{
         tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
         'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
       );
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
       return reply;
     }
 
@@ -39075,7 +39048,7 @@ export const applyShipCounterSteps = onCall<{
       tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
       'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
     );
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -39305,13 +39278,11 @@ export const buildFighter = onCall<{
   const change = requireFighterBuildRequest(raw);
   const identity = requireVesselActionRequest(raw);
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'fighter-build', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     change.expectedRevision, { shipId: 'aegis', wingId: change.wingId },
   );
   const attackStateRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current`);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   return db.runTransaction(async tx => {
     const [player, session, attackState] = await Promise.all([
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
@@ -39324,130 +39295,131 @@ export const buildFighter = onCall<{
         (!isActivePlayer(player) || player.get('activeConsoleRoleId') !== 'wing-commander')) {
       throw new HttpsError('permission-denied', 'An active Wing Commander console is required.');
     }
-    const [prior, actionAudit] = await Promise.all([tx.get(receiptRef), tx.get(actionAuditRef)]);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'fighter construction');
-    if (replay) {
-      ensureFighterConstructionActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid, identity.requestId,
-        change.wingId, change.expectedRevision, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError(
-        'failed-precondition',
-        'This fighter construction request has a standardized audit without its bound receipt.',
-        'conflict',
-      );
-    }
-
-    requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
-    // A launched wing's strength is fixed at the combat table until the attack releases the fleet.
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError(
-        'failed-precondition',
-        'Replacement fighters cannot be built while a Wolf attack is active.',
-        'invalid-phase',
-      );
-    }
-
-    const currentRevision = vesselActionRevision(session, 'aegis');
-    const currentCounts = fighterWingCounts(session.get('fighterWingCounts'));
-    const currentWing = currentCounts[change.wingId];
-    const capacity = fighterWingCapacity(session.get('shipUpgrades'));
-    if (!currentWing) {
-      throw commandError(
-        'failed-precondition',
-        'Fighter-wing strength is unavailable; wait for a server snapshot before building replacements.',
-        'conflict',
-      );
-    }
-    if (change.expectedRevision !== currentRevision) {
-      const stale = {
-        status: 'stale' as const,
-        sessionId: change.sessionId,
-        requestId: identity.requestId,
-        wingId: change.wingId,
-        count: currentWing.count,
-        fighterWingRevision: currentWing.revision,
-        materials: shipResources(session.get('shipResources')).aegis?.materials ?? 0,
-        capacity,
-        currentRevision,
-        ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
-          identity.requestId, 'fighter-build'),
-      };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    if (currentWing.count >= capacity) {
-      throw commandError(
-        'failed-precondition',
-        `That wing is already at its current ${capacity}-fighter capacity.`,
-        'conflict',
-      );
-    }
-    const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
-    const cycle = parseMaintenanceCycle(cycles.aegis);
-    const currentTurn = sessionTurn(session.get('currentTurn'));
-    if (!cycle || cycle.turn !== currentTurn || !cycle.charges.includes('construction-bay')) {
-      throw commandError(
-        'failed-precondition',
-        'Charge the Construction Bay during this cycle before building replacement fighters.',
-        'invalid-phase',
-      );
-    }
-    const damage = shipDamage(session.get('shipDamage')).aegis;
-    if (damage?.destroyed === true || damage?.damagedSystemIds.includes('construction-bay')) {
-      throw commandError(
-        'failed-precondition',
-        damage.destroyed
-          ? 'AEGIS is destroyed and cannot build replacement fighters.'
-          : 'The Construction Bay is damaged and cannot build replacement fighters.',
-        'conflict',
-      );
-    }
-    const resources = shipResources(session.get('shipResources')).aegis;
-    if (!resources || resources.materials < 1) {
-      throw commandError(
-        'failed-precondition',
-        'AEGIS has no materials available for a replacement fighter.',
-        'conflict',
-      );
-    }
-    const revision = currentRevision + 1;
-    const nextCount = currentWing.count + 1;
-    const reply = {
-      status: 'committed' as const,
-      sessionId: change.sessionId,
-      requestId: identity.requestId,
-      wingId: change.wingId,
-      count: nextCount,
-      fighterWingRevision: currentWing.revision + 1,
-      materials: resources.materials - 1,
-      capacity,
-      ...vesselActionEnvelope(session, player, uid, 'aegis', revision,
-        identity.requestId, 'fighter-build'),
-    };
-    tx.update(sessionRef, {
-      [`fighterWingCounts.${change.wingId}`]: {
-        count: nextCount,
-        revision: currentWing.revision + 1,
-      },
-      'shipResources.aegis.materials': resources.materials - 1,
-      ...vesselActionRevisionPatch('aegis', revision),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    txSetIfSupported(tx, actionAuditRef, buildActionAuditRecord({
-      sessionId: change.sessionId, actorUid: uid, actorRoleId: reply.actorRoleId,
-      action: 'fighter-construction', phase: reply.phase, requestId: identity.requestId,
-      revision, outcome: 'committed', resolutionSource: 'server-rules',
+    const { reply } = await runCommandReceipt(tx, db, {
+      fingerprint,
+      label: 'fighter construction',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    writeActionAuditDetail(tx, {
-      sessionId: change.sessionId, actorUid: uid, action: 'fighter-construction',
-      requestId: identity.requestId, revision,
-    }, { choice: fingerprint.payload, result: reply });
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'fighter-construction',
+        classifyReplay: (result) => fighterConstructionReplayAudit(
+          result, uid, change.sessionId, identity.requestId, change.wingId, change.expectedRevision,
+        ),
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
+        // A launched wing's strength is fixed at the combat table until the attack releases the fleet.
+        if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
+          throw commandError(
+            'failed-precondition',
+            'Replacement fighters cannot be built while a Wolf attack is active.',
+            'invalid-phase',
+          );
+        }
+
+        const currentRevision = vesselActionRevision(session, 'aegis');
+        const currentCounts = fighterWingCounts(session.get('fighterWingCounts'));
+        const currentWing = currentCounts[change.wingId];
+        const capacity = fighterWingCapacity(session.get('shipUpgrades'));
+        if (!currentWing) {
+          throw commandError(
+            'failed-precondition',
+            'Fighter-wing strength is unavailable; wait for a server snapshot before building replacements.',
+            'conflict',
+          );
+        }
+        if (change.expectedRevision !== currentRevision) {
+          return {
+            kind: 'stale',
+            reply: {
+              status: 'stale' as const,
+              sessionId: change.sessionId,
+              requestId: identity.requestId,
+              wingId: change.wingId,
+              count: currentWing.count,
+              fighterWingRevision: currentWing.revision,
+              materials: shipResources(session.get('shipResources')).aegis?.materials ?? 0,
+              capacity,
+              currentRevision,
+              ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
+                identity.requestId, 'fighter-build'),
+            },
+          };
+        }
+        if (currentWing.count >= capacity) {
+          throw commandError(
+            'failed-precondition',
+            `That wing is already at its current ${capacity}-fighter capacity.`,
+            'conflict',
+          );
+        }
+        const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
+        const cycle = parseMaintenanceCycle(cycles.aegis);
+        const currentTurn = sessionTurn(session.get('currentTurn'));
+        if (!cycle || cycle.turn !== currentTurn || !cycle.charges.includes('construction-bay')) {
+          throw commandError(
+            'failed-precondition',
+            'Charge the Construction Bay during this cycle before building replacement fighters.',
+            'invalid-phase',
+          );
+        }
+        const damage = shipDamage(session.get('shipDamage')).aegis;
+        if (damage?.destroyed === true || damage?.damagedSystemIds.includes('construction-bay')) {
+          throw commandError(
+            'failed-precondition',
+            damage.destroyed
+              ? 'AEGIS is destroyed and cannot build replacement fighters.'
+              : 'The Construction Bay is damaged and cannot build replacement fighters.',
+            'conflict',
+          );
+        }
+        const resources = shipResources(session.get('shipResources')).aegis;
+        if (!resources || resources.materials < 1) {
+          throw commandError(
+            'failed-precondition',
+            'AEGIS has no materials available for a replacement fighter.',
+            'conflict',
+          );
+        }
+        const revision = currentRevision + 1;
+        const nextCount = currentWing.count + 1;
+        const committed = {
+          status: 'committed' as const,
+          sessionId: change.sessionId,
+          requestId: identity.requestId,
+          wingId: change.wingId,
+          count: nextCount,
+          fighterWingRevision: currentWing.revision + 1,
+          materials: resources.materials - 1,
+          capacity,
+          ...vesselActionEnvelope(session, player, uid, 'aegis', revision,
+            identity.requestId, 'fighter-build'),
+        };
+        return {
+          kind: 'commit',
+          reply: committed,
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              [`fighterWingCounts.${change.wingId}`]: {
+                count: nextCount,
+                revision: currentWing.revision + 1,
+              },
+              'shipResources.aegis.materials': resources.materials - 1,
+              ...vesselActionRevisionPatch('aegis', revision),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+          audit: {
+            revision,
+            actorRoleId: committed.actorRoleId,
+            phase: committed.phase,
+            detail: { choice: fingerprint.payload, result: committed },
+          },
+        };
+      },
+    });
     return reply;
   });
 });
@@ -39532,7 +39504,7 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
     });
     if (alpha.revision !== change.expectedAlphaRevision || bravo.revision !== change.expectedBravoRevision) {
       const stale = reply('stale', counts);
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const plan = planFighterWingExchange(counts, change.sourceWingId, change.amount, capacity);
@@ -39551,7 +39523,7 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
       'fighterWingCounts.fighter-wing-bravo': plan.counts['fighter-wing-bravo'],
       updatedAt: FieldValue.serverTimestamp(),
     });
-    txSetIfSupported(tx, receiptRef, { fingerprint, result: committed, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result: committed, createdAt: FieldValue.serverTimestamp() });
     return committed;
   });
 });
@@ -39582,7 +39554,7 @@ export const dismissPopulationAlert = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, dismissal.shipId, currentRevision,
         identity.requestId, 'dismiss-population');
       const stale = { status: 'stale' as const, shipId: dismissal.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
@@ -39590,7 +39562,7 @@ export const dismissPopulationAlert = onCall<{
     if (!alert) {
       const result = { dismissed: true, ...vesselActionEnvelope(session, player, uid,
         dismissal.shipId, currentRevision, identity.requestId, 'dismiss-population') };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
       return result;
     }
     const nextAlerts = { ...alerts };
@@ -39599,7 +39571,7 @@ export const dismissPopulationAlert = onCall<{
     tx.update(sessionRef, { populationAlerts: nextAlerts, ...vesselActionRevisionPatch(dismissal.shipId, revision), updatedAt: FieldValue.serverTimestamp() });
     const result = { dismissed: true, ...vesselActionEnvelope(session, player, uid,
       dismissal.shipId, revision, identity.requestId, 'dismiss-population') };
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
@@ -42876,8 +42848,7 @@ export const publishAdmiralDirectiveCommand = onCall<{
       admiralDirectives: next,
       updatedAt: FieldValue.serverTimestamp(),
     });
-    txSetIfSupported(
-      tx,
+    tx.set(
       eventRef,
       buildPrivacySafeEventRecord({
         type: 'admiral-directive',
@@ -43025,8 +42996,7 @@ export const recordPresidentActionCommand = onCall<{
       cycle: sessionTurn(session.get('currentTurn')),
       recordedAt: serverTime,
     }));
-    txSetIfSupported(
-      tx,
+    tx.set(
       eventRef,
       buildPrivacySafeEventRecord({
         type: 'president-action',
@@ -43811,7 +43781,7 @@ export const updatePoliticalCapital = onCall<{
         capitalGrantedAt: FieldValue.serverTimestamp(),
       });
     }
-    txSetIfSupported(tx, eventRef, buildPrivacySafeEventRecord({
+    tx.set(eventRef, buildPrivacySafeEventRecord({
       type: 'political-capital',
       payload: {
         action: data.action, amount: 1, balance: next.balance, revision: next.revision,
@@ -43880,7 +43850,7 @@ export const setFleetRedAlert = onCall<{
     if ((current?.active ?? false) === data.active && (!data.active || text === current?.text)) {
       const result = { active: current?.active ?? false, revision: current?.revision ?? 0 };
       if (receiptRef && fingerprint) {
-        txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+        tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
       }
       return result;
     }
@@ -43919,7 +43889,7 @@ export const setFleetRedAlert = onCall<{
     writeFleetTickerAudit(tx, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
       fleetTicker.current?.id, serverTime);
     if (receiptRef && fingerprint) {
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: fleetRedAlert, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: fleetRedAlert, createdAt: FieldValue.serverTimestamp() });
     }
     return fleetRedAlert;
   });
@@ -44001,7 +43971,7 @@ export const publishPressDispatch = onCall<{
     });
     writeFleetTickerAudit(tx, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
     if (receiptRef && fingerprint) {
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
     }
     return pressDispatch;
   });
@@ -44085,7 +44055,7 @@ export const dismissPressDispatch = onCall<{
     tx.update(ref, { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() });
     writeFleetTickerAudit(tx, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
     if (receiptRef && fingerprint) {
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
     }
     return pressDispatch;
   });
@@ -44140,7 +44110,7 @@ export const repairAllShipDamage = onCall<{
       const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
         identity.requestId, 'repair-damage');
       const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      txSetIfSupported(tx, receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
       return stale;
     }
     const revision = currentRevision + 1;
@@ -44163,7 +44133,7 @@ export const repairAllShipDamage = onCall<{
       tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
       'repair-damage', vesselActionPhase(session), identity.requestId, revision,
     );
-    txSetIfSupported(tx, receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
+    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
     return result;
   });
 });
