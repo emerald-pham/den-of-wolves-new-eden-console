@@ -1398,4 +1398,3 @@ it('keeps documentation and roadmap checks separate from application jobs and de
   expect(deploy).toContain('branches: [main]');
   expect(deploy).not.toContain('paths-ignore:');
 });
-
