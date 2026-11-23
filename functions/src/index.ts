@@ -4532,6 +4532,7 @@ function advanceTurnInTransaction(
   transition?: TurnAdvanceEvent,
   pursuitAuthority?: TurnPursuitAuthority,
   airspaceClosureHandled = false,
+  holdBriefingForFacilitator = true,
 ): TurnAdvanceResult {
   const currentTurn = sessionTurn(session.get('currentTurn'));
   const maxTurn = sessionTurnLimit(session);
@@ -4558,7 +4559,7 @@ function advanceTurnInTransaction(
   };
   const phaseStartedAt = Date.now();
   const initialTurnPhase = startTurnPhase(nextTurn, phaseStartedAt);
-  const turnPhase = skipTurnStartAnnouncement ? initialTurnPhase
+  const turnPhase = skipTurnStartAnnouncement || !holdBriefingForFacilitator ? initialTurnPhase
     : holdTurnAdvancePhase(initialTurnPhase, phaseStartedAt);
   const tickerTime = transition?.transitionServerTime ?? new Date().toISOString();
   const fleetTicker = maxTurn !== undefined && currentTurn >= maxTurn
@@ -21629,8 +21630,13 @@ export const startSinglePlayerDemo = onCall<{
       );
     }
     const marker = { status: 'active' as const, finalCycle: 1 as const };
+    // A demo is usually started by a lone non-GM player, and only the GM can clear a
+    // briefing hold, so the demo's transmission plays and releases itself.
+    const airspaceClosureHandled = false;
+    const holdBriefingForFacilitator = false;
     const result = advanceTurnInTransaction(
       tx, sessionRef, sessionId, session, false, { singlePlayerDemo: marker },
+      undefined, undefined, airspaceClosureHandled, holdBriefingForFacilitator,
     );
     return { ...result, singlePlayerDemo: marker };
   });
