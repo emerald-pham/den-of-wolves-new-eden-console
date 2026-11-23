@@ -1,5 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
+import { callableCommandTransport, CommandFailure } from './commandClient';
+import { normalizeCommandError } from './commandErrors';
 
 export interface ScoutTaxiCommunicationContext {
   readonly sessionId: string; readonly actorUid: string; readonly groupId: string;
@@ -17,7 +17,7 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 
 /** Retain uncertain requests exactly; never publish a result into a changed audience. */
 export function createScoutTaxiCommunicationActions(getContext: () => ScoutTaxiCommunicationContext,
-  transport: Transport = async payload => (await httpsCallable(functions(), 'sendScoutTaxiCourier')(payload)).data,
+  transport: Transport = payload => callableCommandTransport.call('sendScoutTaxiCourier', payload),
   requestId: () => string = () => `taxi-${crypto.randomUUID()}`) {
   let pending: { key: string; audience: string; target: string; text: string; payload: Record<string, unknown> } | null = null;
   let flight: Promise<ScoutTaxiCommunicationReply> | null = null;
@@ -55,7 +55,7 @@ export function createScoutTaxiCommunicationActions(getContext: () => ScoutTaxiC
         const code = record(error) && typeof error.code === 'string' ? error.code.replace(/^functions\//, '') : '';
         if (definitive.has(code) && !reconciling) {
           pending = null;
-          throw error instanceof Error ? error : new Error(`Courier trip rejected: ${code}. Refresh the current state.`);
+          throw new CommandFailure(normalizeCommandError(error));
         }
         throw new Error('The courier result is uncertain. Retry the exact note and destination.');
       }

@@ -1,10 +1,10 @@
-import { httpsCallable } from 'firebase/functions';
 import { useSessionStore } from '@/store/useSessionStore';
 import type {
   PendingScoutRequestView, PrivateScoutResultView, ScoutDiscoveryNoteView, ScoutReportView,
   GmScoutResolutionLogView,
 } from '@/components/ScoutResultPanels';
-import { functions } from './firebase';
+import { callableCommandTransport, CommandFailure, type CommandTransport } from './commandClient';
+import { normalizeCommandError } from './commandErrors';
 import { scoutEntitlementDefinition, type ScoutEntitlementId } from './scoutRequestAuthority';
 import {
   captureSessionAuthority, isCurrentSessionAuthority, requireFreshSessionAuthority,
@@ -117,11 +117,17 @@ function authority(gm: boolean): { sessionId: string; uid: string; instanceId?: 
     ...(gm ? { instanceId: gmInstance!.id } : {}) };
 }
 
-async function invoke(name: string, payload: RecordValue, gm: boolean): Promise<unknown> {
+async function invoke(name: string, payload: RecordValue, gm: boolean, transport: CommandTransport): Promise<unknown> {
   const owner = authority(gm);
   const checkpoint = captureSessionAuthority(owner.sessionId, owner.uid);
   if (!checkpoint) throw new Error('Reconnect to your scouting station.');
-  const response = await httpsCallable<typeof payload, unknown>(functions(), name)(payload);
+  let data: unknown;
+  try {
+    data = await transport.call(name, payload);
+  } catch (error) {
+    // A refused read or reveal reaches the player as normalised copy, never as the server text.
+    throw new CommandFailure(normalizeCommandError(error));
+  }
   const current = useSessionStore.getState();
   if (!isCurrentSessionAuthority(checkpoint) ||
       (gm && current.gmInstance?.id !== owner.instanceId) ||
@@ -129,49 +135,61 @@ async function invoke(name: string, payload: RecordValue, gm: boolean): Promise<
       (!gm && current.me.replacementStatus != null)) {
     throw new Error('Scouting authority changed. Reconnect and refresh the station.');
   }
-  return response.data;
+  return data;
 }
 
-export async function listMyScoutReports(): Promise<readonly ScoutReportView[]> {
+export async function listMyScoutReports(
+  transport: CommandTransport = callableCommandTransport,
+): Promise<readonly ScoutReportView[]> {
   const { sessionId } = authority(false);
-  const data = await invoke('listMyScoutReports', { sessionId }, false);
+  const data = await invoke('listMyScoutReports', { sessionId }, false, transport);
   if (!Array.isArray(data) || data.length > 200) throw new Error('The server returned an invalid report index.');
   const reports = data.map(parseReport);
   if (reports.some((report) => report === null)) throw new Error('The server returned an invalid report index.');
   return reports as ScoutReportView[];
 }
 
-export async function readPrivateScoutResult(requestId: string): Promise<PrivateScoutResultView> {
+export async function readPrivateScoutResult(
+  requestId: string,
+  transport: CommandTransport = callableCommandTransport,
+): Promise<PrivateScoutResultView> {
   if (!id(requestId)) throw new Error('Invalid scout request identity.');
   const { sessionId, uid } = authority(false);
-  const data = await invoke('readPrivateScoutResult', { sessionId, requestId }, false);
+  const data = await invoke('readPrivateScoutResult', { sessionId, requestId }, false, transport);
   const result = parseResult(data);
   if (!result || result.sessionId !== sessionId || result.requestId !== requestId ||
       result.requesterUid !== uid) throw new Error('The server returned an invalid private scout result.');
   return result;
 }
 
-export async function readMyScoutDiscoveryNote(noteId: string): Promise<ScoutDiscoveryNoteView> {
+export async function readMyScoutDiscoveryNote(
+  noteId: string,
+  transport: CommandTransport = callableCommandTransport,
+): Promise<ScoutDiscoveryNoteView> {
   if (!/^[a-f0-9]{64}$/.test(noteId)) throw new Error('Invalid discovery note identity.');
   const { sessionId } = authority(false);
-  const data = await invoke('readMyScoutDiscoveryNote', { sessionId, noteId }, false);
+  const data = await invoke('readMyScoutDiscoveryNote', { sessionId, noteId }, false, transport);
   const note = parseNote(data);
   if (!note || note.id !== noteId) throw new Error('The server returned an invalid discovery note.');
   return note;
 }
 
-export async function listPendingScoutRequests(): Promise<readonly PendingScoutRequestView[]> {
+export async function listPendingScoutRequests(
+  transport: CommandTransport = callableCommandTransport,
+): Promise<readonly PendingScoutRequestView[]> {
   const { sessionId, instanceId } = authority(true);
-  const data = await invoke('listPendingScoutRequests', { sessionId, instanceId }, true);
+  const data = await invoke('listPendingScoutRequests', { sessionId, instanceId }, true, transport);
   if (!Array.isArray(data) || data.length > 200) throw new Error('The server returned an invalid GM scout queue.');
   const requests = data.map(parsePending);
   if (requests.some((entry) => entry === null)) throw new Error('The server returned an invalid GM scout queue.');
   return requests as PendingScoutRequestView[];
 }
 
-export async function listGmScoutResolutionLog(): Promise<readonly GmScoutResolutionLogView[]> {
+export async function listGmScoutResolutionLog(
+  transport: CommandTransport = callableCommandTransport,
+): Promise<readonly GmScoutResolutionLogView[]> {
   const { sessionId, instanceId } = authority(true);
-  const data = await invoke('listGmScoutResolutionLog', { sessionId, instanceId }, true);
+  const data = await invoke('listGmScoutResolutionLog', { sessionId, instanceId }, true, transport);
   if (!Array.isArray(data) || data.length > 50) throw new Error('The server returned an invalid scouting log.');
   return data.map(value => {
     if (!record(value) || !exact(value, ['requestId', 'cycle', 'sourceId', 'originShipId',
@@ -190,10 +208,14 @@ export async function listGmScoutResolutionLog(): Promise<readonly GmScoutResolu
   });
 }
 
-export async function resolvePendingScoutRequest(requestId: string): Promise<PrivateScoutResultView> {
+/** The reveal's `requestId` is the scout request's own id, so it uses the transport port, not `send`. */
+export async function resolvePendingScoutRequest(
+  requestId: string,
+  transport: CommandTransport = callableCommandTransport,
+): Promise<PrivateScoutResultView> {
   if (!id(requestId)) throw new Error('Invalid scout request identity.');
   const { sessionId, instanceId } = authority(true);
-  const data = await invoke('resolvePendingScoutRequest', { sessionId, requestId, instanceId }, true);
+  const data = await invoke('resolvePendingScoutRequest', { sessionId, requestId, instanceId }, true, transport);
   if (!record(data) || !exact(data, ['status', 'result']) ||
       (data.status !== 'resolved' && data.status !== 'replayed')) {
     throw new Error('The server returned an invalid scout reveal.');

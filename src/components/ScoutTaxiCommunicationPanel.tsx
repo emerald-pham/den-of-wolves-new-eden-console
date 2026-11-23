@@ -4,6 +4,7 @@ import { useSessionStore } from '@/store/useSessionStore';
 import type { ShuttleControlEntry } from '@/types/game';
 import { isScoutEntitlementHolder, isScoutingRequestPhaseAvailable } from '@/lib/scoutRequestAuthority';
 import { createScoutTaxiCommunicationActions, type ScoutTaxiCommunicationContext } from '@/lib/scoutTaxiCommunicationService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import './ScoutRequestControls.css';
 import './ScoutTaxiCommunicationPanel.css';
 
@@ -24,11 +25,12 @@ export default function ScoutTaxiCommunicationPanel({ shuttleId, control }: Prop
   const currentContext = useRef(context); currentContext.current = context;
   const currentKey = useRef(key); currentKey.current = key;
   const audience = `${session?.id}/${me?.uid}/${me?.fleetGroupId}/${shuttleId}`;
+  const { transport } = useCommandClient();
   const actions = useMemo(() => createScoutTaxiCommunicationActions(() => {
     const current = currentContext.current;
     const currentAudience = `${current.sessionId}/${current.actorUid}/${current.groupId}/${current.shuttleId}`;
     return { ...current, ready: current.ready && currentAudience === audience };
-  }), [audience]);
+  }, payload => transport.call('sendScoutTaxiCourier', payload)), [audience, transport]);
   const [target, setTarget] = useState('');
   const [text, setText] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
