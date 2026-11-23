@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as renderView, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
@@ -14,7 +15,28 @@ import type * as BlacksmithRepairServiceModule from '@/lib/blacksmithRepairServi
 import type * as ServiceShuttleRechargeServiceModule from '@/lib/serviceShuttleRechargeService';
 import AssignedShuttlecraft from '@/components/AssignedShuttlecraft';
 import type { TurnPhase } from '@/types/game';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import ShuttleConsole from './ShuttleConsole';
+
+/** The in-memory server for the shuttle-control commands this console sends through the command module. */
+let shuttleCommands: InMemoryCommandTransport;
+
+function committedShuttleReply(callable: string, payload: Readonly<Record<string, unknown>>): unknown {
+  switch (callable) {
+    case 'transferShuttleControlCommand':
+      return { status: 'committed', ...payload, holderUid: payload.targetUid };
+    default:
+      throw new Error(`No in-memory reply for ${callable}.`);
+  }
+}
+
+function render(ui: ReactElement) {
+  const commands = createCommandClient(shuttleCommands);
+  return renderView(ui, { wrapper: ({ children }: { children: ReactNode }) =>
+    <CommandClientContext.Provider value={commands}>{children}</CommandClientContext.Provider> });
+}
 
 const endeavourResearchMocks = vi.hoisted(() => ({ read: vi.fn(), advance: vi.fn() }));
 const endeavourEcmMocks = vi.hoisted(() => ({ read: vi.fn(), activate: vi.fn() }));
@@ -62,9 +84,6 @@ vi.mock('@/lib/firestore', async (importOriginal) => ({
     onDeparture(null);
     return vi.fn();
   }),
-}));
-vi.mock('@/lib/shuttleControlService', () => ({
-  transferShuttleControl: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@/lib/shuttleDepartureService', () => ({
   beginShuttleTransit: vi.fn().mockResolvedValue(undefined),
@@ -114,7 +133,6 @@ const { dismissPressDispatch, publishPressDispatch } = await import('@/lib/press
 const { releaseConsoleRole, selectConsoleRole } = await import('@/lib/sessionService');
 const { subscribeConnectedPlayers } = await import('@/lib/firestore');
 const { subscribeShuttleDeparture } = await import('@/lib/firestore');
-const { transferShuttleControl } = await import('@/lib/shuttleControlService');
 const { beginShuttleTransit, completeShuttleArrival, requestShuttleDeparture, retargetShuttleTransit } =
   await import('@/lib/shuttleDepartureService');
 const { canReplayShuttleCargoTransfer, transferShuttleCargo, replayShuttleCargoTransfer } =
@@ -238,8 +256,7 @@ beforeEach(() => {
     onDeparture(null);
     return vi.fn();
   });
-  vi.mocked(transferShuttleControl).mockReset();
-  vi.mocked(transferShuttleControl).mockResolvedValue(undefined);
+  shuttleCommands = createInMemoryCommandTransport(committedShuttleReply);
   vi.mocked(requestShuttleDeparture).mockReset();
   vi.mocked(requestShuttleDeparture).mockResolvedValue(undefined);
   vi.mocked(beginShuttleTransit).mockReset();
@@ -2413,6 +2430,8 @@ it('lets the printed owner hand shuttle control to a connected fleet-group playe
     },
   });
   state.setMe({ ...state.me!, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
   vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
     onPlayers([
       state.me!,
@@ -2426,8 +2445,42 @@ it('lets the printed owner hand shuttle control to a connected fleet-group playe
 
   await user.selectOptions(screen.getByLabelText('Hand off to'), 'u2');
   await user.click(screen.getByRole('button', { name: 'Hand off control' }));
-  expect(transferShuttleControl).toHaveBeenCalledWith('starlight', 'handoff', 0, 'u2');
-  expect(within(screen.getByRole('region', { name: 'Shuttle control' })).getByRole('status', { name: '' })).toHaveTextContent('Shuttle control handed off.');
+  await waitFor(() => expect(shuttleCommands.calls).toEqual([{ callable: 'transferShuttleControlCommand', payload: {
+    sessionId: 's1', requestId: expect.any(String), shuttleId: 'starlight',
+    action: 'handoff', expectedRevision: 0, targetUid: 'u2',
+  } }]));
+  expect(await within(screen.getByRole('region', { name: 'Shuttle control' })).findByRole('status', { name: '' })).toHaveTextContent('Shuttle control handed off.');
+});
+
+it('shows normalised copy, not server text, when a shuttle control handoff is rejected', async () => {
+  const user = userEvent.setup();
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!, phase: 'active', activeRoleIds: ['wing-commander', 'icebreaker-miner'],
+    shuttleControl: { starlight: {
+      shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'u1', holderUid: 'u1', revision: 0,
+    } },
+  });
+  state.setMe({ ...state.me!, assignedRoleId: 'wing-commander', activeConsoleRoleId: 'wing-commander', fleetGroupId: 'fleet-1' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
+    onPlayers([state.me!, { ...state.me!, uid: 'u2', displayName: 'Miner',
+      assignedRoleId: 'icebreaker-miner', activeConsoleRoleId: 'icebreaker-miner' }]);
+    return vi.fn();
+  });
+  shuttleCommands.handle(() => {
+    throw Object.assign(new Error('raw server detail'), { code: 'functions/permission-denied' });
+  });
+  render(<MemoryRouter initialEntries={['/shuttles/starlight']}><Routes>
+    <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+  </Routes></MemoryRouter>);
+
+  await user.selectOptions(screen.getByLabelText('Hand off to'), 'u2');
+  await user.click(screen.getByRole('button', { name: 'Hand off control' }));
+  const control = screen.getByRole('region', { name: 'Shuttle control' });
+  expect(await within(control).findByText('This command is not available to the current station.')).toBeVisible();
+  expect(control).not.toHaveTextContent('raw server detail');
 });
 
 it('rebinds the connected roster when a same-group GM is demoted on shuttle control', async () => {
