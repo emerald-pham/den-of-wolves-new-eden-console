@@ -1,6 +1,7 @@
 import { httpsCallable } from 'firebase/functions';
 import type { ArrestCaseDispositionResult, ArrestPrisonerDisposition } from '@/types/game';
 import { useSessionStore } from '@/store/useSessionStore';
+import { dispatchSessionEvent } from './sessionDispatch';
 import { functions } from './firebase';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 
@@ -81,7 +82,7 @@ export async function resolveArrestCaseDisposition(
     throw new Error('The server returned an invalid prisoner ruling.');
   }
   if (observedSetupRevision !== expectedSetupRevisionAfter && current.session) {
-    useSessionStore.getState().setSession({ ...current.session, setupRevision: expectedSetupRevisionAfter });
+    dispatchSessionEvent({ type: 'feature-reply', basis: current.session, session: { ...current.session, setupRevision: expectedSetupRevisionAfter } });
   }
   return reply as unknown as ArrestCaseDispositionResult;
 }

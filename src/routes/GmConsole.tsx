@@ -1,7 +1,7 @@
 import WolfBoardingSpecialChoicePanel from '@/components/WolfBoardingSpecialChoicePanel';
 import DiseaseOutbreakFields from '../components/DiseaseOutbreakFields';
 import { populationForShip, populationTrackForShip } from '@/data/shipPopulation';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, Navigate } from 'react-router-dom';
 import ArrestPosseCalculator from '@/components/ArrestPosseCalculator';
@@ -97,6 +97,7 @@ import {
   resolvePresidentialElection,
 } from '@/lib/presidentialElectionService';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
+import { useFacilitatorFeed, type LoadFacilitatorFeedListeners } from '@/lib/facilitatorFeed';
 import { useMotionPreference } from '@/lib/motionPreference';
 import { hasActiveTurnTimer, phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
 import { facilitatorQueueFor } from '@/lib/facilitatorQueue';
@@ -116,23 +117,13 @@ import {
 } from '@/lib/counterPreview';
 import type {
   AirspaceWindow,
-  ArrestCase,
   ArrestPosseCalculation,
-  DamageDraw,
   GameSession,
   GmInstance,
   Player,
-  ReplacementEligibilityProjection,
-  SessionEvent,
   SmallShipId,
-  WolfAttackPreparation,
-  WolfAttackDeclarationState,
   WolfAttackPreparationModifierId,
-  WolfAttackWindow,
   WolfAttackWindowStatus,
-  WolfActionReceipt,
-  WolfSuspicionHistoryEntry,
-  WolfAssignment,
   WolfClueDisclosure,
   ArbourVision,
   FacilitatorRuleCall,
@@ -150,7 +141,6 @@ import {
   type CrisisDeliveryPressure,
   type CrisisStateName,
   type ZealotryResponseAction,
-  type ApproachingVesselResponse,
   type ApproachingVesselResponseInput,
 } from '@/types/crisis';
 import { isWireSafeEntityId } from '@/types/identifiers';
@@ -453,7 +443,12 @@ function sameRoleConfiguration(left: readonly string[], right: readonly string[]
   return counts.size === 0;
 }
 
-export default function GmConsole() {
+export interface GmConsoleProps {
+  /** The facilitator feed's listeners. Production omits it and loads Firestore lazily. */
+  readonly loadFacilitatorFeedListeners?: LoadFacilitatorFeedListeners;
+}
+
+export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsoleProps = {}) {
   const { reducedMotion } = useMotionPreference();
   const session = useSessionStore((state) => state.session);
   const sessionId = session?.id;
@@ -482,9 +477,13 @@ export default function GmConsole() {
     pendingCommands.flatMap((command) =>
       command.kind === 'kickPlayer' ? [command.payload.targetUid] : []),
   );
-  const [instances, setInstances] = useState<readonly GmInstance[]>([]);
-  const [connectedPlayers, setConnectedPlayers] = useState<readonly Player[]>([]);
-  const [allPlayers, setAllPlayers] = useState<readonly Player[]>([]);
+  const [facilitatorFeedState, facilitatorFeed] = useFacilitatorFeed(loadFacilitatorFeedListeners);
+  const {
+    instances, connectedPlayers, allPlayers, replacementEligibility, events, damageDraws, loading,
+    wolfAttackWindow, wolfAttackPreparation, wolfAttackState, wolfAssignment, wolfActionReceipt,
+    wolfSuspicionHistory, wolfClueDisclosure, arrestPosseCalculation, arrestCase,
+    arrestPosseCalculationGeneration, approachingVesselResponse: gmApproachingVesselResponse,
+  } = facilitatorFeedState;
   const electionVoters = useMemo(() => connectedPlayers.flatMap(player => {
     if (player.role !== 'player' || !player.connected || player.replacementStatus != null || player.escapeState) return [];
     const assigned = player.assignedRoleId && player.assignedRoleId !== 'press-officer' ? player.assignedRoleId : undefined;
@@ -494,9 +493,6 @@ export default function GmConsole() {
     if (!roleId || !activeRoleIds.includes(roleId)) return [];
     return [{ uid: player.uid, displayName: player.displayName || 'Fleet member' }];
   }), [activeRoleIds, connectedPlayers]);
-  const [replacementEligibility, setReplacementEligibilityEntries] = useState<
-    readonly ReplacementEligibilityProjection[]
-  >([]);
   const [replacementTargetUid, setReplacementTargetUid] = useState('');
   const [replacementReason, setReplacementReason] = useState<typeof REPLACEMENT_ELIGIBILITY_REASONS[number]>('dead');
   const [replacementRoleId, setReplacementRoleId] = useState('wolf-commander');
@@ -511,22 +507,14 @@ export default function GmConsole() {
   const [castingDraftRoles, setCastingDraftRoles] = useState<Readonly<Record<string, string>>>({});
   const [castingMutationUid, setCastingMutationUid] = useState<string | null>(null);
   const [castingMutationMessage, setCastingMutationMessage] = useState<string | null>(null);
-  const [events, setEvents] = useState<readonly SessionEvent[]>([]);
-  const [wolfAttackWindow, setWolfAttackWindowState] = useState<WolfAttackWindow | null>(null);
   const [wolfThreatTargetGroupId, setWolfThreatTargetGroupId] = useState('');
   const [wolfThreatOptions, setWolfThreatOptions] = useState<WolfAttackThreatWindowOptions | null>(null);
   const [wolfThreatOptionsLoading, setWolfThreatOptionsLoading] = useState(false);
   const [wolfThreatSourceId, setWolfThreatSourceId] = useState('');
-  const [wolfAttackPreparation, setWolfAttackPreparationState] = useState<WolfAttackPreparation | null>(null);
-  const [wolfAttackState, setWolfAttackState] = useState<WolfAttackDeclarationState | null>(null);
   const [wolfStageAdvanceMutation, setWolfStageAdvanceMutation] = useState(false);
   const [wolfStageAdvanceMessage, setWolfStageAdvanceMessage] = useState<string | null>(null);
   const [wolfRecoveryReason, setWolfRecoveryReason] = useState('');
   const [wolfRecoveryConfirmed, setWolfRecoveryConfirmed] = useState(false);
-  const [wolfAssignment, setWolfAssignment] = useState<WolfAssignment | null>(null);
-  const [wolfActionReceipt, setWolfActionReceipt] = useState<WolfActionReceipt | null>(null);
-  const [wolfSuspicionHistory, setWolfSuspicionHistory] = useState<readonly WolfSuspicionHistoryEntry[]>([]);
-  const [wolfClueDisclosure, setWolfClueDisclosure] = useState<WolfClueDisclosure | null>(null);
   const [wolfConsoleActorUid, setWolfConsoleActorUid] = useState('');
   const [wolfConsoleShipId, setWolfConsoleShipId] = useState('');
   const [wolfConsoleMode, setWolfConsoleMode] = useState<'random' | 'chosen'>('random');
@@ -536,9 +524,6 @@ export default function GmConsole() {
   const [wolfConsoleMessage, setWolfConsoleMessage] = useState<string | null>(null);
   const [censusNotes, setCensusNotes] = useState<Readonly<Record<string, string>>>({});
   const [censusNoteMutationUid, setCensusNoteMutationUid] = useState<string | null>(null);
-  const [arrestPosseCalculation, setArrestPosseCalculation] = useState<ArrestPosseCalculation | null>(null);
-  const [arrestCase, setArrestCase] = useState<ArrestCase | null>(null);
-  const [arrestPosseCalculationGeneration, setArrestPosseCalculationGeneration] = useState(0);
   const [wolfCultFortressCoordinate, setWolfCultFortressCoordinate] = useState('');
   const [wolfCultSuppliesCoordinate, setWolfCultSuppliesCoordinate] = useState('');
   const [wolfCultAgentUid, setWolfCultAgentUid] = useState('');
@@ -567,7 +552,6 @@ export default function GmConsole() {
   const gmCrisisState = useSessionStore((state) => state.gmCrisisState);
   const gmZealotryResponse = useSessionStore((state) => state.gmZealotryResponse);
   const gmCivilUnrestResolution = useSessionStore((state) => state.gmCivilUnrestResolution);
-  const [gmApproachingVesselResponse, setGmApproachingVesselResponse] = useState<ApproachingVesselResponse | null>(null);
   const [crisisIdDraft, setCrisisIdDraft] = useState('crisis-1');
   const [crisisTitleDraft, setCrisisTitleDraft] = useState('');
   const [crisisDetailsDraft, setCrisisDetailsDraft] = useState('');
@@ -644,21 +628,6 @@ export default function GmConsole() {
   const [wolfPreparationModifiers, setWolfPreparationModifiers] = useState<Readonly<Record<string, boolean>>>({});
   const [wolfPreparationNotes, setWolfPreparationNotes] = useState('');
   const [clock, setClock] = useState(() => Date.now());
-  const crisisAuthorityGeneration = useRef(0);
-  const arrestPosseCalculationGenerationRef = useRef(0);
-  const verifiedCrisisAuthorityKey = useRef<string | null>(null);
-  const advanceArrestPosseCalculationGeneration = useCallback((): number => {
-    const next = arrestPosseCalculationGenerationRef.current + 1;
-    arrestPosseCalculationGenerationRef.current = next;
-    setArrestPosseCalculationGeneration(next);
-    return next;
-  }, []);
-  const clearArrestPosseCalculation = useCallback((): void => {
-    advanceArrestPosseCalculationGeneration();
-    setArrestPosseCalculation(null);
-  }, [advanceArrestPosseCalculationGeneration]);
-  const [damageDraws, setDamageDraws] = useState<readonly DamageDraw[]>([]);
-  const [loading, setLoading] = useState(true);
   const [shipNumberWrite, setShipNumberWrite] = useState(false);
   const [scavengeRecipients, setScavengeRecipients] = useState<Readonly<Record<string, string>>>({});
   const [scavengeMutation, setScavengeMutation] = useState<string | null>(null);
@@ -1012,442 +981,54 @@ export default function GmConsole() {
     setDradisExpanded(next);
   };
 
-  useEffect(() => {
-    if (!isGm || !sessionId || gmRecoveryPending ||
-        connection !== 'live' || sessionSnapshotFreshness !== 'server') return;
-    const localInstanceId = local?.id;
-    const generation = crisisAuthorityGeneration.current + 1;
-    crisisAuthorityGeneration.current = generation;
-    let active = true;
-    let authorityInvalidated = false;
-    let crisisSubscribed = false;
-    let stopInstances: () => void = () => undefined;
-    let stopCrisisState: () => void = () => undefined;
-    let stopApproachingVesselResponse: () => void = () => undefined;
-    let stopZealotryResponse: () => void = () => undefined;
-    let stopCivilUnrestResolution: () => void = () => undefined;
-    let stopArrestPosseCalculation: () => void = () => undefined;
-    let unsubscribe: () => void = () => undefined;
-    // A persisted projection is not fresh GM authority. Hold no crisis data
-    // while the callable-backed manifest proves this exact instance.
-    useSessionStore.getState().setGmCrisisState(null);
-    clearArrestPosseCalculation();
-    setCrisisMutationState(null);
-    setCrisisMessage(null);
-    const currentAuthorityKey = (): string | null => {
-      const current = useSessionStore.getState();
-      const currentInstance = current.gmInstance;
-      const currentUid = current.me?.uid;
-      if (
-        !active || authorityInvalidated ||
-        crisisAuthorityGeneration.current !== generation ||
-        current.gmRecoveryPending || current.connection !== 'live' ||
-        current.sessionSnapshotFreshness !== 'server' ||
-        current.session?.id !== sessionId || current.me?.role !== 'gm' ||
-        !currentInstance || !currentUid ||
-        currentUid !== currentInstance.uid ||
-        currentInstance.sessionId !== sessionId ||
-        currentInstance.id !== localInstanceId
-      ) return null;
-      return `${sessionId}:${currentUid}:${localInstanceId}:${generation}`;
-    };
-    const revokeAuthority = (): void => {
-      if (!active || authorityInvalidated) return;
-      authorityInvalidated = true;
-      verifiedCrisisAuthorityKey.current = null;
-      stopCrisisState();
-      stopCrisisState = () => undefined;
-      stopApproachingVesselResponse();
-      stopApproachingVesselResponse = () => undefined;
-      stopZealotryResponse();
-      stopZealotryResponse = () => undefined;
-      stopCivilUnrestResolution();
-      stopCivilUnrestResolution = () => undefined;
-      stopArrestPosseCalculation();
-      stopArrestPosseCalculation = () => undefined;
-      stopInstances();
-      stopInstances = () => undefined;
-      setInstances([]);
-      setConnectedPlayers([]);
-      setAllPlayers([]);
-      setReplacementEligibilityEntries([]);
-      setLoading(false);
+  useEffect(() => facilitatorFeed.connect({
+    sessionId,
+    instanceId: local?.id,
+    gmMode: isGm,
+    recoveryPending: gmRecoveryPending,
+    connection,
+    freshness: sessionSnapshotFreshness,
+  }, {
+    authorityReset: () => {
       setCrisisMutationState(null);
       setCrisisMessage(null);
-      const store = useSessionStore.getState();
-      store.setGmCrisisState(null);
-      setGmApproachingVesselResponse(null);
-      store.setGmZealotryResponse(null);
-      store.setGmCivilUnrestResolution(null);
-      clearArrestPosseCalculation();
-      clearCivilUnrestResolutionDraft();
-      if (
-        store.session?.id === sessionId &&
-        store.gmInstance?.id === localInstanceId
-      ) {
-        // A missing live manifest is not proof of explicit removal. Preserve
-        // only the descriptor; reconnect must ask the server about its lease.
-        store.setGmRecoveryPending(true);
-        store.setSessionSnapshotFreshness('cache');
-        store.setConnection('offline');
-      }
-    };
-    void import('@/lib/firestore').then(({
-      subscribeConnectedPlayers,
-      subscribeSessionPlayers,
-      subscribeReplacementEligibility,
-      subscribeDamageDraws,
-      subscribeGmInstances,
-      subscribeGmWolfAttackPreparation,
-      subscribeGmWolfAttackState,
-      subscribeGmWolfAttackWindow,
-      subscribeGmWolfActionReceipt,
-      subscribeGmWolfSuspicionHistory,
-      subscribeGmWolfAssignment,
-      subscribeGmWolfClueDisclosure,
-      subscribeGmWolfCultIntelligence,
-      subscribeGmArbourVision,
-      subscribeGmFacilitatorRuleCall,
-      subscribeGmCrisisState,
-      subscribeGmApproachingVesselResponse,
-      subscribeGmZealotryResponse,
-      subscribeGmCivilUnrestResolution,
-      subscribeGmArrestPosseCalculation,
-      subscribeSessionEvents,
-    }) => {
-      if (!currentAuthorityKey()) return;
-      stopInstances = subscribeGmInstances(
-        sessionId,
-        (next) => {
-          if (!currentAuthorityKey()) return;
-          setInstances(next);
-          setLoading(false);
-          const store = useSessionStore.getState();
-          const expected = store.gmInstance;
-          const verified = next.find((instance) =>
-            instance.id === localInstanceId &&
-            instance.sessionId === sessionId &&
-            instance.uid === store.me?.uid &&
-            expected?.id === localInstanceId &&
-            expected?.uid === store.me?.uid);
-          if (!verified) {
-            revokeAuthority();
-            return;
-          }
-          if (store.communicationError?.code === 'gm-manifest-link') {
-            store.setCommunicationError(null);
-          }
-          const authorityKey = currentAuthorityKey();
-          if (!authorityKey || crisisSubscribed) return;
-          crisisSubscribed = true;
-          verifiedCrisisAuthorityKey.current = authorityKey;
-          stopArrestPosseCalculation = typeof subscribeGmArrestPosseCalculation === 'function'
-            ? subscribeGmArrestPosseCalculation(sessionId, (next) => {
-              const currentKey = currentAuthorityKey();
-              if (!currentKey || currentKey !== verifiedCrisisAuthorityKey.current) return;
-              advanceArrestPosseCalculationGeneration();
-              setArrestPosseCalculation((current) =>
-                current && next && next.revision < current.revision ? current : next);
-            }, () => {
-              const currentKey = currentAuthorityKey();
-              if (!currentKey || currentKey !== verifiedCrisisAuthorityKey.current) return;
-              clearArrestPosseCalculation();
-              useSessionStore.getState().setCommunicationError({
-                code: 'gm-arrest-posse-link',
-                message: 'The facilitator arrest calculation could not be refreshed.',
-              });
-            })
-            : () => undefined;
-          stopCrisisState = typeof subscribeGmCrisisState === 'function'
-            ? subscribeGmCrisisState(sessionId, (crisis) => {
-              const currentKey = currentAuthorityKey();
-              if (!currentKey || currentKey !== verifiedCrisisAuthorityKey.current) return;
-              const store = useSessionStore.getState();
-              store.setGmCrisisState(crisis);
-              if (crisis) {
-                setCrisisIdDraft(crisis.crisisId);
-                setCrisisTitleDraft(crisis.title);
-                setCrisisDetailsDraft(crisis.details);
-                setCrisisKindDraft(crisis.crisisKind ?? (isCrisisKind(crisis.crisisId) ? crisis.crisisId : 'custom'));
-                setCrisisOverrideDraft(crisis.configurationOverride ?? '');
-                setDiseaseShipIds([...(crisis.diseaseOutbreak?.affectedShipIds ?? [])]);
-                setDiseaseWork(crisis.diseaseOutbreak?.workRestrictions ?? '');
-                setDiseaseRisk(crisis.diseaseOutbreak?.escalationRisk ?? '');
-              }
-              const response = store.gmZealotryResponse;
-              const matchesDebatedCrisis = Boolean(
-                crisis && response &&
-                crisis.crisisKind === 'religious-zealotry' && crisis.state === 'debated' &&
-                response.crisisId === crisis.crisisId && response.crisisRevision === crisis.revision,
-              );
-              if (matchesDebatedCrisis && response) {
-                setZealotryActionsDraft([...response.actions]);
-                setZealotryCustomDraft(response.customResponse ?? '');
-                setZealotryRationaleDraft(response.rationale);
-              } else {
-                store.setGmZealotryResponse(null);
-                clearZealotryResponseDraft();
-              }
-              setCrisisMutationState(null);
-              const civilResolution = store.gmCivilUnrestResolution;
-              const matchesCivilCrisis = Boolean(
-                crisis && civilResolution && crisis.crisisKind === 'civil-unrest' && crisis.state === 'debated' &&
-                civilResolution.crisisId === crisis.crisisId && civilResolution.crisisRevision === crisis.revision,
-              );
-              if (matchesCivilCrisis && civilResolution) {
-                setCivilUnrestPresidentDraft(civilResolution.presidentResponse);
-                setCivilUnrestConsequenceDraft(civilResolution.consequence);
-                setCivilUnrestRationaleDraft(civilResolution.rationale);
-              } else if (!crisis && civilResolution) {
-                // The private resolution listener may win the race with the
-                // crisis listener. Hold the parsed record until the exact
-                // crisis identity and revision arrive, then validate there.
-                // A later mismatched crisis clears it below.
-                store.setGmCivilUnrestResolution(civilResolution);
-              } else {
-                store.setGmCivilUnrestResolution(null);
-                clearCivilUnrestResolutionDraft();
-              }
-            }, () => {
-              const currentKey = currentAuthorityKey();
-              if (!currentKey || currentKey !== verifiedCrisisAuthorityKey.current) return;
-              useSessionStore.getState().setCommunicationError({
-                code: 'gm-crisis-link',
-                message: 'The facilitator crisis projection could not be refreshed.',
-              });
-              revokeAuthority();
-            })
-            : () => undefined;
-          stopApproachingVesselResponse = typeof subscribeGmApproachingVesselResponse === 'function'
-            ? subscribeGmApproachingVesselResponse(sessionId, (response) => {
-              const currentKey = currentAuthorityKey();
-              if (!currentKey || currentKey !== verifiedCrisisAuthorityKey.current) return;
-              setGmApproachingVesselResponse(response);
-            }) : () => undefined;
-          stopCivilUnrestResolution = typeof subscribeGmCivilUnrestResolution === 'function'
-            ? subscribeGmCivilUnrestResolution(sessionId, (resolution) => {
-              const currentKey = currentAuthorityKey();
-              if (!currentKey || currentKey !== verifiedCrisisAuthorityKey.current) return;
-              const store = useSessionStore.getState();
-              const crisis = store.gmCrisisState;
-              const matchesCivilCrisis = Boolean(
-                crisis && resolution && crisis.crisisKind === 'civil-unrest' && crisis.state === 'debated' &&
-                resolution.crisisId === crisis.crisisId && resolution.crisisRevision === crisis.revision,
-              );
-              if (matchesCivilCrisis && resolution) {
-                store.setGmCivilUnrestResolution(resolution);
-                setCivilUnrestPresidentDraft(resolution.presidentResponse);
-                setCivilUnrestConsequenceDraft(resolution.consequence);
-                setCivilUnrestRationaleDraft(resolution.rationale);
-              } else if (!resolution) {
-                store.setGmCivilUnrestResolution(null);
-                clearCivilUnrestResolutionDraft();
-              } else if (!crisis) {
-                store.setGmCivilUnrestResolution(resolution);
-              } else {
-                store.setGmCivilUnrestResolution(null);
-                clearCivilUnrestResolutionDraft();
-              }
-              setCivilUnrestMessage(null);
-            })
-            : () => undefined;
-          stopZealotryResponse = typeof subscribeGmZealotryResponse === 'function'
-            ? subscribeGmZealotryResponse(sessionId, (response) => {
-              const currentKey = currentAuthorityKey();
-              if (!currentKey || currentKey !== verifiedCrisisAuthorityKey.current) return;
-              const store = useSessionStore.getState();
-              store.setGmZealotryResponse(response);
-              const crisis = store.gmCrisisState;
-              const matchesDebatedCrisis = Boolean(
-                crisis && response &&
-                crisis.crisisKind === 'religious-zealotry' && crisis.state === 'debated' &&
-                response.crisisId === crisis.crisisId && response.crisisRevision === crisis.revision,
-              );
-              if (matchesDebatedCrisis && response) {
-                setZealotryActionsDraft([...response.actions]);
-                setZealotryCustomDraft(response.customResponse ?? '');
-                setZealotryRationaleDraft(response.rationale);
-              } else if (!matchesDebatedCrisis) {
-                store.setGmZealotryResponse(null);
-                clearZealotryResponseDraft();
-              }
-              setZealotryMessage(null);
-            })
-            : () => undefined;
-        },
-        () => {
-          if (!currentAuthorityKey()) return;
-          setLoading(false);
-          useSessionStore.getState().setCommunicationError({
-            code: 'gm-manifest-link',
-            message: 'The live GM instance manifest could not be refreshed.',
-          });
-          revokeAuthority();
-        },
-      );
-      if (!currentAuthorityKey()) {
-        stopInstances();
-        stopInstances = () => undefined;
+    },
+    crisisDraft: (crisis) => {
+      setCrisisIdDraft(crisis.crisisId);
+      setCrisisTitleDraft(crisis.title);
+      setCrisisDetailsDraft(crisis.details);
+      setCrisisKindDraft(crisis.crisisKind ?? (isCrisisKind(crisis.crisisId) ? crisis.crisisId : 'custom'));
+      setCrisisOverrideDraft(crisis.configurationOverride ?? '');
+      setDiseaseShipIds([...(crisis.diseaseOutbreak?.affectedShipIds ?? [])]);
+      setDiseaseWork(crisis.diseaseOutbreak?.workRestrictions ?? '');
+      setDiseaseRisk(crisis.diseaseOutbreak?.escalationRisk ?? '');
+    },
+    crisisSettled: () => setCrisisMutationState(null),
+    zealotryDraft: (response) => {
+      if (!response) {
+        clearZealotryResponseDraft();
         return;
       }
-      const stopWolfAttackWindow = subscribeGmWolfAttackWindow(
-        sessionId,
-        (next) => setWolfAttackWindowState((current) =>
-          current && next && next.revision < current.revision ? current : next),
-      );
-      const stopWolfAttackPreparation = subscribeGmWolfAttackPreparation(
-        sessionId,
-        (next) => setWolfAttackPreparationState((current) =>
-          current && next && next.revision < current.revision ? current : next),
-      );
-      const stopWolfAttackState = subscribeGmWolfAttackState(
-        sessionId,
-        (next) => {
-          if (!currentAuthorityKey()) return;
-          setWolfStageAdvanceMessage(null);
-          setWolfAttackState((current) =>
-            current && next && next.revision < current.revision ? current : next);
-        },
-      );
-      const stopWolfAssignment = subscribeGmWolfAssignment(
-        sessionId,
-        setWolfAssignment,
-      );
-      const stopWolfActionReceipt = subscribeGmWolfActionReceipt(
-        sessionId,
-        setWolfActionReceipt,
-      );
-      const stopWolfSuspicionHistory = subscribeGmWolfSuspicionHistory(
-        sessionId,
-        setWolfSuspicionHistory,
-      );
-      const stopWolfClueDisclosure = subscribeGmWolfClueDisclosure(
-        sessionId,
-        setWolfClueDisclosure,
-      );
-      const stopWolfCultIntelligence = subscribeGmWolfCultIntelligence(
-        sessionId,
-        (next) => {
-          if (!active) return;
-          useSessionStore.getState().setGmWolfCultIntelligence(next);
-        },
-      );
-      const stopArbourVision = typeof subscribeGmArbourVision === 'function'
-        ? subscribeGmArbourVision(sessionId, (next) => {
-          setArbourVisionMessage(null);
-          useSessionStore.getState().setGmArbourVision(next);
-        })
-        : () => undefined;
-      const stopFacilitatorRuleCall = typeof subscribeGmFacilitatorRuleCall === 'function'
-        ? subscribeGmFacilitatorRuleCall(sessionId, (next) => {
-          setRuleCallMessage(null);
-          useSessionStore.getState().setGmFacilitatorRuleCall(next);
-        })
-        : () => undefined;
-      const stopEvents = subscribeSessionEvents(
-        sessionId,
-        setEvents,
-        () => useSessionStore.getState().setCommunicationError({
-          code: 'gm-event-log-link',
-          message: 'The live GM event log could not be refreshed.',
-        }),
-      );
-      const stopDamageDraws = subscribeDamageDraws(
-        sessionId,
-        setDamageDraws,
-        () => useSessionStore.getState().setCommunicationError({
-          code: 'gm-damage-log-link',
-          message: 'The damage draw log could not be refreshed.',
-        }),
-      );
-      const stopPlayers = subscribeConnectedPlayers(
-        sessionId,
-        setConnectedPlayers,
-        () => useSessionStore.getState().setCommunicationError({
-          code: 'gm-player-roster-link',
-          message: 'The connected player roster could not be refreshed.',
-        }),
-      );
-      const stopAllPlayers = typeof subscribeSessionPlayers === 'function'
-        ? subscribeSessionPlayers(
-          sessionId,
-          setAllPlayers,
-          () => useSessionStore.getState().setCommunicationError({
-            code: 'gm-replacement-roster-link',
-            message: 'The replacement roster could not be refreshed.',
-          }),
-        )
-        : () => undefined;
-      const stopReplacementEligibility = typeof subscribeReplacementEligibility === 'function'
-        ? subscribeReplacementEligibility(
-          sessionId,
-          setReplacementEligibilityEntries,
-          () => useSessionStore.getState().setCommunicationError({
-            code: 'gm-replacement-eligibility-link',
-            message: 'Current replacement eligibility could not be refreshed.',
-          }),
-        )
-        : () => undefined;
-      unsubscribe = () => {
-        stopInstances();
-        stopWolfAttackWindow();
-        stopWolfAttackPreparation();
-        stopWolfAttackState();
-        stopWolfAssignment();
-        stopWolfActionReceipt();
-        stopWolfSuspicionHistory();
-        stopWolfClueDisclosure();
-        stopWolfCultIntelligence();
-        stopArbourVision();
-        stopFacilitatorRuleCall();
-        stopCrisisState();
-        stopApproachingVesselResponse();
-        stopZealotryResponse();
-        stopCivilUnrestResolution();
-        stopArrestPosseCalculation();
-        stopEvents();
-        stopDamageDraws();
-        stopPlayers();
-        stopAllPlayers();
-        stopReplacementEligibility();
-      };
-    });
-    return () => {
-      active = false;
-      authorityInvalidated = true;
-      crisisAuthorityGeneration.current = Math.max(
-        crisisAuthorityGeneration.current,
-        generation + 1,
-      );
-      verifiedCrisisAuthorityKey.current = null;
-      unsubscribe();
-      stopCrisisState();
-      stopApproachingVesselResponse();
-      stopZealotryResponse();
-      stopCivilUnrestResolution();
-      stopArrestPosseCalculation();
-      setWolfAssignment(null);
-      setWolfActionReceipt(null);
-      setWolfSuspicionHistory([]);
-      setWolfClueDisclosure(null);
-      useSessionStore.getState().setGmWolfCultIntelligence(null);
-      useSessionStore.getState().setGmArbourVision(null);
-      useSessionStore.getState().setGmFacilitatorRuleCall(null);
-      useSessionStore.getState().setGmCrisisState(null);
-      useSessionStore.getState().setGmZealotryResponse(null);
-      useSessionStore.getState().setGmCivilUnrestResolution(null);
-      clearArrestPosseCalculation();
-      clearCivilUnrestResolutionDraft();
-      setCrisisMutationState(null);
-      setCrisisMessage(null);
-      setWolfAttackPreparationState(null);
-      setWolfAttackState(null);
-      setAllPlayers([]);
-      setReplacementEligibilityEntries([]);
-    };
-  }, [
-    advanceArrestPosseCalculationGeneration,
-    clearArrestPosseCalculation,
+      setZealotryActionsDraft([...response.actions]);
+      setZealotryCustomDraft(response.customResponse ?? '');
+      setZealotryRationaleDraft(response.rationale);
+    },
+    zealotryDelivered: () => setZealotryMessage(null),
+    civilUnrestDraft: (resolution) => {
+      if (!resolution) {
+        clearCivilUnrestResolutionDraft();
+        return;
+      }
+      setCivilUnrestPresidentDraft(resolution.presidentResponse);
+      setCivilUnrestConsequenceDraft(resolution.consequence);
+      setCivilUnrestRationaleDraft(resolution.rationale);
+    },
+    civilUnrestDelivered: () => setCivilUnrestMessage(null),
+    wolfAttackStateDelivered: () => setWolfStageAdvanceMessage(null),
+    arbourVisionDelivered: () => setArbourVisionMessage(null),
+    ruleCallDelivered: () => setRuleCallMessage(null),
+  }), [
+    facilitatorFeed,
     isGm,
     gmRecoveryPending,
     connection,
@@ -1493,25 +1074,11 @@ export default function GmConsole() {
   useEffect(() => {
     const targetUid = arrestPosseCalculation?.targetUid;
     if (!isGm || !sessionId || !targetUid || !arrestPosseAuthorityVerified) {
-      setArrestCase(null);
+      facilitatorFeed.update('arrestCase', () => null);
       return;
     }
-    let active = true;
-    let stop: (() => void) | undefined;
-    void import('@/lib/firestore').then(({ subscribeGmArrestCase }) => {
-      if (!active) return;
-      stop = subscribeGmArrestCase(sessionId, targetUid, (next) => {
-        if (active) setArrestCase(next);
-      }, () => {
-        if (active) setArrestCase(null);
-      });
-    });
-    return () => {
-      active = false;
-      stop?.();
-      setArrestCase(null);
-    };
-  }, [arrestPosseAuthorityVerified, arrestPosseCalculation?.targetUid, isGm, sessionId]);
+    return facilitatorFeed.watchArrestCase(sessionId, targetUid);
+  }, [arrestPosseAuthorityVerified, arrestPosseCalculation?.targetUid, facilitatorFeed, isGm, sessionId]);
 
   const wolfCultRecipients = useMemo(
     () => loyaltyCensus?.entries.filter((entry) => entry.kind === 'wolf-cult') ?? [],
@@ -2089,7 +1656,7 @@ export default function GmConsole() {
     try {
       const disposition = await kickGmInstance(instance.id);
       if (disposition !== 'queued') {
-        setInstances((current) => current.filter((item) => item.id !== instance.id));
+        facilitatorFeed.update('instances', (current) => current.filter((item) => item.id !== instance.id));
       }
     } catch {
       // The shared interception notice reports the server rejection.
@@ -2100,7 +1667,7 @@ export default function GmConsole() {
     try {
       const disposition = await kickPlayer(player.uid);
       if (disposition !== 'queued') {
-        setConnectedPlayers((current) => current.filter((item) => item.uid !== player.uid));
+        facilitatorFeed.update('connectedPlayers', (current) => current.filter((item) => item.uid !== player.uid));
       }
     } catch {
       // The shared interception notice reports the server rejection.
@@ -2196,19 +1763,13 @@ export default function GmConsole() {
   }
 
   function currentCrisisAuthorityKey(): string | null {
-    const current = useSessionStore.getState();
-    if (
-      current.me?.role !== 'gm' || !current.session?.id ||
-      !current.gmInstance || current.gmInstance.sessionId !== current.session.id ||
-      current.gmInstance.uid !== current.me.uid
-    ) return null;
-    return `${current.session.id}:${current.me.uid}:${current.gmInstance.id}:${crisisAuthorityGeneration.current}`;
+    return facilitatorFeed.mutationAuthorityKey();
   }
 
   async function advanceCrisis(state: CrisisStateName): Promise<void> {
     if (crisisMutationState || !nextCrisisStates(gmCrisisState).includes(state)) return;
     const authorityKey = currentCrisisAuthorityKey();
-    if (!authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) {
+    if (!authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       setCrisisMessage('Live GM authority is still being verified; retry when the manifest is current.');
       return;
     }
@@ -2249,7 +1810,7 @@ export default function GmConsole() {
       });
       if (
         currentCrisisAuthorityKey() !== authorityKey ||
-        verifiedCrisisAuthorityKey.current !== authorityKey
+        facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey
       ) return;
       setCrisisMessage(
         disposition === 'queued'
@@ -2259,7 +1820,7 @@ export default function GmConsole() {
     } catch (cause) {
       if (
         currentCrisisAuthorityKey() !== authorityKey ||
-        verifiedCrisisAuthorityKey.current !== authorityKey
+        facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey
       ) return;
       const error = normalizeCommandError(cause);
       setCrisisMessage(
@@ -2270,7 +1831,7 @@ export default function GmConsole() {
     } finally {
       if (
         currentCrisisAuthorityKey() === authorityKey &&
-        verifiedCrisisAuthorityKey.current === authorityKey
+        facilitatorFeed.lastVerifiedAuthorityKey() === authorityKey
       ) setCrisisMutationState(null);
     }
   }
@@ -2278,7 +1839,7 @@ export default function GmConsole() {
   async function changeDiseaseQuarantine(action: 'activate' | 'release'): Promise<void> {
     if (quarantineMutation) return;
     const authorityKey = currentCrisisAuthorityKey();
-    if (!authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) {
+    if (!authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       setCrisisMessage('Live GM authority is still being verified; retry when the manifest is current.');
       return;
     }
@@ -2287,20 +1848,20 @@ export default function GmConsole() {
     try {
       const disposition = await setDiseaseQuarantine(action);
       if (currentCrisisAuthorityKey() !== authorityKey ||
-          verifiedCrisisAuthorityKey.current !== authorityKey) return;
+          facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       setCrisisMessage(disposition === 'queued'
         ? 'Quarantine policy queued // waiting for the live facilitator connection.'
         : `Quarantine ${action === 'activate' ? 'activated' : 'released'} // communications remain available.`);
     } catch (cause) {
       if (currentCrisisAuthorityKey() !== authorityKey ||
-          verifiedCrisisAuthorityKey.current !== authorityKey) return;
+          facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       const error = normalizeCommandError(cause);
       setCrisisMessage(error.kind === 'stale-revision'
         ? 'Quarantine changed // review the live state and retry.'
         : 'Quarantine change rejected // the server did not commit this change.');
     } finally {
       if (currentCrisisAuthorityKey() === authorityKey &&
-          verifiedCrisisAuthorityKey.current === authorityKey) setQuarantineMutation(false);
+          facilitatorFeed.lastVerifiedAuthorityKey() === authorityKey) setQuarantineMutation(false);
     }
   }
 
@@ -2311,7 +1872,7 @@ export default function GmConsole() {
     const crisis = useSessionStore.getState().gmCrisisState;
     const authorityKey = currentCrisisAuthorityKey();
     if (!crisis || crisis.crisisKind !== 'approaching-vessel' || crisis.state !== 'debated' ||
-        !authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) {
+        !authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       throw new Error('Record the response only for the current debated Approaching Vessel crisis with live GM authority.');
     }
     await recordApproachingVesselResponse(response, expectedResponseRevision);
@@ -2334,7 +1895,7 @@ export default function GmConsole() {
       return;
     }
     const authorityKey = currentCrisisAuthorityKey();
-    if (!authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) {
+    if (!authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       setCrisisMessage('Live GM authority is still being verified; retry when the manifest is current.');
       return;
     }
@@ -2342,14 +1903,14 @@ export default function GmConsole() {
     setCrisisMessage(null);
     try {
       const disposition = await admitVoyage33(crisis.crisisId);
-      if (currentCrisisAuthorityKey() !== authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       setCrisisMessage(
         disposition === 'queued'
           ? 'Voyage 33-0 admission queued // waiting for the live facilitator connection.'
           : 'Voyage 33-0 admitted // host docking and maintenance remain pending.',
       );
     } catch (cause) {
-      if (currentCrisisAuthorityKey() !== authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       const error = normalizeCommandError(cause);
       setCrisisMessage(
         error.kind === 'stale-revision'
@@ -2357,7 +1918,7 @@ export default function GmConsole() {
           : 'Voyage 33-0 admission rejected // the server did not commit this change.',
       );
     } finally {
-      if (currentCrisisAuthorityKey() === authorityKey && verifiedCrisisAuthorityKey.current === authorityKey) {
+      if (currentCrisisAuthorityKey() === authorityKey && facilitatorFeed.lastVerifiedAuthorityKey() === authorityKey) {
         setVoyageAdmissionMutation(false);
       }
     }
@@ -2381,7 +1942,7 @@ export default function GmConsole() {
       return;
     }
     const authorityKey = currentCrisisAuthorityKey();
-    if (!authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) {
+    if (!authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       setZealotryMessage('Live GM authority is still being verified; retry when the manifest is current.');
       return;
     }
@@ -2393,14 +1954,14 @@ export default function GmConsole() {
         customResponse,
         zealotryRationaleDraft,
       );
-      if (currentCrisisAuthorityKey() !== authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       setZealotryMessage(
         disposition === 'queued'
           ? 'Zealotry response queued // waiting for the live facilitator connection.'
           : 'Zealotry response recorded privately // publication and law handling remain separate.',
       );
     } catch (cause) {
-      if (currentCrisisAuthorityKey() !== authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       const error = normalizeCommandError(cause);
       setZealotryMessage(
         error.kind === 'stale-revision'
@@ -2408,7 +1969,7 @@ export default function GmConsole() {
           : 'Zealotry response rejected // the server did not commit this record.',
       );
     } finally {
-      if (currentCrisisAuthorityKey() === authorityKey && verifiedCrisisAuthorityKey.current === authorityKey) {
+      if (currentCrisisAuthorityKey() === authorityKey && facilitatorFeed.lastVerifiedAuthorityKey() === authorityKey) {
         setZealotryMutation(false);
       }
     }
@@ -2427,7 +1988,7 @@ export default function GmConsole() {
       return;
     }
     const authorityKey = currentCrisisAuthorityKey();
-    if (!authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) {
+    if (!authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) {
       setCivilUnrestMessage('Live GM authority is still being verified; retry when the manifest is current.');
       return;
     }
@@ -2439,14 +2000,14 @@ export default function GmConsole() {
         consequence,
         civilUnrestRationaleDraft,
       );
-      if (currentCrisisAuthorityKey() !== authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       setCivilUnrestMessage(
         disposition === 'queued'
           ? 'Civil Unrest resolution queued // waiting for the live facilitator connection.'
           : 'Civil Unrest resolution recorded privately // no fleet change or public publication.',
       );
     } catch (cause) {
-      if (currentCrisisAuthorityKey() !== authorityKey || verifiedCrisisAuthorityKey.current !== authorityKey) return;
+      if (currentCrisisAuthorityKey() !== authorityKey || facilitatorFeed.lastVerifiedAuthorityKey() !== authorityKey) return;
       const error = normalizeCommandError(cause);
       setCivilUnrestMessage(
         error.kind === 'stale-revision'
@@ -2454,7 +2015,7 @@ export default function GmConsole() {
           : 'Civil Unrest resolution rejected // the server did not commit this record.',
       );
     } finally {
-      if (currentCrisisAuthorityKey() === authorityKey && verifiedCrisisAuthorityKey.current === authorityKey) {
+      if (currentCrisisAuthorityKey() === authorityKey && facilitatorFeed.lastVerifiedAuthorityKey() === authorityKey) {
         setCivilUnrestMutation(false);
       }
     }
@@ -2594,7 +2155,7 @@ export default function GmConsole() {
       const next = threat
         ? await setWolfAttackWindow(status, wolfWindowRevision, threat)
         : await setWolfAttackWindow(status, wolfWindowRevision);
-      setWolfAttackWindowState(next);
+      facilitatorFeed.update('wolfAttackWindow', () => next);
     } catch {
       // The shared interception notice reports the server rejection.
     } finally {
@@ -2615,7 +2176,7 @@ export default function GmConsole() {
           wolfPreparationModifiers[id] ? [id] : []),
         notes: wolfPreparationNotes,
       }, wolfPreparationRevision);
-      setWolfAttackPreparationState(next);
+      facilitatorFeed.update('wolfAttackPreparation', () => next);
     } catch {
       // The shared interception notice reports the server rejection.
     } finally {
@@ -2687,10 +2248,10 @@ export default function GmConsole() {
     adjustment: -1 | 1 | undefined,
     expectedRevision: number,
   ): Promise<ArrestPosseCalculation | null> {
-    const generation = arrestPosseCalculationGenerationRef.current;
+    const generation = facilitatorFeed.getState().arrestPosseCalculationGeneration;
     const next = await calculateArrestPosse(targetUid, defenders, adjustment, expectedRevision);
-    if (arrestPosseCalculationGenerationRef.current !== generation) return null;
-    setArrestPosseCalculation((current) =>
+    if (facilitatorFeed.getState().arrestPosseCalculationGeneration !== generation) return null;
+    facilitatorFeed.update('arrestPosseCalculation', (current) =>
       current && next.revision < current.revision ? current : next);
     return next;
   }
@@ -2702,7 +2263,7 @@ export default function GmConsole() {
     expectedRevision: number,
   ) {
     const result = await resolveArrestPosse(targetUid, presentPlayerUids, expectedCycle, expectedRevision);
-    setArrestCase((current) => current && current.revision > result.revision ? current : {
+    facilitatorFeed.update('arrestCase', (current) => current && current.revision > result.revision ? current : {
       type: 'arrest-case', sessionId: result.sessionId, targetUid: result.targetUid,
       status: result.outcome === 'arrested' ? 'pending-resolution' : 'not-arrested',
       outcome: result.outcome, turn: result.turn, revision: result.revision,
@@ -2728,7 +2289,7 @@ export default function GmConsole() {
       targetUid, disposition, expectedCycle, expectedRevision,
       expectedSetupRevision: session.setupRevision, ...(ruling === undefined ? {} : { ruling }),
     });
-    setArrestCase((current) => current && current.revision > result.revision ? current : {
+    facilitatorFeed.update('arrestCase', (current) => current && current.revision > result.revision ? current : {
       ...(current ?? {
         type: 'arrest-case', sessionId: result.sessionId, targetUid,
         outcome: 'arrested', turn: Math.max(1, result.deadlineCycle - 1),
