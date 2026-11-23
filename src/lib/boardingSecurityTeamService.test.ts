@@ -1,11 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { httpsCallable } from 'firebase/functions';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, GmInstance, Player } from '@/types/game';
-import { getBoardingSecurityTeamLocations } from './boardingSecurityTeamService';
-
-vi.mock('firebase/functions', () => ({ httpsCallable: vi.fn() }));
-vi.mock('./firebase', () => ({ functions: vi.fn(() => ({ name: 'test-functions' })) }));
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport } from './inMemoryCommandTransport';
+import { boardingSecurityTeamLocationsRead } from './boardingSecurityTeamService';
 
 const session = {
   id: 'security-service-session', name: 'GM test', joinCode: '4821', phase: 'active', currentTurn: 4,
@@ -51,18 +49,18 @@ function installGm(current = session, local = instance) {
 }
 
 beforeEach(() => {
-  vi.mocked(httpsCallable).mockReset();
   installGm();
 });
 
-describe('authenticated boarding-security location service', () => {
-  it('calls the read-only GM projection and validates exact totals and identity binding', async () => {
-    const call = vi.fn(async () => ({ data: projection }));
-    vi.mocked(httpsCallable).mockReturnValue(call as never);
+describe('authenticated boarding-security location read', () => {
+  it('reads the GM projection through the command module and validates exact totals and identity binding', async () => {
+    const transport = createInMemoryCommandTransport(() => projection);
 
-    await expect(getBoardingSecurityTeamLocations()).resolves.toEqual(projection);
-    expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'getBoardingSecurityTeamLocations');
-    expect(call).toHaveBeenCalledWith({ sessionId: session.id, instanceId: instance.id });
+    await expect(createCommandClient(transport).read(boardingSecurityTeamLocationsRead()))
+      .resolves.toEqual({ kind: 'reply', reply: projection });
+    expect(transport.calls).toEqual([{ callable: 'getBoardingSecurityTeamLocations', payload: {
+      sessionId: session.id, instanceId: instance.id,
+    } }]);
   });
 
   it('rejects malformed, extra-key, inconsistent-count, and mismatched-actor replies', async () => {
@@ -72,29 +70,32 @@ describe('authenticated boarding-security location service', () => {
       { ...projection, totals: { ...projection.totals, boardingEligibleTotal: 99 } },
       { ...projection, shuttles: [{ ...projection.shuttles[0], extra: true }, projection.shuttles[1]] },
     ]) {
-      vi.mocked(httpsCallable).mockReturnValue(vi.fn(async () => ({ data })) as never);
-      await expect(getBoardingSecurityTeamLocations()).rejects.toThrow(/malformed|changed|authority/i);
+      const transport = createInMemoryCommandTransport(() => data);
+      await expect(createCommandClient(transport).read(boardingSecurityTeamLocationsRead()))
+        .resolves.toMatchObject({ kind: 'error' });
     }
   });
 
   it('does not publish a delayed reply after the GM instance changes', async () => {
-    let resolve: ((value: { data: typeof projection }) => void) | undefined;
-    vi.mocked(httpsCallable).mockReturnValue(vi.fn(() => new Promise((done) => { resolve = done; })) as never);
+    let resolve: ((value: typeof projection) => void) | undefined;
+    const transport = createInMemoryCommandTransport(() => new Promise((done) => { resolve = done; }));
 
-    const pending = getBoardingSecurityTeamLocations();
+    const pending = createCommandClient(transport).read(boardingSecurityTeamLocationsRead());
+    await Promise.resolve();
     useSessionStore.getState().setGmInstance({ ...instance, id: 'replacement-instance' });
-    resolve?.({ data: projection });
-    await expect(pending).rejects.toThrow(/authority changed/i);
+    resolve?.(projection);
+    await expect(pending).resolves.toMatchObject({ kind: 'error' });
   });
 
   it('fails closed before a callable when server freshness or live GM identity is missing', async () => {
+    const transport = createInMemoryCommandTransport(() => projection);
     useSessionStore.getState().setSessionSnapshotFreshness('cache');
-    await expect(getBoardingSecurityTeamLocations()).rejects.toThrow(/reconnect|fresh/i);
-    expect(httpsCallable).not.toHaveBeenCalled();
+    await expect(createCommandClient(transport).read(boardingSecurityTeamLocationsRead()))
+      .resolves.toMatchObject({ kind: 'error', error: { message: expect.stringMatching(/reconnect/i) } });
 
     installGm();
     useSessionStore.getState().setGmInstance(null);
-    await expect(getBoardingSecurityTeamLocations()).rejects.toThrow(/GM instance/i);
-    expect(httpsCallable).not.toHaveBeenCalled();
+    expect(() => boardingSecurityTeamLocationsRead()).toThrow(/GM instance/i);
+    expect(transport.calls).toEqual([]);
   });
 });
