@@ -1,8 +1,8 @@
 import type { AegisEnrichedWarheadView, AegisEnrichedWarheadResult } from '@/types/game';
 import { commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
 import { signInAnonymously } from 'firebase/auth';
-import { httpsCallable } from 'firebase/functions';
-import { auth, functions } from './firebase';
+import { auth } from './firebase';
+import { callableCommandTransport, causeOutcomeUnknown, type CommandTransport } from './commandClient';
 import {
   isCleanupCommand, selectGmAccessAuthenticated, selectHasLiveServerSnapshot, useSessionStore,
 } from '@/store/useSessionStore';
@@ -167,13 +167,6 @@ const TRANSIENT_COMMAND_ERRORS = new Set([
   'functions/resource-exhausted',
   'functions/internal',
   'functions/unknown',
-]);
-const CONFIRMED_JUMP_REJECTION_ERRORS = new Set([
-  'unauthenticated',
-  'permission-denied',
-  'invalid-argument',
-  'failed-precondition',
-  'not-found',
 ]);
 export const CONNECT_RETRY_INTERVAL_MS = 2_000;
 
@@ -341,21 +334,31 @@ function deviceLabel(): string {
   return `${platform} / ${agent}`.slice(0, 160);
 }
 
-function commandId(): string {
-  return window.crypto.randomUUID();
+/**
+ * The session module sends every callable, including outbox replays, through
+ * the client command module's transport port: the lazy callable adapter in the
+ * app, the in-memory adapter in tests.
+ */
+let sessionCommandTransport: CommandTransport = callableCommandTransport;
+
+/** Send the session module's callables through another transport adapter. Returns a restore function. */
+export function setSessionCommandTransport(transport: CommandTransport): () => void {
+  const previous = sessionCommandTransport;
+  sessionCommandTransport = transport;
+  return () => { sessionCommandTransport = previous; };
 }
 
-/**
- * Whether a failed callable may still have committed on the server. Only a
- * confirmed rejection (or a rate limit, which runs before any mutation) proves
- * nothing happened; every transport loss, timeout, or unreadable reply is an
- * unknown outcome whose request identity must be kept for an exact retry.
- */
-export function isCommandOutcomeUnknown(cause: unknown): boolean {
-  const code = commandErrorCode(cause);
-  const confirmedRejection = CONFIRMED_JUMP_REJECTION_ERRORS.has(code) ||
-    (code === 'resource-exhausted' && isRateLimitedCommandError(cause));
-  return !confirmedRejection;
+/** A named callable on the session transport, in the `{ data }` reply shape its call sites read. */
+function commandCallable<Payload, Reply = unknown>(
+  callable: string,
+): (payload: Payload) => Promise<{ readonly data: Reply }> {
+  return async (payload) => ({
+    data: await sessionCommandTransport.call(callable, payload as Readonly<Record<string, unknown>>) as Reply,
+  });
+}
+
+function commandId(): string {
+  return window.crypto.randomUUID();
 }
 
 interface CommandAttempt<P> {
@@ -390,7 +393,7 @@ export class CommandAttempts<P> {
 
   /** Clear this exact attempt after a reply, or after a failure known not to have committed. */
   settle(key: string, payload: P, cause?: unknown): void {
-    if (cause !== undefined && isCommandOutcomeUnknown(cause)) return;
+    if (cause !== undefined && causeOutcomeUnknown(cause)) return;
     if (this.#entries.get(key)?.payload === payload) this.#entries.delete(key);
   }
 
@@ -702,12 +705,11 @@ function recordAmbiguousCommand(): void {
   });
 }
 
+/** Send one outbox command through the command transport and return its reply. */
 async function executeCommand(command: PendingCommand): Promise<unknown> {
-  const call = httpsCallable<typeof command.payload, unknown>(functions(), command.kind);
-  const reply = await call(command.kind === 'popShipConfetti'
+  return sessionCommandTransport.call(command.kind, command.kind === 'popShipConfetti'
     ? { ...command.payload, requestId: command.id }
     : command.payload);
-  return reply.data;
 }
 
 function applyCommandResult(
@@ -1522,13 +1524,11 @@ export async function createSession(name?: string, options: CreateSessionOptions
     throw new Error('Disconnect from the current session first.');
   }
   await ensureSignedIn();
-  const call = httpsCallable<{
+  const call = commandCallable<{
     name?: string;
     joinCodeVersion: 2;
     requestId: string;
-  } & CreateSessionOptions, SessionReply>(
-    functions(),
-    'createSession',
+  } & CreateSessionOptions, SessionReply>('createSession',
   );
   const reply = await call({
     ...(name === undefined ? {} : { name }),
@@ -1555,7 +1555,7 @@ async function sendCounterChange(
         : {}),
     };
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), name);
+    const call = commandCallable<typeof payload, unknown>(name);
     await call(stablePayload);
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -1693,7 +1693,7 @@ export async function applyShipCounterSteps(
   };
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'applyShipCounterSteps');
+    const call = commandCallable<typeof payload, unknown>('applyShipCounterSteps');
     const reply = counterBatchReply((await call(payload)).data, expected);
     if (!reply) throw new Error('The server returned an invalid counter amount.');
 
@@ -1768,7 +1768,7 @@ export async function resolveShipMutiny(
     ...(expectedEligibilityRevision === undefined ? {} : { expectedEligibilityRevision }),
   };
   await ensureSignedIn();
-  const result = (await httpsCallable<typeof payload, unknown>(functions(), 'resolveShipMutiny')(payload)).data;
+  const result = (await commandCallable<typeof payload, unknown>('resolveShipMutiny')(payload)).data;
   if (!result || typeof result !== 'object' || Array.isArray(result) ||
       !['committed', 'replayed', 'stale'].includes(String((result as Record<string, unknown>).status))) {
     throw new Error('The server returned an invalid mutiny recovery result.');
@@ -1854,7 +1854,7 @@ export async function setFighterWingCount(
   };
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'setFighterWingCount');
+    const call = commandCallable<typeof payload, unknown>('setFighterWingCount');
     const reply = fighterWingCountReply((await call(payload)).data, {
       sessionId, requestId: payload.requestId, wingId, actorUid,
     });
@@ -1982,7 +1982,7 @@ export async function buildFighter(wingId: string): Promise<FighterBuildResult |
   }));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<FighterBuildPayload, unknown>(functions(), 'buildFighter');
+    const call = commandCallable<FighterBuildPayload, unknown>('buildFighter');
     const parsed = fighterBuildReply((await call(payload)).data);
     if (!parsed || parsed.wingId !== wingId) throw new Error('The server returned an invalid fighter construction result.');
     fighterBuildAttempts.settle(key, payload);
@@ -2113,7 +2113,7 @@ export async function exchangeFighterWings(
   }));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<FighterWingExchangePayload, unknown>(functions(), 'exchangeAegisFighterWings');
+    const call = commandCallable<FighterWingExchangePayload, unknown>('exchangeAegisFighterWings');
     const parsed = fighterWingExchangeReply((await call(payload)).data, payload);
     if (!parsed) throw new Error('The server returned an invalid Fighter Wing exchange result.');
     fighterWingExchangeAttempts.settle(key, payload);
@@ -2255,7 +2255,7 @@ export async function refreshCommissarPurgeAuthority(): Promise<CommissarPurgeAu
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(before));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getCommissarPurgeAuthority');
+    const call = commandCallable<{ sessionId: string }, unknown>('getCommissarPurgeAuthority');
     const authority = commissarPurgeAuthorityReply((await call({ sessionId })).data, sessionId);
     if (!authority) throw new Error('The server returned an invalid Commissar authority projection.');
     const current = useSessionStore.getState();
@@ -2314,7 +2314,7 @@ async function sendCommissarPurgeCommand(
   };
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), name);
+    const call = commandCallable<typeof payload, unknown>(name);
     const reply = commissarPurgeReply((await call(payload)).data);
     if (!reply) throw new Error('The server returned an invalid Commissar action result.');
     const current = useSessionStore.getState().session;
@@ -2361,9 +2361,7 @@ export async function joinSession(joinCode: string): Promise<void> {
     throw new Error('Disconnect from the current session first.');
   }
   await ensureSignedIn();
-  const call = httpsCallable<{ joinCode: string }, SessionReply>(
-    functions(),
-    'joinSession',
+  const call = commandCallable<{ joinCode: string }, SessionReply>('joinSession',
   );
   const reply = await call({ joinCode });
   applySession(reply.data, expectedDisplayedSessionId);
@@ -2374,9 +2372,7 @@ export async function resumeSession(sessionId: string): Promise<boolean> {
 }
 
 async function resumeRememberedSession(sessionId: string): Promise<'accepted' | 'stale' | false> {
-  const call = httpsCallable<{ sessionId: string }, SessionReply>(
-    functions(),
-    'resumeSession',
+  const call = commandCallable<{ sessionId: string }, SessionReply>('resumeSession',
   );
   const reply = await call({ sessionId });
   return applySession(reply.data, sessionId);
@@ -2512,7 +2508,7 @@ export async function calculateArrestPosse(
     targetUid, defenders,
     ...(adjustment === undefined ? {} : { adjustment }),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'calculateArrestPosse');
+  const call = commandCallable<typeof payload, unknown>('calculateArrestPosse');
   const response = parseArrestPosseCalculation((await call(payload)).data, sessionId);
   if (!authorityIsCurrent()) {
     pendingArrestPosseAttempt = null;
@@ -2933,7 +2929,7 @@ export async function setReplacementEligibility(
     requestId: commandId(), targetUid, reason, expectedRevision,
     expectedSetupRevision: expectedSetupRevisionCursor,
   } as const;
-  const call = httpsCallable<typeof payload, ReplacementMutationResult>(functions(), 'setReplacementEligibility');
+  const call = commandCallable<typeof payload, ReplacementMutationResult>('setReplacementEligibility');
   return (await call(payload)).data;
 }
 
@@ -2954,7 +2950,7 @@ export async function assignReplacementRole(
     requestId: commandId(), targetUid, replacementRoleId, expectedRevision,
     expectedSetupRevision: expectedSetupRevisionCursor,
   } as const;
-  const call = httpsCallable<typeof payload, ReplacementMutationResult>(functions(), 'assignReplacementRole');
+  const call = commandCallable<typeof payload, ReplacementMutationResult>('assignReplacementRole');
   return (await call(payload)).data;
 }
 
@@ -2964,9 +2960,7 @@ export async function loginGmAccess(password: string): Promise<CommandDispositio
   }
   try {
     await ensureSignedIn();
-    const call = httpsCallable<{ password: string }, { authenticated: boolean }>(
-      functions(),
-      'loginGmAccess',
+    const call = commandCallable<{ password: string }, { authenticated: boolean }>('loginGmAccess',
     );
     const reply = await call({ password });
     if (reply.data.authenticated !== true) {
@@ -3025,9 +3019,7 @@ export async function listGmInstances(): Promise<readonly GmInstance[]> {
   await ensureSignedIn();
   const session = useSessionStore.getState().session;
   if (!session) throw new Error('Join a session before listing GM instances.');
-  const call = httpsCallable<{ sessionId: string }, { instances: GmInstance[] }>(
-    functions(),
-    'listGmInstances',
+  const call = commandCallable<{ sessionId: string }, { instances: GmInstance[] }>('listGmInstances',
   );
   return (await call({ sessionId: session.id })).data.instances;
 }
@@ -3066,9 +3058,9 @@ export async function setGmShipConsoleWriteGrant(
   await ensureSignedIn();
   const sessionId = authority.sessionId;
   const instanceId = authority.instanceId;
-  const call = httpsCallable<{
+  const call = commandCallable<{
     sessionId: string; instanceId: string; shipId: string; enabled: boolean; claimedAt: string;
-  }, { enabled: boolean; shipId?: string }>(functions(), 'setGmShipConsoleWriteGrant');
+  }, { enabled: boolean; shipId?: string }>('setGmShipConsoleWriteGrant');
   const result = (await call({
     sessionId,
     instanceId,
@@ -3098,9 +3090,7 @@ export async function getSessionPresence(): Promise<{ connectedPlayers: number }
   await ensureSignedIn();
   const session = useSessionStore.getState().session;
   if (!session) throw new Error('Join a session before reading presence.');
-  const call = httpsCallable<{ sessionId: string }, { connectedPlayers: number }>(
-    functions(),
-    'getSessionPresence',
+  const call = commandCallable<{ sessionId: string }, { connectedPlayers: number }>('getSessionPresence',
   );
   return (await call({ sessionId: session.id })).data;
 }
@@ -3136,11 +3126,9 @@ export async function refreshPresence(
     requireFreshSessionAuthority();
   }
   await ensureSignedIn();
-  const call = httpsCallable<{
+  const call = commandCallable<{
     sessionId: string; activeConsoleRoleId?: string | null; instanceId?: string;
-  }, { sessionId: string; stationSelectionRequired?: boolean }>(
-    functions(),
-    'refreshPresence',
+  }, { sessionId: string; stationSelectionRequired?: boolean }>('refreshPresence',
   );
   const reply = await call({
     sessionId: session.id,
@@ -3296,10 +3284,10 @@ export async function reconcileGmAuthority(): Promise<void> {
   // The provisional demotion is local. Subsequent SDK callbacks, including
   // an identical role=player, are newer authority and invalidate this attempt.
   memberRevision = useSessionStore.getState().gmRecoveryMemberRevision;
-  const call = httpsCallable<{
+  const call = commandCallable<{
     sessionId: string; instanceId: string; name: string; deviceLabel: string;
     resume: true; expectedClaimedAt: string;
-  }, { instance: GmInstance }>(functions(), 'claimGmInstance');
+  }, { instance: GmInstance }>('claimGmInstance');
   let reply: { instance: GmInstance };
   try {
     reply = (await call({ sessionId: remembered.sessionId, instanceId: remembered.id,
@@ -3611,9 +3599,7 @@ export async function scavengeDestroyedShipStores(
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(
-      functions(),
-      'scavengeDestroyedShipStores',
+    const call = commandCallable<typeof payload, unknown>('scavengeDestroyedShipStores',
     );
     const reply = requireShipStoreScavengeReply((await call(payload)).data, {
       session: store.session,
@@ -3689,9 +3675,7 @@ export async function moveShipToLocation(
   );
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, ShipNavigationMoveReply>(
-      functions(),
-      'moveShipToLocation',
+    const call = commandCallable<typeof payload, ShipNavigationMoveReply>('moveShipToLocation',
     );
     const reply = (await call(payload)).data;
     if (reply.status === 'stale') {
@@ -3751,9 +3735,7 @@ export async function setShipConsoleLock(
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, ShipConsoleLockReply>(
-      functions(),
-      'setShipConsoleLock',
+    const call = commandCallable<typeof payload, ShipConsoleLockReply>('setShipConsoleLock',
     );
     const reply = (await call(payload)).data;
     if (reply.status === 'stale') {
@@ -3873,7 +3855,7 @@ export function createJumpShipAttempt(
 }
 
 export function isJumpShipOutcomeUncertain(cause: unknown): boolean {
-  return isCommandOutcomeUnknown(cause);
+  return causeOutcomeUnknown(cause);
 }
 
 export interface FailedJumpSummary {
@@ -3964,7 +3946,7 @@ export async function listUnresolvedJumpFailures(): Promise<UnresolvedJumpFailur
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'listUnresolvedJumpFailures');
+    const call = commandCallable<typeof payload, unknown>('listUnresolvedJumpFailures');
     const reply = (await call(payload)).data;
     if (!isPlainRecord(reply) || !Array.isArray(reply.failures)) {
       throw new Error('The server returned an invalid failed-jump list.');
@@ -4033,7 +4015,7 @@ export async function adjudicateFailedJump(
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, FailedJumpAdjudicationReply>(functions(), 'adjudicateFailedJump');
+    const call = commandCallable<typeof payload, FailedJumpAdjudicationReply>('adjudicateFailedJump');
     const reply = (await call(payload)).data;
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
@@ -4124,7 +4106,7 @@ export async function jumpShip(attempt: JumpShipAttempt): Promise<JumpShipReply>
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, JumpShipReply>(functions(), 'jumpShip');
+    const call = commandCallable<typeof payload, JumpShipReply>('jumpShip');
     const reply = (await call(payload)).data;
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
@@ -4424,7 +4406,7 @@ export async function startAwayMission(options: StartAwayMissionOptions): Promis
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'dealPrivateInitialCards');
+    const call = commandCallable<typeof payload, unknown>('dealPrivateInitialCards');
     const reply = awayMissionStartReply((await call(payload)).data, payload);
     if (authorityCheckpointIsCurrent(checkpoint)) useSessionStore.getState().setCommunicationError(null);
     return reply;
@@ -4479,7 +4461,7 @@ export async function openPrivateMissionDiscards(missionId: string): Promise<Awa
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'openPrivateMissionDiscards');
+    const call = commandCallable<typeof payload, unknown>('openPrivateMissionDiscards');
     const reply = awayMissionDiscardReply((await call(payload)).data);
     if (authorityCheckpointIsCurrent(checkpoint)) {
       // The pointer listeners carry the authoritative phase; do not synthesize
@@ -4511,7 +4493,7 @@ export async function discardPrivateMissionCard(
   const checkpoint = sessionAuthorityCheckpoint(payload.sessionId, sessionAuthorityUid(store));
   try {
     await ensureSignedIn();
-    const call = httpsCallable<typeof payload, unknown>(functions(), 'discardPrivateMissionCard');
+    const call = commandCallable<typeof payload, unknown>('discardPrivateMissionCard');
     const reply = awayMissionDiscardReply((await call(payload)).data);
     if (authorityCheckpointIsCurrent(checkpoint)) useSessionStore.getState().setCommunicationError(null);
     return reply;
@@ -4554,7 +4536,7 @@ export async function startGame(options: StartGameOptions = {}): Promise<StartGa
     requestId,
     expectedSetupRevision: revision,
   };
-  const call = httpsCallable<typeof payload, StartGameReply>(functions(), 'startGame');
+  const call = commandCallable<typeof payload, StartGameReply>('startGame');
   try {
     const reply = (await call(payload)).data;
     if (sameStartAttempt(
@@ -4718,7 +4700,7 @@ export async function advanceTurn({
     store.session.id,
     sessionAuthorityUid(store),
   );
-  const call = httpsCallable<
+  const call = commandCallable<
     {
       sessionId: string;
       instanceId: string;
@@ -4730,7 +4712,7 @@ export async function advanceTurn({
       expectedPursuitNavigationRevision?: number;
     },
     TurnAdvanceReply
-  >(functions(), 'advanceTurn');
+  >('advanceTurn');
   try {
     const reply = await call({
       sessionId: store.session.id,
@@ -4759,9 +4741,7 @@ export async function startSinglePlayerDemo(): Promise<void> {
   }
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, TurnAdvanceReply>(
-    functions(),
-    'startSinglePlayerDemo',
+  const call = commandCallable<{ sessionId: string }, TurnAdvanceReply>('startSinglePlayerDemo',
   );
   try {
     const reply = await call({ sessionId: store.session.id });
@@ -4795,10 +4775,10 @@ export async function replayTurnStartAnnouncement(audience: TurnStartReplayAudie
   requireFreshSessionAuthority();
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<
+  const call = commandCallable<
     { sessionId: string; instanceId: string },
     { turnStartAnnouncement?: { turn: number; survivorPopulation: number; revision?: number } }
-  >(functions(), 'replayTurnStartAnnouncement');
+  >('replayTurnStartAnnouncement');
   try {
     const reply = await call({
       sessionId: store.session.id,
@@ -4828,10 +4808,10 @@ export async function beginOpenAirspacePhase(expectedTurn: number): Promise<void
   if (store.session.currentTurn !== expectedTurn) return;
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<
+  const call = commandCallable<
     { sessionId: string; expectedTurn: number },
     { turnPhase?: unknown; turnState?: unknown }
-  >(functions(), 'beginOpenAirspacePhase');
+  >('beginOpenAirspacePhase');
   try {
     const reply = await call({ sessionId: store.session.id, expectedTurn });
     const phaseClock = turnPhaseState(reply.data.turnPhase);
@@ -4873,10 +4853,10 @@ export async function extendAirspaceWindow(window: AirspaceWindow): Promise<void
   requireFreshSessionAuthority('Reconnect and claim GM before extending airspace time.');
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<
+  const call = commandCallable<
     { sessionId: string; instanceId: string; expectedTurn: number; window: AirspaceWindow },
     { turnPhase?: unknown; turnState?: unknown }
-  >(functions(), 'extendAirspaceWindow');
+  >('extendAirspaceWindow');
   try {
     const reply = await call({
       sessionId: store.session.id,
@@ -4932,9 +4912,7 @@ export async function setEmergencyTimerPaused(
     ...(attackIntervention ? { requestId:commandId(),expectedAttackRevision:attackIntervention.expectedAttackRevision,
       reason:reason!,dangerConfirmed:true as const } : {}),
   };
-  const call = httpsCallable<typeof payload, { turnPhase?: unknown; turnState?: unknown }>(
-    functions(),
-    'setEmergencyTimerPaused',
+  const call = commandCallable<typeof payload, { turnPhase?: unknown; turnState?: unknown }>('setEmergencyTimerPaused',
   );
   try {
     const reply = await call(payload);
@@ -5962,7 +5940,7 @@ export async function startWolfConsoleVisit(
     targetUid,
     targetShipId,
   };
-  const call = httpsCallable<typeof payload, WolfConsoleVisitReply>(functions(), 'startWolfConsoleVisit');
+  const call = commandCallable<typeof payload, WolfConsoleVisitReply>('startWolfConsoleVisit');
   return (await call(payload)).data;
 }
 
@@ -5987,8 +5965,7 @@ export async function resolveWolfConsoleSabotage(
     mode,
     ...(mode === 'chosen' && chosenSystemId ? { chosenSystemId } : {}),
   };
-  const call = httpsCallable<typeof payload, WolfConsoleSabotageReply>(
-    functions(), 'resolveWolfConsoleSabotage',
+  const call = commandCallable<typeof payload, WolfConsoleSabotageReply>('resolveWolfConsoleSabotage',
   );
   return (await call(payload)).data;
 }
@@ -6026,8 +6003,7 @@ export async function acknowledgeWolfHackingAlert(
     alertId: alert.alertId,
     expectedRevision: alert.revision,
   };
-  const call = httpsCallable<typeof payload, AcknowledgeWolfHackingAlertResult>(
-    functions(), 'acknowledgeWolfHackingAlert',
+  const call = commandCallable<typeof payload, AcknowledgeWolfHackingAlertResult>('acknowledgeWolfHackingAlert',
   );
   const result = (await call(payload)).data;
   if (!authorityIsCurrent()) {
@@ -6076,7 +6052,7 @@ export async function setWolfAttackWindow(
       ...(threat.threatSourceId ? { threatSourceId: threat.threatSourceId } : {}),
     } : {}),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'setWolfAttackWindow');
+  const call = commandCallable<typeof payload, unknown>('setWolfAttackWindow');
   try {
     const reply = wolfAttackWindowReply((await call(payload)).data);
     if (!reply) throw new Error('The server returned an invalid Wolf-attack timing marker.');
@@ -6107,8 +6083,7 @@ export async function getWolfAttackThreatWindowOptions(
   }
   const checkpoint = sessionAuthorityCheckpoint(sessionId, store.me.uid);
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string; instanceId: string; targetGroupId: string }, unknown>(
-    functions(), 'getWolfAttackThreatWindowOptions',
+  const call = commandCallable<{ sessionId: string; instanceId: string; targetGroupId: string }, unknown>('getWolfAttackThreatWindowOptions',
   );
   try {
     const view = wolfAttackThreatWindowOptionsReply(
@@ -6154,7 +6129,7 @@ export async function stageWolfAttackPreparation(
     modifiers: [...preparation.modifiers],
     notes: preparation.notes,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'stageWolfAttackPreparation');
+  const call = commandCallable<typeof payload, unknown>('stageWolfAttackPreparation');
   try {
     const reply = wolfAttackPreparationReply((await call(payload)).data);
     if (!reply) throw new Error('The server returned an invalid Wolf-attack preparation.');
@@ -6182,7 +6157,7 @@ export async function declareWolfAttack(expectedRevision: number): Promise<WolfA
     requestId: commandId(),
     expectedRevision,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'declareWolfAttack');
+  const call = commandCallable<typeof payload, unknown>('declareWolfAttack');
   try {
     const reply = wolfAttackDeclarationReply((await call(payload)).data);
     if (!reply) throw new Error('The server returned an invalid Wolf-attack declaration.');
@@ -6223,7 +6198,7 @@ export async function advanceWolfAttackToLongRange(
     reason: cleanReason,
     dangerConfirmed,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'advanceWolfAttackToLongRange');
+  const call = commandCallable<typeof payload, unknown>('advanceWolfAttackToLongRange');
   try {
     const reply = wolfAttackStageAdvanceReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== payload.requestId ||
@@ -6249,7 +6224,7 @@ export async function getDioneMaliadesLaunch(): Promise<DioneMaliadesLaunchView>
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getDioneMaliadesLaunch');
+  const call = commandCallable<{ sessionId: string }, unknown>('getDioneMaliadesLaunch');
   try {
     const reply = dioneMaliadesLaunchViewReply((await call({ sessionId })).data);
     if (!reply) throw new Error('The server returned an invalid Maliades launch view.');
@@ -6275,7 +6250,7 @@ export async function launchDioneMaliades(
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedTurn, expectedRevision };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'launchDioneMaliades');
+  const call = commandCallable<typeof payload, unknown>('launchDioneMaliades');
   try {
     const reply = dioneMaliadesLaunchResultReply((await call(payload)).data);
     if (!reply) throw new Error('The server returned an invalid Maliades launch result.');
@@ -6298,7 +6273,7 @@ export async function getPdfEscortWingLaunch(): Promise<PdfEscortWingLaunchView 
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getPdfEscortWingLaunch');
+  const call = commandCallable<{ sessionId: string }, unknown>('getPdfEscortWingLaunch');
   try {
     const rawReply = (await call({ sessionId })).data;
     const current = useSessionStore.getState();
@@ -6337,7 +6312,7 @@ export async function launchPdfEscortWing(
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedTurn, expectedRevision, expectedWingRevision };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'launchPdfEscortWing');
+  const call = commandCallable<typeof payload, unknown>('launchPdfEscortWing');
   try {
     const reply = pdfEscortWingLaunchResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== payload.requestId ||
@@ -6366,8 +6341,7 @@ export async function getAegisFighterWingLaunch(
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string; wingId: typeof wingId }, unknown>(
-    functions(), 'getAegisFighterWingLaunch',
+  const call = commandCallable<{ sessionId: string; wingId: typeof wingId }, unknown>('getAegisFighterWingLaunch',
   );
   try {
     const rawReply = (await call({ sessionId, wingId })).data;
@@ -6405,7 +6379,7 @@ export async function launchAegisFighterWing(
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedTurn, expectedRevision, expectedWingRevision, wingId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'launchAegisFighterWing');
+  const call = commandCallable<typeof payload, unknown>('launchAegisFighterWing');
   try {
     const reply = aegisFighterWingLaunchResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== payload.requestId ||
@@ -6448,7 +6422,7 @@ export async function passWolfFighterLaunchChoice(
     sessionId, requestId, sourceId, expectedTurn, expectedRevision,
     ...(expectedWingRevision === undefined ? {} : { expectedWingRevision }),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'passWolfFighterLaunchChoice');
+  const call = commandCallable<typeof payload, unknown>('passWolfFighterLaunchChoice');
   try {
     const reply = wolfFighterLaunchChoiceResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId ||
@@ -6479,7 +6453,7 @@ export async function getWolfCommanderTargeting(): Promise<WolfCommanderTargetin
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfCommanderTargeting');
+  const call = commandCallable<typeof payload, unknown>('getWolfCommanderTargeting');
   try {
     const reply = wolfCommanderTargetingReadReply((await call(payload)).data);
     if (!reply) throw new Error('The server returned an invalid Wolf Commander targeting view.');
@@ -6509,7 +6483,7 @@ export async function getWolfCommanderCycleAttackDial(): Promise<WolfCommanderCy
   const expectedCycle = store.session.currentTurn;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getWolfCommanderCycleAttackDial');
+  const call = commandCallable<{ sessionId: string }, unknown>('getWolfCommanderCycleAttackDial');
   try {
     const view = wolfCommanderCycleAttackDialViewReply((await call({ sessionId })).data);
     if (!view || view.sessionId !== sessionId || view.cycle !== store.session.currentTurn) {
@@ -6543,7 +6517,7 @@ export async function commitWolfCommanderAttackDial(
   const payload = {
     sessionId, requestId: commandId(), expectedCycle, expectedNavigationRevision, targetGroupId,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfCommanderAttackDial');
+  const call = commandCallable<typeof payload, unknown>('commitWolfCommanderAttackDial');
   try {
     const result = wolfCommanderCycleAttackResultReply((await call(payload)).data);
     if (!result || result.sessionId !== sessionId || result.requestId !== payload.requestId ||
@@ -6573,7 +6547,7 @@ export async function getWolfCommanderRangeTargetDial(): Promise<WolfCommanderRa
   const expectedCycle = store.session.currentTurn;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getWolfCommanderRangeTargetDial');
+  const call = commandCallable<{ sessionId: string }, unknown>('getWolfCommanderRangeTargetDial');
   try {
     const view = wolfCommanderRangeTargetDialViewReply((await call({ sessionId })).data);
     if (!view || view.sessionId !== sessionId || view.turn !== expectedCycle) {
@@ -6614,7 +6588,7 @@ export async function applyWolfCommanderRangeTargetAdjustment(
     expectedTurn: view.turn, expectedRevision: view.revision,
     range: view.range, rosterIndex, delta,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'applyWolfCommanderRangeTargetAdjustment');
+  const call = commandCallable<typeof payload, unknown>('applyWolfCommanderRangeTargetAdjustment');
   try {
     const result = wolfCommanderRangeTargetAdjustmentResultReply((await call(payload)).data);
     if (!result || result.sessionId !== sessionId || result.requestId !== payload.requestId ||
@@ -6655,7 +6629,7 @@ export async function publishWolfCommanderAddress(
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedCycle, message: text };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'publishWolfCommanderAddress');
+  const call = commandCallable<typeof payload, unknown>('publishWolfCommanderAddress');
   try {
     const result = wolfCommanderAddressResultReply((await call(payload)).data);
     if (!result || result.sessionId !== sessionId || result.requestId !== payload.requestId ||
@@ -6695,7 +6669,7 @@ export async function createWolfAmnestyOffer(
   const payload = {
     sessionId, requestId: commandId(), expectedCycle, targetShipId, responseDeadlineMinutes,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'createWolfAmnestyOffer');
+  const call = commandCallable<typeof payload, unknown>('createWolfAmnestyOffer');
   try {
     const result = wolfAmnestyMutationResultReply((await call(payload)).data);
     if (!result || result.sessionId !== sessionId || result.cycle !== expectedCycle ||
@@ -6728,7 +6702,7 @@ export async function getWolfAmnestyView(): Promise<WolfAmnestyView> {
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfAmnestyView');
+  const call = commandCallable<typeof payload, unknown>('getWolfAmnestyView');
   try {
     const view = wolfAmnestyViewReply((await call(payload)).data);
     if (!view || view.sessionId !== sessionId) {
@@ -6762,7 +6736,7 @@ export async function respondToWolfAmnesty(
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedRevision, answer };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'respondToWolfAmnesty');
+  const call = commandCallable<typeof payload, unknown>('respondToWolfAmnesty');
   try {
     const result = wolfAmnestyMutationResultReply((await call(payload)).data);
     const expectedStatus = answer === 'accept' ? 'accepted-pending-facilitator' : 'declined';
@@ -6801,7 +6775,7 @@ export async function recordWolfAmnestyConsequence(
   const instanceId = instance.id;
   await ensureSignedIn();
   const payload = { sessionId, instanceId, requestId: commandId(), expectedRevision, text: ruling };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'recordWolfAmnestyConsequence');
+  const call = commandCallable<typeof payload, unknown>('recordWolfAmnestyConsequence');
   try {
     const result = wolfAmnestyMutationResultReply((await call(payload)).data);
     if (!result || result.sessionId !== sessionId || result.revision !== expectedRevision + 1 ||
@@ -6840,7 +6814,7 @@ export async function applyWolfCommanderTargetRerolls(
     expectedRevision,
     rosterIndexes: [...rosterIndexes],
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'applyWolfCommanderTargetRerolls');
+  const call = commandCallable<typeof payload, unknown>('applyWolfCommanderTargetRerolls');
   try {
     const reply = wolfCommanderTargetRerollReply((await call(payload)).data);
     if (!reply) throw new Error('The server returned an invalid Wolf Commander reroll receipt.');
@@ -6872,7 +6846,7 @@ export async function finishWolfCommanderTargetingRerolls(
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedTurn, expectedRevision };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'finishWolfCommanderTargetingRerolls');
+  const call = commandCallable<typeof payload, unknown>('finishWolfCommanderTargetingRerolls');
   try {
     const reply = wolfCommanderTargetingFinishReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId) {
@@ -6900,7 +6874,7 @@ export async function getAegisCommandAndControl(): Promise<AegisCommandAndContro
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getAegisCommandAndControl');
+  const call = commandCallable<typeof payload, unknown>('getAegisCommandAndControl');
   try {
     const reply = aegisCommandAndControlViewReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId) {
@@ -6934,7 +6908,7 @@ export async function applyAegisCommandAndControl(
   const payload = {
     sessionId, requestId: commandId(), expectedTurn, expectedRevision, rosterIndex,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'applyAegisCommandAndControl');
+  const call = commandCallable<typeof payload, unknown>('applyAegisCommandAndControl');
   try {
     const reply = aegisCommandAndControlResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== payload.requestId ||
@@ -6968,7 +6942,7 @@ export async function passAegisCommandAndControl(
   const payload = {
     sessionId, requestId: commandId(), expectedTurn, expectedRevision,
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'passAegisCommandAndControl');
+  const call = commandCallable<typeof payload, unknown>('passAegisCommandAndControl');
   try {
     const reply = aegisCommandAndControlPassResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== payload.requestId ||
@@ -7439,7 +7413,7 @@ export async function getWolfBoardingDefenceChoice(): Promise<WolfBoardingDefenc
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getWolfBoardingDefenceChoice');
+  const call = commandCallable<{ sessionId: string }, unknown>('getWolfBoardingDefenceChoice');
   try {
     const reply = wolfBoardingDefenceChoiceReadReply((await call({ sessionId })).data);
     if (!reply || reply.sessionId !== sessionId) {
@@ -7472,7 +7446,7 @@ export async function commitWolfBoardingDefenceChoice(
   await ensureSignedIn();
   const requestId = commandId();
   const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision, targetShipId, securityTeams };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfBoardingDefenceChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfBoardingDefenceChoice');
   try {
     const reply = wolfBoardingDefenceChoiceResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
@@ -7652,7 +7626,7 @@ export async function getWolfBoardingSpecialChoice(): Promise<WolfBoardingSpecia
   const checkpoint = sessionAuthorityCheckpoint(sessionId, uid);
   await ensureSignedIn();
   const payload = { sessionId, ...(instanceId ? { instanceId } : {}) };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfBoardingSpecialChoice');
+  const call = commandCallable<typeof payload, unknown>('getWolfBoardingSpecialChoice');
   try {
     const reply = wolfBoardingSpecialChoiceReadReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId) throw new Error('The server returned an invalid boarding choice view.');
@@ -7713,14 +7687,14 @@ export async function commitWolfBoardingSpecialChoice(
     () => ({ payload: commandId(), expected: { attack: revision } }));
   const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision,
     ...(instance ? { instanceId: instance.id } : {}), choice };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfBoardingSpecialChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfBoardingSpecialChoice');
   let response: unknown;
   try {
     response = (await call(payload)).data;
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
     boardingSpecialChoiceAttempts.settle(attemptKey, requestId, cause);
-    if (isCommandOutcomeUnknown(cause)) {
+    if (causeOutcomeUnknown(cause)) {
       throw Object.assign(new Error(UNCERTAIN_BOARDING_CHOICE_MESSAGE), { code: commandErrorCode(cause) });
     }
     throw cause;
@@ -7754,7 +7728,7 @@ export async function getWolfForceFieldChoice(): Promise<WolfForceFieldChoiceRea
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getWolfForceFieldChoice');
+  const call = commandCallable<{ sessionId: string }, unknown>('getWolfForceFieldChoice');
   try {
     const reply = wolfForceFieldChoiceReadReply((await call({ sessionId })).data);
     if (!reply || reply.sessionId !== sessionId) throw new Error('The server returned an invalid Force Field choice view.');
@@ -7783,7 +7757,7 @@ export async function commitWolfForceFieldChoice(
   await ensureSignedIn();
   const requestId = commandId();
   const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision, targetShipId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfForceFieldChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfForceFieldChoice');
   try {
     const reply = wolfForceFieldChoiceResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
@@ -7811,7 +7785,7 @@ export async function getWolfRangeActionChoice(): Promise<WolfRangeActionChoiceR
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getWolfRangeActionChoice');
+  const call = commandCallable<{ sessionId: string }, unknown>('getWolfRangeActionChoice');
   try {
     const reply = wolfRangeActionChoiceReadReply((await call({ sessionId })).data);
     if (!reply || reply.sessionId !== sessionId) throw new Error('The server returned an invalid Wolf range choice view.');
@@ -7853,7 +7827,7 @@ export async function getWolfRangeSupportActionChoice(
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, sourceId, range };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfRangeSupportActionChoice');
+  const call = commandCallable<typeof payload, unknown>('getWolfRangeSupportActionChoice');
   try {
     const reply = wolfRangeSupportChoiceViewReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.range !== range || reply.sourceId !== sourceId) {
@@ -7896,7 +7870,7 @@ export async function commitWolfRangeSupportActionChoice(
     sessionId, requestId, expectedTurn: turn, expectedRevision: revision, range, sourceId, use,
     ...(targetContactId === undefined ? {} : { targetContactId }),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfRangeSupportActionChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfRangeSupportActionChoice');
   try {
     const reply = wolfRangeSupportChoiceResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId ||
@@ -7929,7 +7903,7 @@ export async function getWolfFighterRangeActionChoice(
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, range, sourceId: wingId };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'getWolfFighterRangeActionChoice');
+  const call = commandCallable<typeof payload, unknown>('getWolfFighterRangeActionChoice');
   try {
     const reply = wolfFighterRangeActionViewReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.range !== range || reply.wingId !== wingId) {
@@ -7991,7 +7965,7 @@ export async function commitWolfFighterRangeActionChoice(
   const requestId = commandId();
   const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision, range, sourceId: wingId,
     ...payloadChoice };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfFighterRangeActionChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfFighterRangeActionChoice');
   try {
     const reply = wolfFighterRangeActionResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
@@ -8024,7 +7998,7 @@ export async function commitWolfRangeActionChoice(
   await ensureSignedIn();
   const requestId = commandId();
   const payload = { sessionId, requestId, expectedTurn: turn, expectedRevision: revision, range, actionIds: [...actionIds] };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitWolfRangeActionChoice');
+  const call = commandCallable<typeof payload, unknown>('commitWolfRangeActionChoice');
   try {
     const reply = wolfRangeActionChoiceResultReply((await call(payload)).data);
     const validChoiceStatus = reply && (actionIds.length === 0
@@ -8062,7 +8036,7 @@ export async function assignWolfRangeTargets(
     sessionId, requestId, expectedTurn: turn, expectedRevision: revision, range,
     assignments: assignments.map(({ actionId, contactIds }) => ({ actionId, contactIds: [...contactIds] })),
   };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'assignWolfRangeTargets');
+  const call = commandCallable<typeof payload, unknown>('assignWolfRangeTargets');
   try {
     const reply = wolfRangeTargetAssignmentResultReply((await call(payload)).data);
     if (!reply || reply.sessionId !== sessionId || reply.requestId !== requestId || reply.turn !== turn ||
@@ -8088,10 +8062,10 @@ export async function triggerDradisContact(): Promise<void> {
   requireFreshSessionAuthority();
   const checkpoint = sessionAuthorityCheckpoint(store.session.id, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<
+  const call = commandCallable<
     { sessionId: string; instanceId: string },
     { triggeredAt: string }
-  >(functions(), 'triggerDradisContact');
+  >('triggerDradisContact');
   try {
     const reply = await call({
       sessionId: store.session.id,
@@ -8261,7 +8235,7 @@ export async function getAegisEnrichedWarheadChoice(): Promise<AegisEnrichedWarh
   const sessionId = store.session.id;
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
-  const call = httpsCallable<{ sessionId: string }, unknown>(functions(), 'getAegisEnrichedWarheadChoice');
+  const call = commandCallable<{ sessionId: string }, unknown>('getAegisEnrichedWarheadChoice');
   const view = aegisEnrichedWarheadViewReply((await call({ sessionId })).data);
   if (!view || view.sessionId !== sessionId) throw new Error('The server returned an invalid enriched warhead view.');
   if (!aegisExecutiveOfficerAuthorityCheckpointIsCurrent(sessionId, checkpoint)) {
@@ -8282,7 +8256,7 @@ export async function commitAegisEnrichedWarheadChoice(
   const checkpoint = sessionAuthorityCheckpoint(sessionId, sessionAuthorityUid(store));
   await ensureSignedIn();
   const payload = { sessionId, requestId: commandId(), expectedTurn, expectedRevision, choice };
-  const call = httpsCallable<typeof payload, unknown>(functions(), 'commitAegisEnrichedWarheadChoice');
+  const call = commandCallable<typeof payload, unknown>('commitAegisEnrichedWarheadChoice');
   const value = (await call(payload)).data;
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   const view = aegisEnrichedWarheadViewReply(raw?.view);
