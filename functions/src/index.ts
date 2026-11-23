@@ -21630,10 +21630,13 @@ export const startSinglePlayerDemo = onCall<{
       );
     }
     const marker = { status: 'active' as const, finalCycle: 1 as const };
-    // A demo has no facilitator to clear a briefing hold, so its transmission plays and releases itself.
+    // A demo is usually started by a lone non-GM player, and only the GM can clear a
+    // briefing hold, so the demo's transmission plays and releases itself.
+    const airspaceClosureHandled = false;
+    const holdBriefingForFacilitator = false;
     const result = advanceTurnInTransaction(
       tx, sessionRef, sessionId, session, false, { singlePlayerDemo: marker },
-      undefined, undefined, false, false,
+      undefined, undefined, airspaceClosureHandled, holdBriefingForFacilitator,
     );
     return { ...result, singlePlayerDemo: marker };
   });
