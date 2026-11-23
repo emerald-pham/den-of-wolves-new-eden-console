@@ -412,3 +412,24 @@ it('replays a stale build receipt written by the previous release without an aud
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.audits).toEqual({});
 });
+
+it('refuses to replay a stored build receipt whose lifecycle phase is not a real phase', async () => {
+  const stalePath = 'sessions/s1/commandReceipts/build-stale';
+  const fingerprint = { ...previousReleaseCommitted.fingerprint, requestId: 'build-stale', expectedRevision: 2 };
+  const stale = {
+    status: 'stale', sessionId: 's1', requestId: 'build-stale', wingId: 'fighter-wing-alpha', count: 3,
+    fighterWingRevision: 0, materials: 2, capacity: 4, currentRevision: 0, ...previousReleaseEnvelope,
+    revision: 0, idempotencyKey: 'build-stale', auditId: 'fighter-build-build-stale',
+  };
+  for (const phase of ['not-a-phase', undefined]) {
+    mock.receipts[stalePath] = { fingerprint, result: { ...stale, phase }, createdAt: 'server-time' };
+    await expect(buildFighter.run(request({ ...base, requestId: 'build-stale', expectedRevision: 2 })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+  }
+  mock.receipts[receiptPath] = {
+    ...previousReleaseCommitted, result: { ...previousReleaseCommitted.result, phase: 'not-a-phase' },
+  };
+  await expect(buildFighter.run(request(base))).rejects.toMatchObject({ code: 'failed-precondition' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
