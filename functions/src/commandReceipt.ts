@@ -7,24 +7,42 @@ import {
   type ActionAuditDetail,
   type ActionAuditRecord,
 } from './actionAudit';
-import { commandError } from './commandErrors';
+import { HttpsError, type FunctionsErrorCode } from 'firebase-functions/v2/https';
+import {
+  ACTION_ADMISSION,
+  type ActionAdmissionDeclaration,
+  type AdmissionPath,
+  type DeclaredActionName,
+} from './actionAdmission';
+import { admitActor, type ActorDenial, type ActorSnapshots } from './actor';
+import { commandError, type CommandErrorKind } from './commandErrors';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 
 /**
  * The command-receipt module runs the envelope every game action shares, inside
  * the action's own Firestore transaction:
  *
- * 1. read the command receipt and its standardized audit;
- * 2. recognise a retry, refusing a foreign actor or a changed command;
- * 3. on replay, validate the audit or backfill a missing one;
- * 4. refuse an audit that has no bound receipt;
- * 5. run the action's domain step, which commits, replies stale or is a
- *    terminal no-op;
- * 6. write the domain writes, audit, facilitator detail and receipt together.
+ * 1. admit the caller through one of the action's declared actor paths;
+ * 2. read the command receipt and its standardized audit;
+ * 3. recognise a retry, refusing a foreign actor or a changed command;
+ * 4. on replay, validate the audit or backfill a missing one;
+ * 5. refuse an audit that has no bound receipt;
+ * 6. run the action's call-site preconditions, then its declared Wolf-attack
+ *    hold and revision rule;
+ * 7. run the action's domain step, which commits or is a terminal no-op;
+ * 8. write the domain writes, audit, facilitator detail and receipt together.
  *
- * An action supplies its fingerprint, its domain step and its audit
- * classification. Who may act stays with the actor module and the action: this
- * module only refuses a request id reused by a different actor.
+ * Steps 1 and 6 enforce the action's row in the admission declaration table
+ * (`actionAdmission.ts`). The actor module answers the actor paths from
+ * snapshots the action read inside the same transaction; the existing
+ * attack-state predicate stays the one definition of "an attack blocks this";
+ * a revision mismatch stores the action's stale reply with no audit. Each
+ * failed requirement is refused with one shared denial.
+ *
+ * An action supplies its declared name, its actor snapshots, its current
+ * revision and stale reply, its fingerprint, its domain step and its audit
+ * classification.
  *
  * Stored shapes are the wire contract: the receipt at
  * `sessions/{sessionId}/commandReceipts/{requestId}` is
@@ -88,7 +106,34 @@ export type CommandReplayAudit =
   | Readonly<{ kind: 'unaudited' }>
   | Readonly<{ kind: 'mismatch' }>;
 
+/** What the module needs to enforce an action's declared admission row. */
+export type CommandAdmission<R> = Readonly<{
+  /** The exported callable whose declaration row applies. */
+  action: DeclaredActionName;
+  /** Snapshots the action read in this transaction; `uid` must be the fingerprint's actor. */
+  actor: ActorSnapshots;
+  /**
+   * The current revision the fingerprint's expected revision is compared with,
+   * and the reply stored when they differ. Required unless the row's revision
+   * rule is `not-applicable`.
+   */
+  revision?: Readonly<{ current: number; stale(): R }>;
+  /**
+   * The action's own attack predicate, required when its row names a Wolf
+   * attack exception. It receives the attack state (undefined when none) and
+   * throws to refuse.
+   */
+  wolfAttackException?: (attack: unknown) => void;
+  /**
+   * Call-site checks the row does not declare, such as the action's phase
+   * window. They refuse a new command before the declared hold and revision;
+   * a replay skips them.
+   */
+  preconditions?: () => void;
+}>;
+
 export type CommandReceiptInput<R> = Readonly<{
+  admission: CommandAdmission<R>;
   fingerprint: CommandFingerprint;
   /** Human wording for refusals, such as "fighter construction". */
   label: string;
@@ -134,6 +179,103 @@ export function legacyCommandPaths(sessionId: string, requestId: string): readon
   ];
 }
 
+/** One shared refusal per failed admission requirement. */
+export type AdmissionDenial = ActorDenial | 'wolf-attack-hold' | 'missing-revision';
+
+type DenialWording = readonly [FunctionsErrorCode, CommandErrorKind, string | ((label: string) => string)];
+
+function sentenceCase(label: string): string {
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+const ADMISSION_DENIALS: Readonly<Record<AdmissionDenial, DenialWording>> = {
+  'unauthenticated': ['unauthenticated', 'unauthenticated', 'Sign in before taking this action.'],
+  'missing-player': ['permission-denied', 'unauthorized', 'Join the session first.'],
+  'kicked': ['permission-denied', 'unauthorized', 'This browser was kicked from this session.'],
+  'disconnected': ['permission-denied', 'unauthorized', 'Reconnect to the session first.'],
+  'stale-presence': ['permission-denied', 'unauthorized', 'Reconnect to the session first.'],
+  'not-player-role': ['permission-denied', 'unauthorized', 'Only a player may take this action.'],
+  'not-gm-role': ['permission-denied', 'unauthorized', 'Only a facilitator may take this action.'],
+  // Keeps the wording every ship action already uses for the escape transition.
+  'escaping': ['failed-precondition', 'conflict', 'Flee the destroyed ship before taking another ship action.'],
+  'not-console-holder': ['permission-denied', 'unauthorized', 'Only the player holding this console may take this action.'],
+  'not-verified-facilitator': ['permission-denied', 'unauthorized', 'Active GM instance required.'],
+  'wolf-attack-hold': ['failed-precondition', 'invalid-phase',
+    (label) => `${sentenceCase(label)} is unavailable while a Wolf attack is active.`],
+  // Keeps the request guards' wording for the same field.
+  'missing-revision': ['invalid-argument', 'malformed-input', 'expectedRevision must be a non-negative integer.'],
+};
+
+function admissionDenied(denial: AdmissionDenial, label = 'this action'): HttpsError {
+  const [code, kind, wording] = ADMISSION_DENIALS[denial];
+  const message = typeof wording === 'function' ? wording(label) : wording;
+  return new HttpsError(code, message, { commandError: kind, admissionDenial: denial });
+}
+
+function isFacilitatorPath(path: AdmissionPath): boolean {
+  return path.includes('verified-facilitator') || path.includes('gm-role');
+}
+
+/**
+ * Admit the caller through any one declared path. When every path refuses,
+ * report the path meant for the caller's own role, so a facilitator hears the
+ * facilitator reason and a player the player reason.
+ */
+function enforceDeclaredActor<R>(admission: CommandAdmission<R>, actorUid: string): void {
+  if (admission.actor.uid !== undefined && admission.actor.uid !== actorUid) {
+    throw new Error('A command is admitted only for the actor its fingerprint names.');
+  }
+  const paths: readonly AdmissionPath[] = ACTION_ADMISSION[admission.action].actor;
+  const denials: Array<readonly [AdmissionPath, ActorDenial]> = [];
+  for (const path of paths) {
+    const decision = admitActor(path, admission.actor);
+    if (decision.admitted) return;
+    denials.push([path, decision.denial]);
+  }
+  const facilitator = admission.actor.player?.exists === true && admission.actor.player.get('role') === 'gm';
+  const reported = denials.find(([path]) => isFacilitatorPath(path) === facilitator) ?? denials[0];
+  if (!reported) throw new Error(`${admission.action} declares no actor path.`);
+  throw admissionDenied(reported[1]);
+}
+
+/** Refuse while the existing predicate says an attack blocks a holding action. */
+function enforceDeclaredHold<R>(
+  row: ActionAdmissionDeclaration,
+  admission: CommandAdmission<R>,
+  attack: CommandReceiptSnapshot | undefined,
+  label: string,
+): void {
+  if (row.wolfAttack === 'allowed') return;
+  const state = attack?.exists === true ? attack.data() : undefined;
+  if (row.wolfAttack === 'holds') {
+    if (attack?.exists === true && wolfAttackBlocksNormalMovement(state)) throw admissionDenied('wolf-attack-hold', label);
+    return;
+  }
+  if (!admission.wolfAttackException) {
+    throw new Error(`${admission.action} declares its own Wolf attack rule but supplied no predicate.`);
+  }
+  admission.wolfAttackException(state);
+}
+
+/** A stale step result when the expected revision is out of date; undefined to run the domain step. */
+function enforceDeclaredRevision<R>(
+  row: ActionAdmissionDeclaration,
+  admission: CommandAdmission<R>,
+  expected: unknown,
+): CommandStepResult<R> | undefined {
+  if (row.revision === 'not-applicable') return undefined;
+  if (!admission.revision) {
+    throw new Error(`${admission.action} declares a ${row.revision} revision but supplied no current revision.`);
+  }
+  if (expected === null && row.revision === 'legacy-optional') return undefined;
+  if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
+    throw admissionDenied('missing-revision');
+  }
+  return expected === admission.revision.current
+    ? undefined
+    : { kind: 'stale', reply: admission.revision.stale() };
+}
+
 function conflict(message: string) {
   return commandError('failed-precondition', message, 'conflict');
 }
@@ -167,14 +309,23 @@ export async function runCommandReceipt<R>(
   const { fingerprint, label } = input;
   const { sessionId, requestId } = fingerprint;
   if (sessionId === null) throw new Error('A command receipt needs the session it belongs to.');
+  // Who may act is decided before the receipt, so a caller who lost admission
+  // cannot read back an earlier reply either.
+  enforceDeclaredActor(input.admission, fingerprint.actorUid);
+  const row: ActionAdmissionDeclaration = ACTION_ADMISSION[input.admission.action];
   const bound = { ...fingerprint, sessionId };
   const receiptRef = db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
   const legacyPaths = input.legacyRequestIds ? legacyCommandPaths(sessionId, requestId) : [];
-  const [receipt, audit, ...legacy] = await Promise.all([
-    tx.get(receiptRef),
-    tx.get(auditRef),
-    ...legacyPaths.map((path) => tx.get(db.doc(path))),
+  const [[receipt, audit, ...legacy], attack] = await Promise.all([
+    Promise.all([
+      tx.get(receiptRef),
+      tx.get(auditRef),
+      ...legacyPaths.map((path) => tx.get(db.doc(path))),
+    ]),
+    row.wolfAttack === 'allowed'
+      ? Promise.resolve(undefined)
+      : tx.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
   ]);
 
   const allowedLegacy = new Set(input.legacyRequestIds?.allowedPaths ?? []);
@@ -196,7 +347,9 @@ export async function runCommandReceipt<R>(
 
   if (audit.exists) throw conflict(`This ${label} request has a standardized audit without its bound receipt.`);
 
-  const result = await input.step();
+  input.admission.preconditions?.();
+  enforceDeclaredHold(row, input.admission, attack, label);
+  const result = enforceDeclaredRevision(row, input.admission, fingerprint.expectedRevision) ?? await input.step();
   if (result.kind === 'commit') {
     for (const write of result.writes) {
       if (write.kind === 'set') tx.set(write.reference, write.fields);

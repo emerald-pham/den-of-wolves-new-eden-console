@@ -39282,20 +39282,62 @@ export const buildFighter = onCall<{
     'fighter-build', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     change.expectedRevision, { shipId: 'aegis', wingId: change.wingId },
   );
-  const attackStateRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current`);
   return db.runTransaction(async tx => {
-    const [player, session, attackState] = await Promise.all([
+    const [player, session, facilitatorInstance] = await Promise.all([
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
       tx.get(sessionRef),
-      tx.get(attackStateRef),
+      change.instanceId === undefined
+        ? Promise.resolve(undefined)
+        : tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
     ]);
     await requireConsoleAuthority(tx, change.sessionId, player, 'wing-commander', change.instanceId);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (player.get('role') !== 'gm' &&
-        (!isActivePlayer(player) || player.get('activeConsoleRoleId') !== 'wing-commander')) {
-      throw new HttpsError('permission-denied', 'An active Wing Commander console is required.');
-    }
+    const currentRevision = vesselActionRevision(session, 'aegis');
+    const capacity = fighterWingCapacity(session.get('shipUpgrades'));
+    const currentWing = () => {
+      const wing = fighterWingCounts(session.get('fighterWingCounts'))[change.wingId];
+      if (!wing) {
+        throw commandError(
+          'failed-precondition',
+          'Fighter-wing strength is unavailable; wait for a server snapshot before building replacements.',
+          'conflict',
+        );
+      }
+      return wing;
+    };
     const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'buildFighter',
+        actor: {
+          uid,
+          player,
+          consoleHolderUid: player.get('activeConsoleRoleId') === 'wing-commander' ? uid : undefined,
+          facilitatorInstance,
+          now: new Date(),
+        },
+        preconditions: () => requireActionPhase(
+          session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player',
+        ),
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            const wing = currentWing();
+            return {
+              status: 'stale' as const,
+              sessionId: change.sessionId,
+              requestId: identity.requestId,
+              wingId: change.wingId,
+              count: wing.count,
+              fighterWingRevision: wing.revision,
+              materials: shipResources(session.get('shipResources')).aegis?.materials ?? 0,
+              capacity,
+              currentRevision,
+              ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
+                identity.requestId, 'fighter-build'),
+            };
+          },
+        },
+      },
       fingerprint,
       label: 'fighter construction',
       createdAt: FieldValue.serverTimestamp(),
@@ -39306,47 +39348,11 @@ export const buildFighter = onCall<{
           result, uid, change.sessionId, identity.requestId, change.wingId, change.expectedRevision,
         ),
       },
+      // The declared hold keeps a launched wing's strength fixed at the combat
+      // table until the attack releases the fleet; the module enforces it.
       step: (): CommandStepResult<Record<string, unknown>> => {
-        requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
-        // A launched wing's strength is fixed at the combat table until the attack releases the fleet.
-        if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-          throw commandError(
-            'failed-precondition',
-            'Replacement fighters cannot be built while a Wolf attack is active.',
-            'invalid-phase',
-          );
-        }
-
-        const currentRevision = vesselActionRevision(session, 'aegis');
-        const currentCounts = fighterWingCounts(session.get('fighterWingCounts'));
-        const currentWing = currentCounts[change.wingId];
-        const capacity = fighterWingCapacity(session.get('shipUpgrades'));
-        if (!currentWing) {
-          throw commandError(
-            'failed-precondition',
-            'Fighter-wing strength is unavailable; wait for a server snapshot before building replacements.',
-            'conflict',
-          );
-        }
-        if (change.expectedRevision !== currentRevision) {
-          return {
-            kind: 'stale',
-            reply: {
-              status: 'stale' as const,
-              sessionId: change.sessionId,
-              requestId: identity.requestId,
-              wingId: change.wingId,
-              count: currentWing.count,
-              fighterWingRevision: currentWing.revision,
-              materials: shipResources(session.get('shipResources')).aegis?.materials ?? 0,
-              capacity,
-              currentRevision,
-              ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
-                identity.requestId, 'fighter-build'),
-            },
-          };
-        }
-        if (currentWing.count >= capacity) {
+        const wing = currentWing();
+        if (wing.count >= capacity) {
           throw commandError(
             'failed-precondition',
             `That wing is already at its current ${capacity}-fighter capacity.`,
@@ -39382,14 +39388,14 @@ export const buildFighter = onCall<{
           );
         }
         const revision = currentRevision + 1;
-        const nextCount = currentWing.count + 1;
+        const nextCount = wing.count + 1;
         const committed = {
           status: 'committed' as const,
           sessionId: change.sessionId,
           requestId: identity.requestId,
           wingId: change.wingId,
           count: nextCount,
-          fighterWingRevision: currentWing.revision + 1,
+          fighterWingRevision: wing.revision + 1,
           materials: resources.materials - 1,
           capacity,
           ...vesselActionEnvelope(session, player, uid, 'aegis', revision,
@@ -39404,7 +39410,7 @@ export const buildFighter = onCall<{
             fields: {
               [`fighterWingCounts.${change.wingId}`]: {
                 count: nextCount,
-                revision: currentWing.revision + 1,
+                revision: wing.revision + 1,
               },
               'shipResources.aegis.materials': resources.materials - 1,
               ...vesselActionRevisionPatch('aegis', revision),
