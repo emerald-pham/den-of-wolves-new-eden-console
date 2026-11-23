@@ -1,33 +1,36 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
-import { repairConsolesFromBlacksmith } from './blacksmithRepairService';
+import { ClientGuardError, createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type CommandHandler } from './inMemoryCommandTransport';
+import { blacksmithRepairAction } from './blacksmithRepairService';
 
 const command = {
-  requestId: 'blacksmith-repair-1', systemIds: ['storage', 'reactor'],
+  systemIds: ['storage', 'reactor'],
   expectedControlRevision: 2, expectedRepairRevision: 2,
   expectedCycle: 4, expectedHostShipId: 'icebreaker',
 };
-const response = (status: 'committed' | 'replayed' = 'committed') => ({ data: {
-  status, sessionId: 's1', requestId: command.requestId, shuttleId: 'blacksmith',
+const response = (status: 'committed' | 'replayed' = 'committed'): CommandHandler => (_callable, payload) => ({
+  status, sessionId: payload.sessionId, requestId: payload.requestId, shuttleId: 'blacksmith',
   hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
   materialsRemaining: 4, cycle: 4, repairRevision: 3,
-} });
-const staleResponse = (patch: Record<string, unknown> = {}) => ({ data: {
-  status: 'stale', sessionId: 's1', requestId: command.requestId, shuttleId: 'blacksmith',
+});
+const staleResponse = (patch: Record<string, unknown> = {}) => ({
+  status: 'stale', sessionId: 's1', requestId: 'blacksmith-repair-1', shuttleId: 'blacksmith',
   expectedHostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
   expectedControlRevision: 2, currentControlRevision: 3,
   expectedRepairRevision: 2, currentRepairRevision: 3,
   expectedCycle: 4, currentCycle: 4,
   ...patch,
-} });
+});
+
+/** Send one Blacksmith repair through a command client that mints `blacksmith-repair-1`. */
+function send(handler: CommandHandler, repair = command) {
+  const transport = createInMemoryCommandTransport(handler);
+  const result = createCommandClient(transport, () => 'blacksmith-repair-1').send(blacksmithRepairAction(repair));
+  return { transport, result };
+}
 
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner',
@@ -57,48 +60,51 @@ beforeEach(() => {
   useSessionStore.getState().setSessionSnapshotFreshness('server');
 });
 
-it('sends a caller-stable request id and validates the exact committed reply', async () => {
-  mocks.call.mockResolvedValue(response());
-  await expect(repairConsolesFromBlacksmith(command)).resolves.toEqual({
+it('sends the module request id and validates the exact committed reply', async () => {
+  const { transport, result } = send(response());
+
+  await expect(result).resolves.toEqual({ kind: 'reply', reply: {
     status: 'committed', hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'],
     materialsRemaining: 4, cycle: 4, repairRevision: 3,
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'repairConsolesFromBlacksmith');
-  expect(mocks.call).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: command.requestId, systemIds: ['storage', 'reactor'],
+  } });
+  expect(transport.calls).toEqual([{ callable: 'repairConsolesFromBlacksmith', payload: {
+    sessionId: 's1', requestId: 'blacksmith-repair-1', systemIds: ['storage', 'reactor'],
     expectedControlRevision: 2, expectedRepairRevision: 2, expectedCycle: 4,
     expectedHostShipId: 'icebreaker',
-  });
+  } }]);
 });
 
 it('accepts exact replay and rejects a response bound to another request', async () => {
-  mocks.call.mockResolvedValue(response('replayed'));
-  await expect(repairConsolesFromBlacksmith(command)).resolves.toMatchObject({ status: 'replayed' });
-  mocks.call.mockResolvedValue({ data: { ...response().data, requestId: 'different-request' } });
-  await expect(repairConsolesFromBlacksmith(command)).rejects.toThrow(/malformed/i);
+  await expect(send(response('replayed')).result).resolves.toMatchObject({ kind: 'reply', reply: { status: 'replayed' } });
+  await expect(send((callable, payload) => ({
+    ...(response()(callable, payload) as Record<string, unknown>), requestId: 'different-request',
+  })).result).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
 
 it('preserves current repair revision when earlier foreign host details are withheld', async () => {
   const store = useSessionStore.getState();
   store.setSession({ ...store.session!, blacksmithRepairs: { cycle: 4, revision: 2, hosts: [], totalHostsUsed: 1 } } as never);
-  mocks.call.mockResolvedValue(response('replayed'));
-  await expect(repairConsolesFromBlacksmith(command)).resolves.toMatchObject({ status: 'replayed', repairRevision: 3 });
-  expect(mocks.call).toHaveBeenCalledTimes(1);
+  const { transport, result } = send(response('replayed'));
+
+  await expect(result).resolves.toMatchObject({ kind: 'reply', reply: { status: 'replayed', repairRevision: 3 } });
+  expect(transport.calls).toHaveLength(1);
 });
 
 it('allows a current fleet-group handoff holder and preserves their assigned role binding', async () => {
   const state = useSessionStore.getState();
   state.setMe({ ...state.me!, assignedRoleId: 'icebreaker-captain', activeConsoleRoleId: 'icebreaker-captain' });
-  mocks.call.mockResolvedValue(staleResponse());
-  await expect(repairConsolesFromBlacksmith(command)).resolves.toMatchObject({ status: 'stale' });
-  expect(mocks.call).toHaveBeenCalledTimes(1);
+  const { transport, result } = send(() => staleResponse());
+
+  await expect(result).resolves.toMatchObject({ kind: 'reply', reply: { status: 'stale' } });
+  expect(transport.calls).toHaveLength(1);
 });
 
 it('accepts a minimal stale envelope bound to the exact request, host, selection, and CAS', async () => {
-  mocks.call.mockResolvedValue(staleResponse());
-  await expect(repairConsolesFromBlacksmith(command)).resolves.toEqual(staleResponse().data);
-  expect(mocks.call).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: command.requestId, systemIds: ['storage', 'reactor'],
+  const { transport, result } = send(() => staleResponse());
+
+  await expect(result).resolves.toEqual({ kind: 'reply', reply: staleResponse() });
+  expect(transport.calls[0]!.payload).toEqual({
+    sessionId: 's1', requestId: 'blacksmith-repair-1', systemIds: ['storage', 'reactor'],
     expectedControlRevision: 2, expectedRepairRevision: 2,
     expectedCycle: 4, expectedHostShipId: 'icebreaker',
   });
@@ -119,8 +125,8 @@ it.each([
   ['no conflict', { currentControlRevision: 2, currentRepairRevision: 2, currentCycle: 4 }],
   ['private extra data', { holderUid: 'holder' }],
 ])('rejects a stale envelope with mismatched %s binding', async (_label, patch) => {
-  mocks.call.mockResolvedValue(staleResponse(patch));
-  await expect(repairConsolesFromBlacksmith(command)).rejects.toThrow(/malformed|mismatched/i);
+  await expect(send(() => staleResponse(patch)).result)
+    .resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
 
 it.each([
@@ -157,9 +163,8 @@ it.each([
     };
   }],
 ])('rejects stale replies after %s authority changes while pending', async (_label, change) => {
-  let resolve!: (value: ReturnType<typeof staleResponse>) => void;
-  mocks.call.mockReturnValueOnce(new Promise((complete) => { resolve = complete; }));
-  const pending = repairConsolesFromBlacksmith(command);
+  let resolve!: (value: unknown) => void;
+  const { result } = send(() => new Promise((complete) => { resolve = complete; }));
   const state = useSessionStore.getState();
   const session = { ...(state.session as unknown as Record<string, unknown>) };
   const me = { ...(state.me as unknown as Record<string, unknown>) };
@@ -167,13 +172,12 @@ it.each([
   useSessionStore.getState().setMe(me as never);
   useSessionStore.getState().setSession(session as never);
   resolve(staleResponse());
-  await expect(pending).rejects.toThrow(/authority|Coordination/i);
+  await expect(result).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
 });
 
-it('rejects malformed commands and cache-backed authority before calling the backend', async () => {
-  await expect(repairConsolesFromBlacksmith({ ...command, systemIds: ['reactor', 'reactor'] }))
-    .rejects.toThrow(/invalid/i);
+it('refuses malformed commands and cache-backed authority before sending', () => {
+  expect(() => blacksmithRepairAction({ ...command, systemIds: ['reactor', 'reactor'] }))
+    .toThrow(new ClientGuardError('The Blacksmith repair selection is invalid. Refresh the console and try again.'));
   useSessionStore.getState().setSessionSnapshotFreshness('cache');
-  await expect(repairConsolesFromBlacksmith(command)).rejects.toThrow(/live session state/i);
-  expect(mocks.call).not.toHaveBeenCalled();
+  expect(() => blacksmithRepairAction(command)).toThrow(ClientGuardError);
 });
