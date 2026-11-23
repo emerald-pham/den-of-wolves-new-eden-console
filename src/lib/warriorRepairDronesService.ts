@@ -1,4 +1,5 @@
-import { repairWithDrones } from './repairDronesAbility';
+import { repairDronesAction } from './repairDronesAbility';
+import type { ActionSpec } from './commandClient';
 import type {
   RepairDronesCommand,
   RepairDronesCommittedResult,
@@ -19,8 +20,9 @@ export type WarriorRepairDronesResult =
   | WarriorRepairDronesCommittedResult
   | WarriorRepairDronesStaleResult;
 
-export async function repairWithWarriorDrones(
+/** One Warrior Repair Drones request for the command module. */
+export function warriorRepairDronesAction(
   command: WarriorRepairDronesCommand,
-): Promise<WarriorRepairDronesResult> {
-  return await repairWithDrones('warrior', command) as WarriorRepairDronesResult;
+): ActionSpec<WarriorRepairDronesResult> {
+  return repairDronesAction('warrior', command) as ActionSpec<WarriorRepairDronesResult>;
 }

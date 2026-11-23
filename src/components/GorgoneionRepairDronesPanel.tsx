@@ -4,7 +4,7 @@ import { findShip } from '@/data/ships';
 import { damageSystemIdsForShip } from '@/lib/chacauRepairLedger';
 import { parseGorgoneionRepairDronesLedger } from '@/lib/gorgoneionRepairDronesLedger';
 import {
-  repairWithGorgoneionDrones,
+  gorgoneionRepairDronesAction,
   type GorgoneionRepairDronesCommand,
 } from '@/lib/gorgoneionRepairDronesService';
 import {
@@ -15,7 +15,8 @@ import {
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
+import { useCommandClient } from '@/lib/commandClientContext';
 
 const ROLE_ID = 'gorgoneion-captain';
 
@@ -63,6 +64,7 @@ export default function GorgoneionRepairDronesPanel() {
     checkpoint: SessionAuthorityCheckpoint;
     command: GorgoneionRepairDronesCommand;
   } | null>(null);
+  const commands = useCommandClient();
   const retryRef = useRef(retry);
   retryRef.current = retry;
   const identity = JSON.stringify([
@@ -140,7 +142,7 @@ export default function GorgoneionRepairDronesPanel() {
           latest.revision > activeRetry.command.expectedRepairRevision) {
         setRetry({
           ...activeRetry,
-          command: { ...activeRetry.command, requestId: window.crypto.randomUUID(), expectedRepairRevision: latest.revision },
+          command: { ...activeRetry.command, expectedRepairRevision: latest.revision },
         });
       }
       return;
@@ -187,7 +189,6 @@ export default function GorgoneionRepairDronesPanel() {
       ? repairCommandAuthorityIsCurrent(retry.checkpoint, retry.command)
       : isCurrentSessionAuthority(retry.checkpoint)) ? retry : null;
     const command: GorgoneionRepairDronesCommand = activeRetry?.command ?? {
-      requestId: window.crypto.randomUUID(),
       expectedCycle: currentCycle,
       expectedRepairRevision: repairRevision,
       expectedDockingRevision: gorgoneion?.dockingRevision ?? -1,
@@ -202,7 +203,16 @@ export default function GorgoneionRepairDronesPanel() {
     setError(null);
     setStatus(null);
     try {
-      const result = await repairWithGorgoneionDrones(command);
+      const outcome = await commands.send(gorgoneionRepairDronesAction(command));
+      if (outcome.kind === 'dropped') return;
+      if (outcome.kind === 'error') {
+        if (!isCurrentSessionAuthority(checkpoint)) return;
+        // Only an unknown outcome keeps the exact retry: the command client resends its request id.
+        if (!commandOutcomeUnknown(outcome.error)) setRetry(null);
+        setError({ checkpoint, message: outcome.error.message });
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         if (!repairCommandAuthorityIsCurrent(checkpoint, command)) return;
         recoveryRef.current = { checkpoint, command };
@@ -230,7 +240,7 @@ export default function GorgoneionRepairDronesPanel() {
         setRetry({
           checkpoint,
           stale: true,
-          command: { ...command, requestId: window.crypto.randomUUID(), expectedRepairRevision },
+          command: { ...command, expectedRepairRevision },
         });
         setStatus({ checkpoint, message: 'Repair state changed. Review the selected console, then explicitly retry with the current revision.' });
         return;
@@ -246,6 +256,8 @@ export default function GorgoneionRepairDronesPanel() {
       setRetry(null);
       setSystemId('');
     } catch (cause) {
+      // Only the client-side action builder throws: nothing was sent, so there is no exact retry.
+      setRetry(null);
       if (!isCurrentSessionAuthority(checkpoint)) return;
       setError({
         checkpoint,
