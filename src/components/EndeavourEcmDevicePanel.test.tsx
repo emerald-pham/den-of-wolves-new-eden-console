@@ -222,3 +222,16 @@ it('shows normalised copy instead of the server text when the private device sta
   expect(screen.queryByText(/sessions\/s1/)).not.toBeInTheDocument();
   expect(transport.calls).toEqual([{ callable: 'readEndeavourEcmDeviceWorkspace', payload: { sessionId: 's1' } }]);
 });
+
+it('offers no exact ECM retry after a rate-limited refusal, which proves nothing committed (C5)', async () => {
+  const user = userEvent.setup();
+  mocks.activate.mockRejectedValueOnce(Object.assign(new Error('limiter bucket 9 for uid scientist'), {
+    code: 'functions/resource-exhausted', details: { commandError: 'rate-limited', retryAfterSeconds: 5 } }));
+  mocks.read.mockResolvedValue(readyWorkspace);
+  renderPanel({ control });
+
+  await user.click(await screen.findByRole('button', { name: 'Use ECM Device' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(/too many requests/i);
+  expect(screen.queryByRole('button', { name: 'Retry same ECM Device request' })).not.toBeInTheDocument();
+});
