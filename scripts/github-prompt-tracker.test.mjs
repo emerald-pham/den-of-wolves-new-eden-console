@@ -1555,3 +1555,151 @@ test('a single-issue readiness update ignores a stray --evidence, as before mult
     assert.deepEqual(state.set, { Readiness: 'blocked' });
   });
 });
+
+const TRACKER_CLOCK = '2026-11-22T12:00:00.000Z';
+const SNAPSHOT_SET_PATHS = [
+  'docs/implementation-prompts.json',
+  'docs/tracker/github-snapshot.json',
+  'docs/IMPLEMENTATION_PLAN.md',
+  'docs/IMPLEMENTATION_PROGRESS.md',
+  'docs/IMPLEMENTATION_PROMPT_DEPENDENCIES.md',
+];
+
+/**
+ * Run tracker commands in-process in a disposable copy of docs/ against the in-memory GitHub fake,
+ * loaded with issues that reproduce the saved tracker state. `editIssues` changes that GitHub state first.
+ */
+async function withTrackerCommands(run, { editIssues = (issues) => issues, initialComments = [] } = {}) {
+  const crosswalk = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-crosswalk.json'), 'utf8'));
+  const savedTrackerSnapshot = JSON.parse(await readFile(resolve(process.cwd(), 'docs/tracker/github-snapshot.json'), 'utf8'));
+  const fixture = makeBp1TrackerFixture(crosswalk, savedTrackerSnapshot);
+  const refinements = await savedRefinementIssues();
+  const issues = editIssues([...fixture.issues, ...refinements]);
+  const transport = fakeTransport(issues, fixture.issues.map(({ id, number }) => [id, fixture.relations[String(number)]]), { initialComments });
+  const cwd = await mkdtemp(resolve(tmpdir(), 'prompt-tracker-commands-'));
+  try {
+    await cp(resolve(process.cwd(), 'docs'), resolve(cwd, 'docs'), { recursive: true });
+    const command = (name, options = {}) => tracker.runTrackerCommand({
+      command: name,
+      options,
+      transport,
+      cwd,
+      now: () => new Date(TRACKER_CLOCK),
+    });
+    const read = (path) => readFile(resolve(cwd, path), 'utf8');
+    const saved = async (paths = SNAPSHOT_SET_PATHS) => Object.fromEntries(await Promise.all(paths.map(async (path) => [path, await read(path)])));
+    await run({ command, read, saved, transport, cwd });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
+/** Give one issue a new definition block, as an owner edit on GitHub would. */
+const withDefinition = (issues, number, definition) => issues.map((issue) => {
+  if (issue.number !== number) return issue;
+  const body = issue.body.includes('<!-- DOW-DEFINITION-START -->')
+    ? issue.body.replace(/<!-- DOW-DEFINITION-START -->[\s\S]*<!-- DOW-DEFINITION-END -->/, definitionBlock(definition))
+    : `${definitionBlock(definition)}\n\n${issue.body}`;
+  return { ...issue, body };
+});
+const firstRefinementNumber = (issues) => issues.find(({ title }) => title.startsWith('Refinement #')).number;
+const editedPromptDefinition = '### Title\n\nCreate the Wing Commander workspace on GitHub.\n\n### Acceptance\n\nEdited acceptance.';
+
+test('refresh writes the catalog, tracker-state and definition snapshots and the generated views from one readback', async () => {
+  let refinementNumber;
+  await withTrackerCommands(async ({ command, read, saved }) => {
+    const before = await saved();
+    const result = await command('refresh');
+    assert.match(result.message, /^Refreshed 148 GitHub issues, \d+ definition snapshots and generated catalog views\.$/);
+
+    const catalogSource = await read('docs/implementation-prompts.json');
+    assert.equal(loadPromptCatalog({ source: catalogSource }).prompts.find(({ id }) => id === '181').definition.title,
+      'Create the Wing Commander workspace on GitHub.');
+    const trackerSnapshot = JSON.parse(await read('docs/tracker/github-snapshot.json'));
+    assert.equal(trackerSnapshot.generatedAt, TRACKER_CLOCK);
+    assert.equal(trackerSnapshot.catalogSha256, createHash('sha256').update(catalogSource).digest('hex'));
+    assert.match(await read('docs/IMPLEMENTATION_PLAN.md'),
+      /^- \*\*Prompt 181 — \[[^\]]+\] Create the Wing Commander workspace on GitHub\.\*\* Acceptance: Edited acceptance\.$/m);
+    const after = await saved();
+    for (const path of ['docs/implementation-prompts.json', 'docs/tracker/github-snapshot.json', 'docs/IMPLEMENTATION_PLAN.md']) {
+      assert.notEqual(after[path], before[path], `${path} is rewritten from the GitHub readback`);
+    }
+
+    const publication = tracker.parseRefinementPublication(await read('docs/tracker/EXECUTION_REFINEMENTS_20261028.md'));
+    const { sourcePath } = publication.find(({ issueNumber }) => issueNumber === refinementNumber);
+    assert.equal(await read(sourcePath), `${snapshotHeader(refinementNumber)}Edited on GitHub.\n`);
+  }, {
+    editIssues: (issues) => {
+      refinementNumber = firstRefinementNumber(issues);
+      return withDefinition(withDefinition(issues, 26, editedPromptDefinition), refinementNumber, 'Edited on GitHub.');
+    },
+  });
+});
+
+test('refresh --check passes on clean snapshots and writes nothing', async () => {
+  await withTrackerCommands(async ({ command, read, saved }) => {
+    const before = await saved();
+    const catalogSha256 = createHash('sha256').update(await read('docs/implementation-prompts.json')).digest('hex');
+    const result = await command('refresh', { check: true });
+    assert.equal(result.message, `Tracker snapshot is current (148 issues; source ${catalogSha256.slice(0, 12)}).`);
+    assert.deepEqual(await saved(), before);
+  });
+});
+
+test('refresh --check names each kind of drift and writes nothing', async () => {
+  const drifts = [
+    [(issues) => withDefinition(issues, 26, editedPromptDefinition), () => /Saved GitHub catalog snapshot is stale; run refresh/],
+    [(issues) => issues.map((issue) => issue.number === 91 ? { ...issue, body: issue.body.replace(/^Readiness: .*$/m, 'Readiness: blocked') } : issue),
+      () => /Saved GitHub tracker-state snapshot is stale; run refresh/],
+    [(issues) => withDefinition(issues, firstRefinementNumber(issues), 'Edited on GitHub.'),
+      () => /Saved definition snapshots are stale \(docs\/pc10-tickets\/[^,)]+\.md\); run refresh/],
+  ];
+  for (const [editIssues, message] of drifts) {
+    await withTrackerCommands(async ({ command, saved }) => {
+      const before = await saved();
+      await assert.rejects(command('refresh', { check: true }), message());
+      assert.deepEqual(await saved(), before);
+    }, { editIssues });
+  }
+});
+
+test('update writes the same snapshot set a refresh of the same GitHub state writes', async () => {
+  await withTrackerCommands(async ({ command, read, saved, transport }) => {
+    const result = await command('update', { issue: ['91'], readiness: 'blocked' });
+    assert.equal(result.message, 'Updated DOW-BRIEF-16-R1 with verified GitHub readback.');
+    const comments = await transport.listComments(91);
+    assert.equal(comments.length, 1);
+    const trackerSnapshot = JSON.parse(await read('docs/tracker/github-snapshot.json'));
+    assert.equal(trackerSnapshot.generatedAt, TRACKER_CLOCK);
+    assert.equal(trackerSnapshot.issueStates.find(({ migrationId }) => migrationId === 'DOW-BRIEF-16-R1').readiness, 'blocked');
+
+    const afterUpdate = await saved();
+    await command('refresh');
+    assert.deepEqual(await saved(), afterUpdate);
+    await command('refresh', { check: true });
+  });
+});
+
+test('a malformed owner-authored state comment stops refresh and update before they write', async () => {
+  const initialComments = [[91, [{ id: 1, body: '<!-- DOW-TRACKER-STATE:v1 -->\n{broken', authorLogin: 'emerald-pham' }]]];
+  await withTrackerCommands(async ({ command, saved, transport }) => {
+    const before = await saved();
+    await assert.rejects(command('refresh'), /tracker-owned state comment is malformed/);
+    await assert.rejects(command('update', { issue: ['91'], readiness: 'blocked' }), /tracker-owned state comment is malformed/);
+    assert.deepEqual(await saved(), before);
+    assert.deepEqual(transport.calls, []);
+    assert.equal((await transport.listComments(91)).length, 1);
+  }, { initialComments });
+});
+
+test('an update whose evidence path is missing fails before any GitHub write', async () => {
+  await withTrackerCommands(async ({ command, saved, transport }) => {
+    const before = await saved();
+    await assert.rejects(command('update', {
+      issue: ['91'], 'close-as': 'completed', reviewed: true, accepted: true, evidence: ['docs/no-such-report.md#result'],
+    }), /Evidence for #91 must be reviewed, accepted local references/);
+    assert.deepEqual(await saved(), before);
+    assert.deepEqual(transport.calls, []);
+    assert.deepEqual(await transport.listComments(91), []);
+  });
+});
