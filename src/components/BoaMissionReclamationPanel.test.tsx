@@ -1,14 +1,30 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { GameSession, ShuttleControlEntry, ShuttleDocking } from '@/types/game';
+import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import { useSessionStore } from '@/store/useSessionStore';
 import BoaMissionReclamationPanel from './BoaMissionReclamationPanel';
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), choose: vi.fn() }));
-vi.mock('@/lib/boaMissionReclamationService', () => ({
-  readBoaMissionReclamationWorkspace: mocks.read,
-  chooseBoaMissionReclamationOpportunity: mocks.choose,
-}));
+let transport: InMemoryCommandTransport;
+let commands: CommandClient;
+let workspaceReplies: unknown[];
+let choiceReplies: ((payload: Readonly<Record<string, unknown>>) => unknown)[];
+
+const workspace = (patch: Readonly<Record<string, unknown>> = {}) => ({
+  status: 'available', sessionId: 's1', actorUid: 'holder', groupId: 'fleet-1',
+  hostShipId: 'aegis', controlRevision: 4, cycle: 3, opportunities: [opportunity], lapsedChoices: [], ...patch,
+});
+
+/** The committed wire reply the Boa choice callable returns for a request. */
+const committed = (payload: Readonly<Record<string, unknown>>) => ({
+  status: 'committed', sessionId: payload.sessionId, requestId: payload.requestId,
+  missionOpportunityId: payload.missionOpportunityId, taskOpportunityId: payload.taskOpportunityId,
+  choiceRevision: (payload.expectedChoiceRevision as number) + 1,
+});
+
+const choiceCalls = () => transport.calls.filter(({ callable }) => callable === 'chooseBoaMissionReclamationOpportunity');
 
 const control = { shuttleId: 'boa', ownerRoleId: 'capybara-recycler', ownerUid: 'holder',
   holderUid: 'holder', revision: 4 } as ShuttleControlEntry;
@@ -40,26 +56,28 @@ function installSession(): void {
 }
 
 function renderPanel() {
-  return render(<BoaMissionReclamationPanel control={control} docking={docking} />);
+  return render(<CommandClientContext.Provider value={commands}>
+    <BoaMissionReclamationPanel control={control} docking={docking} />
+  </CommandClientContext.Provider>);
 }
 
 beforeEach(() => {
-  mocks.read.mockReset(); mocks.choose.mockReset();
+  workspaceReplies = [];
+  choiceReplies = [];
+  transport = createInMemoryCommandTransport((callable, payload) => {
+    if (callable === 'readBoaMissionReclamationWorkspace') return workspaceReplies.shift() ?? workspace();
+    const reply = choiceReplies.shift();
+    return reply ? reply(payload) : committed(payload);
+  });
+  commands = createCommandClient(transport);
   vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'boa-reclaim-request') });
   installSession();
-  mocks.read.mockResolvedValue({
-    status: 'available', sessionId: 's1', actorUid: 'holder', groupId: 'fleet-1',
-    hostShipId: 'aegis', controlRevision: 4, cycle: 3, opportunities: [opportunity], lapsedChoices: [],
-  });
 });
 
 it('tells the Recycler when their choice lapsed at the deal and the mission was dealt without it', async () => {
-  mocks.read.mockResolvedValueOnce({
-    status: 'available', sessionId: 's1', actorUid: 'holder', groupId: 'fleet-1',
-    hostShipId: 'aegis', controlRevision: 4, cycle: 3, opportunities: [],
+  workspaceReplies.push(workspace({ opportunities: [],
     lapsedChoices: [{ missionOpportunityId: 'arrival-fleet-1-A-5143', siteName: 'Asterion', coordinate: '5143',
-      taskOpportunityId: 'L-1', reason: 'recycler-not-on-mission' }],
-  });
+      taskOpportunityId: 'L-1', reason: 'recycler-not-on-mission' }] }));
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
   const notice = await within(panel).findByText(/L-1 choice for Asterion \/\/ 5143 lapsed/);
@@ -68,31 +86,25 @@ it('tells the Recycler when their choice lapsed at the deal and the mission was 
 });
 
 it('shows only the current fleet’s mission tasks and binds the pre-deal choice to server revisions', async () => {
-  mocks.choose.mockResolvedValue({
-    status: 'committed', sessionId: 's1', requestId: 'boa-reclaim-request',
-    missionOpportunityId: opportunity.missionOpportunityId, taskOpportunityId: 'L-1', choiceRevision: 1,
-  });
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
-  expect(mocks.read).toHaveBeenCalledWith('s1');
-  expect(within(panel).getByText(/Asterion.*5143/)).toBeInTheDocument();
+  expect(await within(panel).findByText(/Asterion.*5143/)).toBeInTheDocument();
+  expect(transport.calls).toEqual([{ callable: 'readBoaMissionReclamationWorkspace', payload: { sessionId: 's1' } }]);
   fireEvent.click(within(panel).getByRole('button', { name: /Review Asterion mission tasks/ }));
   const choice = within(panel).getByRole('group', { name: 'Select a mission-card task' });
   expect(within(choice).getByLabelText(/L-1.*Recover the stranded survey crew/i)).toBeInTheDocument();
   fireEvent.click(within(panel).getByRole('radio', { name: /L-1.*Recover the stranded survey crew/i }));
   fireEvent.click(within(panel).getByRole('button', { name: /Apply Boa reclamation to L-1/ }));
-  await waitFor(() => expect(mocks.choose).toHaveBeenCalledWith({
-    requestId: 'boa-reclaim-request',
+  await waitFor(() => expect(choiceCalls()).toEqual([{ callable: 'chooseBoaMissionReclamationOpportunity', payload: {
+    sessionId: 's1', requestId: 'boa-reclaim-request',
     missionOpportunityId: opportunity.missionOpportunityId, taskOpportunityId: 'L-1',
     expectedControlRevision: 4, expectedChoiceRevision: 0, expectedCycle: 3,
-  }));
+  } }]));
   expect(await within(panel).findByRole('status')).toHaveTextContent(/selected L-1.*before the initial deal/i);
 });
 
 it('shows the rounded-up halved difficulty for the 17-difficulty mission task', async () => {
-  mocks.read.mockResolvedValueOnce({
-    status: 'available', sessionId: 's1', actorUid: 'holder', groupId: 'fleet-1',
-    hostShipId: 'aegis', controlRevision: 4, cycle: 3,
+  workspaceReplies.push(workspace({
     opportunities: [{
       ...opportunity, missionOpportunityId: 'arrival-fleet-1-A-asteroid', siteCode: 'A',
       taskOpportunities: [{
@@ -100,12 +112,11 @@ it('shows the rounded-up halved difficulty for the 17-difficulty mission task', 
         difficulty: 17, criticalThreshold: null,
       }],
     }],
-    lapsedChoices: [],
-  });
+  }));
 
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
-  fireEvent.click(within(panel).getByRole('button', { name: /Review Asterion mission tasks/ }));
+  fireEvent.click(await within(panel).findByRole('button', { name: /Review Asterion mission tasks/ }));
 
   expect(within(panel).getByText((_, element) => element?.tagName === 'SMALL' &&
     element.textContent === 'Printed difficulty 17; Boa difficulty 9 (odd halves round up).')).toBeVisible();
@@ -114,21 +125,21 @@ it('shows the rounded-up halved difficulty for the 17-difficulty mission task', 
 it('allows returning to the mission chooser without submitting a draft', async () => {
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
-  fireEvent.click(within(panel).getByRole('button', { name: /Review Asterion mission tasks/ }));
+  fireEvent.click(await within(panel).findByRole('button', { name: /Review Asterion mission tasks/ }));
   fireEvent.click(within(panel).getByRole('button', { name: 'Back to mission locations' }));
   expect(within(panel).getByRole('button', { name: /Review Asterion mission tasks/ })).toBeInTheDocument();
-  expect(mocks.choose).not.toHaveBeenCalled();
+  expect(choiceCalls()).toEqual([]);
 });
 
 it('drops an in-flight acknowledgement after the current Boa holder loses station authority', async () => {
   let resolveChoice!: (value: unknown) => void;
-  mocks.choose.mockReturnValueOnce(new Promise((resolve) => { resolveChoice = resolve; }));
+  choiceReplies.push(() => new Promise((resolve) => { resolveChoice = resolve; }));
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
-  fireEvent.click(within(panel).getByRole('button', { name: /Review Asterion mission tasks/ }));
+  fireEvent.click(await within(panel).findByRole('button', { name: /Review Asterion mission tasks/ }));
   fireEvent.click(within(panel).getByRole('radio', { name: /L-1.*Recover the stranded survey crew/i }));
   fireEvent.click(within(panel).getByRole('button', { name: /Apply Boa reclamation to L-1/ }));
-  await waitFor(() => expect(mocks.choose).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(choiceCalls()).toHaveLength(1));
   act(() => useSessionStore.getState().setMe({
     ...useSessionStore.getState().me!, assignedRoleId: 'capybara-captain', activeConsoleRoleId: 'capybara-captain',
   }));
@@ -141,12 +152,9 @@ it('drops an in-flight acknowledgement after the current Boa holder loses statio
 });
 
 it('labels each mission location with the cycle its opportunity came from', async () => {
-  mocks.read.mockResolvedValueOnce({
-    status: 'available', sessionId: 's1', actorUid: 'holder', groupId: 'fleet-1',
-    hostShipId: 'aegis', controlRevision: 4, cycle: 3,
+  workspaceReplies.push(workspace({
     opportunities: [opportunity, { ...opportunity, missionOpportunityId: 'arrival-fleet-1-A-5143-c2', sourceCycle: 2 }],
-    lapsedChoices: [],
-  });
+  }));
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
   const locations = await within(panel).findByRole('region', { name: 'Current fleet mission locations' });
@@ -157,14 +165,44 @@ it('labels each mission location with the cycle its opportunity came from', asyn
 });
 
 it('explains a choice that lapsed because the fleet location changed before the deal', async () => {
-  mocks.read.mockResolvedValueOnce({
-    status: 'available', sessionId: 's1', actorUid: 'holder', groupId: 'fleet-1',
-    hostShipId: 'aegis', controlRevision: 4, cycle: 3, opportunities: [],
+  workspaceReplies.push(workspace({ opportunities: [],
     lapsedChoices: [{ missionOpportunityId: 'arrival-fleet-1-A-5143', siteName: 'Asterion', coordinate: '5143',
-      taskOpportunityId: 'L-1', reason: 'location-changed' }],
-  });
+      taskOpportunityId: 'L-1', reason: 'location-changed' }] }));
   renderPanel();
   const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
   const notice = await within(panel).findByText(/L-1 choice for Asterion \/\/ 5143 lapsed/);
   expect(notice).toHaveTextContent(/the fleet location changed before the deal/);
+});
+
+async function chooseL1() {
+  renderPanel();
+  const panel = await screen.findByRole('region', { name: 'Boa mission reclamation' });
+  fireEvent.click(await within(panel).findByRole('button', { name: /Review Asterion mission tasks/ }));
+  fireEvent.click(within(panel).getByRole('radio', { name: /L-1.*Recover the stranded survey crew/i }));
+  fireEvent.click(within(panel).getByRole('button', { name: /Apply Boa reclamation to L-1/ }));
+  return panel;
+}
+
+it('shows normalised copy instead of the server text when the Boa choice is rejected', async () => {
+  choiceReplies.push(() => {
+    throw Object.assign(new Error('raw server detail: choice revision 0 != 1'), { code: 'functions/permission-denied' });
+  });
+  const panel = await chooseL1();
+
+  expect(await within(panel).findByRole('alert'))
+    .toHaveTextContent('This command is not available to the current station.');
+  expect(within(panel).queryByText(/raw server detail/)).not.toBeInTheDocument();
+});
+
+it('retries an unconfirmed Boa choice with the same request id', async () => {
+  vi.stubGlobal('crypto', { randomUUID: vi.fn()
+    .mockReturnValueOnce('boa-reclaim-first').mockReturnValueOnce('boa-reclaim-second') });
+  choiceReplies.push(() => { throw Object.assign(new Error('deadline'), { code: 'functions/deadline-exceeded' }); });
+  const panel = await chooseL1();
+  await within(panel).findByRole('alert');
+
+  fireEvent.click(within(panel).getByRole('button', { name: 'Retry exact Boa mission choice' }));
+
+  expect(await within(panel).findByText(/selected L-1.*before the initial deal/i)).toBeInTheDocument();
+  expect(choiceCalls().map(({ payload }) => payload.requestId)).toEqual(['boa-reclaim-first', 'boa-reclaim-first']);
 });

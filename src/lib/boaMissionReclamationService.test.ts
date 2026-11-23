@@ -1,18 +1,16 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession } from '@/types/game';
-
-const mocks = vi.hoisted(() => ({ call: vi.fn(), callable: vi.fn() }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
-vi.mock('./firebase', () => ({ functions: () => 'functions' }));
-
+import { createCommandClient } from './commandClient';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 import {
-  chooseBoaMissionReclamationOpportunity,
-  readBoaMissionReclamationWorkspace,
+  boaMissionReclamationChoiceAction,
+  boaMissionReclamationWorkspaceRead,
 } from './boaMissionReclamationService';
 
+const requestId = 'boa-choice-1';
 const command = {
-  requestId: 'boa-choice-1', missionOpportunityId: 'arrival-fleet-1-A-5143', taskOpportunityId: 'L-1',
+  missionOpportunityId: 'arrival-fleet-1-A-5143', taskOpportunityId: 'L-1',
   expectedControlRevision: 2, expectedChoiceRevision: 0, expectedCycle: 5,
 };
 const workspace = {
@@ -26,8 +24,22 @@ const workspace = {
   lapsedChoices: [],
 };
 
+let transport: InMemoryCommandTransport;
+
+/** Read the workspace through the command module, answered with this wire reply. */
+function read(reply: unknown) {
+  transport.handle(() => reply);
+  return createCommandClient(transport).read(boaMissionReclamationWorkspaceRead());
+}
+
+/** Send the Boa choice through the command module, answered with this wire reply. */
+function choose(reply: unknown) {
+  transport.handle(() => reply);
+  return createCommandClient(transport, () => requestId).send(boaMissionReclamationChoiceAction(command));
+}
+
 beforeEach(() => {
-  mocks.call.mockReset(); mocks.callable.mockReset(); mocks.callable.mockReturnValue(mocks.call);
+  transport = createInMemoryCommandTransport();
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
     id: 's1', name: 'Fleet', joinCode: '1234', phase: 'active', ownerUid: 'owner', createdAt: '', updatedAt: '',
@@ -48,49 +60,44 @@ beforeEach(() => {
 });
 
 it('reads the workspace through the named callable and binds it to the current Boa station', async () => {
-  mocks.call.mockResolvedValue({ data: workspace });
-  await expect(readBoaMissionReclamationWorkspace('s1')).resolves.toMatchObject({
+  await expect(read(workspace)).resolves.toMatchObject({ kind: 'reply', reply: {
     hostShipId: 'aegis', controlRevision: 2, cycle: 5,
     opportunities: [{ missionOpportunityId: 'arrival-fleet-1-A-5143', taskOpportunities: [{ id: 'L-1' }] }],
-  });
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'readBoaMissionReclamationWorkspace');
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1' });
+  } });
+  expect(transport.calls).toEqual([{ callable: 'readBoaMissionReclamationWorkspace', payload: { sessionId: 's1' } }]);
 });
 
 it('rejects a workspace reply for another Boa station', async () => {
-  mocks.call.mockResolvedValue({ data: { ...workspace, hostShipId: 'capybara' } });
-  await expect(readBoaMissionReclamationWorkspace('s1')).rejects.toThrow(/changed/);
+  await expect(read({ ...workspace, hostShipId: 'capybara' })).resolves.toMatchObject({ kind: 'error' });
 });
 
 it('sends the exact pre-deal choice and accepts only the matching committed or replayed receipt', async () => {
-  const reply = { status: 'replayed', sessionId: 's1', requestId: command.requestId,
+  const reply = { status: 'replayed', sessionId: 's1', requestId,
     missionOpportunityId: command.missionOpportunityId, taskOpportunityId: 'L-1', choiceRevision: 1 };
-  mocks.call.mockResolvedValueOnce({ data: reply });
-  await expect(chooseBoaMissionReclamationOpportunity(command)).resolves.toEqual(reply);
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'chooseBoaMissionReclamationOpportunity');
-  expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1', ...command });
+  await expect(choose(reply)).resolves.toEqual({ kind: 'reply', reply });
+  expect(transport.calls).toEqual([{ callable: 'chooseBoaMissionReclamationOpportunity',
+    payload: { sessionId: 's1', requestId, ...command } }]);
 
-  mocks.call.mockResolvedValueOnce({ data: { ...reply, taskOpportunityId: 'L-2' } });
-  await expect(chooseBoaMissionReclamationOpportunity(command)).rejects.toThrow(/did not match/);
+  await expect(choose({ ...reply, taskOpportunityId: 'L-2' })).resolves.toMatchObject({ kind: 'error' });
 });
 
-it('does not call the server when this browser no longer holds the Boa', async () => {
+it('does not call the server when this browser no longer holds the Boa', () => {
   const session = useSessionStore.getState().session!;
   useSessionStore.getState().setSession({ ...session, shuttleControl: { boa: {
     shuttleId: 'boa', ownerRoleId: 'capybara-recycler', ownerUid: 'holder', holderUid: 'someone-else', revision: 3,
   } } } as GameSession);
-  await expect(chooseBoaMissionReclamationOpportunity(command)).rejects.toThrow(/Boa Recycler station/);
-  expect(mocks.call).not.toHaveBeenCalled();
+  expect(() => boaMissionReclamationChoiceAction(command)).toThrow(/Boa Recycler station/);
+  expect(transport.calls).toEqual([]);
 });
 
 it('carries the Recycler’s lapsed choice and rejects an unknown lapse reason', async () => {
   const lapsed = { missionOpportunityId: 'arrival-fleet-1-A-6837', siteName: 'Derelict', coordinate: '6837',
     taskOpportunityId: 'D-1', reason: 'recycler-not-on-mission' };
-  mocks.call.mockResolvedValueOnce({ data: { ...workspace, lapsedChoices: [lapsed] } });
-  await expect(readBoaMissionReclamationWorkspace('s1')).resolves.toMatchObject({ lapsedChoices: [lapsed] });
+  await expect(read({ ...workspace, lapsedChoices: [lapsed] }))
+    .resolves.toMatchObject({ kind: 'reply', reply: { lapsedChoices: [lapsed] } });
   const moved = { ...lapsed, reason: 'location-changed' };
-  mocks.call.mockResolvedValueOnce({ data: { ...workspace, lapsedChoices: [moved] } });
-  await expect(readBoaMissionReclamationWorkspace('s1')).resolves.toMatchObject({ lapsedChoices: [moved] });
-  mocks.call.mockResolvedValueOnce({ data: { ...workspace, lapsedChoices: [{ ...lapsed, reason: 'invented' }] } });
-  await expect(readBoaMissionReclamationWorkspace('s1')).rejects.toThrow(/lapsed/);
+  await expect(read({ ...workspace, lapsedChoices: [moved] }))
+    .resolves.toMatchObject({ kind: 'reply', reply: { lapsedChoices: [moved] } });
+  await expect(read({ ...workspace, lapsedChoices: [{ ...lapsed, reason: 'invented' }] }))
+    .resolves.toMatchObject({ kind: 'error' });
 });
