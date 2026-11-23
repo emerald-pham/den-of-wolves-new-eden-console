@@ -1,6 +1,12 @@
 import { Timestamp } from 'firebase-admin/firestore';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ACTION_ADMISSION, type AdmissionPath, type DeclaredActionName } from '../actionAdmission';
+import {
+  ACTION_ADMISSION,
+  type ActionAdmissionDeclaration,
+  type AdmissionPath,
+  type DeclaredActionName,
+  type RevisionRule,
+} from '../actionAdmission';
 import type { ActorRecord, ActorSnapshots } from '../actor';
 import type { CommandFingerprint } from '../commandIdempotency';
 import {
@@ -104,14 +110,61 @@ function caller(options: Caller = {}): ActorSnapshots {
 
 const facilitator = { role: 'gm', connected: true };
 
+type HoldKind = 'holds' | 'allowed' | 'exception';
+
+function holdKind(row: ActionAdmissionDeclaration): HoldKind {
+  return typeof row.wolfAttack === 'string' ? row.wolfAttack : 'exception';
+}
+
+/** The first declared action with this hold and revision rule that a seated player can take. */
+function actionWith(hold: HoldKind, revision: RevisionRule): DeclaredActionName {
+  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
+  const found = names.find((name) => {
+    const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
+    return holdKind(row) === hold && row.revision === revision &&
+      row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
+  });
+  if (!found) throw new Error(`No declared player action has hold ${hold} and revision ${revision}.`);
+  return found;
+}
+
+/** Every hold and revision combination the declaration table uses. */
+function declaredCombinations(): ReadonlyArray<readonly [HoldKind, RevisionRule]> {
+  const seen = new Map<string, readonly [HoldKind, RevisionRule]>();
+  for (const row of Object.values(ACTION_ADMISSION) as ActionAdmissionDeclaration[]) {
+    seen.set(`${holdKind(row)}/${row.revision}`, [holdKind(row), row.revision]);
+  }
+  return [...seen.values()];
+}
+
+/** An attack the existing predicate says blocks normal movement, and one it has released. */
+const ACTIVE_ATTACK = { status: 'declared', airspaceLocked: true, turn: 1, attackId: 'attack-1' };
+const RELEASED_ATTACK = {
+  status: 'resolved', airspaceLocked: false, parkingReleaseCondition: 'normal-movement-reopened',
+  turn: 1, attackId: 'attack-1',
+};
+
+const HOLD_DENIAL = {
+  code: 'failed-precondition', message: 'Counter advance is unavailable while a Wolf attack is active.',
+  details: { commandError: 'invalid-phase', admissionDenial: 'wolf-attack-hold' },
+};
+const MISSING_REVISION_DENIAL = {
+  code: 'invalid-argument', message: 'expectedRevision must be a non-negative integer.',
+  details: { commandError: 'malformed-input', admissionDenial: 'missing-revision' },
+};
+
 type Advance = Readonly<{
   action?: DeclaredActionName;
   actor?: ActorSnapshots;
   actorUid?: string;
   step?: number;
-  expectedRevision?: number;
+  expectedRevision?: number | null;
   legacyAllowedPaths?: readonly string[];
   refuse?: boolean;
+  /** The action's own attack predicate for a named-exception row. */
+  attackException?: (attack: unknown) => void;
+  /** Call-site checks that run before the declared hold and revision. */
+  preconditions?: () => void;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -124,24 +177,38 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       audit: `sessions/${h.sessionId}/actionAudits/${REQUEST}`,
       detail: `sessions/${h.sessionId}/actionAuditDetails/${REQUEST}`,
       legacy: `sessions/${h.sessionId}/seatMutationRequests/${REQUEST}`,
+      attack: `sessions/${h.sessionId}/wolfAttackState/current`,
     });
 
     function fingerprint(options: Advance): CommandFingerprint {
       return {
         action: 'counter-advance', sessionId: h.sessionId, requestId: REQUEST,
         actorUid: options.actorUid ?? 'u1', instanceId: null,
-        expectedRevision: options.expectedRevision ?? 0, payload: { step: options.step ?? 1 },
+        expectedRevision: options.expectedRevision === undefined ? 0 : options.expectedRevision,
+        payload: { step: options.step ?? 1 },
       };
     }
 
     function advance(options: Advance = {}): Promise<CommandReceiptOutcome<CounterReply>> {
       const command = fingerprint(options);
-      return h.run((tx) => runCommandReceipt(tx, h.db, {
+      const base = { requestId: REQUEST, actorRoleId: 'wing-commander', phase: 'active' } as const;
+      return h.run(async (tx) => {
+        const current = await tx.get(h.db.doc(paths().session));
+        return runCommandReceipt(tx, h.db, {
         fingerprint: command,
         label: 'counter advance',
         admission: {
           action: options.action ?? actionWithPaths(CONSOLE_OR_FACILITATOR),
           actor: options.actor ?? caller({ uid: command.actorUid }),
+          revision: {
+            current: current.get('revision') as number,
+            stale: () => ({
+              ...base, status: 'stale', counter: current.get('counter') as number,
+              revision: current.get('revision') as number,
+            }),
+          },
+          ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
+          ...(options.preconditions ? { preconditions: options.preconditions } : {}),
         },
         createdAt: h.serverTimestamp(),
         isReply: isCounterReply,
@@ -153,11 +220,8 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           const session = await tx.get(sessionRef);
           const counter = session.get('counter') as number;
           const revision = session.get('revision') as number;
-          const base = { requestId: REQUEST, actorRoleId: 'wing-commander', phase: 'active' } as const;
           if (options.refuse) throw new Error('The domain step refused this advance.');
-          if (command.expectedRevision !== revision) {
-            return { kind: 'stale', reply: { ...base, status: 'stale', counter, revision } };
-          }
+          // The module owns the declared revision rule; the step never compares it.
           if (counter >= LIMIT) return { kind: 'no-op', reply: { ...base, status: 'unchanged', counter, revision } };
           const reply: CounterReply = { ...base, status: 'committed', counter: counter + 1, revision: revision + 1 };
           return {
@@ -170,7 +234,8 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
             },
           };
         },
-      }));
+        });
+      });
     }
 
     beforeEach(async () => {
@@ -398,6 +463,127 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await expect(advance({ actor: caller({ uid: 'u2' }) })).rejects.toThrow();
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    // #479: the declared Wolf-attack hold, through the existing attack-state predicate.
+    it('a holding action is refused with the shared hold denial while an attack blocks movement', async () => {
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+
+      await expect(advance({ action: actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    it('a malformed attack document holds the action too', async () => {
+      await h.seed(paths().attack, { attackId: 'attack-1' });
+
+      await expect(advance({ action: actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a holding action commits once the attack has released normal movement', async () => {
+      await h.seed(paths().attack, RELEASED_ATTACK);
+
+      await expect(advance({ action: actionWith('holds', 'required') }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+    });
+
+    it('a holding action still replays a command committed before the attack', async () => {
+      await advance({ action: actionWith('holds', 'required') });
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+      stepRuns = 0;
+
+      await expect(advance({ action: actionWith('holds', 'required') }))
+        .resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('an action the attack allows commits while an attack blocks movement', async () => {
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+
+      await expect(advance({ action: actionWith('allowed', 'required') }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+    });
+
+    it('a named-exception action is decided by its own attack predicate, which sees the attack', async () => {
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+      const seen: unknown[] = [];
+      const refuseDuringAttack = (attack: unknown) => {
+        seen.push(attack);
+        throw new Error('This action waits for its attack step.');
+      };
+
+      await expect(advance({ action: actionWith('exception', 'required'), attackException: refuseDuringAttack }))
+        .rejects.toThrow('This action waits for its attack step.');
+      expect(seen).toEqual([ACTIVE_ATTACK]);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+
+      await expect(advance({ action: actionWith('exception', 'required'), attackException: () => undefined }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+    });
+
+    it('a named-exception action without its own attack predicate fails closed', async () => {
+      await expect(advance({ action: actionWith('exception', 'required') })).rejects.toThrow();
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    // #479: the declared revision rule, compared against the command's expected revision.
+    const stale = { ...committed, status: 'stale', counter: 0, revision: 0 };
+    const revisionCases: ReadonlyArray<readonly [RevisionRule, string, number | null, Record<string, unknown> | 'refused']> = [
+      ['required', 'current', 0, { outcome: 'committed', reply: committed }],
+      ['required', 'stale', 4, { outcome: 'stale', reply: stale }],
+      ['required', 'missing', null, 'refused'],
+      ['legacy-optional', 'current', 0, { outcome: 'committed', reply: committed }],
+      ['legacy-optional', 'stale', 4, { outcome: 'stale', reply: stale }],
+      ['legacy-optional', 'missing', null, { outcome: 'committed', reply: committed }],
+      ['not-applicable', 'current', 0, { outcome: 'committed', reply: committed }],
+      ['not-applicable', 'stale', 4, { outcome: 'committed', reply: committed }],
+      ['not-applicable', 'missing', null, { outcome: 'committed', reply: committed }],
+    ];
+
+    it.each(revisionCases)('a %s revision rule with a %s expected revision', async (rule, _label, expectedRevision, result) => {
+      const attempt = advance({ action: actionWith('allowed', rule), expectedRevision });
+      if (result === 'refused') {
+        await expect(attempt).rejects.toMatchObject(MISSING_REVISION_DENIAL);
+        expect(stepRuns).toBe(0);
+        expect(await h.read(paths().receipt)).toBeUndefined();
+        return;
+      }
+      await expect(attempt).resolves.toEqual(result);
+      if (result.outcome === 'stale') {
+        expect(stepRuns).toBe(0);
+        expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+        expect(await h.read(paths().receipt)).toMatchObject({ result: stale });
+        expect(await h.read(paths().audit)).toBeUndefined();
+      }
+    });
+
+    it.each(declaredCombinations())('hold %s with revision %s: the hold is decided before the revision during an attack',
+      async (hold, rule) => {
+        await h.seed(paths().attack, ACTIVE_ATTACK);
+        const attempt = advance({
+          action: actionWith(hold, rule), expectedRevision: 4,
+          ...(hold === 'exception' ? { attackException: () => undefined } : {}),
+        });
+        if (hold === 'holds') await expect(attempt).rejects.toMatchObject(HOLD_DENIAL);
+        else if (rule === 'not-applicable') await expect(attempt).resolves.toMatchObject({ outcome: 'committed' });
+        else await expect(attempt).resolves.toEqual({ outcome: 'stale', reply: stale });
+      });
+
+    it('call-site preconditions refuse a new command before the declared hold, and a replay skips them', async () => {
+      const closed = () => { throw new Error('Not this phase.'); };
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+      await expect(advance({ action: actionWith('holds', 'required'), preconditions: closed }))
+        .rejects.toThrow('Not this phase.');
+
+      await h.remove(paths().attack);
+      await advance();
+      stepRuns = 0;
+      await expect(advance({ preconditions: closed })).resolves.toEqual({ outcome: 'replayed', reply: committed });
     });
   });
 }

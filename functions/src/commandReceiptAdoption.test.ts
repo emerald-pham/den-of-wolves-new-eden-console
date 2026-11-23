@@ -1,0 +1,38 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * #479: an action that runs through the command-receipt module has its declared
+ * actor, Wolf-attack hold and revision rule enforced there, so its handler
+ * carries no copy of those checks.
+ */
+const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
+  ['active-player check', /\bisActivePlayer\(/],
+  ['connection check', /\.get\('connected'\)/],
+  ['Wolf-attack hold', /\bwolfAttackBlocksNormalMovement\(/],
+  ['Wolf-attack hold', /\brequireWolfAttackMovementReleased\(/],
+  ['revision comparison', /expectedRevision\s*[!=]==|[!=]==\s*[\w.]*expectedRevision\b/],
+];
+
+/** Each exported callable in the main callables file that runs the command-receipt module. */
+function moduleCallables(): ReadonlyArray<readonly [string, string]> {
+  const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
+  return source.split(/\n(?=export const )/)
+    .filter((block) => /\brunCommandReceipt\(/.test(block))
+    .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const);
+}
+
+describe('command-receipt module adoption', () => {
+  it('finds the actions that run through the command-receipt module', () => {
+    // Guards the scan itself: an empty list would make the next test vacuous.
+    expect(moduleCallables().map(([name]) => name)).toContain('buildFighter');
+  });
+
+  it('leaves no inline actor, hold or revision check in those actions', () => {
+    const offenders = moduleCallables().flatMap(([name, block]) => INLINE_ADMISSION_CHECK
+      .filter(([, pattern]) => pattern.test(block))
+      .map(([check]) => `${name}: ${check}`));
+    expect(offenders).toEqual([]);
+  });
+});
