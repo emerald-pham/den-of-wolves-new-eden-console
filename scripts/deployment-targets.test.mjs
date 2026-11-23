@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { classifyChangedFiles, classifyDeploymentRange, deploymentSelector } from './deployment-targets.mjs';
 
@@ -432,4 +433,24 @@ test('firebase.json falls back to every target when unreadable, added, removed, 
   assert.deepEqual(classify({ beforeFirebase: config, afterFirebase: undefined }), all);
   assert.deepEqual(classify({ beforeFirebase: config, afterFirebase: { ...config, storage: { rules: 'storage.rules' } } }), all);
   assert.deepEqual(classify({ beforeFirebase: config, afterFirebase: ['not', 'an', 'object'] }), all);
+});
+
+// #477: the command-receipt module is a shared dependency of every callable
+// that runs its envelope, so a change to it redeploys each of them and no
+// callable that does not import it.
+test('a command-receipt module change redeploys every callable that runs through it', () => {
+  const file = 'functions/src/commandReceipt.ts';
+  const working = path => (existsSync(path) ? readFileSync(path, 'utf8') : null);
+  const selected = selectedFunctions(deploymentSelector({
+    before: 'base', after: 'candidate', files: [file], targets: ['hosting', 'functions'],
+    isAncestor: () => false,
+    sourceAtRevision: (revision, path) => {
+      const source = working(path);
+      return revision === 'base' && path === file && source !== null ? `${source}\n// earlier receipt module\n` : source;
+    },
+  }));
+  assert.ok(selected.includes('functions:buildFighter'), 'fighter builds run through the command-receipt module');
+  for (const name of ['setFighterWingCount', 'exchangeAegisFighterWings', 'expireStalePlayers']) {
+    assert.ok(!selected.includes(`functions:${name}`), `${name} keeps its hand-written envelope`);
+  }
 });
