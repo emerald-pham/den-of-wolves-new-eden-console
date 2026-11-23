@@ -24,9 +24,10 @@ import type { ActorRequirement } from './actor';
  *   same kind. Behaviour is unchanged; see PRODUCT_MILESTONE_ASSUMPTIONS.md
  *   entry ENG-478-A1.
  *
- * The rows are declarations, not enforcement: actions still apply their own
- * checks until the migration tickets route them through the actor module and
- * the command-receipt module.
+ * The command-receipt module enforces a row for each action that runs through
+ * it (`runCommandReceipt` in `commandReceipt.ts`). Every other action still
+ * applies its own checks until a migration ticket routes it through that
+ * module, so for those actions the row is a declaration, not enforcement.
  */
 
 export type AdmissionPath = readonly ActorRequirement[];
