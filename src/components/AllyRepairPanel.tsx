@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { findShip } from '@/data/ships';
 import { parseAllyRepairLedger } from '@/lib/allyRepairLedger';
 import {
+  allyRepairAction,
   hasCurrentAllyHolderAuthority,
-  repairConsolesFromAlly,
   type AllyRepairAuthorityBinding,
   type AllyRepairCommand,
-  type AllyRepairServiceResult,
   type AllyRepairStaleResult,
 } from '@/lib/allyRepairService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
   captureSessionAuthority,
   isCurrentSessionAuthority,
@@ -33,24 +33,6 @@ interface AllyExactRetry {
   readonly binding: AllyRepairAuthorityBinding;
 }
 
-function sameSystemIds(left: readonly string[], right: readonly string[]): boolean {
-  const sortedRight = [...right].sort();
-  return left.length === sortedRight.length && left.every((id, index) => id === sortedRight[index]);
-}
-
-function staleReplyMatchesCommand(
-  result: AllyRepairStaleResult,
-  sessionId: string,
-  command: AllyRepairCommand,
-): boolean {
-  return result.sessionId === sessionId && result.requestId === command.requestId &&
-    result.shuttleId === 'ally' && result.expectedHostShipId === command.expectedHostShipId &&
-    sameSystemIds(result.systemIds, command.systemIds) &&
-    result.expectedControlRevision === command.expectedControlRevision &&
-    result.expectedRepairRevision === command.expectedRepairRevision &&
-    result.expectedCycle === command.expectedCycle;
-}
-
 export default function AllyRepairPanel({ control, docking, fuelled }: Props) {
   const session = useSessionStore((state) => state.session)! as GameSession;
   const me = useSessionStore((state) => state.me)!;
@@ -61,6 +43,7 @@ export default function AllyRepairPanel({ control, docking, fuelled }: Props) {
   const [retry, setRetry] = useState<AllyExactRetry | null>(null);
   const [staleRecovery, setStaleRecovery] = useState<AllyStaleRecovery | null>(null);
   const pendingRef = useRef<SessionAuthorityCheckpoint | null>(null);
+  const commands = useCommandClient();
   const identity = JSON.stringify([session.id, me.uid]);
   const sessionControl = session.shuttleControl?.ally;
   const currentControl = sessionControl ?? control;
@@ -179,7 +162,6 @@ export default function AllyRepairPanel({ control, docking, fuelled }: Props) {
     const liveControl = liveSession.shuttleControl?.ally;
     if (!liveControl) return;
     const command: AllyRepairCommand = exactRetry?.command ?? {
-      requestId: window.crypto.randomUUID(),
       systemIds: [...systemIds],
       expectedControlRevision: liveControl.revision,
       expectedRepairRevision: repairRevision,
@@ -209,14 +191,20 @@ export default function AllyRepairPanel({ control, docking, fuelled }: Props) {
     setStaleRecovery(null);
     const isCurrentRequestCheckpoint = () => pendingRef.current === checkpoint;
     try {
-      const result: AllyRepairServiceResult = await repairConsolesFromAlly(command);
-      if (!isCurrentRequestCheckpoint()) return;
-      if (result.status === 'stale') {
-        if (!staleReplyMatchesCommand(result, binding.sessionId, command)) {
+      const outcome = await commands.send(allyRepairAction(command));
+      if (outcome.kind === 'dropped' || !isCurrentRequestCheckpoint()) return;
+      if (outcome.kind === 'error') {
+        if (hasCurrentAllyHolderAuthority(binding, true)) {
+          setError(outcome.error.message);
+        } else {
           setRetry(null);
-          setError('Ally repair returned an invalid stale request binding. Refresh before retrying.');
-          return;
+          setStaleRecovery(null);
+          setError('Ally repair authority or Coordination changed while the request was pending.');
         }
+        return;
+      }
+      const result = outcome.reply;
+      if (result.status === 'stale') {
         if (!hasCurrentAllyHolderAuthority(binding, true)) {
           setRetry(null);
           setStaleRecovery(null);
@@ -240,15 +228,12 @@ export default function AllyRepairPanel({ control, docking, fuelled }: Props) {
       setRetry(null);
       setStaleRecovery(null);
       setSystemIds([]);
-    } catch (cause) {
+    } catch {
+      // Only the client-side action builder throws: the holder, selection or dock moved before sending.
       if (!isCurrentRequestCheckpoint()) return;
-      if (hasCurrentAllyHolderAuthority(binding, true)) {
-        setError(cause instanceof Error ? cause.message : 'Ally repair failed.');
-      } else {
-        setRetry(null);
-        setStaleRecovery(null);
-        setError('Ally repair authority or Coordination changed while the request was pending.');
-      }
+      setRetry(null);
+      setStaleRecovery(null);
+      setError('Ally repair authority or Coordination changed while the request was pending.');
     } finally {
       if (pendingRef.current === checkpoint) {
         pendingRef.current = null;

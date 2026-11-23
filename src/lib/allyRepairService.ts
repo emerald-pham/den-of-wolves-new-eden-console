@@ -1,6 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from './firebase';
-import { hasFreshSessionAuthority, requireFreshSessionAuthority } from './sessionMutationAuthority';
+import type { ActionSpec, CommandRequest } from './commandClient';
+import { hasFreshSessionAuthority } from './sessionMutationAuthority';
 import { useSessionStore } from '@/store/useSessionStore';
 import { parseAllyRepairLedger } from './allyRepairLedger';
 import type { GameSession, Player } from '@/types/game';
@@ -8,8 +7,8 @@ import type { GameSession, Player } from '@/types/game';
 const ALLY_UNION_ROLE_ID = 'joint-engineering-shepherd-icebreaker';
 const ALLY_HOST_IDS = new Set(['shepherd', 'icebreaker']);
 
+/** One Ally repair choice; the command module adds the session and request id. */
 export interface AllyRepairCommand {
-  readonly requestId: string;
   readonly systemIds: readonly string[];
   readonly expectedControlRevision: number;
   readonly expectedRepairRevision: number;
@@ -154,7 +153,7 @@ function captureAuthorityBinding(
 
 function isBoundStaleResult(
   value: unknown,
-  sessionId: string,
+  { sessionId, requestId }: CommandRequest,
   command: AllyRepairCommand,
 ): value is AllyRepairStaleResult {
   if (!isRecord(value)) return false;
@@ -165,7 +164,7 @@ function isBoundStaleResult(
   ];
   const expectedSystemIds = [...command.systemIds].sort();
   return Object.keys(value).length === fields.length && fields.every((key) => Object.hasOwn(value, key)) &&
-    value.status === 'stale' && value.sessionId === sessionId && value.requestId === command.requestId &&
+    value.status === 'stale' && value.sessionId === sessionId && value.requestId === requestId &&
     value.shuttleId === 'ally' && value.expectedHostShipId === command.expectedHostShipId &&
     Array.isArray(value.systemIds) && value.systemIds.length === expectedSystemIds.length &&
     value.systemIds.every((id, index) => id === expectedSystemIds[index]) &&
@@ -182,14 +181,47 @@ function isBoundStaleResult(
       value.currentRepairRevision > command.expectedRepairRevision);
 }
 
-export async function repairConsolesFromAlly(
+function parseCommittedResult(
+  result: unknown,
+  { sessionId, requestId }: CommandRequest,
   command: AllyRepairCommand,
-): Promise<AllyRepairServiceResult> {
+): AllyRepairResult | undefined {
+  const expectedSystemIds = [...command.systemIds].sort();
+  if (!isRecord(result)) return undefined;
+  const fields = [
+    'status', 'sessionId', 'requestId', 'shuttleId', 'hostShipId',
+    'systemIds', 'materialsRemaining', 'cycle', 'repairRevision',
+  ];
+  if (Object.keys(result).length !== fields.length || fields.some((key) => !Object.hasOwn(result, key)) ||
+      (result.status !== 'committed' && result.status !== 'replayed') ||
+      result.sessionId !== sessionId || result.requestId !== requestId ||
+      result.shuttleId !== 'ally' || result.hostShipId !== command.expectedHostShipId ||
+      !Array.isArray(result.systemIds) || result.systemIds.length !== expectedSystemIds.length ||
+      result.systemIds.some((id, index) => id !== expectedSystemIds[index]) ||
+      !isSafeCounter(result.materialsRemaining) || result.cycle !== command.expectedCycle ||
+      !Number.isSafeInteger(result.repairRevision) ||
+      result.repairRevision !== command.expectedRepairRevision + 1) {
+    return undefined;
+  }
+  return {
+    status: result.status,
+    hostShipId: result.hostShipId as string,
+    systemIds: result.systemIds as string[],
+    materialsRemaining: result.materialsRemaining as number,
+    cycle: result.cycle as number,
+    repairRevision: result.repairRevision as number,
+  };
+}
+
+/**
+ * One Ally console repair, sent through the command module. It refuses, before
+ * sending, a selection or player that cannot repair now, and accepts only a
+ * reply bound to this request while the same holder still has authority.
+ */
+export function allyRepairAction(command: AllyRepairCommand): ActionSpec<AllyRepairServiceResult> {
   const { session, me } = useSessionStore.getState();
   if (!session || !me) throw new Error('Reconnect before repairing consoles with Ally.');
-  requireFreshSessionAuthority();
-  if (!/^[\w-]{1,128}$/.test(command.requestId) ||
-      !isSafeCounter(command.expectedControlRevision) ||
+  if (!isSafeCounter(command.expectedControlRevision) ||
       !Number.isSafeInteger(command.expectedRepairRevision) || command.expectedRepairRevision < 0 ||
       command.expectedRepairRevision >= Number.MAX_SAFE_INTEGER ||
       !Number.isSafeInteger(command.expectedCycle) || command.expectedCycle < 1 ||
@@ -199,56 +231,24 @@ export async function repairConsolesFromAlly(
       new Set(command.systemIds).size !== command.systemIds.length) {
     throw new Error('The Ally repair selection is invalid. Refresh the console and try again.');
   }
-  const sessionId = session.id;
   const binding = captureAuthorityBinding(session as GameSession, me, command);
-  const payload = {
-    sessionId,
-    requestId: command.requestId,
-    systemIds: [...command.systemIds],
-    expectedControlRevision: command.expectedControlRevision,
-    expectedRepairRevision: command.expectedRepairRevision,
-    expectedCycle: command.expectedCycle,
-    expectedHostShipId: command.expectedHostShipId,
-  };
-  const response = await httpsCallable<typeof payload, unknown>(
-    functions(), 'repairConsolesFromAlly',
-  )(payload);
-  const result = response.data;
-  if (isRecord(result) && result.status === 'stale') {
-    if (!isBoundStaleResult(result, sessionId, command)) {
-      throw new Error('The Ally repair stale response was malformed.');
-    }
-    if (!hasCurrentAllyHolderAuthority(binding, true)) {
-      throw new Error('Ally repair authority or Coordination changed while the request was pending.');
-    }
-    return result;
-  }
-  if (!hasCurrentAllyHolderAuthority(binding, false)) {
-    throw new Error('Ally repair authority changed while the request was pending.');
-  }
-  const expectedSystemIds = [...command.systemIds].sort();
-  if (!isRecord(result)) throw new Error('The Ally repair response was malformed.');
-  const fields = [
-    'status', 'sessionId', 'requestId', 'shuttleId', 'hostShipId',
-    'systemIds', 'materialsRemaining', 'cycle', 'repairRevision',
-  ];
-  if (Object.keys(result).length !== fields.length || fields.some((key) => !Object.hasOwn(result, key)) ||
-      (result.status !== 'committed' && result.status !== 'replayed') ||
-      result.sessionId !== sessionId || result.requestId !== command.requestId ||
-      result.shuttleId !== 'ally' || result.hostShipId !== command.expectedHostShipId ||
-      !Array.isArray(result.systemIds) || result.systemIds.length !== expectedSystemIds.length ||
-      result.systemIds.some((id, index) => id !== expectedSystemIds[index]) ||
-      !isSafeCounter(result.materialsRemaining) || result.cycle !== command.expectedCycle ||
-      !Number.isSafeInteger(result.repairRevision) ||
-      result.repairRevision !== command.expectedRepairRevision + 1) {
-    throw new Error('The Ally repair response was malformed.');
-  }
   return {
-    status: result.status,
-    hostShipId: result.hostShipId as string,
-    systemIds: result.systemIds as string[],
-    materialsRemaining: result.materialsRemaining as number,
-    cycle: result.cycle as number,
-    repairRevision: result.repairRevision as number,
+    callable: 'repairConsolesFromAlly',
+    payload: {
+      systemIds: [...command.systemIds],
+      expectedControlRevision: command.expectedControlRevision,
+      expectedRepairRevision: command.expectedRepairRevision,
+      expectedCycle: command.expectedCycle,
+      expectedHostShipId: command.expectedHostShipId,
+    },
+    offline: 'fail-fast',
+    parseReply: (data, request) => {
+      if (isRecord(data) && data.status === 'stale') {
+        return isBoundStaleResult(data, request, command) && hasCurrentAllyHolderAuthority(binding, true)
+          ? data : undefined;
+      }
+      return hasCurrentAllyHolderAuthority(binding, false)
+        ? parseCommittedResult(data, request, command) : undefined;
+    },
   };
 }
