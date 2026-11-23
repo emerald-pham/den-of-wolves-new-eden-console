@@ -2,18 +2,31 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-
-const mocks = vi.hoisted(() => ({
-  read: vi.fn(), createAttempt: vi.fn(), activate: vi.fn(), retry: vi.fn(),
-}));
-vi.mock('@/lib/endeavourEcmDeviceService', () => ({
-  readEndeavourEcmDeviceWorkspace: mocks.read,
-  createEndeavourEcmDeviceAttempt: mocks.createAttempt,
-  activateEndeavourEcmDevice: mocks.activate,
-  retryEndeavourEcmDeviceAttempt: mocks.retry,
-}));
-
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import EndeavourEcmDevicePanel, { EndeavourEcmDeviceView } from './EndeavourEcmDevicePanel';
+
+// The in-memory server: one handler per callable, answering with the wire reply.
+const mocks = { read: vi.fn(), activate: vi.fn() };
+let transport: InMemoryCommandTransport;
+
+function renderPanel(props: Parameters<typeof EndeavourEcmDevicePanel>[0]) {
+  let requestIndex = 0;
+  const client = createCommandClient(transport, () => `ecm-use-${++requestIndex}`);
+  return render(<CommandClientContext.Provider value={client}>
+    <EndeavourEcmDevicePanel {...props} />
+  </CommandClientContext.Provider>);
+}
+
+function activations() {
+  return transport.calls.filter((call) => call.callable === 'activateEndeavourEcmDevice').map((call) => call.payload);
+}
+
+const exactActivation = {
+  sessionId: 's1', requestId: 'ecm-use-1', expectedControlRevision: 4,
+  expectedDeviceRevision: 0, expectedCycle: 3,
+};
 
 const control = {
   shuttleId: 'endeavour', ownerRoleId: 'shepherd-scientist', ownerUid: 'scientist',
@@ -68,16 +81,14 @@ function seedScientist(): void {
 
 beforeEach(() => {
   mocks.read.mockReset();
-  mocks.createAttempt.mockReset();
   mocks.activate.mockReset();
-  mocks.retry.mockReset();
   mocks.read.mockResolvedValue(readyWorkspace);
-  mocks.createAttempt.mockReturnValue({
-    sessionId: 's1', requestId: 'ecm-use-1', expectedControlRevision: 4,
-    expectedDeviceRevision: 0, expectedCycle: 3,
+  mocks.activate.mockImplementation(async (payload: Record<string, unknown>) => ({ ...committed, requestId: payload.requestId }));
+  transport = createInMemoryCommandTransport((callable, payload) => {
+    if (callable === 'readEndeavourEcmDeviceWorkspace') return mocks.read(payload);
+    if (callable === 'activateEndeavourEcmDevice') return mocks.activate(payload);
+    throw new Error(`No in-memory reply for ${callable}.`);
   });
-  mocks.activate.mockResolvedValue(committed);
-  mocks.retry.mockResolvedValue({ ...committed, status: 'replayed' });
   seedScientist();
 });
 
@@ -104,7 +115,7 @@ it('renders every synthetic presentation state without calling a live service', 
 it('does not request private device state when the client is not the current Scientist', () => {
   const current = useSessionStore.getState().me!;
   useSessionStore.getState().setMe({ ...current, activeConsoleRoleId: 'admiral' });
-  const { container } = render(<EndeavourEcmDevicePanel control={control} />);
+  const { container } = renderPanel({ control });
   expect(container).toBeEmptyDOMElement();
   expect(mocks.read).not.toHaveBeenCalled();
 });
@@ -115,7 +126,7 @@ it('shows the ready state, working feedback, success receipt, and persisted spen
   let finish!: (value: typeof committed) => void;
   mocks.activate.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
 
-  render(<EndeavourEcmDevicePanel control={control} />);
+  renderPanel({ control });
   expect(await screen.findByText('Status: Ready')).toBeVisible();
   expect(screen.getByText('Status: Ready')).toBeVisible();
 
@@ -136,14 +147,14 @@ it('shows the ready state, working feedback, success receipt, and persisted spen
 
 it('keeps an unfinished device unavailable and shows the persisted spent result after reopening', async () => {
   mocks.read.mockResolvedValueOnce({ ...readyWorkspace, researchComplete: false });
-  const { unmount } = render(<EndeavourEcmDevicePanel control={control} />);
+  const { unmount } = renderPanel({ control });
   expect(await screen.findByText('Status: Unavailable')).toBeVisible();
   expect(screen.getByText('Complete ECM Device research before use.')).toBeVisible();
   expect(screen.getByRole('button', { name: 'Use ECM Device' })).toBeDisabled();
 
   unmount();
   mocks.read.mockResolvedValueOnce(usedWorkspace);
-  render(<EndeavourEcmDevicePanel control={control} />);
+  renderPanel({ control });
   expect(await screen.findByText('Status: Spent')).toBeVisible();
   expect(screen.getByText('ECM Device spent; Shepherd group pursuit changed from 8 to 5.')).toBeVisible();
 });
@@ -152,16 +163,13 @@ it('retries an uncertain activation with the exact original request', async () =
   const user = userEvent.setup();
   mocks.activate.mockRejectedValueOnce(new Error('Network response was lost.'));
   mocks.read.mockResolvedValueOnce(readyWorkspace).mockResolvedValueOnce(usedWorkspace);
-  render(<EndeavourEcmDevicePanel control={control} />);
+  renderPanel({ control });
 
   await user.click(await screen.findByRole('button', { name: 'Use ECM Device' }));
   expect(await screen.findByRole('button', { name: 'Retry same ECM Device request' })).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'Retry same ECM Device request' }));
 
-  expect(mocks.retry).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: 'ecm-use-1', expectedControlRevision: 4,
-    expectedDeviceRevision: 0, expectedCycle: 3,
-  });
+  await waitFor(() => expect(activations()).toEqual([exactActivation, exactActivation]));
   expect(await screen.findByText('Status: Spent')).toBeVisible();
 });
 
@@ -171,7 +179,7 @@ it('refreshes an uncertain request, then retries the same receipt after status s
   mocks.read.mockResolvedValueOnce(readyWorkspace)
     .mockResolvedValueOnce(usedWorkspace)
     .mockResolvedValueOnce(usedWorkspace);
-  render(<EndeavourEcmDevicePanel control={control} />);
+  renderPanel({ control });
 
   await user.click(await screen.findByRole('button', { name: 'Use ECM Device' }));
   expect(await screen.findByRole('button', { name: 'Retry same ECM Device request' })).toBeVisible();
@@ -179,28 +187,38 @@ it('refreshes an uncertain request, then retries the same receipt after status s
 
   expect(await screen.findByText('Status: Spent')).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'Retry same ECM Device request' }));
-  expect(mocks.retry).toHaveBeenCalledWith({
-    sessionId: 's1', requestId: 'ecm-use-1', expectedControlRevision: 4,
-    expectedDeviceRevision: 0, expectedCycle: 3,
-  });
+  await waitFor(() => expect(activations()).toEqual([exactActivation, exactActivation]));
   expect(await screen.findByText('Successful: Shepherd group pursuit reduced from 8 to 5.')).toBeVisible();
 });
 
-it('clears a definitively rejected stale request and refreshes the spent state', async () => {
+it('clears a definitively rejected stale request, refreshes the spent state and shows normalised copy', async () => {
   const user = userEvent.setup();
-  const rejection = Object.assign(new Error('The ECM Device cycle changed; refresh before use.'), {
+  const rejection = Object.assign(new Error('ECM cycle 3 != 4 for uid scientist'), {
     code: 'functions/failed-precondition',
   });
   mocks.activate.mockRejectedValueOnce(rejection);
   mocks.read.mockResolvedValueOnce(readyWorkspace).mockResolvedValueOnce(usedWorkspace);
-  render(<EndeavourEcmDevicePanel control={control} />);
+  renderPanel({ control });
 
   await user.click(await screen.findByRole('button', { name: 'Use ECM Device' }));
 
   expect(await screen.findByText('Status: Spent')).toBeVisible();
   expect(await screen.findByRole('alert'))
-    .toHaveTextContent('The ECM Device cycle changed; refresh before use.');
+    .toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
+  expect(screen.queryByText(/for uid scientist/)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Retry same ECM Device request' })).not.toBeInTheDocument();
   expect(mocks.read).toHaveBeenCalledTimes(2);
-  expect(mocks.retry).not.toHaveBeenCalled();
+  expect(activations()).toEqual([exactActivation]);
+});
+
+it('shows normalised copy instead of the server text when the private device status cannot be read', async () => {
+  mocks.read.mockRejectedValueOnce(Object.assign(new Error('device doc sessions/s1/ecm missing'), {
+    code: 'functions/permission-denied',
+  }));
+  renderPanel({ control });
+
+  expect(await screen.findByRole('alert'))
+    .toHaveTextContent('This command is not available to the current station.');
+  expect(screen.queryByText(/sessions\/s1/)).not.toBeInTheDocument();
+  expect(transport.calls).toEqual([{ callable: 'readEndeavourEcmDeviceWorkspace', payload: { sessionId: 's1' } }]);
 });

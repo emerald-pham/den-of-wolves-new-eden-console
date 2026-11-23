@@ -1,7 +1,6 @@
-import { httpsCallable } from 'firebase/functions';
 import { SHIPS } from '@/data/ships';
 import type { GameSession, ShuttleControlEntry } from '@/types/game';
-import { functions } from './firebase';
+import type { ActionSpec, CommandRequest } from './commandClient';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -62,24 +61,7 @@ export type EndeavourFieldUpgradeServiceResult =
   | EndeavourFieldUpgradeReply
   | EndeavourFieldUpgradeStaleReply;
 
-export interface EndeavourFieldUpgradeRetryCommand {
-  readonly sessionId: string;
-  readonly requestId: string;
-  readonly expectedHostShipId: string;
-  readonly expectedControlRevision: number;
-  readonly expectedUpgradeRevision: number;
-  readonly expectedCycle: number;
-  readonly targets: readonly EndeavourFieldUpgradeTarget[];
-}
-
-export class EndeavourFieldUpgradeUncertainError extends Error {
-  constructor(readonly retryToken: string) {
-    super('The upgrade request could not be confirmed. Retry the exact request while the same authority remains active.');
-    this.name = 'EndeavourFieldUpgradeUncertainError';
-  }
-}
-
-interface EndeavourUpgradeAuthorityBinding {
+export interface EndeavourUpgradeAuthorityBinding {
   readonly sessionId: string;
   readonly uid: string;
   readonly assignedRoleId: string | null | undefined;
@@ -92,12 +74,19 @@ interface EndeavourUpgradeAuthorityBinding {
   readonly expectedCycle: number;
 }
 
-interface PendingEndeavourUpgrade {
-  readonly command: EndeavourFieldUpgradeRetryCommand;
+/**
+ * One prepared purchase: the exact CAS payload plus the Scientist authority it was prepared under.
+ * The command module adds the session and request id, and reuses that id for an exact retry.
+ */
+export interface EndeavourFieldUpgradeAttempt {
+  readonly sessionId: string;
+  readonly expectedHostShipId: string;
+  readonly expectedControlRevision: number;
+  readonly expectedUpgradeRevision: number;
+  readonly expectedCycle: number;
+  readonly targets: readonly EndeavourFieldUpgradeTarget[];
   readonly authority: EndeavourUpgradeAuthorityBinding;
 }
-
-const pendingEndeavourUpgrades = new Map<string, PendingEndeavourUpgrade>();
 
 const TRACK_ALIAS_BY_SYSTEM_ID: Readonly<Record<string, string>> = Object.freeze({
   'advanced-hydroponics-ii': 'advanced-hydroponics',
@@ -302,7 +291,7 @@ function parseReply(
 
 function parseStaleReply(
   value: unknown,
-  expected: EndeavourFieldUpgradeRetryCommand,
+  expected: EndeavourFieldUpgradeAttempt & CommandRequest,
 ): EndeavourFieldUpgradeStaleReply | null {
   const raw = record(value);
   if (!raw || !hasExactKeys(raw, [
@@ -346,75 +335,6 @@ function parseStaleReply(
   };
 }
 
-function callableErrorCode(cause: unknown): string {
-  const raw = record(cause);
-  if (!raw || typeof raw.code !== 'string') return 'unknown';
-  return raw.code.replace(/^functions\//, '');
-}
-
-function isUncertainTransportError(cause: unknown): boolean {
-  return ['deadline-exceeded', 'internal', 'unknown', 'unavailable'].includes(callableErrorCode(cause));
-}
-
-function rememberPendingEndeavourUpgrade(
-  command: EndeavourFieldUpgradeRetryCommand,
-  authority: EndeavourUpgradeAuthorityBinding,
-): void {
-  if (!pendingEndeavourUpgrades.has(command.requestId) && pendingEndeavourUpgrades.size >= 16) {
-    const oldest = pendingEndeavourUpgrades.keys().next().value as string | undefined;
-    if (oldest) pendingEndeavourUpgrades.delete(oldest);
-  }
-  pendingEndeavourUpgrades.set(command.requestId, { command, authority });
-}
-
-async function executeEndeavourUpgrade(
-  command: EndeavourFieldUpgradeRetryCommand,
-  authority: EndeavourUpgradeAuthorityBinding,
-  checkpoint: NonNullable<ReturnType<typeof captureSessionAuthority>>,
-): Promise<EndeavourFieldUpgradeServiceResult> {
-  const response = await httpsCallable<EndeavourFieldUpgradeRetryCommand, unknown>(
-    functions(), 'upgradeEndeavourFieldTargets',
-  )(command).catch((cause: unknown) => {
-    if (isUncertainTransportError(cause)) {
-      rememberPendingEndeavourUpgrade(command, authority);
-      throw new EndeavourFieldUpgradeUncertainError(command.requestId);
-    }
-    pendingEndeavourUpgrades.delete(command.requestId);
-    throw cause;
-  });
-  const value = response.data;
-  if (record(value)?.status === 'stale') {
-    const stale = parseStaleReply(value, command);
-    if (!stale) {
-      rememberPendingEndeavourUpgrade(command, authority);
-      throw new EndeavourFieldUpgradeUncertainError(command.requestId);
-    }
-    if (!currentScientistAuthorityMatches(authority, true)) {
-      pendingEndeavourUpgrades.delete(command.requestId);
-      throw new Error('Endeavour authority changed. Reconnect and refresh the Scientist console.');
-    }
-    pendingEndeavourUpgrades.delete(command.requestId);
-    return stale;
-  }
-  if (!isCurrentSessionAuthority(checkpoint) || !currentScientistAuthorityMatches(authority, false)) {
-    rememberPendingEndeavourUpgrade(command, authority);
-    throw new Error('Endeavour authority changed. Reconnect and refresh the Scientist console.');
-  }
-  const result = parseReply(value, {
-    sessionId: command.sessionId,
-    requestId: command.requestId,
-    cycle: command.expectedCycle,
-    upgradeRevision: command.expectedUpgradeRevision,
-    targets: command.targets,
-  });
-  if (!result) {
-    rememberPendingEndeavourUpgrade(command, authority);
-    throw new EndeavourFieldUpgradeUncertainError(command.requestId);
-  }
-  pendingEndeavourUpgrades.delete(command.requestId);
-  return result;
-}
-
 function validatePurchaseState(
   workspace: EndeavourResearchWorkspace,
   purchaseState: EndeavourFieldUpgradePurchaseState,
@@ -431,13 +351,13 @@ function validatePurchaseState(
   }
 }
 
-/** Submit one atomic batch through the existing server-authoritative purchase callable. */
-export async function purchaseEndeavourFieldTargets(input: Readonly<{
+/** Validate one atomic batch against the private workspace before it is sent. */
+export function prepareEndeavourFieldUpgrade(input: Readonly<{
   workspace: EndeavourResearchWorkspace;
   purchaseState: EndeavourFieldUpgradePurchaseState;
   targets: readonly EndeavourFieldUpgradeTarget[];
-}>): Promise<EndeavourFieldUpgradeServiceResult> {
-  const { session, me, control, hostShipId, checkpoint, binding } = currentScientistAuthority();
+}>): EndeavourFieldUpgradeAttempt {
+  const { session, me, control, hostShipId, binding } = currentScientistAuthority();
   validatePurchaseState(input.workspace, input.purchaseState, session);
   if (!hasLiveCoordinationWindow(session, input.workspace.cycle)) {
     throw new Error('Purchases are available during the live Coordination window.');
@@ -468,26 +388,57 @@ export async function purchaseEndeavourFieldTargets(input: Readonly<{
     throw new Error(`Choose no more than the ${remaining} remaining Endeavour upgrades this cycle.`);
   }
 
-  const command: EndeavourFieldUpgradeRetryCommand = {
+  return Object.freeze({
     sessionId: session.id,
-    requestId: window.crypto.randomUUID(),
     expectedHostShipId: hostShipId,
     expectedControlRevision: control.revision,
     expectedUpgradeRevision: input.purchaseState.upgradeRevision,
     expectedCycle: input.workspace.cycle,
     targets,
-  };
-  return executeEndeavourUpgrade(command, binding, checkpoint);
+    authority: binding,
+  });
 }
 
-/** Retry an uncertain transport with the original request ID and exact payload. */
-export async function retryUncertainEndeavourFieldUpgrade(retryToken: string): Promise<EndeavourFieldUpgradeServiceResult> {
-  const pending = pendingEndeavourUpgrades.get(retryToken);
-  if (!pending) throw new Error('The exact Endeavour request is no longer available. Refresh before submitting a new request.');
-  if (!currentScientistAuthorityMatches(pending.authority, false)) {
+/**
+ * Send a prepared purchase, or retry an uncertain one with its exact payload, while the
+ * authority it was prepared under remains current. A reply that cannot be bound to the
+ * request, or that arrives after that authority changed, leaves the outcome uncertain.
+ */
+export function endeavourFieldUpgradeAction(
+  attempt: EndeavourFieldUpgradeAttempt,
+): ActionSpec<EndeavourFieldUpgradeServiceResult> {
+  if (!currentScientistAuthorityMatches(attempt.authority, false)) {
     throw new Error('Endeavour authority changed. Reconnect and refresh the Scientist console.');
   }
-  const checkpoint = captureSessionAuthority(pending.command.sessionId, pending.authority.uid);
-  if (!checkpoint) throw new Error('Reconnect before retrying the exact Endeavour request.');
-  return executeEndeavourUpgrade(pending.command, pending.authority, checkpoint);
+  const checkpoint = captureSessionAuthority(attempt.sessionId, attempt.authority.uid);
+  const payload = {
+    expectedHostShipId: attempt.expectedHostShipId,
+    expectedControlRevision: attempt.expectedControlRevision,
+    expectedUpgradeRevision: attempt.expectedUpgradeRevision,
+    expectedCycle: attempt.expectedCycle,
+    targets: attempt.targets,
+  };
+  return {
+    callable: 'upgradeEndeavourFieldTargets',
+    payload,
+    retryIdentity: JSON.stringify(payload),
+    offline: 'fail-fast',
+    parseReply: (data, request) => {
+      if (request.sessionId !== attempt.sessionId) return undefined;
+      if (record(data)?.status === 'stale') {
+        const stale = parseStaleReply(data, { ...attempt, ...request });
+        return stale && currentScientistAuthorityMatches(attempt.authority, true) ? stale : undefined;
+      }
+      if (!isCurrentSessionAuthority(checkpoint) || !currentScientistAuthorityMatches(attempt.authority, false)) {
+        return undefined;
+      }
+      return parseReply(data, {
+        sessionId: request.sessionId,
+        requestId: request.requestId,
+        cycle: attempt.expectedCycle,
+        upgradeRevision: attempt.expectedUpgradeRevision,
+        targets: attempt.targets,
+      }) ?? undefined;
+    },
+  };
 }

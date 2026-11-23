@@ -3,13 +3,15 @@ import type { EndeavourResearchWorkspace } from '@/lib/endeavourResearchService'
 import {
   availableEndeavourFieldUpgradeOptions,
   currentEndeavourHostShipId,
-  EndeavourFieldUpgradeUncertainError,
-  purchaseEndeavourFieldTargets,
-  retryUncertainEndeavourFieldUpgrade,
+  endeavourFieldUpgradeAction,
+  prepareEndeavourFieldUpgrade,
+  type EndeavourFieldUpgradeAttempt,
   type EndeavourFieldUpgradePurchaseState,
+  type EndeavourFieldUpgradeReply,
   type EndeavourFieldUpgradeStaleReply,
   type EndeavourFieldUpgradeTarget,
 } from '@/lib/endeavourFieldUpgradeService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import EndeavourFieldUpgradeChoices from './EndeavourFieldUpgradeChoices';
 import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
 import type { ShuttleControlEntry } from '@/types/game';
@@ -74,11 +76,15 @@ function hasLiveCoordinationWindow(
   );
 }
 
-function errorMessage(cause: unknown): string {
-  if (typeof cause === 'object' && cause !== null && 'message' in cause &&
-      typeof cause.message === 'string' && cause.message.length > 0) return cause.message;
-  return 'The field-upgrade purchase could not be confirmed. Refresh and try again.';
+const FALLBACK_ERROR = 'The field-upgrade purchase could not be confirmed. Refresh and try again.';
+
+/** Client-authored guard copy from a spec builder that refused to send, or a failed parent refresh. */
+function guardMessage(guard: unknown): string {
+  return guard instanceof Error && guard.message ? guard.message : FALLBACK_ERROR;
 }
+
+/** Failures that leave the purchase outcome uncertain; anything else is a definitive rejection. */
+const UNCERTAIN_CODES: ReadonlySet<string> = new Set(['deadline-exceeded', 'internal', 'unknown', 'unavailable']);
 
 function targetKey(target: EndeavourFieldUpgradeTarget): string {
   return `${target.shipId}:${target.systemId}`;
@@ -101,7 +107,7 @@ interface RecoveryState {
 
 interface UncertainState {
   readonly scope: string;
-  readonly retryToken: string;
+  readonly attempt: EndeavourFieldUpgradeAttempt;
 }
 
 interface RetryRefreshRequirement {
@@ -143,6 +149,7 @@ export default function EndeavourFieldUpgradePanel({
   const [uncertainState, setUncertainState] = useState<UncertainState | null>(null);
   const [retryRefreshRequirement, setRetryRefreshRequirement] = useState<RetryRefreshRequirement | null>(null);
   const [busy, setBusy] = useState(false);
+  const commands = useCommandClient();
   const [feedback, setFeedback] = useState<Readonly<{
     identityKey: string;
     notice: string;
@@ -265,7 +272,7 @@ export default function EndeavourFieldUpgradePanel({
     setFeedback({ identityKey: currentIdentityKey, notice: '', error: '' });
   }
 
-  function applyCommittedResult(result: Extract<Awaited<ReturnType<typeof purchaseEndeavourFieldTargets>>, { status: 'committed' | 'replayed' }>): void {
+  function applyCommittedResult(result: EndeavourFieldUpgradeReply): void {
     const nextPurchaseState: EndeavourFieldUpgradePurchaseState = {
       ...activePurchaseState!,
       upgradeRevision: result.upgradeRevision,
@@ -292,15 +299,44 @@ export default function EndeavourFieldUpgradePanel({
         selectedTargets.length === 0 || selectedTargets.length > remaining || uncertain ||
         retryRefreshRequired || (recovery && !recoveryReady) ||
         (mode === 'stale-retry' && !canRetryStaleSelection)) return;
+    let attempt: EndeavourFieldUpgradeAttempt;
+    let spec;
+    try {
+      attempt = mode === 'uncertain-retry'
+        ? uncertain!.attempt
+        : prepareEndeavourFieldUpgrade({ workspace, purchaseState: activePurchaseState!, targets: selectedTargets });
+      spec = endeavourFieldUpgradeAction(attempt);
+    } catch (guard) {
+      if (!isCurrentScientistAuthority(authorityScope!)) return;
+      if (mode === 'uncertain-retry') rejectExactRetry(guardMessage(guard));
+      else {
+        setFeedback({ identityKey: currentIdentityKey, notice: '', error: guardMessage(guard) });
+        void Promise.resolve(onRefresh?.()).catch(() => undefined);
+      }
+      return;
+    }
     setBusy(true);
     setFeedback({ identityKey: currentIdentityKey, notice: '', error: '' });
     try {
-      const result = mode === 'uncertain-retry'
-        ? await retryUncertainEndeavourFieldUpgrade(uncertain!.retryToken)
-        : await purchaseEndeavourFieldTargets({
-          workspace, purchaseState: activePurchaseState!, targets: selectedTargets,
-        });
-      if (!isCurrentScientistAuthority(authorityScope!)) return;
+      const outcome = await commands.send(spec);
+      if (outcome.kind === 'dropped' || !isCurrentScientistAuthority(authorityScope!)) return;
+      if (outcome.kind === 'error') {
+        if (UNCERTAIN_CODES.has(outcome.error.code)) {
+          setUncertainState({ scope: authorityScope!, attempt });
+          setFeedback({
+            identityKey: currentIdentityKey, notice: '',
+            error: 'The request could not be confirmed. Retry that exact request before starting another purchase.',
+          });
+          void Promise.resolve(onRefresh?.()).catch(() => undefined);
+        } else if (mode === 'uncertain-retry') {
+          rejectExactRetry(outcome.error.message);
+        } else {
+          setFeedback({ identityKey: currentIdentityKey, notice: '', error: outcome.error.message });
+          void Promise.resolve(onRefresh?.()).catch(() => undefined);
+        }
+        return;
+      }
+      const result = outcome.reply;
       if (result.status === 'stale') {
         setRecoveryState({ scope: authorityScope!, stale: result, retryInvalidated: false });
         setUncertainState(null);
@@ -321,32 +357,19 @@ export default function EndeavourFieldUpgradePanel({
       } else {
         applyCommittedResult(result);
       }
-    } catch (cause) {
-      if (isCurrentScientistAuthority(authorityScope!)) {
-        if (cause instanceof EndeavourFieldUpgradeUncertainError) {
-          setUncertainState({ scope: authorityScope!, retryToken: cause.retryToken });
-          setFeedback({
-            identityKey: currentIdentityKey, notice: '',
-            error: 'The request could not be confirmed. Retry that exact request before starting another purchase.',
-          });
-          void Promise.resolve(onRefresh?.()).catch(() => undefined);
-          return;
-        }
-        if (mode === 'uncertain-retry') {
-          setUncertainState(null);
-          setRetryRefreshRequirement({ scope: authorityScope!, workspace, freshWorkspace: null });
-          setFeedback({
-            identityKey: currentIdentityKey, notice: '',
-            error: `The exact request was rejected. ${errorMessage(cause)} Refresh the Scientist workspace before starting a new purchase.`,
-          });
-          return;
-        }
-        setFeedback({ identityKey: currentIdentityKey, notice: '', error: errorMessage(cause) });
-        void Promise.resolve(onRefresh?.()).catch(() => undefined);
-      }
     } finally {
       setBusy(false);
     }
+  }
+
+  function rejectExactRetry(reason: string): void {
+    if (!isCurrentScientistAuthority(authorityScope!)) return;
+    setUncertainState(null);
+    setRetryRefreshRequirement({ scope: authorityScope!, workspace, freshWorkspace: null });
+    setFeedback({
+      identityKey: currentIdentityKey, notice: '',
+      error: `The exact request was rejected. ${reason} Refresh the Scientist workspace before starting a new purchase.`,
+    });
   }
 
   const purchaseDisabled = !aligned || !liveCoordinationWindow || remaining === 0 ||
@@ -389,7 +412,7 @@ export default function EndeavourFieldUpgradePanel({
             }
           }).catch((cause: unknown) => {
             if (isCurrentScientistAuthority(authorityScope!)) {
-              setFeedback({ identityKey: currentIdentityKey, notice: '', error: errorMessage(cause) });
+              setFeedback({ identityKey: currentIdentityKey, notice: '', error: guardMessage(cause) });
             }
           }).finally(() => setBusy(false));
         }}>

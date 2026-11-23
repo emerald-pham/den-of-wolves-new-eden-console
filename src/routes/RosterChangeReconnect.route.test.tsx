@@ -34,8 +34,6 @@ vi.mock('@/lib/firestore', async (importOriginal) =>
   (await import('@/test/stationLossReconnect')).stationLossMocks.firestore(await importOriginal()));
 vi.mock('@/lib/versionUpgrade', async () =>
   (await import('@/test/stationLossReconnect')).stationLossMocks.versionUpgrade());
-vi.mock('@/lib/endeavourEcmDeviceService', async () =>
-  (await import('@/test/stationLossReconnect')).stationLossMocks.endeavourEcmDevice());
 
 const slow = { timeout: 10_000 };
 const COMMS_SCOUT_DRAFT_KEY = 'pc10:scout-draft:s1:u1:comms-officer';
