@@ -1,10 +1,10 @@
 import { parseMacawRepairLedger as parseAuthoritativeLedger } from '../../functions/src/macawRepair';
-import { memberPhiliaRepairLedger } from '../../functions/src/memberSession';
+import { memberConsoleRepairLedger } from '../../functions/src/memberSession';
 import type { MacawRepairLedger } from '@/types/game';
 
 /** Preserve strict local deck validation while accepting a redacted usage count. */
 export function parseMacawRepairLedger(value: unknown): MacawRepairLedger | null {
-  const member = memberPhiliaRepairLedger(value);
+  const member = memberConsoleRepairLedger(value);
   if (member?.totalHostsUsed === undefined) return parseAuthoritativeLedger(value) as MacawRepairLedger | null;
   const hosts: MacawRepairLedger['hosts'][number][] = [];
   for (const host of member.hosts) {
