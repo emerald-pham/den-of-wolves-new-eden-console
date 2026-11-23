@@ -11,7 +11,6 @@ import type { HummingbirdHarvest as HummingbirdHarvestState, Player, WolfAttackM
 import type * as FirebaseModule from '@/lib/firebase';
 import type * as FirestoreModule from '@/lib/firestore';
 import type * as SessionServiceModule from '@/lib/sessionService';
-import { defaultCommandClient } from '@/lib/commandClient';
 import ShipConsole from './ShipConsole';
 import ShipRoleSelect from './ShipRoleSelect';
 import SessionMode from './SessionMode';
@@ -369,7 +368,7 @@ it('lets the Explorer scout with Hummingbird from the workspace and shows its pr
   // The panel records and reads through its command client's transport.
   await waitFor(() => expect(scoutService.request).toHaveBeenCalledWith({
     entitlementId: 'hummingbird', targetCoordinate: '5143', requestId: expect.any(String),
-  }, defaultCommandClient.transport));
+  }, harvestCommands.transport));
   const reportPanel = await within(controls).findByRole('region', { name: 'Hummingbird scout report' });
   expect(await within(reportPanel).findByText('Awaiting automatic scout result.')).toBeVisible();
   expect(scoutService.read).not.toHaveBeenCalled();
@@ -378,7 +377,7 @@ it('lets the Explorer scout with Hummingbird from the workspace and shows its pr
   expect(await within(controls).findByText('Ancient Space Station', {}, { timeout: 3_000 })).toBeVisible();
   expect(within(controls).getByText('Site P')).toBeVisible();
   expect(await within(controls).findByText('Discovery note saved for this station.')).toBeVisible();
-  expect(scoutService.read).toHaveBeenCalledWith('hb-1', defaultCommandClient.transport);
+  expect(scoutService.read).toHaveBeenCalledWith('hb-1', harvestCommands.transport);
   expect(scoutService.request).toHaveBeenCalledTimes(1);
 
   await user.click(screen.getByRole('link', { name: /back to quellon explorer console/i }));
