@@ -103,6 +103,7 @@ import { hasActiveTurnTimer, phaseForSession, turnPhaseReadout } from '@/lib/tur
 import { facilitatorQueueFor } from '@/lib/facilitatorQueue';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { normalizeCommandError } from '@/lib/commandErrors';
+import { useCommandClient } from '@/lib/commandClientContext';
 import {
   resetSessionWaiver,
   SESSION_WAIVER_RESET_EVENT,
@@ -450,6 +451,7 @@ export interface GmConsoleProps {
 
 export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsoleProps = {}) {
   const { reducedMotion } = useMotionPreference();
+  const commands = useCommandClient();
   const session = useSessionStore((state) => state.session);
   const sessionId = session?.id;
   const activeRoleIds = useMemo(
@@ -2288,7 +2290,7 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
     const result = await resolveArrestCaseDisposition({
       targetUid, disposition, expectedCycle, expectedRevision,
       expectedSetupRevision: session.setupRevision, ...(ruling === undefined ? {} : { ruling }),
-    });
+    }, commands);
     facilitatorFeed.update('arrestCase', (current) => current && current.revision > result.revision ? current : {
       ...(current ?? {
         type: 'arrest-case', sessionId: result.sessionId, targetUid,
