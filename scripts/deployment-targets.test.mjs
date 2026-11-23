@@ -454,3 +454,16 @@ test('a command-receipt module change redeploys every callable that runs through
     assert.ok(!selected.includes(`functions:${name}`), `${name} keeps its hand-written envelope`);
   }
 });
+
+// The lane A review range changed functions/tsconfig.json, an input every
+// Function is built from, so it redeploys every Function by name in batches.
+test('the review range that changed the Functions compiler settings deploys every Function by name', () => {
+  const before = '627852b83';
+  const after = '17e58229e';
+  const result = classifyDeploymentRange({ before, after, currentMainTip: after, isAncestor: () => true });
+  const names = selectedFunctions(result.deployOnly);
+  assert.ok(names.length > 200, `selected ${names.length} Functions`);
+  for (const name of ['functions:buildFighter', 'functions:parkShuttlesAtAirspaceClosure', 'functions:expireStalePlayers']) {
+    assert.ok(names.includes(name), name);
+  }
+});
