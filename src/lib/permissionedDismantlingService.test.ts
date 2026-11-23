@@ -19,15 +19,12 @@ interface MockCurrent {
 }
 
 const mocks = vi.hoisted(() => ({
-  callable: vi.fn(),
   onSnapshot: vi.fn(),
   doc: vi.fn((_database: unknown, path: string) => ({ path })),
   current: {} as MockCurrent,
 }));
 
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
 vi.mock('firebase/firestore', () => ({ doc: mocks.doc, onSnapshot: mocks.onSnapshot }));
-vi.mock('./firebase', () => ({ functions: vi.fn(() => 'functions') }));
 vi.mock('./firestore', () => ({ db: vi.fn(() => 'firestore') }));
 vi.mock('./sessionMutationAuthority', () => ({
   FRESH_SERVER_AUTHORITY_MESSAGE: 'Reconnect until the live session state returns.',
@@ -40,13 +37,21 @@ vi.mock('@/store/useSessionStore', () => ({
 
 import { createCommandClient } from './commandClient';
 import { createInMemoryCommandTransport, type CommandHandler } from './inMemoryCommandTransport';
+import type { ActionSpec } from './commandClient';
 import {
-  consentToPermissionedDismantling,
-  declinePermissionedDismantling,
-  proposePermissionedDismantling,
   permissionedDismantlingApplyAction,
+  permissionedDismantlingConsentAction,
+  permissionedDismantlingDeclineAction,
+  permissionedDismantlingProposeAction,
+  permissionedDismantlingRevokeAction,
   subscribePermissionedDismantlingInbox,
 } from './permissionedDismantlingService';
+
+/** Send one dismantling decision through the command module, answered by this reply. */
+function send<Reply>(spec: ActionSpec<Reply>, reply: unknown) {
+  const transport = createInMemoryCommandTransport(() => reply);
+  return { transport, result: createCommandClient(transport).send(spec) };
+}
 
 /** Apply a consented request through the command module, answered by this handler. */
 function apply(inbox: Parameters<typeof permissionedDismantlingApplyAction>[0], requestId: string, handler: CommandHandler) {
@@ -63,7 +68,6 @@ const inbox = {
 } as const;
 
 beforeEach(() => {
-  mocks.callable.mockReset();
   mocks.doc.mockClear();
   mocks.onSnapshot.mockReset();
   mocks.current = {
@@ -80,21 +84,20 @@ beforeEach(() => {
 });
 
 it('proposes against the live dock and control but leaves the private target revision server-bound', async () => {
-  const call = vi.fn().mockResolvedValue({ data: {
+  const { transport, result } = send(permissionedDismantlingProposeAction({
+    proposalId: 'proposal-1', craftId: 'philia', targetShipId: 'dione', targetConsoleId: 'reactor',
+  }), {
     status: 'proposed', sessionId: 's1', proposalId: 'proposal-1', craftId: 'philia',
     targetShipId: 'dione', targetConsoleId: 'reactor', targetRevision: 9,
     controlRevision: 4, materialGain: 3,
-  } });
-  mocks.callable.mockReturnValue(call);
+  });
 
-  await expect(proposePermissionedDismantling({
-    proposalId: 'proposal-1', craftId: 'philia', targetShipId: 'dione', targetConsoleId: 'reactor',
-  })).resolves.toMatchObject({ status: 'proposed', targetRevision: 9 });
-
-  expect(call).toHaveBeenCalledWith({
+  await expect(result).resolves.toMatchObject({ kind: 'reply', reply: { status: 'proposed', targetRevision: 9 } });
+  // The proposal id is the idempotency key; the callable takes no request id.
+  expect(transport.calls).toEqual([{ callable: 'proposePermissionedDismantling', payload: {
     sessionId: 's1', proposalId: 'proposal-1', craftId: 'philia',
     targetShipId: 'dione', targetConsoleId: 'reactor', expectedControlRevision: 4,
-  });
+  } }]);
 });
 
 it('sends consent bound to the exact target revision and exposes the completed inbox result to the proposer', async () => {
@@ -102,16 +105,15 @@ it('sends consent bound to the exact target revision and exposes the completed i
     uid: 'target', sessionId: 's1', role: 'player', assignedRoleId: 'dione-captain',
     activeConsoleRoleId: 'dione-captain', replacementRoleId: null, replacementStatus: null,
   };
-  const consentCall = vi.fn().mockResolvedValue({ data: {
+  const consent = send(permissionedDismantlingConsentAction({ inbox, consentId: 'consent-1' }), {
     status: 'consented', consentStatus: 'granted', sessionId: 's1',
     proposalId: 'proposal-1', consentId: 'consent-1', targetRevision: 9,
-  } });
-  mocks.callable.mockReturnValue(consentCall);
-  await expect(consentToPermissionedDismantling({ inbox, consentId: 'consent-1' }))
-    .resolves.toMatchObject({ status: 'consented', targetRevision: 9 });
-  expect(consentCall).toHaveBeenCalledWith({
-    sessionId: 's1', proposalId: 'proposal-1', consentId: 'consent-1', expectedTargetRevision: 9,
   });
+  await expect(consent.result)
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'consented', targetRevision: 9 } });
+  expect(consent.transport.calls).toEqual([{ callable: 'consentToPermissionedDismantling', payload: {
+    sessionId: 's1', proposalId: 'proposal-1', consentId: 'consent-1', expectedTargetRevision: 9,
+  } }]);
 
   mocks.current.me = {
     uid: 'engineer', sessionId: 's1', role: 'player', assignedRoleId: 'dione-engineer',
@@ -158,14 +160,28 @@ it('declines only the exact pending request for the current target player', asyn
     uid: 'target', sessionId: 's1', role: 'player', assignedRoleId: 'dione-captain',
     activeConsoleRoleId: 'dione-captain', replacementRoleId: null, replacementStatus: null,
   };
-  const declineCall = vi.fn().mockResolvedValue({ data: {
+  const { transport, result } = send(permissionedDismantlingDeclineAction({ inbox }), {
     status: 'declined', sessionId: 's1', proposalId: 'proposal-1',
-  } });
-  mocks.callable.mockReturnValue(declineCall);
+  });
 
-  await expect(declinePermissionedDismantling({ inbox }))
-    .resolves.toMatchObject({ status: 'declined', proposalId: 'proposal-1' });
-  expect(declineCall).toHaveBeenCalledWith({ sessionId: 's1', proposalId: 'proposal-1' });
+  await expect(result)
+    .resolves.toMatchObject({ kind: 'reply', reply: { status: 'declined', proposalId: 'proposal-1' } });
+  expect(transport.calls).toEqual([{ callable: 'declinePermissionedDismantling', payload: { sessionId: 's1', proposalId: 'proposal-1' } }]);
+});
+
+it('revokes only the current consent and accepts only a reply for that consent', async () => {
+  const consented = { ...inbox, status: 'consented' as const, consentId: 'consent-1' };
+  const revoke = send(permissionedDismantlingRevokeAction({ inbox: consented }), {
+    status: 'revoked', sessionId: 's1', proposalId: 'proposal-1', consentId: 'consent-1',
+  });
+  await expect(revoke.result).resolves.toMatchObject({ kind: 'reply', reply: { status: 'revoked' } });
+  expect(revoke.transport.calls).toEqual([{ callable: 'revokePermissionedDismantlingConsent', payload: {
+    sessionId: 's1', proposalId: 'proposal-1', consentId: 'consent-1' } }]);
+
+  await expect(send(permissionedDismantlingRevokeAction({ inbox: consented }), {
+    status: 'revoked', sessionId: 's1', proposalId: 'proposal-1', consentId: 'another-consent',
+  }).result).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
+  expect(() => permissionedDismantlingRevokeAction({ inbox })).toThrow(/current target-ship consent/);
 });
 
 describe('Macaw deliberate dismantling', () => {
@@ -187,16 +203,14 @@ describe('Macaw deliberate dismantling', () => {
   });
 
   it('proposes and applies a one-Scrap request and returns the Capybara Scrap balance', async () => {
-    const proposeCall = vi.fn().mockResolvedValue({ data: {
+    await expect(send(permissionedDismantlingProposeAction({
+      proposalId: 'proposal-macaw', craftId: 'macaw', targetShipId: 'capybara',
+      targetConsoleId: 'advanced-hydroponics',
+    }), {
       status: 'proposed', sessionId: 's1', proposalId: 'proposal-macaw', craftId: 'macaw',
       targetShipId: 'capybara', targetConsoleId: 'advanced-hydroponics', targetRevision: 2,
       controlRevision: 9, scrapGain: 1,
-    } });
-    mocks.callable.mockReturnValue(proposeCall);
-    await expect(proposePermissionedDismantling({
-      proposalId: 'proposal-macaw', craftId: 'macaw', targetShipId: 'capybara',
-      targetConsoleId: 'advanced-hydroponics',
-    })).resolves.toMatchObject({ status: 'proposed', scrapGain: 1 });
+    }).result).resolves.toMatchObject({ kind: 'reply', reply: { status: 'proposed', scrapGain: 1 } });
 
     await expect(apply({ ...macawInbox, status: 'consented', consentId: 'consent-macaw' }, 'apply-macaw', () => ({
       status: 'applied', sessionId: 's1', requestId: 'apply-macaw', proposalId: 'proposal-macaw',
@@ -206,15 +220,14 @@ describe('Macaw deliberate dismantling', () => {
   });
 
   it('rejects a Macaw reply that claims an engineering material gain', async () => {
-    mocks.callable.mockReturnValue(vi.fn().mockResolvedValue({ data: {
+    await expect(send(permissionedDismantlingProposeAction({
+      proposalId: 'proposal-macaw', craftId: 'macaw', targetShipId: 'capybara',
+      targetConsoleId: 'advanced-hydroponics',
+    }), {
       status: 'proposed', sessionId: 's1', proposalId: 'proposal-macaw', craftId: 'macaw',
       targetShipId: 'capybara', targetConsoleId: 'advanced-hydroponics', targetRevision: 2,
       controlRevision: 9, materialGain: 3,
-    } }));
-    await expect(proposePermissionedDismantling({
-      proposalId: 'proposal-macaw', craftId: 'macaw', targetShipId: 'capybara',
-      targetConsoleId: 'advanced-hydroponics',
-    })).rejects.toThrow(/malformed/i);
+    }).result).resolves.toMatchObject({ kind: 'error', error: { kind: 'unknown' } });
   });
 
   it('accepts only the exact Macaw Scrap inbox projection', () => {
