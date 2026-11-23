@@ -21,14 +21,8 @@ const ALLOWED = [
  * longer calls the SDK, so this list can only shrink.
  */
 const MIGRATING_IN_485_486 = [
-  join('src', 'lib', 'airspaceService.ts'),
   join('src', 'lib', 'arrestCaseDispositionService.ts'),
-  join('src', 'lib', 'permissionedDismantlingService.ts'),
-  join('src', 'lib', 'shipDamageService.ts'),
-  join('src', 'lib', 'shuttleDepartureService.ts'),
-  join('src', 'lib', 'smallShipService.ts'),
   join('src', 'lib', 'turnInterstitialService.ts'),
-  join('src', 'lib', 'vipCardService.ts'),
 ];
 
 function applicationSources(directory: string): string[] {
