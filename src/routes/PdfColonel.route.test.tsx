@@ -239,7 +239,7 @@ it('carries the launched P.D.F. Escort Wing through committed Medium and Short r
   const rangeStatus: Record<string, 'pending' | 'committed'> = { 'medium-range': 'pending', 'short-range': 'pending' };
   rangeService.read.mockImplementation(async (range: 'medium-range' | 'short-range') =>
     rangeChoice(range, range === 'medium-range' ? 3 : 4, rangeStatus[range]!));
-  rangeService.commit.mockImplementation(async (view: { range: 'medium-range' | 'short-range' }) => {
+  rangeService.commit.mockImplementation(async (_commands: unknown, view: { range: 'medium-range' | 'short-range' }) => {
     rangeStatus[view.range] = 'committed';
     publishWing(view.range === 'medium-range'
       ? { revision: 2, mediumResolved: true, mediumActionCount: 1 }
@@ -265,7 +265,9 @@ it('carries the launched P.D.F. Escort Wing through committed Medium and Short r
   await user.selectOptions(within(medium).getByLabelText('Fighter 1 action'), 'attack');
   await user.selectOptions(within(medium).getByLabelText('Fighter 1 target'), 'contact-1');
   await user.click(within(medium).getByRole('button', { name: 'Resolve Medium actions' }));
-  expect(rangeService.commit).toHaveBeenCalledWith(expect.objectContaining({ range: 'medium-range', revision: 3 }),
+  // The panel passes its command client first, so the commit sends through the command module.
+  expect(rangeService.commit).toHaveBeenCalledWith(expect.objectContaining({ send: expect.any(Function) }),
+    expect.objectContaining({ range: 'medium-range', revision: 3 }),
     'pdf-escort-fighter-wing', [{ fighterIndex: 0, kind: 'attack', targetInstanceId: 'contact-1' }]);
   expect(await within(await screen.findByRole('region', { name: 'P.D.F. Escort Fighter Wing Medium Range actions' }))
     .findByText(/This range is committed/)).toBeVisible();
@@ -279,7 +281,8 @@ it('carries the launched P.D.F. Escort Wing through committed Medium and Short r
   await user.click(within(short).getByRole('checkbox', { name: 'Fighter 1 Short attack' }));
   await user.click(within(short).getByRole('checkbox', { name: 'Fighter 2 Short attack' }));
   await user.click(within(short).getByRole('button', { name: 'Resolve selected Short attacks' }));
-  expect(rangeService.commit).toHaveBeenLastCalledWith(expect.objectContaining({ range: 'short-range', revision: 4 }),
+  expect(rangeService.commit).toHaveBeenLastCalledWith(expect.objectContaining({ send: expect.any(Function) }),
+    expect.objectContaining({ range: 'short-range', revision: 4 }),
     'pdf-escort-fighter-wing', [0, 1]);
   expect(await within(await screen.findByRole('region', { name: 'P.D.F. Escort Fighter Wing Short Range actions' }))
     .findByText(/This range is committed/)).toBeVisible();
