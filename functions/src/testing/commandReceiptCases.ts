@@ -1,4 +1,7 @@
+import { Timestamp } from 'firebase-admin/firestore';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { ACTION_ADMISSION, type AdmissionPath, type DeclaredActionName } from '../actionAdmission';
+import type { ActorRecord, ActorSnapshots } from '../actor';
 import type { CommandFingerprint } from '../commandIdempotency';
 import {
   runCommandReceipt,
@@ -15,6 +18,9 @@ import {
  * on the reply and on the documents the transaction committed. The same table
  * runs against the shared in-memory transaction fake and against the Firestore
  * emulator.
+ *
+ * Admission cases (#479) pick real rows from the declaration table by their
+ * shape, so they follow whatever action currently declares that shape.
  */
 export interface CommandReceiptHarness {
   /** A session id no other case uses. */
@@ -56,7 +62,51 @@ function classifyCounterReplay(reply: CounterReply): CommandReplayAudit {
   return { kind: 'unaudited' };
 }
 
+/** The first declared action whose actor paths are exactly these. */
+function actionWithPaths(paths: readonly AdmissionPath[]): DeclaredActionName {
+  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
+  const found = names.find((name) => JSON.stringify(ACTION_ADMISSION[name].actor) === JSON.stringify(paths));
+  if (!found) throw new Error(`No declared action admits exactly ${JSON.stringify(paths)}.`);
+  return found;
+}
+
+const CONSOLE_OR_FACILITATOR: readonly AdmissionPath[] = [
+  ['active-player', 'not-escaping', 'console-holder'],
+  ['active-player', 'verified-facilitator'],
+];
+
+function record(fields: Record<string, unknown> | null, id = 'u1'): ActorRecord {
+  return fields === null
+    ? { exists: false, id, get: () => undefined }
+    : { exists: true, id, get: (field) => fields[field] };
+}
+
+type Caller = Readonly<{
+  uid?: string | null;
+  player?: Record<string, unknown> | null;
+  consoleHolderUid?: string;
+  instance?: Record<string, unknown> | null;
+}>;
+
+/** A caller who holds the action's console, as a player or as a live facilitator. */
+function caller(options: Caller = {}): ActorSnapshots {
+  const uid = options.uid === null ? undefined : options.uid ?? 'u1';
+  const now = new Date();
+  return {
+    uid,
+    player: record(options.player === undefined ? { role: 'player', connected: true } : options.player, uid),
+    consoleHolderUid: options.consoleHolderUid ?? uid,
+    facilitatorInstance: record(options.instance === undefined
+      ? { uid, connected: true, lastSeenAt: now } : options.instance, 'gm-1'),
+    now,
+  };
+}
+
+const facilitator = { role: 'gm', connected: true };
+
 type Advance = Readonly<{
+  action?: DeclaredActionName;
+  actor?: ActorSnapshots;
   actorUid?: string;
   step?: number;
   expectedRevision?: number;
@@ -89,6 +139,10 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       return h.run((tx) => runCommandReceipt(tx, h.db, {
         fingerprint: command,
         label: 'counter advance',
+        admission: {
+          action: options.action ?? actionWithPaths(CONSOLE_OR_FACILITATOR),
+          actor: options.actor ?? caller({ uid: command.actorUid }),
+        },
         createdAt: h.serverTimestamp(),
         isReply: isCounterReply,
         audit: { action: 'fighter-construction', classifyReplay: classifyCounterReplay },
@@ -269,6 +323,81 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
       expect(await h.read(paths().receipt)).toBeUndefined();
       expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    // #479: the declared actor paths are enforced before the receipt is read.
+    const refusals: ReadonlyArray<readonly [string, readonly AdmissionPath[], ActorSnapshots, Record<string, unknown>]> = [
+      ['a signed-out caller', CONSOLE_OR_FACILITATOR, caller({ uid: null }),
+        { code: 'unauthenticated', message: 'Sign in before taking this action.',
+          details: { commandError: 'unauthenticated', admissionDenial: 'unauthenticated' } }],
+      ['a caller with no player record', CONSOLE_OR_FACILITATOR, caller({ player: null }),
+        { code: 'permission-denied', message: 'Join the session first.',
+          details: { commandError: 'unauthorized', admissionDenial: 'missing-player' } }],
+      ['a kicked player', CONSOLE_OR_FACILITATOR, caller({ player: { role: 'player', connected: true, kickedAt: 1 } }),
+        { code: 'permission-denied', message: 'This browser was kicked from this session.',
+          details: { commandError: 'unauthorized', admissionDenial: 'kicked' } }],
+      ['a disconnected player', CONSOLE_OR_FACILITATOR, caller({ player: { role: 'player', connected: false } }),
+        { code: 'permission-denied', message: 'Reconnect to the session first.',
+          details: { commandError: 'unauthorized', admissionDenial: 'disconnected' } }],
+      ['a player whose presence lease expired', CONSOLE_OR_FACILITATOR,
+        caller({ player: { role: 'player', connected: true, lastSeenAt: Timestamp.fromMillis(0) } }),
+        { code: 'permission-denied', message: 'Reconnect to the session first.',
+          details: { commandError: 'unauthorized', admissionDenial: 'stale-presence' } }],
+      ['an escaping player', CONSOLE_OR_FACILITATOR,
+        caller({ player: { role: 'player', connected: true, escapeState: { status: 'pending' } } }),
+        { code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
+          details: { commandError: 'conflict', admissionDenial: 'escaping' } }],
+      ['a player who does not hold the console', CONSOLE_OR_FACILITATOR, caller({ consoleHolderUid: 'u9' }),
+        { code: 'permission-denied', message: 'Only the player holding this console may take this action.',
+          details: { commandError: 'unauthorized', admissionDenial: 'not-console-holder' } }],
+      ['a facilitator without a live GM instance', CONSOLE_OR_FACILITATOR,
+        caller({ player: facilitator, consoleHolderUid: 'u9', instance: null }),
+        { code: 'permission-denied', message: 'Active GM instance required.',
+          details: { commandError: 'unauthorized', admissionDenial: 'not-verified-facilitator' } }],
+      ['a facilitator on a player-only action', [['active-player', 'player-role']], caller({ player: facilitator }),
+        { code: 'permission-denied', message: 'Only a player may take this action.',
+          details: { commandError: 'unauthorized', admissionDenial: 'not-player-role' } }],
+      ['a player on a facilitator console action', [['active-player', 'gm-role', 'console-holder']], caller(),
+        { code: 'permission-denied', message: 'Only a facilitator may take this action.',
+          details: { commandError: 'unauthorized', admissionDenial: 'not-gm-role' } }],
+    ];
+
+    it.each(refusals)('%s is refused with its shared denial before the receipt or step', async (_name, declared, actor, denial) => {
+      await expect(advance({ action: actionWithPaths(declared), actor })).rejects.toMatchObject(denial);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    const admissions: ReadonlyArray<readonly [string, readonly AdmissionPath[], ActorSnapshots]> = [
+      ['the console holder', CONSOLE_OR_FACILITATOR, caller()],
+      ['a live facilitator through the alternative path', CONSOLE_OR_FACILITATOR,
+        caller({ player: facilitator, consoleHolderUid: 'u9' })],
+      ['a connected player with an expired lease where presence is not checked',
+        [['connected-player', 'player-role'], ['connected-player', 'gm-role']],
+        caller({ player: { role: 'player', connected: true, lastSeenAt: Timestamp.fromMillis(0) } })],
+      ['any signed-in caller where nothing more is declared', [[]], caller({ player: null })],
+    ];
+
+    it.each(admissions)('%s is admitted and the command commits', async (_name, declared, actor) => {
+      await expect(advance({ action: actionWithPaths(declared), actor })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(stepRuns).toBe(1);
+    });
+
+    it('a retry from a caller who has since lost admission is refused instead of replayed', async () => {
+      await advance();
+      stepRuns = 0;
+
+      await expect(advance({ actor: caller({ player: { role: 'player', connected: false } }) }))
+        .rejects.toMatchObject({ details: { admissionDenial: 'disconnected' } });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('fails closed when the admitted caller is not the command\'s actor', async () => {
+      await expect(advance({ actor: caller({ uid: 'u2' }) })).rejects.toThrow();
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
     });
   });
 }
