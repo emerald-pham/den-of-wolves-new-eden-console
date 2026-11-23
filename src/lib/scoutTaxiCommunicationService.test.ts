@@ -112,4 +112,3 @@ it('surfaces a definitive server rejection as normalised copy, never the server 
   expect((failure as Error).message).toBe(commandErrorGuidance('unauthorized'));
   expect((failure as Error).message).not.toMatch(/revision 7/);
 });
-
