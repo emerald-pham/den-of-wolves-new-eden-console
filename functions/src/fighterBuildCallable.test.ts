@@ -433,3 +433,21 @@ it('refuses to replay a stored build receipt whose lifecycle phase is not a real
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+it('keeps fighter construction\'s own wording for the shared hold and console-holder denials', async () => {
+  mock.attack = { status: 'declared', airspaceLocked: true, turn: 1, attackId: 'attack-1' };
+  await expect(buildFighter.run(request({ ...base, requestId: 'build-held' }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'Replacement fighters cannot be built while a Wolf attack is active.',
+    details: { commandError: 'invalid-phase', admissionDenial: 'wolf-attack-hold' },
+  });
+
+  mock.attack = undefined;
+  mock.activeRole = 'admiral';
+  await expect(buildFighter.run(request({ ...base, requestId: 'build-admiral' }))).rejects.toMatchObject({
+    code: 'permission-denied',
+    message: 'An active Wing Commander console is required.',
+    details: { commandError: 'unauthorized', admissionDenial: 'not-console-holder' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+});
