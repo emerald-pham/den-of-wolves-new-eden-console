@@ -53,7 +53,8 @@ export interface ActionSpec<Reply> {
 
 export type CommandResult<Reply> =
   | Readonly<{ kind: 'reply'; reply: Reply }>
-  | Readonly<{ kind: 'error'; error: NormalizedCommandError }>
+  /** `cause` is the server failure, kept for structured details; render only `error.message`. */
+  | Readonly<{ kind: 'error'; error: NormalizedCommandError; cause?: unknown }>
   /** The same command was already in flight, so this send did nothing. */
   | Readonly<{ kind: 'dropped' }>;
 
@@ -127,7 +128,7 @@ export function createCommandClient(
         return { kind: 'reply', reply };
       } catch (cause) {
         if (!outcomeUnknown(cause)) unsettled.delete(key);
-        return { kind: 'error', error: normalizeCommandError(cause) };
+        return { kind: 'error', error: normalizeCommandError(cause), cause };
       } finally {
         inFlight.delete(key);
       }
@@ -137,8 +138,8 @@ export function createCommandClient(
 
 /** A failed command as a thrown error. Its message is the normalised, player-safe copy. */
 export class CommandFailure extends Error {
-  constructor(readonly error: NormalizedCommandError) {
-    super(error.message);
+  constructor(readonly error: NormalizedCommandError, options?: { readonly cause?: unknown }) {
+    super(error.message, options);
     this.name = 'CommandFailure';
   }
 }
@@ -150,7 +151,7 @@ export class CommandFailure extends Error {
  */
 export async function expectReply<Reply>(pending: Promise<CommandResult<Reply>>): Promise<Reply | undefined> {
   const result = await pending;
-  if (result.kind === 'error') throw new CommandFailure(result.error);
+  if (result.kind === 'error') throw new CommandFailure(result.error, { cause: result.cause });
   return result.kind === 'reply' ? result.reply : undefined;
 }
 
