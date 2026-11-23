@@ -94,11 +94,24 @@ function isVerifiedFacilitator(player: ActorRecord, uid: string, instance: Actor
   }, now.getTime());
 }
 
-function membershipDenial(player: ActorRecord, checksPresence: boolean, now: Date): ActorDenial | undefined {
-  if (!player.exists) return 'missing-player';
-  if (player.get('kickedAt') != null) return 'kicked';
-  if (player.get('connected') !== true) return 'disconnected';
-  if (checksPresence && !hasFreshPresence(player, now)) return 'stale-presence';
+/** Requirements answered from a player record alone, without the caller's uid. */
+export type PlayerRecordRequirement = Exclude<ActorRequirement, 'console-holder' | 'verified-facilitator'>;
+
+function recordDenial(
+  required: ReadonlySet<ActorRequirement>,
+  player: ActorRecord | undefined,
+  now: Date,
+): ActorDenial | undefined {
+  if (!player?.exists) return 'missing-player';
+  const checksPresence = required.has('active-player');
+  if (checksPresence || required.has('connected-player')) {
+    if (player.get('kickedAt') != null) return 'kicked';
+    if (player.get('connected') !== true) return 'disconnected';
+    if (checksPresence && !hasFreshPresence(player, now)) return 'stale-presence';
+  }
+  if (required.has('player-role') && player.get('role') !== 'player') return 'not-player-role';
+  if (required.has('gm-role') && player.get('role') !== 'gm') return 'not-gm-role';
+  if (required.has('not-escaping') && player.get('escapeState') != null) return 'escaping';
   return undefined;
 }
 
@@ -108,23 +121,15 @@ function membershipDenial(player: ActorRecord, checksPresence: boolean, now: Dat
  * order a declaration lists them in.
  */
 export function admitActor(requirements: readonly ActorRequirement[], snapshots: ActorSnapshots): ActorDecision {
-  const uid = typeof snapshots.uid === 'string' && snapshots.uid.length > 0 ? snapshots.uid : undefined;
+  const uid = signedInUid(snapshots);
   if (uid === undefined) return { admitted: false, denial: 'unauthenticated' };
   const required = new Set(requirements);
   const deny = (denial: ActorDenial): ActorDecision => ({ admitted: false, denial });
-  const needsRecord = required.size > 0 && !(required.size === 1 && required.has('console-holder'));
   const player = snapshots.player;
-
+  const needsRecord = [...required].some((requirement) => requirement !== 'console-holder');
   if (needsRecord) {
-    if (!player?.exists) return deny('missing-player');
-    const checksPresence = required.has('active-player');
-    if (checksPresence || required.has('connected-player')) {
-      const denial = membershipDenial(player, checksPresence, snapshots.now);
-      if (denial) return deny(denial);
-    }
-    if (required.has('player-role') && player.get('role') !== 'player') return deny('not-player-role');
-    if (required.has('gm-role') && player.get('role') !== 'gm') return deny('not-gm-role');
-    if (required.has('not-escaping') && player.get('escapeState') != null) return deny('escaping');
+    const denial = recordDenial(required, player, snapshots.now);
+    if (denial) return deny(denial);
   }
   if (required.has('console-holder') && snapshots.consoleHolderUid !== uid) return deny('not-console-holder');
   if (required.has('verified-facilitator') &&
@@ -134,9 +139,16 @@ export function admitActor(requirements: readonly ActorRequirement[], snapshots:
   return { admitted: true, uid };
 }
 
-/** True when this record would pass `active-player`; used for records other than the caller's. */
-export function isActivePlayer(player: ActorRecord, now: Date = new Date()): boolean {
-  return membershipDenial(player, true, now) === undefined;
+/**
+ * True when a player record other than the caller's (a crew member, a trade
+ * partner, the proposer of a request) meets these record requirements.
+ */
+export function playerRecordMeets(
+  requirements: readonly PlayerRecordRequirement[],
+  player: ActorRecord | undefined,
+  now: Date,
+): boolean {
+  return recordDenial(new Set(requirements), player, now) === undefined;
 }
 
 /**
