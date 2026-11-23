@@ -65,8 +65,13 @@ function isDocumentation(file) {
   return /(?:^|\/)(?:README(?:\..*)?|.*\.md)$/i.test(file);
 }
 
+// functions/src/testing/ holds the shared Functions test fakes and case tables;
+// the reach analysis refuses a runtime module that imports one.
+const FUNCTIONS_TEST_HELPERS = 'functions/src/testing/';
+
 function isTestFile(file) {
-  return /(?:^|\/)(?:__tests__|tests)(?:\/|$)/i.test(file) ||
+  return file.startsWith(FUNCTIONS_TEST_HELPERS) ||
+    /(?:^|\/)(?:__tests__|tests)(?:\/|$)/i.test(file) ||
     /(?:^|\/)[^/]+\.(?:test|spec)\.[^/]+$/i.test(file);
 }
 
@@ -245,6 +250,7 @@ export function classifyDeploymentRange({
   verificationVersionMetadataOnly,
   cwd = process.cwd(),
   isAncestor = revisionIsAncestor,
+  sourceAtRevision = null,
   explain = null,
 } = {}) {
   const currentTip = Boolean(after && currentMainTip && after === currentMainTip);
@@ -329,7 +335,12 @@ export function classifyDeploymentRange({
   if (classification.targets.includes('functions') && !classification.targets.includes('hosting')) {
     classification.targets = ['hosting', ...classification.targets];
   }
-  const deployOnly = deploymentSelector({ before, after, files, targets: classification.targets, cwd, firebaseJsonChange, explain });
+  const deployOnly = deploymentSelector({
+    before, after, files, targets: classification.targets, cwd, firebaseJsonChange, sourceAtRevision, explain,
+  });
+  if (!deployOnly.split(',').some(target => target.startsWith('functions:'))) {
+    classification.targets = classification.targets.filter(target => target !== 'functions');
+  }
   return {
     ...classification,
     deployOnly,
@@ -985,6 +996,7 @@ function functionsGraphAtRevision(revision, read) {
       if (!isLocalSpec(spec)) continue;
       const target = resolve(file, spec);
       if (target === FUNCTIONS_ENTRYPOINT) throw unattributable(file, 'it imports the Functions entrypoint');
+      if (target.startsWith(FUNCTIONS_TEST_HELPERS)) throw unattributable(file, `it imports the test-only ${target}`);
       module.resolved.set(spec, target);
       targets.add(target);
       visit(target);
@@ -1345,10 +1357,12 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   const analyses = [previous, current];
   const normalized = [...new Set(files.map(normalizeFile).filter(Boolean))].sort();
   const changedFiles = normalized.filter(file => analyses.some(analysis => analysis.graph.modules.has(file)));
+  // A source neither revision's graph reaches is loaded by no Function.
+  const unreached = new Set();
   for (const file of normalized) {
     if (changedFiles.includes(file) || !file.startsWith('functions/')) continue;
     if (isDocumentation(file) || isTestFile(file)) continue;
-    if (file.startsWith('functions/src/') && PARSED_SOURCE.test(file)) continue;
+    if (file.startsWith('functions/src/') && PARSED_SOURCE.test(file)) { unreached.add(file); continue; }
     throw needsFullFunctionsDeploy(file);
   }
   const starts = new Map();
@@ -1395,7 +1409,7 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   }
   const names = [...reasons.keys()].sort();
   if (explain) for (const name of names) for (const reason of [...reasons.get(name)].sort()) explain(name, reason);
-  return names;
+  return { names, unreached };
 }
 
 /**
@@ -1433,23 +1447,27 @@ export function deploymentSelector({ before, after, files, targets, cwd = proces
     const priorFiles = filesFromGit(before, receipt.sha, cwd);
     const priorCallables = callablesChangedInRange({
       before, after: receipt.sha, files: priorFiles, cwd, sourceAtRevision,
-    }).sort();
+    }).names;
     if (priorCallables.join('|') !== [...receipt.callables].sort().join('|')) {
       throw new Error(`Changes before verified live Function baseline ${receipt.sha} do not match its audited callable receipt.`);
     }
     callableBaseline = receipt.sha;
     break;
   }
-  const selected = callablesChangedInRange({
-    before: callableBaseline,
-    after,
-    files: callableBaseline === before ? files : filesSinceBaseline ?? filesFromGit(callableBaseline, after, cwd),
-    cwd,
-    sourceAtRevision,
-    explain,
+  const rangeFiles = callableBaseline === before ? files : filesSinceBaseline ?? filesFromGit(callableBaseline, after, cwd);
+  const { names: selected, unreached } = callablesChangedInRange({
+    before: callableBaseline, after, files: rangeFiles, cwd, sourceAtRevision, explain,
   });
-  if (selected.length === 0) throw new Error('Functions changed but no named callable deployment could be proven.');
   const deployTargets = (targets ?? []).filter((target) => target !== 'functions');
+  if (selected.length === 0) {
+    // Every file that asked for Functions is a source both graphs prove no
+    // Function loads: nothing to deploy there, but Hosting may still ship it.
+    const inputs = [...new Set((rangeFiles ?? []).map(normalizeFile).filter(Boolean))]
+      .filter(file => file !== 'firebase.json' && classifyChangedFiles([file]).targets.includes('functions'));
+    if (!inputs.length || !inputs.every(file => unreached.has(file))) {
+      throw new Error('Functions changed but no named callable deployment could be proven.');
+    }
+  }
   if (!deployTargets.includes('hosting')) deployTargets.unshift('hosting');
   deployTargets.push(...selected.map((name) => `functions:${name}`));
   return deployTargets.join(',');

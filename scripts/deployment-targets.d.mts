@@ -37,6 +37,8 @@ export function classifyDeploymentRange(options: {
   readonly verificationVersionMetadataOnly?: boolean;
   readonly cwd?: string;
   readonly isAncestor?: (before: string, after: string) => boolean;
+  /** Source of a file at a revision for the Functions reach analysis; git by default. */
+  readonly sourceAtRevision?: (revision: string, filePath: string) => string | null | undefined;
   /** Receives each selected Function with one reason it was selected. */
   readonly explain?: (functionName: string, reason: string) => void;
 }): DeploymentRangeClassification;
