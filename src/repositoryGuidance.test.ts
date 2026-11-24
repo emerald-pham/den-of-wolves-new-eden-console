@@ -401,6 +401,18 @@ describe('repository guidance', () => {
     expect(readGuidance('.gitignore')).not.toMatch(/HANDBACK/);
   });
 
+  it('sends implementers from the committed brief to the tdd skill at seams the dispatch names', () => {
+    // The policy requires every functional brief to name the skill and the
+    // agreed seams; the committed brief replaced per-batch briefs, so it must
+    // carry that requirement itself rather than rely on each dispatch.
+    const brief = readGuidance('docs/IMPLEMENTER_BRIEF.md').replace(/\s+/g, ' ');
+    const testFirst = brief.split('## Test-first')[1]?.split(' ## ')[0] ?? '';
+    expect(testFirst).toContain('`mattpocock-skills:tdd`');
+    expect(testFirst).toMatch(/agreed seams/);
+    expect(testFirst).toMatch(/reads? its `tests\.md` and `mocking\.md`[^.]*before/);
+    expect(brief).toMatch(/dispatch names[^.]*the agreed seams/);
+  });
+
   it('names skills instead of recording a versioned or tool-specific install path', () => {
     const installPath = /plugins\/cache\/|\.(?:claude|codex|agents)\/(?:plugins|skills)\/|mattpocock-skills\/\d/;
     expect('~/.claude/plugins/cache/claude-plugins-official/mattpocock-skills/1.3.1/skills').toMatch(installPath);
