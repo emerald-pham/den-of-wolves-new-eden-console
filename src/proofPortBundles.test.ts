@@ -11,6 +11,7 @@ const CHECK = fileURLToPath(new URL('../scripts/proof-port-bundles.mjs', import.
 
 /** Runs the check as agents do; fixture modules written during a test load natively, not through Vite. */
 function runCheck(...args: string[]) {
+  // eslint-disable-next-line no-restricted-syntax -- one bundle check per case, about 1 s
   const result = spawnSync(process.execPath, [CHECK, ...args], { encoding: 'utf8' });
   return { status: result.status, failures: result.stderr.split('\n').filter(Boolean) };
 }

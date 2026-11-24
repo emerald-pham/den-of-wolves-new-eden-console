@@ -139,6 +139,7 @@ describe('coordination status lists stalled automerge pull requests', () => {
   });
 
   it('skips GitHub entirely when the status command is run with --no-github', () => {
+    // eslint-disable-next-line no-restricted-syntax -- one offline status run, under 0.5 s
     const stdout = execFileSync(process.execPath, ['scripts/emulator-resource-registry.mjs', 'status', '--no-github'], {
       encoding: 'utf8',
       env: { ...process.env, CODEX_COORDINATION_FILE: filePath, PATH: '' },
