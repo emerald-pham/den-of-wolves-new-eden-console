@@ -41,6 +41,7 @@ async function fixture() {
 
 function releaseSnapshot(changedFiles: readonly string[], branchSha = 'validated-branch') {
   return {
+    // eslint-disable-next-line no-restricted-syntax -- one rev-parse per release snapshot
     branchName: execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repositoryDirectory, encoding: 'utf8' }).trim(),
     branchSha,
     mainSha: 'main-sha',

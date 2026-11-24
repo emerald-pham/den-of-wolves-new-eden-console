@@ -95,6 +95,7 @@ describe('Functions test project prerequisites', () => {
     prepareFunctionsTests(root);
     const prepared = await readFile(core);
     await rm(core);
+    // eslint-disable-next-line no-restricted-syntax -- one core build, under 0.3 s
     const build = spawnSync(process.execPath, [resolve(root, 'scripts/build-casting-companion-core.mjs')], { cwd: root, encoding: 'utf8' });
     expect(build.status, build.stderr).toBe(0);
     expect((await readFile(core)).equals(prepared)).toBe(true);
@@ -103,6 +104,7 @@ describe('Functions test project prerequisites', () => {
   it('stops a checkout without Functions dependencies with only the install instruction', async () => {
     const root = await checkout([]);
     const setupUrl = pathToFileURL(resolve(process.cwd(), 'scripts/functions-test-setup.mjs')).href;
+    // eslint-disable-next-line no-restricted-syntax -- one setup run that stops at the install instruction
     const run = spawnSync(process.execPath, [
       '--input-type=module',
       '-e',

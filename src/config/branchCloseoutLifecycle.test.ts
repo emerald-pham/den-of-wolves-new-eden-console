@@ -16,6 +16,7 @@ it('landed coordination finish cleans its branch automatically and preserved fin
       const bin = join(parent, 'bin');
       mkdirSync(cwd, { recursive: true });
       mkdirSync(bin);
+      // eslint-disable-next-line no-restricted-syntax -- fixture git setup in a temporary repository; the case allows 30 s and takes about 5 s under load
       const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
       git('init', '--bare', '--initial-branch=main', remote);
       git('init', '--initial-branch=main');
@@ -50,6 +51,7 @@ it('landed coordination finish cleans its branch automatically and preserved fin
       const args = [registry, 'finish', '--id', 'finished', '--file', ledger,
         '--outcome', outcome, '--artifact-dir', join(parent, 'recovery')];
       if (outcome === 'preserved') args.push('--preserve-ref', 'origin/task/finished');
+      // eslint-disable-next-line no-restricted-syntax -- one finish command, bounded by its own 10 s subprocess timeout
       const result = spawnSync(process.execPath, args, {
         cwd, encoding: 'utf8', timeout: 10_000,
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
@@ -58,6 +60,7 @@ it('landed coordination finish cleans its branch automatically and preserved fin
       const state = JSON.parse(readFileSync(ledger, 'utf8'));
       expect(state.entries.find((entry: { id: string }) => entry.id === 'finished').status).toBe('complete');
       expect(state.entries.find((entry: { id: string }) => entry.id === 'foreign')).toEqual(foreign);
+      // eslint-disable-next-line no-restricted-syntax -- one local show-ref
       const local = spawnSync('git', ['show-ref', '--verify', 'refs/heads/task/finished'], { cwd });
       const remoteHead = git('ls-remote', '--heads', 'origin', 'refs/heads/task/finished');
       if (outcome === 'landed') {
