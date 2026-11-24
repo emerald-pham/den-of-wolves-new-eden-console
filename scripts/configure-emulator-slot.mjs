@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   EMULATOR_SLOT_COUNT,
+  UNUSABLE_EMULATOR_SLOTS,
   emulatorEnvironmentForSlot,
   emulatorPortsForSlot,
   firebaseConfigForSlot,
@@ -63,6 +64,8 @@ async function restoreLocalFiles(writes) {
  * Reserve a complete row for this worktree and write its ignored local
  * configuration. `coordinationPath`, `portCheck` and `write` are seams for
  * isolated fixtures; the CLI uses the shared registry and real port checks.
+ * `auto` never hands out a known unusable row and passes over any row with a
+ * listening port; `skipped` names each such row and why, in row order.
  */
 export async function configureEmulatorSlot({
   slot,
@@ -73,6 +76,7 @@ export async function configureEmulatorSlot({
 } = {}) {
   const localFirebaseConfigPath = resolve(repositoryDirectory, 'firebase.local.json');
   const localEnvironmentPath = resolve(repositoryDirectory, '.env.emulators.local');
+  const skipped = [];
   const configuration = await reserveAvailableConfiguredEmulatorSlot({
     filePath: coordinationPath,
     preferredSlot: slot,
@@ -85,6 +89,8 @@ export async function configureEmulatorSlot({
       vitePortForSlot(candidate),
     ],
     ...(portCheck ? { portCheck } : {}),
+    unusableSlots: slot === undefined ? UNUSABLE_EMULATOR_SLOTS : {},
+    onSkip: (row) => skipped.push(row),
   });
   const selectedSlot = configuration.slot;
   const writes = [];
@@ -119,14 +125,15 @@ export async function configureEmulatorSlot({
     throw error;
   }
 
-  return { configuration, localFirebaseConfigPath, localEnvironmentPath, coordinationPath };
+  return { configuration, localFirebaseConfigPath, localEnvironmentPath, coordinationPath, skipped };
 }
 
 async function main() {
   const slot = parseSlot(process.argv.slice(2));
-  const { configuration, localFirebaseConfigPath, localEnvironmentPath, coordinationPath } =
+  const { configuration, localFirebaseConfigPath, localEnvironmentPath, coordinationPath, skipped } =
     await configureEmulatorSlot({ slot });
 
+  for (const row of skipped) console.log(`Skipped emulator slot ${row.slot}: ${row.reason}.`);
   console.log(`Configured emulator slot ${configuration.slot}.`);
   console.log(`  Firebase: ${localFirebaseConfigPath}`);
   console.log(`  Vite:     ${localEnvironmentPath}`);

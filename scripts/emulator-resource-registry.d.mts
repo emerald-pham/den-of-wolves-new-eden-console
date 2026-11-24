@@ -442,7 +442,13 @@ export function reserveAvailableConfiguredEmulatorSlot(options: {
   readonly availableSlots?: readonly number[];
   readonly portsForSlot?: (slot: number) => readonly number[];
   readonly portCheck?: (port: number) => Promise<boolean>;
+  readonly unusableSlots?: Readonly<Record<number, string>>;
+  readonly onSkip?: (skipped: SkippedEmulatorSlot) => void;
 }): Promise<ConfiguredEmulatorSlot>;
+export interface SkippedEmulatorSlot {
+  readonly slot: number;
+  readonly reason: string;
+}
 export function releaseConfiguredEmulatorSlot(configuration: ConfiguredEmulatorSlot, filePath?: string): Promise<void>;
 export function reserveEmulatorSlot(options: {
   readonly filePath?: string;
