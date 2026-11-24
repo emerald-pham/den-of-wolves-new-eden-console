@@ -13,7 +13,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -780,10 +780,31 @@ async function lsofPortIsFree(port) {
   }
 }
 
+/** Resolve true when something accepts a connection; a hang counts as held. */
+function loopbackPortAcceptsConnection(port, host, timeoutMs = 500) {
+  return new Promise((resolvePromise) => {
+    const socket = connect({ host, port });
+    const settle = (listening) => {
+      socket.destroy();
+      resolvePromise(listening);
+    };
+    socket.setTimeout(timeoutMs, () => settle(true));
+    socket.once('connect', () => settle(true));
+    socket.once('error', () => settle(false));
+  });
+}
+
 export async function isPortFree(port, host = '127.0.0.1') {
   if (host === '127.0.0.1') {
     const result = await lsofPortIsFree(port);
-    if (result !== undefined) return result;
+    if (result === false) return false;
+    // lsof lists nothing for a sandboxed or other-user process, and binding
+    // the wildcard address succeeds beside a loopback listener, so a
+    // connection is the only proof that the port is free on either loopback.
+    for (const loopback of ['127.0.0.1', '::1']) {
+      if (await loopbackPortAcceptsConnection(port, loopback)) return false;
+    }
+    if (result === true) return true;
   }
   return bindPortIsFree(port, host === '127.0.0.1' ? '0.0.0.0' : host);
 }
@@ -851,13 +872,29 @@ function replaceWorktreeConfiguration(state, configuration) {
   return displaced ? { ...configuration, replaces: displaced } : configuration;
 }
 
-export async function reserveAvailableConfiguredEmulatorSlot({ filePath = coordinationFilePath(), preferredSlot, worktree = process.cwd(), availableSlots = Array.from({ length: EMULATOR_SLOT_COUNT }, (_, slot) => slot), portsForSlot = (slot) => [...Object.values(emulatorPortsForSlot(slot)), vitePortForSlot(slot)], portCheck = isPortFree }) {
+function occupiedPortsReason(ports) {
+  return ports.length === 1 ? `port ${ports[0]} is already listening` : `ports ${ports.join(', ')} are already listening`;
+}
+
+/**
+ * `unusableSlots` maps a row to the reason it is never chosen; `onSkip`
+ * receives `{ slot, reason }` for each unusable or listening row passed over.
+ */
+export async function reserveAvailableConfiguredEmulatorSlot({ filePath = coordinationFilePath(), preferredSlot, worktree = process.cwd(), availableSlots = Array.from({ length: EMULATOR_SLOT_COUNT }, (_, slot) => slot), portsForSlot = (slot) => [...Object.values(emulatorPortsForSlot(slot)), vitePortForSlot(slot)], portCheck = isPortFree, unusableSlots = {}, onSkip = () => {} }) {
   return withCoordinationLock(filePath, async () => {
     const state = pruneDeadReservations(await readStateUnlocked(filePath));
     for (const slot of [preferredSlot, ...availableSlots].filter((candidate, index, all) => Number.isInteger(candidate) && all.indexOf(candidate) === index)) {
       if (coordinationReservations(state).some((reservation) => reservationBlocksSlot(reservation, { slot, worktree, kind: 'configuration' }))) continue;
+      if (Object.hasOwn(unusableSlots, slot)) {
+        onSkip({ slot, reason: unusableSlots[slot] });
+        continue;
+      }
       const ports = portsForSlot(slot);
-      if ((await occupiedPorts(ports, portCheck)).length) continue;
+      const occupied = await occupiedPorts(ports, portCheck);
+      if (occupied.length) {
+        onSkip({ slot, reason: occupiedPortsReason(occupied) });
+        continue;
+      }
       const configuration = { id: `configuration-${randomUUID()}`, slot, worktree, configuredAt: isoNow(), ports: [...ports] };
       const owned = replaceWorktreeConfiguration(state, configuration);
       await writeStateUnlocked(filePath, state);
