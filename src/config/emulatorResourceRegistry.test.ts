@@ -810,6 +810,26 @@ describe('automatic emulator row choice', () => {
     expect(result.skipped.find(({ slot }) => slot === 6)?.reason).toMatch(/5061/);
   });
 
+  it('never gives exact validation row 6 when it chooses an emulator row itself', async () => {
+    const { directory, filePath } = await fixture();
+    try {
+      // The real row choice with a stub listener table: one port in each of
+      // rows 0 through 5 is listening, so row 6 is next.
+      const occupiedPorts = [5000, 5011, 5021, 5031, 5041, 5051];
+      const prepared = await prepareValidationEmulator({
+        environment: {}, repositoryDirectory: directory, coordinationPath: filePath,
+        localFirebaseConfigPath: resolve(directory, 'firebase.local.json'),
+        localEnvironmentPath: resolve(directory, '.env.emulators.local'),
+        reserve: (options: Parameters<typeof reserveAvailableConfiguredEmulatorSlot>[0]) =>
+          reserveAvailableConfiguredEmulatorSlot({ ...options, portCheck: async (port: number) => !occupiedPorts.includes(port) }),
+        baseConfig: { emulators: {} },
+      });
+      expect(prepared.slot).toBe(7);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   // lsof cannot see a sandboxed or other-user process and then reports no
   // listener at all, exactly as it does for a free port.
   async function withBlindLsof<T>(run: () => Promise<T>) {
