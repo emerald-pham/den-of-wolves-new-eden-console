@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import test from 'node:test';
 import ts from 'typescript';
 import {build,stop} from 'esbuild';
 import {chromium} from 'playwright';
 import {withProofBrowserCleanup} from './proof-tooling-browser-lifecycle.mjs';
-
-const root=fileURLToPath(new URL('../',import.meta.url));
+import {assignedShuttlecraftBundle} from './pc10-base-research-readiness.proof-bundle.mjs';
 
 test('eligible Base research waits for the actual assigned shuttle link before classifying its route',async()=>{
   const source=await readFile(new URL('./pc10-base-gameplay-composed-post-combat.mjs',import.meta.url),'utf8');
@@ -20,18 +17,7 @@ test('eligible Base research waits for the actual assigned shuttle link before c
     ts.forEachChild(node,visit);
   }
   visit(tree);assert.equal(callbacks.length,1);
-  const compiled=await build({stdin:{resolveDir:root,loader:'tsx',contents:`
-    import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
-    import {BrowserRouter} from 'react-router-dom';import AssignedShuttlecraft from './src/components/AssignedShuttlecraft';
-    function App(){const [ready,setReady]=useState(false);window.__mountScientist=()=>setReady(true);
-      return ready?<AssignedShuttlecraft roleId='shepherd-scientist'/>:<p>Loading original Scientist workspace</p>;}
-    createRoot(document.getElementById('root')).render(<BrowserRouter><App/></BrowserRouter>);
-  `},bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(root,'src')},
-  loader:{'.png':'dataurl'},plugins:[{name:'inert-store-port',setup(builder){
-    builder.onResolve({filter:/^@\/store\/useSessionStore$/},()=>({path:'store',namespace:'inert-store'}));
-    builder.onLoad({filter:/.*/,namespace:'inert-store'},()=>({contents:
-      `export const useSessionStore=selector=>selector({session:{id:'fixture-session',shuttleControl:{}},me:{uid:'original-scientist'}});`}));
-  }}]});
+  const compiled=await build(await assignedShuttlecraftBundle());
   await withProofBrowserCleanup(async resources=>{
     resources.browserServer=await chromium.launchServer({headless:true});
     resources.browser=await chromium.connect(resources.browserServer.wsEndpoint());
