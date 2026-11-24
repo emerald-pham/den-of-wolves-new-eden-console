@@ -87,8 +87,8 @@ describe('proof-port harness bundles', () => {
     ]);
     const npmScripts: Record<string, string> = JSON.parse(packageJson).scripts;
     const ciHarnesses = [...workflow.matchAll(/run: npm run (\S+)/g)]
-      .flatMap(([, name]) => [...(npmScripts[name] ?? '').matchAll(/scripts\/([\w.-]+\.browser\.test\.mjs)/g)])
-      .map(([, harness]) => harness);
+      .flatMap(([, name = '']) => [...(npmScripts[name] ?? '').matchAll(/scripts\/([\w.-]+\.browser\.test\.mjs)/g)])
+      .map(([, harness = '']) => harness);
     const esbuildHarnesses: string[] = [];
     for (const harness of new Set(ciHarnesses)) {
       if ((await readFile(join(root, 'scripts', harness), 'utf8')).includes("from 'esbuild'")) esbuildHarnesses.push(harness);
