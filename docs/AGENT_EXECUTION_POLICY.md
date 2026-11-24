@@ -316,8 +316,9 @@ tool-specific install path.
 
 Dispatch every implementer with the committed
 [implementer brief](IMPLEMENTER_BRIEF.md), adding only the ticket, branch slug,
-base branch and any line the task changes. It carries setup, test-first,
-checks and the capped handback, whose full evidence stays in the worktree.
+base branch, evidence-file path and any line the task changes. It carries setup, test-first,
+checks and the capped handback, whose full evidence goes to a file outside
+the checkout.
 
 ## Routine responsive UI acceptance
 

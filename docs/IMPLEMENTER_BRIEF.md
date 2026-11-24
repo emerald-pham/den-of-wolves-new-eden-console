@@ -2,8 +2,8 @@
 
 The standing brief for an implementer subagent. The coordinator's dispatch
 names the ticket `<N>`, a branch slug `<slug>`, the base branch `<base>` (an
-integration branch, or `main`) and any line below this task changes; the rest
-applies as written. [CLAUDE.md](../CLAUDE.md) and the
+integration branch, or `main`), the evidence-file path and any line below this
+task changes; the rest applies as written. [CLAUDE.md](../CLAUDE.md) and the
 [agent execution policy](AGENT_EXECUTION_POLICY.md) still bind.
 
 ## Setup
@@ -61,15 +61,16 @@ the pushed branch contains `origin/<base>` and each check you ran has a result.
 The handback has two parts. Uncapped reports once pushed a coordinator into
 compaction mid-batch, so the reply stays small and the detail stays on disk.
 
-1. **Evidence file.** Write everything the coordinator may later need to
-   `HANDBACK.md` at your worktree root (ignored by Git): commands and their
-   output, the failing-first proof, the reason for each test added, changed,
-   skipped or deleted, and review notes. The coordinator reads it only when it
-   needs the detail.
+1. **Evidence file.** Write the evidence file outside the checkout, at the
+   path the dispatch names (normally `handback-<N>.md` in the coordinator's
+   notes folder or the session scratchpad). It holds everything the
+   coordinator may later need: commands and their output, the failing-first
+   proof, the reason for each test added, changed, skipped or deleted, and
+   review notes. The coordinator reads it only when it needs the detail.
 2. **Final reply.** Your final reply is at most 20 lines, or the dispatch's
    lower cap:
    - branch and head SHA;
    - one line per commit;
    - one line per check, pass or fail;
    - decisions the coordinator must make;
-   - open items, and the path to `HANDBACK.md`.
+   - open items, and the evidence file's path.
