@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -135,6 +136,15 @@ describe('coordination status lists stalled automerge pull requests', () => {
     const warnings = stalled.split('\n').filter((line) => line.includes('Bad Gateway'));
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/^- warning: /);
+  });
+
+  it('skips GitHub entirely when the status command is run with --no-github', () => {
+    const stdout = execFileSync(process.execPath, ['scripts/emulator-resource-registry.mjs', 'status', '--no-github'], {
+      encoding: 'utf8',
+      env: { ...process.env, CODEX_COORDINATION_FILE: filePath, PATH: '' },
+    });
+
+    expect(section(stdout)).toMatch(/^- skipped \(--no-github\)$/m);
   });
 
   it('reads GitHub through a single query operation, never a mutation', () => {
