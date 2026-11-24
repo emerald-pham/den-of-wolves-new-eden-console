@@ -61,16 +61,10 @@ const RERUN_CONCLUSIONS = new Set(['cancelled', 'timed_out', 'stale', 'startup_f
 
 function verifyStall(run) {
   const workflowRun = run.workflowRun?.databaseId;
-  if (RERUN_CONCLUSIONS.has(run.conclusion)) {
-    return {
-      problem: `verify concluded ${run.conclusion}`,
-      action: workflowRun ? `re-run it: gh run rerun ${workflowRun}` : 'push a commit or re-run CI to start a new verify run',
-    };
-  }
-  return {
-    problem: `verify concluded ${run.conclusion}`,
-    action: `fix the failing verify step and push${workflowRun ? `, or re-run a flaky failure: gh run rerun ${workflowRun} --failed` : ''}`,
-  };
+  const action = RERUN_CONCLUSIONS.has(run.conclusion)
+    ? (workflowRun ? `re-run it: gh run rerun ${workflowRun}` : 'push a commit or re-run CI to start a new verify run')
+    : `fix the failing verify step and push${workflowRun ? `, or re-run a flaky failure: gh run rerun ${workflowRun} --failed` : ''}`;
+  return { problem: `verify concluded ${run.conclusion}`, action };
 }
 
 /**
