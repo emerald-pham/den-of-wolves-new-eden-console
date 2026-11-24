@@ -15,7 +15,7 @@
     "test:pwa:rollover": "npm run build && node scripts/test-pwa-rollover-browser.mjs",
     "preview": "vite preview",
     "typecheck": "tsc -b && npm run typecheck:functions-tests",
-    "typecheck:functions-tests": "tsc -p functions/tsconfig.test.json",
+    "typecheck:functions-tests": "tsc -p scripts/tsconfig.functions-tests.json",
     "lint": "eslint . --ext .ts,.tsx",
     "test": "vitest run --project unit --project functions",
     "test:unit": "vitest run --project unit",
