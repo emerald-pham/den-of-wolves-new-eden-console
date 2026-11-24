@@ -12,6 +12,7 @@ export interface EmulatorSlotPorts {
 export type EmulatorEnvironment = Readonly<Record<string, string>>;
 
 export const EMULATOR_SLOT_COUNT: number;
+export const UNUSABLE_EMULATOR_SLOTS: Readonly<Record<number, string>>;
 
 export function emulatorPortsForSlot(slot: number): EmulatorSlotPorts;
 export function emulatorEnvironmentForSlot(slot: number): EmulatorEnvironment;
