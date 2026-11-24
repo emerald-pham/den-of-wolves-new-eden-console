@@ -1,4 +1,10 @@
-import type { AutomergeStatusGitHub } from './emulator-resource-registry.mjs';
+/** The one read the coordination status makes of GitHub. */
+export interface AutomergeStatusGitHub {
+  /** The GraphQL `data` of the stalled-automerge status query. */
+  readOpenAutomergePullRequests(): Promise<unknown>;
+  /** `owner/name`, used to spell the unblock commands. */
+  readonly repository?: string;
+}
 
 export const STALLED_AUTOMERGE_HEADING: string;
 export const STALLED_AUTOMERGE_QUERY: string;

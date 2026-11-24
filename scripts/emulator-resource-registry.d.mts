@@ -1,3 +1,5 @@
+import type { AutomergeStatusGitHub } from './stalled-automerge.mjs';
+
 export const CODEX_COORDINATION_FILE_ENV: string;
 export const COORDINATION_FILE_ENV: string;
 export const COORDINATION_SCHEMA_VERSION: number;
@@ -485,13 +487,8 @@ export function validationCommandSpec(command: string): ValidationCommandSpec;
 export function runValidationCommand(command: string, cwd: string, options?: Readonly<Record<string, unknown>>): Promise<void>;
 export function normalizeFilePathForValidation(filePath: string): string;
 
-/** The one read the coordination status makes of GitHub. */
-export interface AutomergeStatusGitHub {
-  /** The GraphQL `data` of the stalled-automerge status query. */
-  readOpenAutomergePullRequests(): Promise<unknown>;
-  /** `owner/name`, used to spell the unblock commands. */
-  readonly repository?: string;
-}
+// Owned by stalled-automerge, which imports nothing back from this module.
+export type { AutomergeStatusGitHub } from './stalled-automerge.mjs';
 
 export function coordinationStatusReport(options?: {
   readonly filePath?: string;
