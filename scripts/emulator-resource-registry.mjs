@@ -23,6 +23,7 @@ import {
   emulatorEnvironmentForSlot,
   emulatorPortsForSlot,
   firebaseConfigForSlot,
+  UNUSABLE_EMULATOR_SLOTS,
   vitePortForSlot,
 } from './emulator-slots.js';
 import {
@@ -1000,7 +1001,7 @@ export async function prepareValidationEmulator({ environment = process.env, rep
     const preexistingConfig = await fileIdentity(localFirebaseConfigPath);
     const preexistingEnvironment = await fileIdentity(localEnvironmentPath);
     if (preexistingConfig || environment.CI) return { created: false, configurationId: undefined, slot: undefined, preexistingConfigIdentity: preexistingConfig?.contentHash ?? 'ci-configured', preexistingEnvironmentIdentity: preexistingEnvironment?.contentHash, files: [] };
-    const configuration = await reserve({ filePath: coordinationPath, worktree: repositoryDirectory, availableSlots: Array.from({ length: EMULATOR_SLOT_COUNT }, (_, slot) => slot), portsForSlot: (slot) => [...Object.values(emulatorPortsForSlot(slot)), vitePortForSlot(slot)] });
+    const configuration = await reserve({ filePath: coordinationPath, worktree: repositoryDirectory, availableSlots: Array.from({ length: EMULATOR_SLOT_COUNT }, (_, slot) => slot), portsForSlot: (slot) => [...Object.values(emulatorPortsForSlot(slot)), vitePortForSlot(slot)], unusableSlots: UNUSABLE_EMULATOR_SLOTS });
     const prepared = { created: true, configurationId: configuration.id, slot: configuration.slot, preexistingConfigIdentity: 'absent', preexistingEnvironmentIdentity: preexistingEnvironment?.contentHash, files: [], configuration, coordinationPath };
     try {
       const source = baseConfig ?? JSON.parse(await readFile(resolve(repositoryDirectory, 'firebase.json'), 'utf8'));
