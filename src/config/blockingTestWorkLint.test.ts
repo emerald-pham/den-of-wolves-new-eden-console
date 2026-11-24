@@ -12,6 +12,7 @@ const { ESLint } = createRequire(import.meta.url)('eslint') as { ESLint: new () 
 // carries an allowlist comment with a reason.
 async function blockingWorkFindings(code: string, filePath = 'src/blockingFixture.test.ts') {
   const [result] = await new ESLint().lintText(code, { filePath });
+  if (!result) throw new Error(`ESLint returned no result for ${filePath}`);
   return result.messages.filter((message) => message.ruleId === 'no-restricted-syntax');
 }
 
@@ -27,7 +28,7 @@ describe('blocking test work lint guard', () => {
   it('flags synchronous subprocess calls in a test that never yields, and only in test files', async () => {
     const findings = await blockingWorkFindings(UNYIELDED);
     expect(findings).toHaveLength(2);
-    expect(findings[0].message).toMatch(/yield/i);
+    expect(findings[0]?.message).toMatch(/yield/i);
     expect(await blockingWorkFindings(UNYIELDED, 'src/blockingFixture.ts')).toEqual([]);
   });
 
