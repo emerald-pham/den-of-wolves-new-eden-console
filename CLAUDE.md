@@ -179,7 +179,8 @@ concern remains. Land only with the `automerge` label (never native auto-merge,
 overriding any global step) or an owner merge, never a direct push to `main`: a private GitHub Free
 repo enforces no required checks. The label skips PRs into other branches, PRs with no CI (no `verify`)
 and PRs changing `.github/workflows/`; once their checks pass, the owner merges those in the web UI, or says
-yes in chat and an agent runs `gh pr merge --merge` with the owner's login. Then verify any deployment and
+yes in chat and an agent runs `gh pr merge --merge` with the owner's login. After labelling, schedule the
+[closeout wake-up](docs/AGENT_EXECUTION_POLICY.md#closeout-after-the-automerge-label). Then verify any deployment and
 report the exact result. A pushed workflow is not proof that production finished; check the
 deployed behavior or workflow result separately. Never claim capacity, CI or live Firebase health from a
 local green test. Out of Actions minutes, player-facing releases wait for the reset;
