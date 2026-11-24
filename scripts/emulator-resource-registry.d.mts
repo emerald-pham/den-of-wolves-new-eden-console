@@ -490,5 +490,6 @@ export interface AutomergeStatusGitHub {
 export function coordinationStatusReport(options?: {
   readonly filePath?: string;
   readonly includeHistory?: boolean;
-  readonly github?: AutomergeStatusGitHub;
+  /** `null` skips GitHub, as `status --no-github` does. */
+  readonly github?: AutomergeStatusGitHub | null;
 }): Promise<string>;
