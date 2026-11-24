@@ -40,6 +40,7 @@ import {
   deriveValidationProfile,
 } from './validation-profile.mjs';
 import { isVersionMetadataOnlyPackageChange } from './risk-gates.mjs';
+import { formatStalledAutomergeSection, githubGraphqlCli } from './stalled-automerge.mjs';
 
 export { deriveCopyOnlyValidationProfile } from './validation-profile.mjs';
 export {
@@ -1415,11 +1416,24 @@ function parseOptions(args) {
   return options;
 }
 
-async function status(filePath, includeHistory) {
-  const state = await readCoordinationState(filePath); console.log(`Coordination file: ${filePath}`); console.log(formatCoordinationState(state, { includeHistory }));
+/**
+ * The `coordination:status` report: the local registry, then the open
+ * `automerge` pull requests that are stalled on GitHub, read through `github`.
+ */
+export async function coordinationStatusReport({ filePath = coordinationFilePath(), includeHistory = false, github = githubGraphqlCli() } = {}) {
+  const state = await readCoordinationState(filePath);
   let payload = null;
   try { payload = JSON.parse(await readFile(filePath, 'utf8')); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
-  console.log(formatMalformedCoordinationEntries(findMalformedCoordinationEntries(payload, filePath)));
+  return [
+    `Coordination file: ${filePath}`,
+    formatCoordinationState(state, { includeHistory }),
+    formatMalformedCoordinationEntries(findMalformedCoordinationEntries(payload, filePath)),
+    await formatStalledAutomergeSection({ github }),
+  ].join('\n');
+}
+
+async function status(filePath, includeHistory) {
+  console.log(await coordinationStatusReport({ filePath, includeHistory }));
 }
 
 async function main() {

@@ -478,3 +478,17 @@ export function validationCommandArguments(command: string): string[];
 export function validationCommandSpec(command: string): ValidationCommandSpec;
 export function runValidationCommand(command: string, cwd: string, options?: Readonly<Record<string, unknown>>): Promise<void>;
 export function normalizeFilePathForValidation(filePath: string): string;
+
+/** The one read the coordination status makes of GitHub. */
+export interface AutomergeStatusGitHub {
+  /** The GraphQL `data` of the stalled-automerge status query. */
+  readOpenAutomergePullRequests(): Promise<unknown>;
+  /** `owner/name`, used to spell the unblock commands. */
+  readonly repository?: string;
+}
+
+export function coordinationStatusReport(options?: {
+  readonly filePath?: string;
+  readonly includeHistory?: boolean;
+  readonly github?: AutomergeStatusGitHub;
+}): Promise<string>;
