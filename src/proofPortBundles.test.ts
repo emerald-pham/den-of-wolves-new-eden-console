@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { checkProofPortBundles } from '../scripts/proof-port-bundles.mjs';
 
 const CHECK = fileURLToPath(new URL('../scripts/proof-port-bundles.mjs', import.meta.url));
 
@@ -59,4 +60,46 @@ describe('proof-port harness bundles', () => {
       'stale.browser.test.mjs › fixture component: port "@/store/session" (proof-port) is missing export "added"',
     ]);
   });
+
+  it('reports a harness that defines its esbuild ports inline, where the check cannot bundle them', async () => {
+    const scriptsDir = await scriptsDirectory({
+      'inline.browser.test.mjs': `
+        import { build } from 'esbuild';
+        await build({ plugins: [{ name: 'ports', setup(builder) {
+          builder.onResolve({ filter: /^@\\/store\\/useSessionStore$/ }, args => ({ path: args.path, namespace: 'proof-port' }));
+        } }] });
+      `,
+    });
+
+    const result = runCheck('--scripts-dir', scriptsDir);
+
+    expect(result.status).toBe(1);
+    expect(result.failures).toEqual([
+      'inline.browser.test.mjs: defines esbuild ports inline; export its build options from inline.proof-bundle.mjs',
+    ]);
+  });
+
+  it('bundles every esbuild harness CI runs, and every current port has the exports its component imports', async () => {
+    const root = fileURLToPath(new URL('..', import.meta.url));
+    const [workflow, packageJson] = await Promise.all([
+      readFile(join(root, '.github/workflows/ci.yml'), 'utf8'),
+      readFile(join(root, 'package.json'), 'utf8'),
+    ]);
+    const npmScripts: Record<string, string> = JSON.parse(packageJson).scripts;
+    const ciHarnesses = [...workflow.matchAll(/run: npm run (\S+)/g)]
+      .flatMap(([, name]) => [...(npmScripts[name] ?? '').matchAll(/scripts\/([\w.-]+\.browser\.test\.mjs)/g)])
+      .map(([, harness]) => harness);
+    const esbuildHarnesses: string[] = [];
+    for (const harness of new Set(ciHarnesses)) {
+      if ((await readFile(join(root, 'scripts', harness), 'utf8')).includes("from 'esbuild'")) esbuildHarnesses.push(harness);
+    }
+    // At least the Red Alert smoke and the three PT2A Base consumer checks that #524 repaired.
+    expect(esbuildHarnesses.length).toBeGreaterThanOrEqual(4);
+
+    const result = await checkProofPortBundles();
+
+    expect(result.failures).toEqual([]);
+    const checked = new Set(result.checked.map(({ harness }) => harness));
+    expect(esbuildHarnesses.filter(harness => !checked.has(harness))).toEqual([]);
+  }, 30_000);
 });
