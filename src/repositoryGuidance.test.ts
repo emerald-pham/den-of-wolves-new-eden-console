@@ -413,6 +413,15 @@ describe('repository guidance', () => {
     expect(brief).toMatch(/dispatch names[^.]*the agreed seams/);
   });
 
+  it('has implementers report a failure that passes alone instead of dismissing it as load noise', () => {
+    // Agents that learned to ignore load-only failures were hiding real
+    // regressions (#530), so the brief must route each one into the handback.
+    const brief = readGuidance('docs/IMPLEMENTER_BRIEF.md').replace(/\s+/g, ' ');
+    expect(brief).not.toMatch(/load noise|move on/i);
+    expect(brief).toMatch(/passes when its file runs alone[^.]*handback[^.]*file and test name[^.]*load conditions/);
+    expect(brief).toMatch(/never dropped silently/);
+  });
+
   it('names skills instead of recording a versioned or tool-specific install path', () => {
     const installPath = /plugins\/cache\/|\.(?:claude|codex|agents)\/(?:plugins|skills)\/|mattpocock-skills\/\d/;
     expect('~/.claude/plugins/cache/claude-plugins-official/mattpocock-skills/1.3.1/skills').toMatch(installPath);
