@@ -6,6 +6,9 @@ coverage/
 .codex/session-goals/
 .codex/dependency-receipts/
 
+# An implementer's full handback evidence stays in its worktree (docs/IMPLEMENTER_BRIEF.md).
+/HANDBACK.md
+
 # Proprietary game source material must remain outside version control.
 /docs/reference/
 

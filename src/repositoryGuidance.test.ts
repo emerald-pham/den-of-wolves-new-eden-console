@@ -140,6 +140,7 @@ describe('repository guidance', () => {
       ['docs/CONSOLE_ARCHITECTURE.md', 'docs/CONSOLE_ARCHITECTURE.md', 'never accidental SNN defaults'],
       ['docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing', 'docs/PRODUCT_MILESTONE_ASSUMPTIONS.md', 'Printed component sheets control their named ship'],
       ['docs/AGENT_EXECUTION_POLICY.md#test-economy-and-retirement', 'docs/AGENT_EXECUTION_POLICY.md', 'Deliberate retirement is separate from removing an existing test to make a failure pass.'],
+      ['docs/AGENT_EXECUTION_POLICY.md#closeout-after-the-automerge-label', 'docs/AGENT_EXECUTION_POLICY.md', 'schedule one wake-up of this session for the expected CI plus deploy time'],
     ] as const) {
       expect(claude, `CLAUDE.md must point to ${pointer}`).toContain(pointer);
       expect(normalize(surface), `${surface} must hold the moved rule`).toContain(rule);
@@ -382,6 +383,19 @@ describe('repository guidance', () => {
     const entry = readGuidance('CLAUDE.md').replace(/\s+/g, ' ');
     expect(entry).toContain('docs/AGENT_EXECUTION_POLICY.md#subagent-briefs-for-functional-changes');
     expect(entry).toMatch(/use the `tdd` skill.{0,160}even when the brief omits it/);
+  });
+
+  it('points subagent briefs to one committed implementer brief with a capped handback', () => {
+    // Coordinators re-derived the brief per batch, and uncapped handbacks
+    // pushed a coordinator into compaction, so the policy must reach one brief.
+    const policy = readGuidance('docs/AGENT_EXECUTION_POLICY.md');
+    const briefs = policy.split(/^### Subagent briefs for functional changes$/m)[1]?.split(/^##/m)[0] ?? '';
+    expect(briefs).toContain('](IMPLEMENTER_BRIEF.md)');
+
+    const brief = readGuidance('docs/IMPLEMENTER_BRIEF.md').replace(/\s+/g, ' ');
+    expect(brief).toMatch(/final reply is at most 20 lines/);
+    expect(brief).toContain('`HANDBACK.md`');
+    expect(readGuidance('.gitignore')).toMatch(/^\/HANDBACK\.md$/m);
   });
 
   it('names skills instead of recording a versioned or tool-specific install path', () => {
