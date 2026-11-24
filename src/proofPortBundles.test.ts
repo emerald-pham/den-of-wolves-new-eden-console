@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkProofPortBundles } from '../scripts/proof-port-bundles.mjs';
+import { checkProofPortBundles, findProofPortSources } from '../scripts/proof-port-bundles.mjs';
 
 const CHECK = fileURLToPath(new URL('../scripts/proof-port-bundles.mjs', import.meta.url));
 
@@ -29,7 +29,10 @@ describe('proof-port harness bundles', () => {
   async function scriptsDirectory(files: Record<string, string>) {
     const directory = await mkdtemp(join(tmpdir(), 'proof-port-bundles-'));
     directories.push(directory);
-    await Promise.all(Object.entries(files).map(([name, contents]) => writeFile(join(directory, name), contents)));
+    await Promise.all(Object.entries(files).map(async ([name, contents]) => {
+      await mkdir(dirname(join(directory, name)), { recursive: true });
+      await writeFile(join(directory, name), contents);
+    }));
     return directory;
   }
 
@@ -80,27 +83,36 @@ describe('proof-port harness bundles', () => {
     ]);
   });
 
-  it('bundles every esbuild harness CI runs, and every current port has the exports its component imports', async () => {
-    const root = fileURLToPath(new URL('..', import.meta.url));
-    const [workflow, packageJson] = await Promise.all([
-      readFile(join(root, '.github/workflows/ci.yml'), 'utf8'),
-      readFile(join(root, 'package.json'), 'utf8'),
+  it('reports esbuild ports registered outside a proof bundle in any scripts file, whatever its name or folder', async () => {
+    const scriptsDir = await scriptsDirectory({
+      'sub/test-x-browser.mjs': `
+        import { build } from 'esbuild';
+        await build({ plugins: [{ name: 'ports', setup(builder) {
+          builder.onResolve({ filter: /^@\\/store\\/useSessionStore$/ }, args => ({ path: args.path, namespace: 'proof-port' }));
+        } }] });
+      `,
+    });
+
+    const result = runCheck('--scripts-dir', scriptsDir);
+
+    expect(result.status).toBe(1);
+    expect(result.failures).toEqual([
+      'sub/test-x-browser.mjs: defines esbuild ports inline; export its build options from sub/test-x-browser.proof-bundle.mjs',
     ]);
-    const npmScripts: Record<string, string> = JSON.parse(packageJson).scripts;
-    const ciHarnesses = [...workflow.matchAll(/run: npm run (\S+)/g)]
-      .flatMap(([, name = '']) => [...(npmScripts[name] ?? '').matchAll(/scripts\/([\w.-]+\.browser\.test\.mjs)/g)])
-      .map(([, harness = '']) => harness);
-    const esbuildHarnesses: string[] = [];
-    for (const harness of new Set(ciHarnesses)) {
-      if ((await readFile(join(root, 'scripts', harness), 'utf8')).includes("from 'esbuild'")) esbuildHarnesses.push(harness);
-    }
+  });
+
+  it('bundles every proof bundle the shared detector finds, and every current port has the exports its component imports', async () => {
+    // The check and this test share one detector, so they cannot disagree on
+    // which scripts register esbuild ports.
+    const { bundleModules, inlineHarnesses } = await findProofPortSources();
+    expect(inlineHarnesses).toEqual([]);
     // At least the Red Alert smoke and the three PT2A Base consumer checks that #524 repaired.
-    expect(esbuildHarnesses.length).toBeGreaterThanOrEqual(4);
+    expect(bundleModules.length).toBeGreaterThanOrEqual(4);
 
     const result = await checkProofPortBundles();
 
     expect(result.failures).toEqual([]);
-    const checked = new Set(result.checked.map(({ harness }) => harness));
-    expect(esbuildHarnesses.filter(harness => !checked.has(harness))).toEqual([]);
+    const checked = new Set(result.checked.map(({ module }) => module));
+    expect(bundleModules.filter(module => !checked.has(module))).toEqual([]);
   }, 30_000);
 });
