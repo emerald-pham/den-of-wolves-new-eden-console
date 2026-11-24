@@ -21,11 +21,12 @@ const CI_RUN = 19_500_000_001;
 interface PullRequestFixture {
   readonly number?: number;
   readonly verify?: { status: string; conclusion: string | null } | null;
-  readonly behindMain?: number;
+  /** `headRef.compare(headRef: "main").aheadBy`: the main commits the head lacks. */
+  readonly aheadBy?: number;
 }
 
 /** One open pull request as the status query's GraphQL response returns it. */
-function pullRequest({ number = 504, verify = { status: 'COMPLETED', conclusion: 'SUCCESS' }, behindMain = 0 }: PullRequestFixture = {}) {
+function pullRequest({ number = 504, verify = { status: 'COMPLETED', conclusion: 'SUCCESS' }, aheadBy = 0 }: PullRequestFixture = {}) {
   return {
     number,
     title: `Candidate ${number}`,
@@ -33,7 +34,8 @@ function pullRequest({ number = 504, verify = { status: 'COMPLETED', conclusion:
     isDraft: false,
     baseRefName: 'main',
     headRefOid: HEAD,
-    headRef: { compare: { aheadBy: behindMain, behindBy: 3 } },
+    // `behindBy` is a decoy: the head's own commits, which never make it stale.
+    headRef: { compare: { aheadBy, behindBy: 3 } },
     commits: {
       nodes: [{
         commit: {
@@ -99,7 +101,7 @@ describe('coordination status lists stalled automerge pull requests', () => {
       filePath,
       github: github(
         pullRequest({ number: 601, verify: { status: 'COMPLETED', conclusion: 'FAILURE' } }),
-        pullRequest({ number: 602, behindMain: 4 }),
+        pullRequest({ number: 602, aheadBy: 4 }),
       ),
     });
 
@@ -116,7 +118,7 @@ describe('coordination status lists stalled automerge pull requests', () => {
       github: github(
         pullRequest({ number: 701 }),
         pullRequest({ number: 702, verify: { status: 'IN_PROGRESS', conclusion: null } }),
-        pullRequest({ number: 703, verify: { status: 'QUEUED', conclusion: null }, behindMain: 2 }),
+        pullRequest({ number: 703, verify: { status: 'QUEUED', conclusion: null }, aheadBy: 2 }),
       ),
     });
 
