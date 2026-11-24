@@ -31,6 +31,11 @@ under its existing unit-risk profile, including the exact-main verification path
 The smoke exercises DOM selection with inert service ports and blocked network;
 it does not establish authenticated gameplay, layout or deployment behavior.
 
+A browser harness `scripts/NAME.browser.test.mjs` keeps its esbuild options and
+inert ports in `scripts/NAME.proof-bundle.mjs`. The unit suite bundles every one
+of them without a browser (`node scripts/proof-port-bundles.mjs` runs the same
+check), so a port missing an export its component now imports fails locally.
+
 ## Runtime plan and return
 
 Reuse these existing tools rather than copying their implementation into a

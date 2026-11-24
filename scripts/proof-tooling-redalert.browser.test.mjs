@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { build, stop } from 'esbuild';
 import { chromium } from 'playwright';
 import test from 'node:test';
 import { withProofBrowserCleanup } from './proof-tooling-browser-lifecycle.mjs';
-
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+import { fleetAlertControlBundle } from './proof-tooling-redalert.proof-bundle.mjs';
 
 function ownedBrowserPids(rootPid) {
   const rows = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n')
@@ -29,44 +26,7 @@ function isAlive(pid) {
 }
 
 async function componentScript() {
-  const result = await build({
-    stdin: {
-      resolveDir: root,
-      loader: 'tsx',
-      contents: `
-        import { createRoot } from 'react-dom/client';
-        import FleetAlertControl from './src/components/FleetAlertControl';
-        createRoot(document.querySelector('#root')).render(<FleetAlertControl />);
-      `,
-    },
-    bundle: true,
-    write: false,
-    format: 'iife',
-    platform: 'browser',
-    jsx: 'automatic',
-    alias: { '@': resolve(root, 'src') },
-    plugins: [{
-      name: 'proof-smoke-access-ports',
-      setup(builder) {
-        // The control sends through the client command module (#486), so the inert
-        // ports are the action builder and the injected command client.
-        builder.onResolve({ filter: /^@\/(store\/useSessionStore|lib\/(consoleAccess|fleetAlertService|commandClientContext))$/ }, args => ({
-          path: args.path,
-          namespace: 'proof-port',
-        }));
-        builder.onLoad({ filter: /.*/, namespace: 'proof-port' }, args => ({
-          loader: 'js',
-          contents: args.path.endsWith('useSessionStore')
-            ? 'export const useSessionStore=select=>select(window.__proofState);'
-            : args.path.endsWith('consoleAccess')
-              ? 'export const useConsoleAccess=()=>window.__proofAccess;'
-              : args.path.endsWith('commandClientContext')
-                ? 'export const useCommandClient=()=>({async send(spec){window.__proofCalls.push(spec.payload);return {kind:"reply",reply:{}};}});'
-                : 'export const fleetRedAlertAction=(active,text)=>({callable:"setFleetRedAlert",payload:{active,...(text===undefined?{}:{text})}});',
-        }));
-      },
-    }],
-  });
+  const result = await build(await fleetAlertControlBundle());
   return result.outputFiles[0].text;
 }
 
