@@ -442,7 +442,13 @@ export function reserveAvailableConfiguredEmulatorSlot(options: {
   readonly availableSlots?: readonly number[];
   readonly portsForSlot?: (slot: number) => readonly number[];
   readonly portCheck?: (port: number) => Promise<boolean>;
+  readonly unusableSlots?: Readonly<Record<number, string>>;
+  readonly onSkip?: (skipped: SkippedEmulatorSlot) => void;
 }): Promise<ConfiguredEmulatorSlot>;
+export interface SkippedEmulatorSlot {
+  readonly slot: number;
+  readonly reason: string;
+}
 export function releaseConfiguredEmulatorSlot(configuration: ConfiguredEmulatorSlot, filePath?: string): Promise<void>;
 export function reserveEmulatorSlot(options: {
   readonly filePath?: string;
@@ -478,3 +484,18 @@ export function validationCommandArguments(command: string): string[];
 export function validationCommandSpec(command: string): ValidationCommandSpec;
 export function runValidationCommand(command: string, cwd: string, options?: Readonly<Record<string, unknown>>): Promise<void>;
 export function normalizeFilePathForValidation(filePath: string): string;
+
+/** The one read the coordination status makes of GitHub. */
+export interface AutomergeStatusGitHub {
+  /** The GraphQL `data` of the stalled-automerge status query. */
+  readOpenAutomergePullRequests(): Promise<unknown>;
+  /** `owner/name`, used to spell the unblock commands. */
+  readonly repository?: string;
+}
+
+export function coordinationStatusReport(options?: {
+  readonly filePath?: string;
+  readonly includeHistory?: boolean;
+  /** `null` skips GitHub, as `status --no-github` does. */
+  readonly github?: AutomergeStatusGitHub | null;
+}): Promise<string>;

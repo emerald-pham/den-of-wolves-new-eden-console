@@ -14,6 +14,15 @@ const BASE_PORTS = Object.freeze({
 });
 
 const PORT_OFFSET_PER_SLOT = 10;
+
+/**
+ * Rows the automatic choice never hands out, with the reason it reports.
+ * Node fetch refuses ports on the WHATWG bad-port list, which includes 5060
+ * and 5061, so callables and Hosting on row 6 cannot be reached from tests.
+ */
+export const UNUSABLE_EMULATOR_SLOTS = Object.freeze({
+  6: 'Node fetch refuses its Functions port 5061 and Hosting port 5060',
+});
 const VITE_DEV_SERVER_PORT = 5173;
 
 function assertSlot(slot) {
