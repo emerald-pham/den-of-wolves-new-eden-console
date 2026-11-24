@@ -79,6 +79,13 @@ processes, and port reservations. An old timestamp, missing live process, or
 empty reservation does not prove that another task is safe to stop. Never infer
 stale ownership or safety from age alone.
 
+`coordination:status` ends with a "Stalled automerge pull requests" section:
+open, non-draft PRs into `main` labelled `automerge` whose latest `verify`
+finished without success (cancelled, timed out or failed), or whose head is
+behind `main`, each with the command that unblocks it. It makes one read-only
+GitHub GraphQL query and prints a one-line warning if GitHub cannot be read.
+`npm run coordination:status -- --no-github` skips that read, for offline work.
+
 `--scope` is advisory context. Use `--resources` (or the supported singular
 `--resource` form) for an exclusive shared-resource reservation; central claims
 remain separate from the descriptive scope.
