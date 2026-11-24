@@ -394,8 +394,11 @@ describe('repository guidance', () => {
 
     const brief = readGuidance('docs/IMPLEMENTER_BRIEF.md').replace(/\s+/g, ' ');
     expect(brief).toMatch(/final reply is at most 20 lines/);
-    expect(brief).toContain('`HANDBACK.md`');
-    expect(readGuidance('.gitignore')).toMatch(/^\/HANDBACK\.md$/m);
+    // The evidence file lives outside the checkout: a root .gitignore change
+    // makes deploy-target selection treat the range as unknown and throw.
+    expect(brief).toMatch(/evidence file[^.]*outside the checkout/i);
+    expect(brief).not.toMatch(/worktree root|ignored by Git/i);
+    expect(readGuidance('.gitignore')).not.toMatch(/HANDBACK/);
   });
 
   it('names skills instead of recording a versioned or tool-specific install path', () => {
