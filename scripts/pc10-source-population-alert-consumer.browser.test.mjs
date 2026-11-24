@@ -5,6 +5,7 @@ import test from 'node:test';
 import { build, stop } from 'esbuild';
 import { chromium } from 'playwright';
 import { withProofBrowserCleanup } from './proof-tooling-browser-lifecycle.mjs';
+import { populationAlertBundle } from './pc10-source-population-alert-consumer.proof-bundle.mjs';
 import {
   POPULATION_ALERT_DIALOG_NAME,
   matchVisiblePopulationAlerts,
@@ -22,38 +23,7 @@ const populationAlerts = {
 };
 
 async function componentScript() {
-  const result = await build({
-    stdin: {
-      resolveDir: root,
-      loader: 'tsx',
-      contents: `
-        import { createRoot } from 'react-dom/client';
-        import PopulationAlert from './src/components/PopulationAlert';
-        createRoot(document.querySelector('#root')).render(<PopulationAlert />);
-      `,
-    },
-    bundle: true,
-    write: false,
-    format: 'iife',
-    platform: 'browser',
-    jsx: 'automatic',
-    alias: { '@': resolve(root, 'src') },
-    plugins: [{
-      name: 'population-alert-inert-ports',
-      setup(builder) {
-        builder.onResolve({ filter: /^@\/(store\/useSessionStore|lib\/sessionService)$/ }, args => ({
-          path: args.path,
-          namespace: 'proof-port',
-        }));
-        builder.onLoad({ filter: /.*/, namespace: 'proof-port' }, args => ({
-          loader: 'js',
-          contents: args.path.endsWith('useSessionStore')
-            ? 'export const useSessionStore=select=>select(window.__proofState);'
-            : 'export async function dismissPopulationAlert(shipId){window.__proofCalls.push(shipId);}',
-        }));
-      },
-    }],
-  });
+  const result = await build(await populationAlertBundle());
   return result.outputFiles[0].text;
 }
 
