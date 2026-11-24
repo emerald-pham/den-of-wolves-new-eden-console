@@ -384,6 +384,19 @@ describe('repository guidance', () => {
     expect(entry).toMatch(/use the `tdd` skill.{0,160}even when the brief omits it/);
   });
 
+  it('points subagent briefs to one committed implementer brief with a capped handback', () => {
+    // Coordinators re-derived the brief per batch, and uncapped handbacks
+    // pushed a coordinator into compaction, so the policy must reach one brief.
+    const policy = readGuidance('docs/AGENT_EXECUTION_POLICY.md');
+    const briefs = policy.split(/^### Subagent briefs for functional changes$/m)[1]?.split(/^##/m)[0] ?? '';
+    expect(briefs).toContain('](IMPLEMENTER_BRIEF.md)');
+
+    const brief = readGuidance('docs/IMPLEMENTER_BRIEF.md').replace(/\s+/g, ' ');
+    expect(brief).toMatch(/final reply is at most 20 lines/);
+    expect(brief).toContain('`HANDBACK.md`');
+    expect(readGuidance('.gitignore')).toMatch(/^\/HANDBACK\.md$/m);
+  });
+
   it('names skills instead of recording a versioned or tool-specific install path', () => {
     const installPath = /plugins\/cache\/|\.(?:claude|codex|agents)\/(?:plugins|skills)\/|mattpocock-skills\/\d/;
     expect('~/.claude/plugins/cache/claude-plugins-official/mattpocock-skills/1.3.1/skills').toMatch(installPath);
