@@ -8,7 +8,9 @@
 // Convention: a harness `scripts/NAME.browser.test.mjs` keeps its esbuild
 // options in `scripts/NAME.proof-bundle.mjs`, which exports `proofBundles`, a
 // record of bundle name -> async function returning the esbuild build options.
-import { readdir } from 'node:fs/promises';
+// A harness that registers esbuild ports itself (`onResolve(`) is reported, so a
+// new harness is either bundled here or told how to be.
+import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -31,6 +33,11 @@ export async function checkProofPortBundles({ scriptsDir = DEFAULT_SCRIPTS_DIR }
   const files = (await readdir(scriptsDir)).sort();
   const checked = [];
   const failures = [];
+  for (const harness of files.filter(name => name.endsWith(HARNESS_SUFFIX))) {
+    if (!(await readFile(join(scriptsDir, harness), 'utf8')).includes('onResolve(')) continue;
+    const bundleModule = harness.slice(0, -HARNESS_SUFFIX.length) + BUNDLE_SUFFIX;
+    failures.push(`${harness}: defines esbuild ports inline; export its build options from ${bundleModule}`);
+  }
   for (const file of files.filter(name => name.endsWith(BUNDLE_SUFFIX))) {
     const harness = file.slice(0, -BUNDLE_SUFFIX.length) + HARNESS_SUFFIX;
     const { proofBundles } = await import(pathToFileURL(join(scriptsDir, file)).href);
