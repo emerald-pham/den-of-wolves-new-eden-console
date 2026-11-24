@@ -140,6 +140,7 @@ describe('repository guidance', () => {
       ['docs/CONSOLE_ARCHITECTURE.md', 'docs/CONSOLE_ARCHITECTURE.md', 'never accidental SNN defaults'],
       ['docs/PRODUCT_MILESTONE_ASSUMPTIONS.md#private-source-routing', 'docs/PRODUCT_MILESTONE_ASSUMPTIONS.md', 'Printed component sheets control their named ship'],
       ['docs/AGENT_EXECUTION_POLICY.md#test-economy-and-retirement', 'docs/AGENT_EXECUTION_POLICY.md', 'Deliberate retirement is separate from removing an existing test to make a failure pass.'],
+      ['docs/AGENT_EXECUTION_POLICY.md#closeout-after-the-automerge-label', 'docs/AGENT_EXECUTION_POLICY.md', 'schedule one wake-up of this session for the expected CI plus deploy time'],
     ] as const) {
       expect(claude, `CLAUDE.md must point to ${pointer}`).toContain(pointer);
       expect(normalize(surface), `${surface} must hold the moved rule`).toContain(rule);
@@ -382,6 +383,43 @@ describe('repository guidance', () => {
     const entry = readGuidance('CLAUDE.md').replace(/\s+/g, ' ');
     expect(entry).toContain('docs/AGENT_EXECUTION_POLICY.md#subagent-briefs-for-functional-changes');
     expect(entry).toMatch(/use the `tdd` skill.{0,160}even when the brief omits it/);
+  });
+
+  it('points subagent briefs to one committed implementer brief with a capped handback', () => {
+    // Coordinators re-derived the brief per batch, and uncapped handbacks
+    // pushed a coordinator into compaction, so the policy must reach one brief.
+    const policy = readGuidance('docs/AGENT_EXECUTION_POLICY.md');
+    const briefs = policy.split(/^### Subagent briefs for functional changes$/m)[1]?.split(/^##/m)[0] ?? '';
+    expect(briefs).toContain('](IMPLEMENTER_BRIEF.md)');
+
+    const brief = readGuidance('docs/IMPLEMENTER_BRIEF.md').replace(/\s+/g, ' ');
+    expect(brief).toMatch(/final reply is at most 20 lines/);
+    // The evidence file lives outside the checkout: a root .gitignore change
+    // makes deploy-target selection treat the range as unknown and throw.
+    expect(brief).toMatch(/evidence file[^.]*outside the checkout/i);
+    expect(brief).not.toMatch(/worktree root|ignored by Git/i);
+    expect(readGuidance('.gitignore')).not.toMatch(/HANDBACK/);
+  });
+
+  it('sends implementers from the committed brief to the tdd skill at seams the dispatch names', () => {
+    // The policy requires every functional brief to name the skill and the
+    // agreed seams; the committed brief replaced per-batch briefs, so it must
+    // carry that requirement itself rather than rely on each dispatch.
+    const brief = readGuidance('docs/IMPLEMENTER_BRIEF.md').replace(/\s+/g, ' ');
+    const testFirst = brief.split('## Test-first')[1]?.split(' ## ')[0] ?? '';
+    expect(testFirst).toContain('`mattpocock-skills:tdd`');
+    expect(testFirst).toMatch(/agreed seams/);
+    expect(testFirst).toMatch(/reads? its `tests\.md` and `mocking\.md`[^.]*before/);
+    expect(brief).toMatch(/dispatch names[^.]*the agreed seams/);
+  });
+
+  it('has implementers report a failure that passes alone instead of dismissing it as load noise', () => {
+    // Agents that learned to ignore load-only failures were hiding real
+    // regressions (#530), so the brief must route each one into the handback.
+    const brief = readGuidance('docs/IMPLEMENTER_BRIEF.md').replace(/\s+/g, ' ');
+    expect(brief).not.toMatch(/load noise|move on/i);
+    expect(brief).toMatch(/passes when its file runs alone[^.]*handback[^.]*file and test name[^.]*load conditions/);
+    expect(brief).toMatch(/never dropped silently/);
   });
 
   it('names skills instead of recording a versioned or tool-specific install path', () => {

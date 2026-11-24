@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,6 +14,7 @@ import {
   changedFilesBaseRef,
   finishCoordinationEntry,
   forecastCoordinationConflicts,
+  isPortFree,
   parseChangelogSnapshot,
   parseCoordinationState,
   prepareValidationEmulator,
@@ -39,6 +41,7 @@ async function fixture() {
 
 function releaseSnapshot(changedFiles: readonly string[], branchSha = 'validated-branch') {
   return {
+    // eslint-disable-next-line no-restricted-syntax -- one rev-parse per release snapshot
     branchName: execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repositoryDirectory, encoding: 'utf8' }).trim(),
     branchSha,
     mainSha: 'main-sha',
@@ -761,5 +764,106 @@ describe('simplified coordination registry', () => {
     } finally {
       await rm(fixtureState.root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('automatic emulator row choice', () => {
+  async function configureAutomatically(occupiedPorts: readonly number[]) {
+    const { directory, filePath } = await fixture();
+    const worktree = resolve(directory, 'auto-worktree');
+    await mkdir(worktree);
+    await writeFile(resolve(worktree, 'firebase.json'), `${JSON.stringify({ emulators: {} })}\n`);
+    // Typed by scripts/configure-emulator-slot.d.mts.
+    const configure = await import('../../scripts/configure-emulator-slot.mjs');
+    try {
+      // A stub listener table: never probe this machine's real ports.
+      const result = await configure.configureEmulatorSlot({
+        repositoryDirectory: worktree,
+        coordinationPath: filePath,
+        portCheck: async (port: number) => !occupiedPorts.includes(port),
+      });
+      return { slot: result.configuration.slot, skipped: result.skipped };
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  it('skips a row whose port is already listening and names the row and port', async () => {
+    // Row 0's Hosting port and row 1's Vite port are held by other processes.
+    await expect(configureAutomatically([5000, 5174])).resolves.toEqual({
+      slot: 2,
+      skipped: [
+        { slot: 0, reason: 'port 5000 is already listening' },
+        { slot: 1, reason: 'port 5174 is already listening' },
+      ],
+    });
+  });
+
+  it('still chooses the first row when every port is free', async () => {
+    await expect(configureAutomatically([])).resolves.toEqual({ slot: 0, skipped: [] });
+  });
+
+  it('never chooses row 6, whose Functions and Hosting ports Node fetch refuses', async () => {
+    // One port in each of rows 0 through 5 is listening, so row 6 is next.
+    const result = await configureAutomatically([5000, 5011, 5021, 5031, 5041, 5051]);
+    expect(result.slot).toBe(7);
+    expect(result.skipped.find(({ slot }) => slot === 6)?.reason).toMatch(/5061/);
+  });
+
+  it('never gives exact validation row 6 when it chooses an emulator row itself', async () => {
+    const { directory, filePath } = await fixture();
+    try {
+      // The real row choice with a stub listener table: one port in each of
+      // rows 0 through 5 is listening, so row 6 is next.
+      const occupiedPorts = [5000, 5011, 5021, 5031, 5041, 5051];
+      const prepared = await prepareValidationEmulator({
+        environment: {}, repositoryDirectory: directory, coordinationPath: filePath,
+        localFirebaseConfigPath: resolve(directory, 'firebase.local.json'),
+        localEnvironmentPath: resolve(directory, '.env.emulators.local'),
+        reserve: (options: Parameters<typeof reserveAvailableConfiguredEmulatorSlot>[0]) =>
+          reserveAvailableConfiguredEmulatorSlot({ ...options, portCheck: async (port: number) => !occupiedPorts.includes(port) }),
+        baseConfig: { emulators: {} },
+      });
+      expect(prepared.slot).toBe(7);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  // lsof cannot see a sandboxed or other-user process and then reports no
+  // listener at all, exactly as it does for a free port.
+  async function withBlindLsof<T>(run: () => Promise<T>) {
+    const directory = await mkdtemp(resolve(tmpdir(), `blind-lsof-${randomUUID()}-`));
+    const previousPath = process.env.PATH;
+    try {
+      await writeFile(resolve(directory, 'lsof'), '#!/bin/sh\nexit 1\n');
+      await chmod(resolve(directory, 'lsof'), 0o755);
+      process.env.PATH = `${directory}:${previousPath ?? ''}`;
+      return await run();
+    } finally {
+      process.env.PATH = previousPath;
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  it('treats a loopback listener as occupied even when lsof cannot see its process', async () => {
+    for (const host of ['127.0.0.1', '::1']) {
+      const listener = createServer();
+      await new Promise<void>((resolvePromise) => listener.listen({ host, port: 0 }, resolvePromise));
+      const { port } = listener.address() as AddressInfo;
+      try {
+        await expect(withBlindLsof(() => isPortFree(port)), host).resolves.toBe(false);
+      } finally {
+        await new Promise((resolvePromise) => listener.close(resolvePromise));
+      }
+    }
+  });
+
+  it('still reports a closed loopback port as free when lsof cannot see processes', async () => {
+    const listener = createServer();
+    await new Promise<void>((resolvePromise) => listener.listen({ host: '127.0.0.1', port: 0 }, resolvePromise));
+    const { port } = listener.address() as AddressInfo;
+    await new Promise((resolvePromise) => listener.close(resolvePromise));
+    await expect(withBlindLsof(() => isPortFree(port))).resolves.toBe(true);
   });
 });

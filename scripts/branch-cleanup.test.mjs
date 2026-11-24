@@ -1259,7 +1259,7 @@ test('coordination status lists each malformed ledger entry with its owner, loca
       configurations: [],
     })}\n`);
     const { stdout } = await execFileAsync(process.execPath, [
-      join(import.meta.dirname, 'emulator-resource-registry.mjs'), 'status',
+      join(import.meta.dirname, 'emulator-resource-registry.mjs'), 'status', '--no-github',
     ], { encoding: 'utf8', env: { ...process.env, CODEX_COORDINATION_FILE: coordinationFile } });
     const section = stdout.slice(stdout.indexOf('## Malformed ledger entries'));
     assert.notEqual(stdout.indexOf('## Malformed ledger entries'), -1, stdout);

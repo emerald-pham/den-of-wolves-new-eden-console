@@ -1,3 +1,5 @@
+import type { AutomergeStatusGitHub } from './stalled-automerge.mjs';
+
 export const CODEX_COORDINATION_FILE_ENV: string;
 export const COORDINATION_FILE_ENV: string;
 export const COORDINATION_SCHEMA_VERSION: number;
@@ -442,7 +444,13 @@ export function reserveAvailableConfiguredEmulatorSlot(options: {
   readonly availableSlots?: readonly number[];
   readonly portsForSlot?: (slot: number) => readonly number[];
   readonly portCheck?: (port: number) => Promise<boolean>;
+  readonly unusableSlots?: Readonly<Record<number, string>>;
+  readonly onSkip?: (skipped: SkippedEmulatorSlot) => void;
 }): Promise<ConfiguredEmulatorSlot>;
+export interface SkippedEmulatorSlot {
+  readonly slot: number;
+  readonly reason: string;
+}
 export function releaseConfiguredEmulatorSlot(configuration: ConfiguredEmulatorSlot, filePath?: string): Promise<void>;
 export function reserveEmulatorSlot(options: {
   readonly filePath?: string;
@@ -478,3 +486,13 @@ export function validationCommandArguments(command: string): string[];
 export function validationCommandSpec(command: string): ValidationCommandSpec;
 export function runValidationCommand(command: string, cwd: string, options?: Readonly<Record<string, unknown>>): Promise<void>;
 export function normalizeFilePathForValidation(filePath: string): string;
+
+// Owned by stalled-automerge, which imports nothing back from this module.
+export type { AutomergeStatusGitHub } from './stalled-automerge.mjs';
+
+export function coordinationStatusReport(options?: {
+  readonly filePath?: string;
+  readonly includeHistory?: boolean;
+  /** `null` skips GitHub, as `status --no-github` does. */
+  readonly github?: AutomergeStatusGitHub | null;
+}): Promise<string>;

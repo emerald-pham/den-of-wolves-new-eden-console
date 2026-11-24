@@ -15,6 +15,9 @@ const TEST_PATTERN = /(?:^|\/)(?:__tests__|tests)(?:\/|$)|(?:^|\/)[^/]+\.(?:test
 const FIRESTORE_TEST_PATTERN = /^tests\/rules\/.+\.test\.ts$/i;
 const WEB_PATTERN = /^(?:companion\/|casting\/|scripts\/build-casting-companion-core\.mjs$|src\/|public\/|index\.html$|package(?:-lock)?\.json$|tsconfig[^/]*\.json$|vite\.config\.[^/]+$)/i;
 const FUNCTIONS_PATTERN = /^(?:functions\/|companion\/(?:casting|csv|session-contract)\.mjs$|scripts\/build-casting-companion-core\.mjs$)/i;
+// The Functions test type-check config sits in scripts/ so deploy selection
+// treats it as tooling, but only the Functions tests step runs that check.
+const FUNCTIONS_TEST_CONFIG_PATTERN = /^scripts\/tsconfig\.functions-tests\.json$/i;
 const FIRESTORE_PATTERN = /^(?:firestore\.rules|firestore\.indexes\.json)$/i;
 const ROOT_TOOLING_PATTERN = /^(?:scripts\/|config\/|\.github\/|\.githooks\/|eslint\.config\.|vitest\.config\.)/i;
 const UI_RENDER_HARNESS_PATTERN = /^scripts\/prompt-\d+[a-z]?-(?:render|geometry)(?:-[a-z0-9-]+)?\.mjs$/i;
@@ -108,7 +111,7 @@ export function classifyRiskGates(files, { manual = false, versionMetadataOnly =
   const riskWeb = riskProductionFiles.some((file) => WEB_PATTERN.test(file));
   const functions = productionFiles.some((file) => FUNCTIONS_PATTERN.test(file));
   const functionsTests = nonDocumentation.some((file) =>
-    FUNCTIONS_PATTERN.test(file) && TEST_PATTERN.test(file));
+    (FUNCTIONS_PATTERN.test(file) && TEST_PATTERN.test(file)) || FUNCTIONS_TEST_CONFIG_PATTERN.test(file));
   const functionsGate = functions || functionsTests;
   const firestoreTests = nonDocumentation.some((file) => FIRESTORE_TEST_PATTERN.test(file));
   const firestore = productionFiles.some((file) => FIRESTORE_PATTERN.test(file)) || firestoreTests;

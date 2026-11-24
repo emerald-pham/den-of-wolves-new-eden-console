@@ -54,8 +54,9 @@ export function decideAutomerge({ pullRequest, checkRuns, files }) {
 
 // A check reruns as a new run with the same name, and a job whose `if:` was
 // false reports a skipped run. The newest run that was not skipped is the one
-// that counts; only GitHub Actions may report it.
-function latestRun(checkRuns, name, headSha) {
+// that counts; only GitHub Actions may report it. The coordination status
+// report reads a stalled `verify` the same way.
+export function latestRun(checkRuns, name, headSha) {
   const runs = (checkRuns ?? []).filter((run) => run?.name === name &&
     run.head_sha === headSha &&
     run.app?.slug === 'github-actions' &&

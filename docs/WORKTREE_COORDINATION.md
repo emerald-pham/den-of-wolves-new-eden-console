@@ -79,6 +79,13 @@ processes, and port reservations. An old timestamp, missing live process, or
 empty reservation does not prove that another task is safe to stop. Never infer
 stale ownership or safety from age alone.
 
+`coordination:status` ends with a "Stalled automerge pull requests" section:
+open, non-draft PRs into `main` labelled `automerge` whose latest `verify`
+finished without success (cancelled, timed out or failed), or whose head is
+behind `main`, each with the command that unblocks it. It makes one read-only
+GitHub GraphQL query and prints a one-line warning if GitHub cannot be read.
+`npm run coordination:status -- --no-github` skips that read, for offline work.
+
 `--scope` is advisory context. Use `--resources` (or the supported singular
 `--resource` form) for an exclusive shared-resource reservation; central claims
 remain separate from the descriptive scope.
@@ -117,7 +124,14 @@ npm run test:rules
 ```
 
 The configure command checks all Firebase ports plus Vite while holding the
-coordination lock. Do not scan first and select later, mix rows, or release a
+coordination lock. With `auto` it takes the lowest row that no other worktree
+has reserved, that is not known to be unusable, and whose ports are all free.
+A port counts as taken when `lsof` lists a listener or when something accepts
+a connection on `127.0.0.1` or `::1`, because `lsof` cannot see every process.
+The output names each unusable or listening row it passed over and the port
+that blocked it, for example `Skipped emulator slot 1: port 5174 is already
+listening.` Row 6 is never chosen automatically: Node `fetch` refuses its
+Functions port 5061 and Hosting port 5060. Do not scan first and select later, mix rows, or release a
 reservation owned by another worktree. A configured row stays unavailable while
 its owner is active even if no process is listening: unrelated coordination
 updates retire a configured row only after its worktree directory is gone. A
@@ -125,7 +139,7 @@ failed configure step returns only the row it created, restores the worktree's
 displaced row when that slot is still free, and restores only the local files
 it replaced. For a specific free row,
 use `npm run emulators:configure -- <slot 0-14>` only after checking the whole
-row. The wrapper that creates a process reservation owns its teardown and must
+row; an explicit slot skips the unusable-row exclusion, so do not pick row 6. The wrapper that creates a process reservation owns its teardown and must
 forward signals only to its own child process group.
 
 The repository provides these complete rows; each row increments every port by

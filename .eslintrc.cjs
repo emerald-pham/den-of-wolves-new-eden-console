@@ -13,4 +13,19 @@ module.exports = {
     'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
     '@typescript-eslint/consistent-type-imports': 'warn',
   },
+  overrides: [
+    {
+      // A synchronous subprocess holds the vitest worker. Under full-suite load
+      // enough of it outlasts the worker RPC timeout ("Timeout calling
+      // onTaskUpdate"), so a test must yield a macrotask turn first or allowlist
+      // the line with a reason.
+      files: ['src/**/*.test.{ts,tsx}', 'functions/src/**/*.test.ts'],
+      rules: {
+        'no-restricted-syntax': ['error', {
+          selector: 'CallExpression:matches([callee.name=/^(execSync|execFileSync|spawnSync)$/], [callee.property.name=/^(execSync|execFileSync|spawnSync)$/]):not(:function[async=true]:has(AwaitExpression NewExpression[callee.name="Promise"] Identifier[name=/^(setTimeout|setImmediate)$/]) CallExpression)',
+          message: 'Synchronous subprocess work blocks the vitest worker. Yield first in an async test (await new Promise((resolve) => setTimeout(resolve, 0))), use the async API, or allowlist a short call with "// eslint-disable-next-line no-restricted-syntax -- <reason>".',
+        }],
+      },
+    },
+  ],
 };

@@ -314,6 +314,12 @@ its own. Loading a skill returns only its `SKILL.md`; the two companion files
 sit beside it in the skill's base directory. Name skills, never a versioned or
 tool-specific install path.
 
+Dispatch every implementer with the committed
+[implementer brief](IMPLEMENTER_BRIEF.md), adding only the ticket, branch slug,
+base branch, evidence-file path and any line the task changes. It carries setup, test-first,
+checks and the capped handback, whose full evidence goes to a file outside
+the checkout.
+
 ## Routine responsive UI acceptance
 
 For every UI change, map each affected risk to a concrete consumer test or
@@ -408,6 +414,31 @@ While an owner or CI run is active, wait for a meaningful completion, blocker,
 or requested checkpoint. Use a long interruptible wait with a clear owner and
 resume path. Do not loop through short status polls or send updates that only
 say the work is still running.
+
+## Closeout after the automerge label
+
+PR monitoring wakes a session only for failures, conflicts and review comments,
+so a green merge and deploy wake nobody. Once a PR the label will land carries
+`automerge`, schedule one wake-up of this session for the expected CI plus
+deploy time, about 75 minutes:
+
+- Pull request `verify` runs past 30 minutes on private runners and stops at
+  60 ([Actions minutes](../README.md#when-actions-minutes-run-out)).
+- Deploy then reuses that verification for an identical tree or runs it again,
+  and its Firebase step took about 12 minutes for 129 Functions
+  ([PC04 baseline](CHECKPOINT_RELEASE_LEARNINGS.md#pc04-measured-baseline)).
+- Release 0.5.85 took 71 minutes from its last push to a finished Deploy.
+
+On waking, check the merge and the Deploy run, then do the verified closeout:
+check the deployed behavior, close tickets through the
+[tracker](agents/issue-tracker.md) and run
+[automatic branch closeout](LOCAL_STORAGE.md#automatic-branch-closeout). If a
+run is still going, schedule one more wake-up for its remaining time; if that
+one still finds it running, report it as a blocker. Two scheduled wake-ups at
+most keep this a long wait, within the
+[no-polling rule](WORKTREE_COORDINATION.md#optional-coordination). Failures
+reach the session through PR monitoring, so the session learns the outcome
+itself and never asks the owner to report CI results.
 
 ## Release versioning
 

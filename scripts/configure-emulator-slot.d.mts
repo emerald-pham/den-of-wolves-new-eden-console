@@ -1,4 +1,4 @@
-import type { ConfiguredEmulatorSlot } from './emulator-resource-registry.mjs';
+import type { ConfiguredEmulatorSlot, SkippedEmulatorSlot } from './emulator-resource-registry.mjs';
 
 export function configureEmulatorSlot(options?: {
   readonly slot?: number | undefined;
@@ -11,4 +11,5 @@ export function configureEmulatorSlot(options?: {
   readonly localFirebaseConfigPath: string;
   readonly localEnvironmentPath: string;
   readonly coordinationPath: string;
+  readonly skipped: readonly SkippedEmulatorSlot[];
 }>;
