@@ -40,6 +40,7 @@ import {
   deriveValidationProfile,
 } from './validation-profile.mjs';
 import { isVersionMetadataOnlyPackageChange } from './risk-gates.mjs';
+import { STALLED_AUTOMERGE_HEADING, formatStalledAutomergeSection, githubGraphqlCli } from './stalled-automerge.mjs';
 
 export { deriveCopyOnlyValidationProfile } from './validation-profile.mjs';
 export {
@@ -1452,16 +1453,32 @@ function parseOptions(args) {
   return options;
 }
 
-async function status(filePath, includeHistory) {
-  const state = await readCoordinationState(filePath); console.log(`Coordination file: ${filePath}`); console.log(formatCoordinationState(state, { includeHistory }));
+/**
+ * The `coordination:status` report: the local registry, then the open
+ * `automerge` pull requests that are stalled on GitHub, read through `github`
+ * (`null` skips GitHub, for `--no-github`).
+ */
+export async function coordinationStatusReport({ filePath = coordinationFilePath(), includeHistory = false, github = githubGraphqlCli() } = {}) {
+  const state = await readCoordinationState(filePath);
   let payload = null;
   try { payload = JSON.parse(await readFile(filePath, 'utf8')); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
-  console.log(formatMalformedCoordinationEntries(findMalformedCoordinationEntries(payload, filePath)));
+  return [
+    `Coordination file: ${filePath}`,
+    formatCoordinationState(state, { includeHistory }),
+    formatMalformedCoordinationEntries(findMalformedCoordinationEntries(payload, filePath)),
+    github === null ? `${STALLED_AUTOMERGE_HEADING}\n- skipped (--no-github)\n` : await formatStalledAutomergeSection({ github }),
+  ].join('\n');
+}
+
+async function status(filePath, args) {
+  console.log(await coordinationStatusReport({
+    filePath, includeHistory: args.includes('--history'), ...(args.includes('--no-github') ? { github: null } : {}),
+  }));
 }
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (command === 'status') { await status(coordinationFilePath(), args.includes('--history')); return; }
+  if (command === 'status') { await status(coordinationFilePath(), args); return; }
   const options = parseOptions(args); const filePath = resolve(options.file ?? coordinationFilePath()); const lanePath = resolve(options['lane-file'] ?? `${filePath}.release-lane.json`);
   if (command === 'begin') { const entry = await beginCoordinationEntry(filePath, options); console.log(`Registered coordination entry ${entry.id} in ${filePath}.`); return; }
   if (command === 'park') { const entry = await parkCoordinationEntry(filePath, options); console.log(`Parked coordination entry ${entry.id} at ${entry.parked.checkpointSha}.`); return; }
