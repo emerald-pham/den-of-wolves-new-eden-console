@@ -117,6 +117,16 @@ describe('risk-based CI gates', () => {
     });
   });
 
+  it('runs the Functions tests and their type-check when only the type-check exclusion list changed', () => {
+    // The list lives in scripts/ so deploy selection treats it as tooling, but
+    // only the Functions tests step runs the type-check it controls (#529).
+    expect(classifyRiskGates(['scripts/tsconfig.functions-tests.json'])).toMatchObject({
+      functions: true,
+      functionsInstall: true,
+      webBuild: false,
+    });
+  });
+
   it('runs the Functions project when only a Functions test changed', () => {
     expect(classifyRiskGates(['functions/src/roleBriefs.test.ts'])).toMatchObject({
       unit: false,
