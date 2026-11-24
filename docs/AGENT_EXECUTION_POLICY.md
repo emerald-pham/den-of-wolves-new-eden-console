@@ -314,6 +314,11 @@ its own. Loading a skill returns only its `SKILL.md`; the two companion files
 sit beside it in the skill's base directory. Name skills, never a versioned or
 tool-specific install path.
 
+Dispatch every implementer with the committed
+[implementer brief](IMPLEMENTER_BRIEF.md), adding only the ticket, branch slug,
+base branch and any line the task changes. It carries setup, test-first,
+checks and the capped handback, whose full evidence stays in the worktree.
+
 ## Routine responsive UI acceptance
 
 For every UI change, map each affected risk to a concrete consumer test or

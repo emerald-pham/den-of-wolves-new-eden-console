@@ -16,6 +16,7 @@ ledger. The crosswalk maps public issue state to the offline catalog snapshot.
 | Repository workflow, testing, authority and release policy | [CLAUDE.md](../CLAUDE.md) |
 | Agent entry point and required reading | [AGENTS.md](../AGENTS.md) |
 | Delegation, ownership transfer and batched checkpoint releases | [Agent execution policy](AGENT_EXECUTION_POLICY.md) |
+| Implementer subagent setup, checks and capped handback | [Implementer brief](IMPLEMENTER_BRIEF.md) |
 | Proof preflight, runtime ownership, authoritative reads and replay tests | [Proof tooling](agents/proof-tooling.md) |
 | Coordinating several tasks and parent communication | [Campaign playbook](AGENT_CAMPAIGN_PLAYBOOK.md) |
 | Ownership commands and emulator port matrix | [Coordination reference](WORKTREE_COORDINATION.md) |
