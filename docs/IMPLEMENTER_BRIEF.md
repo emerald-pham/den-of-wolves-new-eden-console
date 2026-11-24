@@ -2,7 +2,8 @@
 
 The standing brief for an implementer subagent. The coordinator's dispatch
 names the ticket `<N>`, a branch slug `<slug>`, the base branch `<base>` (an
-integration branch, or `main`), the evidence-file path and any line below this
+integration branch, or `main`), the evidence-file path, for a functional change
+the agreed seams, and any line below this
 task changes; the rest applies as written. [CLAUDE.md](../CLAUDE.md) and the
 [agent execution policy](AGENT_EXECUTION_POLICY.md) still bind.
 
@@ -32,7 +33,12 @@ find goes to the open items of your handback.
 A functional change follows
 [subagent briefs for functional changes](AGENT_EXECUTION_POLICY.md#subagent-briefs-for-functional-changes)
 and CLAUDE.md "Testing and review": a test commit you watched go red, then the
-code commit. Guidance-only work takes a consistency review instead.
+code commit. Use the `mattpocock-skills:tdd` skill at the ticket's agreed
+seams, which the dispatch names, and read its `tests.md` and `mocking.md`
+before the first test; they sit beside `SKILL.md` in the skill's base
+directory. If the seams are missing or wrong, ask the coordinator instead of
+choosing your own.
+Guidance-only work takes a consistency review instead.
 
 ## Commits and branch
 
