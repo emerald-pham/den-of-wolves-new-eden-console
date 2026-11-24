@@ -55,8 +55,10 @@ Guidance-only work takes a consistency review instead.
 Run the focused checks for what you changed, chosen from the typical checks in
 CLAUDE.md "Testing and review".
 Several implementers share this machine, so run the full `npm test` only when
-the ticket needs it. A failure that passes when its file runs alone is load
-noise: record it in one line and move on.
+the ticket needs it. A failure that passes when its file runs alone still goes
+in the handback: one line in the final reply naming its file and test name, and
+the load conditions (what else ran, and how) in the evidence file. It is never
+dropped silently.
 
 Before handing back, run `git fetch origin && git merge origin/<base>`, resolve
 conflicts, rerun the checks the merge affected and push. Checks are done when
