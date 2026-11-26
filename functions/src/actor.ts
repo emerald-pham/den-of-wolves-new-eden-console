@@ -187,6 +187,26 @@ export function isActiveSessionMember(player: ActorRecord, now: Date = new Date(
   return playerRecordMeetsWithTruthyKick(['active-player'], player, now);
 }
 
+/**
+ * The caller's own player record, in a helper that decides whether the caller
+ * may act (#469): the record is the caller's, by uid, and meets these record
+ * requirements. It keeps the rule those helpers always applied, from
+ * `isActivePlayer`: only a truthy `kickedAt` counts as kicked.
+ */
+export function callerRecordMeets<T extends ActorRecord>(
+  requirements: readonly PlayerRecordRequirement[],
+  player: T | undefined,
+  uid: string,
+  now: Date = new Date(),
+): player is T {
+  return player?.exists === true && player.id === uid && playerRecordMeetsWithTruthyKick(requirements, player, now);
+}
+
+/** A record that carries a kick mark: any stored `kickedAt` that is not null. */
+export function isKickedRecord(player: ActorRecord): boolean {
+  return player.exists && player.get('kickedAt') != null;
+}
+
 /** The sign-in wording shared by every action that names none of its own. */
 const SIGN_IN_TO_JOIN = 'Sign in before joining a session.';
 
