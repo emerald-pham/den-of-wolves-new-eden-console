@@ -52,7 +52,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { commandError } from './commandErrors';
+import { commandError, REQUEST_RECOVERY_GUIDANCE } from './commandErrors';
 import {
   DEMO_COMPLETE_RESULT,
   getSinglePlayerDemoAdvanceBoundary,
@@ -802,7 +802,6 @@ import {
 } from './commandIdempotency';
 import {
   legacyCommandPaths,
-  REQUEST_RECOVERY_GUIDANCE,
   runCommandReceipt,
   type AdmissionDenial,
   type CommandReplayAudit,

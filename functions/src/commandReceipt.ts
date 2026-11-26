@@ -15,7 +15,7 @@ import {
   type DeclaredActionName,
 } from './actionAdmission';
 import { admitActor, type ActorDenial, type ActorSnapshots } from './actor';
-import { commandError, type CommandErrorKind } from './commandErrors';
+import { commandError, REQUEST_RECOVERY_GUIDANCE, type CommandErrorKind } from './commandErrors';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 
@@ -325,10 +325,6 @@ function enforceDeclaredRevision<R>(
     ? undefined
     : { kind: 'stale', reply: admission.revision.stale() };
 }
-
-/** What a player should do after a request id conflict, kept in every such refusal. */
-export const REQUEST_RECOVERY_GUIDANCE =
-  'Refresh or resume the authoritative result before retrying; start a new action only after confirming the intended action was not applied.';
 
 function conflict(message: string) {
   return commandError('failed-precondition', message, 'conflict');
