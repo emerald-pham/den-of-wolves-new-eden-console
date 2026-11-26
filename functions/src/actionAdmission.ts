@@ -1951,7 +1951,9 @@ export const ACTION_ADMISSION = {
       'required); session not closed or retiring; no other active membership; rate limited.',
   },
   retargetShuttleTransit: {
-    actor: [['active-player', 'not-escaping', 'console-holder']],
+    // The holder is checked by a new retarget's domain step, as before; escape
+    // is refused only for a player, so it is the handler's.
+    actor: [['active-player']],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
@@ -1960,6 +1962,8 @@ export const ACTION_ADMISSION = {
       'only when role is player; open airspace; expectedCycle also compared.',
     openQuestion: 'retargetShuttleTransit does not require role player, while ' +
       'requestShuttleDeparture, beginShuttleTransit and completeShuttleArrival do.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement and, for role ' +
+      'player, an escape are refused, then the SNN Press shuttle while Press is disabled.',
   },
   revealAndroidProof: {
     actor: [['active-player', 'player-role']],
