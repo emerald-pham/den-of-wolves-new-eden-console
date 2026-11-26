@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 type Fields = Record<string, unknown>;
+type SystemHistory = Record<string, Record<string, Fields | undefined> | undefined>;
 
 const mock = vi.hoisted(() => {
   const applyFields = (previous: Fields, fields: Fields, mergeMaps = false): Fields => {
@@ -22,7 +23,7 @@ const mock = vi.hoisted(() => {
   const snapshot = (target: { path: string; id: string; collection?: boolean }) => {
     if (target.collection) {
       const prefix = `${target.path}/`;
-      return { docs: [...documents.keys()].flatMap((path) => {
+      return { docs: [...documents.keys()].flatMap((path): unknown[] => {
         const remainder = path.startsWith(prefix) ? path.slice(prefix.length) : '';
         return remainder && !remainder.includes('/') ? [snapshot(ref(path))] : [];
       }) };
@@ -141,7 +142,7 @@ it('resolves one private fact and publishes its coordinate only to the request-t
   expect(navigation.scoutedCoordinatesByShip).toEqual({ aegis: ['0408'] });
   expect(navigation.revision).toBe(6);
   expect(navigation.createdAt).toBe('original-navigation-creation');
-  expect(navigation.systemHistory?.aegis?.['0408']?.candidateDiscovery).toEqual({
+  expect((navigation.systemHistory as SystemHistory | undefined)?.aegis?.['0408']?.candidateDiscovery).toEqual({
     id: 'scout-scan-1', occurredAt: '2026-09-27T21:40:00.000Z',
     code: 'O', title: 'Deep Nebula', source: 'scout',
   });
@@ -158,7 +159,7 @@ it('resolves one private fact and publishes its coordinate only to the request-t
 
   await expect(resolvePendingScoutRequest.run(gmRequest())).resolves.toMatchObject({ status: 'replayed' });
   expect(mock.documents.get('sessions/s1/serverState/navigation')?.revision).toBe(6);
-  expect(mock.documents.get('sessions/s1/serverState/navigation')?.systemHistory?.aegis?.['0408']?.candidateDiscovery)
+  expect((mock.documents.get('sessions/s1/serverState/navigation')?.systemHistory as SystemHistory | undefined)?.aegis?.['0408']?.candidateDiscovery)
     .toEqual({
       id: 'scout-scan-1', occurredAt: '2026-09-27T21:40:00.000Z',
       code: 'O', title: 'Deep Nebula', source: 'scout',

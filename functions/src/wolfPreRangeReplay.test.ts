@@ -70,9 +70,9 @@ describe('attack-bound pre-range mutation composition', () => {
       commanderRangeAdjustments: { 'medium-range': f.commander },
       ranges: [long.receipt, medium.receipt, short.receipt], phase: startTurnPhase(f.turn, 1_000), now: 2_000,
       targetRing: CORE_WOLF_TARGET_RING, boardingDefence: ['aegis', 'quellon'].map(target => ({ target, securityTeams: 0 })), forceFieldTargetId: null,
-      fleetState: Object.fromEntries(CORE_WOLF_TARGET_RING.map(target => [target, {
+      fleetState: Object.fromEntries(CORE_WOLF_TARGET_RING.map((target): [WolfFleetTargetId, FleetCombatState] => [target, {
         damage: { damagedSystemIds: [], destroyed: false }, population: INITIAL_SHIP_SURVIVORS[target]!,
-      }])) as Record<WolfFleetTargetId, FleetCombatState>, randomInt: () => 0,
+      }])), randomInt: () => 0,
     } as unknown as Parameters<typeof finalizeWolfAttack>[0]);
     expect(resolved.boarding).toEqual(expect.arrayContaining([expect.objectContaining({ target: 'quellon', baseBoardingParties: 4 })]));
     expect(resolved.fighterAce).toMatchObject({ requestId: f.ace.requestId, rosterBefore: f.ace.rosterBefore });

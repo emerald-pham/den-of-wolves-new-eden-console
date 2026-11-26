@@ -59,6 +59,7 @@ describe('Macaw repairs', () => {
 
   it('requires fuel for a second ship and rejects malformed history', () => {
     const first = resolveMacawRepair(base);
+    if (first.status !== 'ready') throw new Error('Expected the first Macaw repair to be ready.');
     expect(() => resolveMacawRepair({
       ...base, expectedRepairRevision: 1, expectedHostShipId: 'aegis', fuelled: false,
       systemIds: ['reactor'],

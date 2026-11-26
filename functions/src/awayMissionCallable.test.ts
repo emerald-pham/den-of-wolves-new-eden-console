@@ -26,7 +26,7 @@ const mock = vi.hoisted(() => ({
   supportViews: [] as Array<{ id: string; fields: Record<string, unknown> }>,
   shuttleDockings: [] as Array<{ shuttleId: string; shipId: string; dockedAt: string }>,
   shuttleMovements: {} as Record<string, Record<string, unknown>>,
-  pdfEscortWingState: undefined as Record<string, unknown> | undefined,
+  pdfEscortWingState: undefined as object | undefined,
   capybaraAdmitted: false,
   expansionCapybara: false,
   navigationState: {} as Record<string, unknown>,
@@ -138,13 +138,14 @@ const defaultOpportunity = {
   sourceCycle: 2,
 };
 
-function snapshot(fields: Record<string, unknown>, path: string, exists = true) {
+function snapshot(fields: object, path: string, exists = true) {
+  const values: Record<string, unknown> = { ...fields };
   return {
     exists,
     id: path.split('/').at(-1),
     ref: { path },
     data: () => fields,
-    get: (field: string) => fields[field],
+    get: (field: string) => values[field],
   };
 }
 

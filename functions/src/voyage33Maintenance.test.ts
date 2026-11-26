@@ -32,7 +32,7 @@ describe('Voyage 33-0 maintenance', () => {
     for (const action of actions) {
       const next = advanceVoyage33Maintenance({
         state, expectedRevision: state.cycle.revision, currentTurn: 1,
-        hostResources: resources, now: '2026-09-19T00:00:00.000Z', ...action,
+        hostResources: resources, rolls: [], now: '2026-09-19T00:00:00.000Z', ...action,
       });
       state = next.state;
       resources = next.hostResources;
@@ -53,7 +53,7 @@ describe('Voyage 33-0 maintenance', () => {
     ] as const) {
       state = advanceVoyage33Maintenance({
         state, expectedRevision: state.cycle.revision, currentTurn: 1,
-        hostResources, now: '2026-09-19T00:00:00.000Z', ...action,
+        hostResources, rolls: [], now: '2026-09-19T00:00:00.000Z', ...action,
       }).state;
     }
     const failed = advanceVoyage33Maintenance({

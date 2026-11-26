@@ -21,8 +21,7 @@ it('compares attendance to the private posse calculation without returning suspi
 });
 
 it('resolves Fighter Ace dice and source-specific fighter and pilot outcomes', () => {
-  const resolvePdfFighterAceCombat = specialistFunctions.resolvePdfFighterAceCombat as
-    (input: Record<string, unknown>) => Record<string, unknown>;
+  const resolvePdfFighterAceCombat = specialistFunctions.resolvePdfFighterAceCombat;
   const cruiser = { instanceId: '2:wolf-cruiser', shipId: 'wolf-cruiser', damageTaken: 1, destroyed: false };
   expect(resolvePdfFighterAceCombat({ range: 'long', target: cruiser, rolls: [3, 2, 4] })).toMatchObject({
     damage: 2, targetDestroyed: true, fighterDestroyed: false, aceDied: false,
@@ -44,11 +43,10 @@ it('resolves Fighter Ace dice and source-specific fighter and pilot outcomes', (
 });
 
 it('applies only actual Fighter Ace damage to the authoritative attack roster', () => {
-  const applyPdfFighterAceResults = specialistFunctions.applyPdfFighterAceResults as
-    (roster: readonly Record<string, unknown>[], results: readonly Record<string, unknown>[]) => readonly Record<string, unknown>[];
+  const applyPdfFighterAceResults = specialistFunctions.applyPdfFighterAceResults;
   const roster = [
-    { instanceId: '0:wolf-fighter-wing', shipId: 'wolf-fighter-wing', target: 'shepherd', damageTaken: 0, destroyed: false },
-    { instanceId: '2:wolf-cruiser', shipId: 'wolf-cruiser', target: 'quellon', damageTaken: 1, destroyed: false },
+    { instanceId: '0:wolf-fighter-wing', shipId: 'wolf-fighter-wing' as const, target: 'shepherd', damageTaken: 0, destroyed: false },
+    { instanceId: '2:wolf-cruiser', shipId: 'wolf-cruiser' as const, target: 'quellon', damageTaken: 1, destroyed: false },
   ];
   expect(applyPdfFighterAceResults(roster, [
     { instanceId: '2:wolf-cruiser', shipId: 'wolf-cruiser', damage: 2, destroyed: true },
@@ -63,8 +61,7 @@ it('applies only actual Fighter Ace damage to the authoritative attack roster', 
 });
 
 it('binds a hosted maintenance die to one current GM-attested Team visit outside Dione', () => {
-  const createHostedMaintenanceGrant = specialistFunctions.createHostedMaintenanceGrant as
-    (input: Record<string, unknown>) => Record<string, unknown>;
+  const createHostedMaintenanceGrant = specialistFunctions.createHostedMaintenanceGrant;
   const grant = createHostedMaintenanceGrant({
     sessionId: 'session-1', cycle: 3, hostUid: 'host-1', hostRoleId: 'vip-host',
     hostShipId: 'dione', destinationShipId: 'aegis', destinationActive: true,
@@ -86,8 +83,7 @@ it('binds a hosted maintenance die to one current GM-attested Team visit outside
 });
 
 it('consumes a hosted maintenance reroll exactly once in its bound ship and cycle', () => {
-  const consumeHostedMaintenanceGrant = specialistFunctions.consumeHostedMaintenanceGrant as
-    (grant: unknown, input: Record<string, unknown>) => Record<string, unknown>;
+  const consumeHostedMaintenanceGrant = specialistFunctions.consumeHostedMaintenanceGrant;
   const grant = {
     type: 'vip-host-maintenance-grant', sessionId: 'session-1', hostUid: 'host-1',
     shipId: 'aegis', cycle: 3, status: 'available', revision: 1, attestedByUid: 'gm-1',
@@ -101,10 +97,8 @@ it('consumes a hosted maintenance reroll exactly once in its bound ship and cycl
 });
 
 it('binds an explicit commander permission to one live source slot and the current Ace', () => {
-  const createPdfFighterAcePermission = specialistFunctions.createPdfFighterAcePermission as
-    (input: Record<string, unknown>) => Record<string, unknown>;
-  const requirePdfFighterAcePermission = specialistFunctions.requirePdfFighterAcePermission as
-    (permission: unknown, expected: Record<string, unknown>) => Record<string, unknown>;
+  const createPdfFighterAcePermission = specialistFunctions.createPdfFighterAcePermission;
+  const requirePdfFighterAcePermission = specialistFunctions.requirePdfFighterAcePermission;
   const permission = createPdfFighterAcePermission({
     attackId: 'attack-1', turn: 4, sourceId: 'fighter-wing-alpha', fighterIndex: 2,
     aceUid: 'ace-1', actorUid: 'commander-1', actorRoleId: 'wing-commander',
@@ -138,8 +132,7 @@ it('binds an explicit commander permission to one live source slot and the curre
 });
 
 it('validates an immutable Fighter Ace receipt against its permission, targets, outcome, and durable source loss', () => {
-  const requirePdfFighterAceActionReceipt = specialistFunctions.requirePdfFighterAceActionReceipt as
-    (receipt: unknown, expected?: Record<string, unknown>) => Record<string, unknown>;
+  const requirePdfFighterAceActionReceipt = specialistFunctions.requirePdfFighterAceActionReceipt;
   const permission = {
     type: 'pdf-fighter-ace-permission', attackId: 'attack-1', turn: 4,
     sourceId: 'fighter-wing-alpha', fighterIndex: 2, aceUid: 'ace-1',
@@ -157,7 +150,7 @@ it('validates an immutable Fighter Ace receipt against its permission, targets, 
     resolvedTargetShift: null,
     rosterBefore: [
       { instanceId: '0:wolf-fighter-wing', shipId: 'wolf-fighter-wing', target: 'aegis', damageTaken: 0, destroyed: false },
-      { instanceId: '2:wolf-cruiser', shipId: 'wolf-cruiser', target: 'quellon', damageTaken: 1, destroyed: false },
+      { instanceId: '2:wolf-cruiser', shipId: 'wolf-cruiser' as const, target: 'quellon', damageTaken: 1, destroyed: false },
     ],
     targetResults: [{ instanceId: '2:wolf-cruiser', shipId: 'wolf-cruiser', damage: 2, destroyed: true }],
     sourceStateBefore: before,

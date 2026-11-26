@@ -134,7 +134,7 @@ it('does not write a Capybara result when its damage deck is exhausted', async (
   mock.grantShip = 'capybara';
   mock.damage = {
     capybara: {
-      damagedSystemIds: SHIP_DAMAGE_DECKS.capybara.map(({ systemId }) => systemId),
+      damagedSystemIds: SHIP_DAMAGE_DECKS.capybara!.map(({ systemId }) => systemId),
       destroyed: false,
     },
   };
@@ -547,7 +547,7 @@ it.each([
   mock.grantShip = shipId;
   mock.survivors = { [shipId]: 1000 };
   mock.damage = {
-    [shipId]: { damagedSystemIds: SHIP_DAMAGE_DECKS[shipId].map(card => card.systemId), destroyed: false },
+    [shipId]: { damagedSystemIds: SHIP_DAMAGE_DECKS[shipId]!.map(card => card.systemId), destroyed: false },
   };
   await expect(addShipDamage.run(damageRequest({ ...data, shipId }))).resolves.toMatchObject({
     destroyed: true, actorUid: 'u1', vesselId: shipId, idempotencyKey: 'test-damage', revision: 1,
@@ -572,7 +572,7 @@ it.each([
 it('retains holder-owned shuttles and removes their destroyed AEGIS dock atomically', async () => {
   mock.damage = {
     aegis: {
-      damagedSystemIds: SHIP_DAMAGE_DECKS.aegis.map(card => card.systemId),
+      damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId),
       destroyed: false,
     },
   };
@@ -634,7 +634,7 @@ it.each([
 ] as const)('rejects %s before any destruction write', async (_name, custody) => {
   mock.damage = {
     aegis: {
-      damagedSystemIds: SHIP_DAMAGE_DECKS.aegis.map(card => card.systemId),
+      damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId),
       destroyed: false,
     },
   };
@@ -706,7 +706,7 @@ it('does not advance or emit another catastrophe when a destroyed ship is drawn 
 
 it('records a missing catastrophe event without advancing an already-destroyed ship revision', async () => {
   mock.damage = {
-    aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis.map(({ systemId }) => systemId), destroyed: true },
+    aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId), destroyed: true },
   };
   mock.vesselActionRevisions = { aegis: 4 };
   const previous = mock.get.getMockImplementation()!;
@@ -757,7 +757,7 @@ it('commits total fleet loss atomically when the final active full ship is destr
   mock.currentTurn = 0;
   mock.damage = {
     aegis: {
-      damagedSystemIds: SHIP_DAMAGE_DECKS.aegis.map(({ systemId }) => systemId),
+      damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId),
       destroyed: false,
     },
   };

@@ -116,7 +116,7 @@ it('commits early ECM construction but requires completed research before its on
 
 it('builds an unbuilt ECM for five materials after full research and replays without another debit', async () => {
   put('sessions/s1/serverState/endeavourResearch', { 'ecm-device': 5 });
-  (session().shipResources as Record<string, Fields>).shepherd.materials = 5;
+  (session().shipResources as Record<string, Fields>).shepherd!.materials = 5;
 
   const before = await readEndeavourResearchWorkspace.run(request({ sessionId: 's1' }));
   expect(before.scienceDevices).toMatchObject({ ecmBuilt: false, buildCosts: { 'ecm-device': 5 } });
@@ -142,7 +142,7 @@ it('builds an unbuilt ECM for five materials after full research and replays wit
 
 it('rejects the completed-track ECM price when only four materials remain without mutation', async () => {
   put('sessions/s1/serverState/endeavourResearch', { 'ecm-device': 5 });
-  (session().shipResources as Record<string, Fields>).shepherd.materials = 4;
+  (session().shipResources as Record<string, Fields>).shepherd!.materials = 4;
 
   await expect(buildEndeavourScienceDevice.run(request({ ...command, requestId: 'unaffordable-final-ecm' })))
     .rejects.toMatchObject({ code: 'failed-precondition', message: 'Shepherd does not have enough materials for this science device.' });
@@ -241,7 +241,7 @@ it('serializes competing construction requests so only one debit and Built state
 
 it.each(['ecm-device', 'wolf-agent-detector'])('rejects insufficient materials for %s without a receipt or Built state', async (deviceId) => {
   put('sessions/s1/serverState/endeavourResearch', { 'wolf-agent-detector': 2 });
-  (session().shipResources as Record<string, Fields>).shepherd.materials = 17;
+  (session().shipResources as Record<string, Fields>).shepherd!.materials = 17;
   await expect(buildEndeavourScienceDevice.run(request({ ...command, deviceId })))
     .rejects.toMatchObject({ code: 'failed-precondition' }); noWrites();
 });
@@ -285,7 +285,7 @@ it('rejects malformed or forged inventories, progress, construction and commands
   put('sessions/s1/serverState/endeavourScienceDevices', { revision: 1, ecmBuilt: false, detectorBuilt: false });
   await expect(buildEndeavourScienceDevice.run(request(command))).rejects.toMatchObject({ code: 'failed-precondition' });
   mock.documents.delete('sessions/s1/serverState/endeavourScienceDevices');
-  (session().shipResources as Record<string, Fields>).shepherd.materials = -1;
+  (session().shipResources as Record<string, Fields>).shepherd!.materials = -1;
   await expect(buildEndeavourScienceDevice.run(request(command))).rejects.toMatchObject({ code: 'failed-precondition' }); noWrites();
 });
 

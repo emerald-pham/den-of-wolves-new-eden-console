@@ -63,6 +63,7 @@ vi.mock('firebase-admin/firestore', () => ({
   FieldValue: { serverTimestamp: () => 'server-time' },
   Timestamp: class MockTimestamp {
     constructor(private readonly value: Date) {}
+    static fromDate(value: Date) { return new MockTimestamp(value); }
     static now() { return new MockTimestamp(new Date()); }
     toDate() { return this.value; }
   },
@@ -404,7 +405,7 @@ it.each([
   ['an escaping base Capybara Captain', { escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'destroyed-1', revision: 2, fleeRequestId: 'flee-1' } }],
   ['a kicked base Capybara Captain', { kickedAt: 'kicked' }],
   ['a disconnected base Capybara Captain', { connected: false }],
-  ['a base Capybara Captain with stale presence', { lastSeenAt: new Timestamp(new Date(Date.now() - 60_000)) }],
+  ['a base Capybara Captain with stale presence', { lastSeenAt: Timestamp.fromDate(new Date(Date.now() - 60_000)) }],
 ] as const)('refuses %s before writing', async (_label, change) => {
   Object.assign(mock.documents.get('sessions/s1/players/captain')!, change);
   const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;

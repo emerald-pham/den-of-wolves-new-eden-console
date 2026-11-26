@@ -293,7 +293,7 @@ function dependencies(store: FakeStore, options: { readonly d6?: number; readonl
   return { ...callables, get randomCalls() { return randomCalls; }, get d6Calls() { return d6Calls; } };
 }
 
-const commandRequest = (uid: string, data: Fields) => ({ auth: { uid }, data: { sessionId: SESSION_ID, missionId: MISSION_ID, ...data } });
+const commandRequest = (uid: string, data: Fields): { auth: { uid: string }; data: Fields } => ({ auth: { uid }, data: { sessionId: SESSION_ID, missionId: MISSION_ID, ...data } });
 
 function currentRevision(store: FakeStore): number {
   return store.records.get(paths().mission)?.revision as number;
@@ -497,7 +497,7 @@ it('executes every lifecycle command, keeps the deck cursor and projections atom
     paths().alicePointer, paths().bobPointer,
   ]));
   // The secret d6 (X = 6) stays authoritative in the server-only record.
-  expect(store.records.get(paths().mission)?.lifecycleRecord.outcomes).toEqual([
+  expect((store.records.get(paths().mission)!.lifecycleRecord as Fields).outcomes).toEqual([
     expect.objectContaining({ opportunityId: 'K-1', difficulty: 30, criticalThreshold: 40 }),
   ]);
   for (let retry = 0; retry < 3; retry += 1) {

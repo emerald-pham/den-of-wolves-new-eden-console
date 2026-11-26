@@ -106,13 +106,13 @@ describe('Boa choice store', () => {
     const DEAL = { sessionId: SESSION, opportunityId: ARRIVAL, missionId: `mission-${ARRIVAL}`,
       requestId: 'deal-1', cycle: 2, timestamp: 'server-time', deleteField: DELETE_FIELD };
 
-    async function dealSelection(location = OPPORTUNITY) {
+    async function dealSelection(location: Parameters<typeof store.selectionForDeal>[2] = OPPORTUNITY) {
       return store.selectionForDeal(
         await store.readChoice(memory.transaction, SESSION, ARRIVAL), SESSION, location, MISSION_TASK_IDS);
     }
 
     /** Settle the choice the way the deal does: its session fields join the deal's own session update. */
-    async function settle(location = OPPORTUNITY, facts = APPLICABLE) {
+    async function settle(location: Parameters<typeof store.selectionForDeal>[2] = OPPORTUNITY, facts = APPLICABLE) {
       const selection = await dealSelection(location);
       if (selection.status !== 'pending') throw new Error(`Expected a pending choice, got ${selection.status}`);
       const lapseReason = store.lapseReasonAtDeal(selection, facts);

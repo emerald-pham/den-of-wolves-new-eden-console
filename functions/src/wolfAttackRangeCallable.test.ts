@@ -4,7 +4,7 @@ import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { wolfThreatComposition } from './wolfThreatProtocol';
 import { CORE_WOLF_TARGET_RING, EXPANDED_WOLF_TARGET_RING } from './wolfCombatMath';
-import { resolveLockedWolfRange, resolveWolfRange, resolveWolfTargeting, wolfCombatRoster } from './wolfCombatMath';
+import { resolveLockedWolfRange, resolveWolfRange, resolveWolfTargeting, wolfCombatRoster, type WolfCombatShip } from './wolfCombatMath';
 import { projectWolfAttackMemberView } from './wolfAttackAudience';
 
 type Fields = Record<string, unknown>;
@@ -396,7 +396,7 @@ it('joins committed PDF and Maliades Medium attacks into one EO lock and one ran
   expect(entropy.randomInt).not.toHaveBeenCalled();
 
   const eoView = await getWolfRangeActionChoice.run(request({ sessionId: 's1' }, 'xo-1'));
-  expect(eoView.eligibleActions.map(({ actionId }) => actionId)).not.toEqual(expect.arrayContaining([
+  expect(eoView.eligibleActions.map(({ actionId }: { actionId: string }) => actionId)).not.toEqual(expect.arrayContaining([
     'pdf-escort-wing-medium-0', 'maliades-medium-0',
   ]));
   const committed = await commitWolfRangeActionChoice.run(request({
@@ -404,7 +404,7 @@ it('joins committed PDF and Maliades Medium attacks into one EO lock and one ran
     range: 'medium-range', actionIds: [],
   }, 'xo-1'));
   expect(committed).toMatchObject({ choiceStatus: 'passed', currentStep: 'short-range' });
-  expect(committed.hitSlots.map(({ actionId }) => actionId)).toEqual([
+  expect(committed.hitSlots.map(({ actionId }: { actionId: string }) => actionId)).toEqual([
     'pdf-escort-wing-medium-0', 'maliades-medium-0',
   ]);
   expect(entropy.randomInt).toHaveBeenCalledTimes(2);
@@ -647,7 +647,7 @@ it('rolls committed fighter Medium attacks against the chosen Wolf contact and r
     range: 'medium-range',
     dice: [{ actionId: 'aegis-alpha-wing-medium-0', sourceId: 'aegis-alpha-wing', rolls: [6], successes: 1, damage: 1 }],
     assignments: [{ actionId: 'aegis-alpha-wing-medium-0', targetInstanceIds: [(resolved.combatRoster as Array<Fields>)[0]!.instanceId] }],
-    damageByInstance: { [(resolved.combatRoster as Array<Fields>)[0]!.instanceId]: 1 },
+    damageByInstance: { [(resolved.combatRoster as Array<{ instanceId: string }>)[0]!.instanceId]: 1 },
   });
   expect(entropy.randomInt).toHaveBeenCalledTimes(1);
 });
@@ -738,7 +738,7 @@ it('applies the Wing Commander Medium target and shift choices inside the EO ran
   const fighterView = await getWolfFighterRangeActionChoice.run(request({ sessionId: 's1', range: 'medium-range',
     sourceId: 'fighter-wing-alpha' }, 'wc-1'));
   const attackedContact = fighterView.targets[0]!.instanceId;
-  const chosenTarget = (testState.documents.get('sessions/s1/wolfAttackState/current')!.combatRoster as Array<{ instanceId: string }>)[
+  const chosenTarget = (testState.documents.get('sessions/s1/wolfAttackState/current')!.combatRoster as Array<{ instanceId: string; target: string }>)[
     Number(attackedContact.replace('contact-', '')) - 1]!;
   await commitWolfFighterRangeActionChoice.run(request({ sessionId: 's1', requestId: 'eo-medium-wing-choice',
     expectedTurn: 1, expectedRevision: fighterView.revision, range: 'medium-range', sourceId: 'fighter-wing-alpha',
@@ -1382,7 +1382,7 @@ it('marks a charged range unavailable and continues when the fleet configuration
   const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(state).toMatchObject({ currentStep: 'medium-range', revision: 5,
     rangeDecisions: { 'long-range': { status: 'unavailable', reason: 'no-configured-executive-officer' } } });
-  expect(testState.documents.get('sessions/s1').maintenanceCycles).toMatchObject({
+  expect(testState.documents.get('sessions/s1')!.maintenanceCycles).toMatchObject({
     aegis: { charges: ['missile-launchers', 'point-defence-lasers'] },
   });
   expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/auto-long-range-1'))
@@ -1423,7 +1423,7 @@ it('does not leave charged Command and Control ownerless when no Executive Offic
   });
   expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/auto-targeting-1'))
     .toMatchObject({ commandAndControl: 'unavailable', reason: 'no-configured-executive-officer' });
-  expect(testState.documents.get('sessions/s1').maintenanceCycles).toMatchObject({
+  expect(testState.documents.get('sessions/s1')!.maintenanceCycles).toMatchObject({
     aegis: { charges: ['command-and-control'] },
   });
 });
@@ -1756,7 +1756,7 @@ it('bounds the boarding choice by current resources and holds it during a sessio
     timerPause: { reason: 'turn-interstitial', pausedAt: '2026-10-02T12:00:00.000Z', remainingMs: 5000 } } });
   await expect(getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
-  expect((testState.documents.get('sessions/s1').shipResources as Fields).aegis)
+  expect((testState.documents.get('sessions/s1')!.shipResources as Fields).aegis)
     .toMatchObject({ securityTeams: 4 });
 });
 
@@ -2119,7 +2119,7 @@ it('combines source choices in one locked range and guides Short Wing coverage a
   expect(lockedDice).toContainEqual(expect.objectContaining({ actionId: 'boa-short-range', successes: 1 }));
   const assigned = await assignWolfRangeTargets.run(request({ sessionId: 's1', requestId: 'ordinary-support-short-assign',
     expectedTurn: 1, expectedRevision: assignmentView.revision, range: 'short-range',
-    assignments: assignmentView.hitSlots.map(slot => ({ actionId: slot.actionId,
+    assignments: assignmentView.hitSlots.map((slot: { actionId: string }) => ({ actionId: slot.actionId,
       contactIds: slot.actionId === 'highwall-short-range' ? ['contact-2'] : ['contact-3', 'contact-4', 'contact-5'] })),
   }));
   expect(assigned).toMatchObject({ currentStep: 'boarding' });
@@ -2155,7 +2155,7 @@ async function commitSupportMisses(): Promise<unknown[]> {
   ]);
   await assignWolfRangeTargets.run(request({ sessionId: 's1', requestId: 'support-misses-assign',
     expectedTurn: 1, expectedRevision: locked.revision, range: 'short-range',
-    assignments: locked.hitSlots.map(({ actionId }) => ({ actionId, contactIds: [] })) }));
+    assignments: locked.hitSlots.map(({ actionId }: { actionId: string }) => ({ actionId, contactIds: [] })) }));
   expect(entropy.randomInt).toHaveBeenCalledTimes(4);
   return testState.documents.get('sessions/s1/wolfAttackState/current')!.memberResults as unknown[];
 }
@@ -2228,7 +2228,7 @@ it('automatically opens and restages the exact surviving P Station force in the 
     activeVesselIds: [...session.activeVesselIds as string[], 'capybara'] });
   const statePath = 'sessions/s1/wolfAttackState/current';
   const state = testState.documents.get(statePath)!;
-  const roster = state.combatRoster as Array<{ instanceId: string; shipId: string; target: string; damageTaken: number; destroyed: boolean }>;
+  const roster = state.combatRoster as WolfCombatShip[];
   const snapshot = roster.map(({ instanceId, target }) => ({ instanceId, target }));
   const zeroDamage = (range: 'medium-range' | 'short-range') => ({ range, targetSnapshot: snapshot, targetShifts: [],
     dice: [], assignments: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
@@ -2299,7 +2299,7 @@ it('stops the P Station repeat without opening a due window when no Wolf ships s
     activeVesselIds: [...session.activeVesselIds as string[], 'capybara'] });
   const statePath = 'sessions/s1/wolfAttackState/current';
   const state = testState.documents.get(statePath)!;
-  const roster = state.combatRoster as Array<{ instanceId: string; shipId: string; target: string; damageTaken: number; destroyed: boolean }>;
+  const roster = state.combatRoster as WolfCombatShip[];
   const snapshot = roster.map(({ instanceId, target }) => ({ instanceId, target }));
   const emptyRange = (range: 'medium-range' | 'short-range') => ({ range, targetSnapshot: snapshot, targetShifts: [],
     dice: [], assignments: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
@@ -2416,7 +2416,7 @@ it('does not replay a support choice after current shuttle custody changes revis
   await commitWolfRangeSupportActionChoice.run(request(payload, 'miner-1'));
   const updateCount = testState.update.mock.calls.length;
   const session = testState.documents.get('sessions/s1')!;
-  put('sessions/s1', { ...session, shuttleControl: { ...session.shuttleControl,
+  put('sessions/s1', { ...session, shuttleControl: { ...(session.shuttleControl as Fields),
     highwall: { ...(session.shuttleControl as Fields).highwall as Fields, revision: 3 } } });
 
   await expect(commitWolfRangeSupportActionChoice.run(request(payload, 'miner-1')))
@@ -2530,7 +2530,7 @@ it('publishes each assigned support hit once with its printed source label', asy
     requestId: 'support-results-lock', expectedTurn: 1, expectedRevision: view.revision,
     range: 'short-range', actionIds: [] }));
   const payload = { sessionId: 's1', requestId: 'support-results-assign', expectedTurn: 1,
-    expectedRevision: locked.revision, range: 'short-range', assignments: locked.hitSlots.map(slot => ({
+    expectedRevision: locked.revision, range: 'short-range', assignments: locked.hitSlots.map((slot: { actionId: string }) => ({
       actionId: slot.actionId, contactIds: slot.actionId === 'highwall-short-range'
         ? ['contact-1'] : ['contact-2', 'contact-3', 'contact-4'],
     })) };
@@ -2816,7 +2816,7 @@ function admitCommittedMediumAceForProgression() {
     sourceStateBefore: source, sourceStateAfter: { ...source },
     outcome: { damage: 1, targetDestroyed: false, fighterDestroyed: false, aceDied: false, escaped: false },
     rolls: [], committedAt: '2026-10-04T12:00:00.000Z' };
-  const after = initial.map((ship, index) => index === 10 ? { ...ship, target: 'dione', damageTaken: 1 } : ship);
+  const after = initial.map((ship, index) => index === 10 ? { ...ship, target: 'dione' as const, damageTaken: 1 } : ship);
   const emptyRange = (range: string, roster = initial) => ({ range,
     targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
     targetShifts: [], dice: [], assignments: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],

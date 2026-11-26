@@ -339,7 +339,7 @@ describe('Voyage 33-0 movement callable adapter', () => {
 
   it('rejects stale movement and docking revisions without mutating state', async () => {
     const { db, callables } = seed();
-    const before = structuredClone(db.documents.get(sessionPath));
+    const before = structuredClone(db.documents.get(sessionPath)!);
     await expect(callables.jumpVoyage33(request({ ...jumpRequest, expectedMovementRevision: 1 })))
       .resolves.toMatchObject({ status: 'stale', expectedMovementRevision: 1, currentMovementRevision: 0 });
     const afterLegacyMigration = structuredClone(db.documents.get(sessionPath)!);

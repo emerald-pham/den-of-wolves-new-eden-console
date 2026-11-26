@@ -29,11 +29,13 @@ const finished: CommanderRerollCompletion = {
 };
 
 it('counts actual assigned Commander players even while disconnected and ignores configured-role hints', () => {
-  expect(assignedWolfCommanderUids([
+  // Player documents carry presence, which the count must ignore.
+  const players = [
     { uid: 'commander-1', role: 'player', replacementRoleId: 'wolf-commander', connected: false },
     { uid: 'gm-1', role: 'gm', replacementRoleId: 'wolf-commander', connected: true },
     { uid: 'former-commander', role: 'player', replacementRoleId: null, connected: true },
-  ])).toEqual(['commander-1']);
+  ];
+  expect(assignedWolfCommanderUids(players)).toEqual(['commander-1']);
   expect(assignedWolfCommanderUids([])).toEqual([]);
 });
 

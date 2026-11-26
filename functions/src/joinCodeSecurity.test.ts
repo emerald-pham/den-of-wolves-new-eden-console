@@ -37,7 +37,7 @@ describe('join-code security policy', () => {
 
   it('allows a small number of attempts per authenticated identity before a timed lockout', () => {
     const startedAt = new Date('2026-09-06T20:00:00.000Z');
-    let state: ReturnType<typeof takeJoinCodeAttempt>['state'];
+    let state: ReturnType<typeof takeJoinCodeAttempt>['state'] | undefined = undefined;
 
     for (let attempt = 0; attempt < JOIN_CODE_ATTEMPT_LIMIT; attempt += 1) {
       const result = takeJoinCodeAttempt(state, startedAt);

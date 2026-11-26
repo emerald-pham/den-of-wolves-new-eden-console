@@ -3,7 +3,7 @@ import type { CallableRequest } from 'firebase-functions/v2/https';
 
 const cryptoMock = vi.hoisted(() => ({ randomInt: vi.fn() }));
 vi.mock('node:crypto', async (importOriginal) => {
-  const actual = await importOriginal();
+  const actual = await importOriginal<Record<string, unknown>>();
   return { ...actual, randomInt: cryptoMock.randomInt };
 });
 
