@@ -1042,11 +1042,11 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
   },
   commandMarkers: {
     read: (transaction, sessionId, requestId) =>
-      (transaction as Transaction).get(commandReceiptRef(sessionId, requestId)),
+      (transaction as Transaction).get(db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`)),
     create: (transaction, fingerprint, result) => {
       const sessionId = fingerprint.sessionId;
       if (!sessionId) throw new Error('Away-mission lifecycle receipts require a session ID.');
-      (transaction as Transaction).create(commandReceiptRef(sessionId, fingerprint.requestId), {
+      (transaction as Transaction).create(db.doc(`sessions/${sessionId}/commandReceipts/${fingerprint.requestId}`), {
         fingerprint,
         result,
         createdAt: FieldValue.serverTimestamp(),
@@ -5305,10 +5305,6 @@ type CastingMutationResult = {
   readonly setupRevision: number;
 };
 
-function commandReceiptRef(sessionId: string, requestId: string): DocumentReference {
-  return db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
-}
-
 function commissarPurgeStateRef(sessionId: string): DocumentReference {
   return db.doc(`sessions/${sessionId}/commissarPurgeState/current`);
 }
@@ -5412,25 +5408,6 @@ function isCastingMutationResult(value: unknown, sessionId: string): value is Ca
   const result = value as Record<string, unknown>;
   return result.sessionId === sessionId &&
     Number.isSafeInteger(result.setupRevision) && (result.setupRevision as number) >= 0;
-}
-
-function replayBoundCommand<T>(
-  receipt: DocumentSnapshot,
-  fingerprint: CommandFingerprint,
-  isResult: (value: unknown) => value is T,
-  label: string,
-): T | null {
-  if (!receipt.exists) return null;
-  const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
-  if (disposition.kind === 'foreign-actor') {
-    throw new HttpsError('permission-denied', `This ${label} request belongs to a different actor.`);
-  }
-  if (disposition.kind === 'collision') {
-    throw commandError('failed-precondition', `This ${label} request id is bound to a different command.`, 'conflict');
-  }
-  const result = receipt.get('result');
-  if (isResult(result)) return result;
-  throw commandError('failed-precondition', `This ${label} request has no replayable result.`, 'conflict');
 }
 
 function setupRevision(session: DocumentSnapshot): number {
@@ -19795,7 +19772,7 @@ export const releaseGmInstance = onCall(async (request) => {
   const callerRef = collection.doc(action.instanceId);
   const callerPlayerRef = db.doc(`sessions/${action.sessionId}/players/${uid}`);
   const receiptRef = action.requestId
-    ? commandReceiptRef(action.sessionId, action.requestId)
+    ? db.doc(`sessions/${action.sessionId}/commandReceipts/${action.requestId}`)
     : null;
   const fingerprint: CommandFingerprint | null = action.requestId ? {
     action: 'release-gm-instance',
@@ -19819,16 +19796,21 @@ export const releaseGmInstance = onCall(async (request) => {
     if (!liveCaller && !isActivePlayer(callerPlayer)) {
       throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
     }
-    if (receipt && fingerprint) {
-      const replay = replayBoundCommand(
-        receipt,
-        fingerprint,
-        (value): value is { readonly targetInstanceId: string } =>
-          typeof value === 'object' && value !== null &&
-          (value as Record<string, unknown>).targetInstanceId === action.targetInstanceId,
-        'GM instance release',
-      );
-      if (replay) return replay;
+    // Its own replay, kept by hand (see its admission row).
+    if (receipt?.exists && fingerprint) {
+      const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
+      if (disposition.kind === 'foreign-actor') {
+        throw new HttpsError('permission-denied', 'This GM instance release request belongs to a different actor.');
+      }
+      if (disposition.kind === 'collision') {
+        throw commandError('failed-precondition', 'This GM instance release request id is bound to a different command.', 'conflict');
+      }
+      const stored: unknown = receipt.get('result');
+      if (typeof stored === 'object' && stored !== null &&
+          (stored as Record<string, unknown>).targetInstanceId === action.targetInstanceId) {
+        return stored as { readonly targetInstanceId: string };
+      }
+      throw commandError('failed-precondition', 'This GM instance release request has no replayable result.', 'conflict');
     }
     if (!liveCaller) {
       throw new HttpsError('permission-denied', 'This GM instance is no longer active.');

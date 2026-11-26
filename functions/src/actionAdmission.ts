@@ -476,6 +476,9 @@ export const ACTION_ADMISSION = {
     openQuestion: 'publicForm and dossier accept unauthenticated callers, which the actor ' +
       'vocabulary cannot express; casting-core payload revisions inside the bundled library were ' +
       'not traced.',
+    ownReceipt: 'It runs the bundled casting library against its casting workspace, not a game session: the ' +
+      'library keeps its own receipts inside the workspace state, and a deactivation keeps its receipt in that ' +
+      'workspace\'s deactivationReceipts. No session command receipt exists to move onto the module (#483).',
   },
   castPresidentialBallot: {
     actor: [['active-player', 'player-role']],
