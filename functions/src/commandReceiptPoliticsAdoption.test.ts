@@ -29,4 +29,12 @@ describe('fleet politics actions on the command-receipt module', () => {
       /\bcommandReceiptRef\(|\breplayBoundCommand\(/.test(blocks.get(name) ?? ''));
     expect(off).toEqual([]);
   });
+
+  it('records in its row any authorization a politics action runs beyond its actor paths', () => {
+    // The module then refuses to run such an action without its authorize.
+    const unrecorded = Object.values(POLITICS_FAMILIES).flat().filter((name) =>
+      /\bauthorize:/.test(blocks.get(name) ?? '') &&
+      !('handlerAuthorization' in (ACTION_ADMISSION[name as keyof typeof ACTION_ADMISSION] ?? {})));
+    expect(unrecorded).toEqual([]);
+  });
 });
