@@ -177,6 +177,12 @@ export type CommandReceiptInput<R> = Readonly<{
    * refused; none is ever a foreign legacy command.
    */
   unboundRecords?: readonly string[];
+  /**
+   * Shape a replayed reply from the stored one and the stored receipt's
+   * `createdAt`, such as filling a time older releases did not store. The
+   * stored receipt is never rewritten.
+   */
+  replayed?(reply: R, storedAt: unknown): R;
   step(): CommandStepResult<R> | Promise<CommandStepResult<R>>;
 }>;
 
@@ -392,7 +398,7 @@ export async function runCommandReceipt<R>(
     const reply = receipt.get('result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
     if (audited && audit) replayAudit(tx, auditRef, audit, bound, audited, label, reply, input.createdAt);
-    return { outcome: 'replayed', reply };
+    return { outcome: 'replayed', reply: input.replayed ? input.replayed(reply, receipt.get('createdAt')) : reply };
   }
 
   if (audit?.exists) throw conflict(`This ${label} request has a standardized audit without its bound receipt.`);
