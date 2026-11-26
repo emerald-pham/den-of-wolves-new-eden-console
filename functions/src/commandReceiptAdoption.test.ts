@@ -53,6 +53,7 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'facilitator authoring': ['authorArbourVision', 'transitionCrisis', 'setCandidatePlanCheckpoint'],
   replacement: ['setReplacementEligibility', 'assignReplacementRole'],
   'away-mission discards': ['openPrivateMissionDiscards', 'discardPrivateMissionCard'],
+  'facilitator rule calls': ['authorFacilitatorRuleCall'],
 };
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
