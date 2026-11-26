@@ -802,6 +802,7 @@ import {
 } from './commandIdempotency';
 import {
   legacyCommandPaths,
+  REQUEST_RECOVERY_GUIDANCE,
   runCommandReceipt,
   type CommandReplayAudit,
   type CommandStepResult,
@@ -4832,9 +4833,6 @@ async function consumeJoinCodeAttempt(uid: string): Promise<void> {
  * be redeemed but never enumerated.
  */
 const CODE_ATTEMPTS = 12;
-
-const REQUEST_RECOVERY_GUIDANCE =
-  'Refresh or resume the authoritative result before retrying; start a new action only after confirming the intended action was not applied.';
 
 function isSessionCreationReply(value: unknown, uid: string): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
