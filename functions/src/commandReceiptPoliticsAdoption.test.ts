@@ -19,13 +19,20 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   election: ['configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection'],
   'VIP Host visit': ['attestVipHostVisit'],
   'Wolf Commander address': ['publishWolfCommanderAddress'],
+  'Wolf attack facilitator timing': [
+    'setWolfAttackWindow', 'stageWolfAttackPreparation', 'advanceWolfAttackToLongRange',
+  ],
 };
 
-/** Each exported callable in the main callables file, with its source block. */
+/**
+ * Each exported callable in the main callables file, with its source block.
+ * A block ends at the callable's closing line, so helpers declared after it
+ * are not read as part of it.
+ */
 function callableBlocks(): ReadonlyMap<string, string> {
   const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
   return new Map(source.split(/\n(?=export const )/)
-    .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const));
+    .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block.split(/\n\}\);\n/)[0]!] as const));
 }
 
 describe('fleet politics actions on the command-receipt module', () => {
