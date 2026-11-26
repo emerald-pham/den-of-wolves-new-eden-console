@@ -43563,21 +43563,6 @@ function electionRoster(players: readonly DocumentSnapshot[], session: DocumentS
   });
 }
 
-async function requireElectionFacilitator(
-  tx: Transaction, sessionId: string, uid: string, instanceId: string,
-): Promise<{ player: DocumentSnapshot; session: DocumentSnapshot }> {
-  const [player, instance, session] = await Promise.all([
-    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-    tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
-    tx.get(db.doc(`sessions/${sessionId}`)),
-  ]);
-  if (!isActivePlayer(player) || player.get('role') !== 'gm' || !isLiveGmInstance(instance, player, uid)) {
-    throw new HttpsError('permission-denied', 'An active facilitator instance is required for this election decision.');
-  }
-  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  return { player, session };
-}
-
 function electionRequestBase(raw: unknown, action: string): {
   sessionId: string; requestId: string; expectedRevision: number;
 } {
@@ -43609,7 +43594,6 @@ export const configurePresidentialElection = onCall<{
   const data = { ...base, instanceId: raw.instanceId, policy: raw.policy };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const electionRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current/audit/${data.requestId}`);
   const fingerprint: CommandFingerprint = { action: 'configure-presidential-election', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId, expectedRevision: data.expectedRevision,
@@ -43627,40 +43611,60 @@ export const configurePresidentialElection = onCall<{
       tieRule: typeof data.policy.tieRule === 'string' ? data.policy.tieRule : '',
     } };
   return db.runTransaction(async tx => {
-    const { session } = await requireElectionFacilitator(tx, data.sessionId, uid, data.instanceId);
-    const [election, receipt, audit, players] = await Promise.all([
-      tx.get(electionRef), tx.get(receiptRef), tx.get(auditRef), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
+    const authority = await readFacilitatorActor(tx, data.sessionId, uid, data.instanceId);
+    const { session } = authority;
+    const [election, audit, players] = await Promise.all([
+      tx.get(electionRef), tx.get(auditRef), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint, isElectionCommandReply, 'election policy');
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('election policy');
-    if (session.get('phase') !== 'active') throw commandError('failed-precondition', 'Configure elections during active gameplay.', 'invalid-phase');
-    if (election.exists || data.expectedRevision !== 0) throw commandError('failed-precondition', 'Election procedure is already fixed; refresh the current revision.', 'stale-revision');
-    const voters = electionRoster(players.docs, session);
-    const policy = normalizeElectionPolicy(data.policy, voters, sessionTurn(session.get('currentTurn')));
-    if (!policy) throw new HttpsError('invalid-argument', 'Choose eligible active players and a complete bounded election procedure.');
-    if (policy.vicePresidentEnabled && policy.eligibleVoterUids.length < 3) {
-      throw new HttpsError('invalid-argument', 'A President and distinct Vice President election require at least three eligible candidates.');
-    }
-    const profileByUid = new Map(players.docs.map(player => [player.id, player]));
-    const candidateIdsByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => [candidateUid, `candidate-${randomUUID()}`]));
-    const candidateNamesByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => {
-      const name = profileByUid.get(candidateUid)?.get('displayName');
-      return [candidateUid, typeof name === 'string' && name.trim() ? cleanName(name, 'Fleet member', 40) : 'Fleet member'];
-    }));
-    const stored: StoredPresidentialElection = { type: 'presidential-election', sessionId: data.sessionId,
-      revision: 1, state: 'scheduled', policy, candidateIdsByUid, candidateNamesByUid };
-    const projection = publicElectionProjection(stored);
-    // The facilitator sees the voter list they selected; the member session projection deliberately omits it.
-    const result = { status: 'committed', ...projection, policy: {
-      ...(projection.policy as Record<string, unknown>), eligibleVoterUids: [...policy.eligibleVoterUids],
-    } };
-    tx.set(electionRef, { ...stored, createdBy: uid, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
-    tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { type: 'presidential-election-audit', action: 'configure', sessionId: data.sessionId,
-      requestId: data.requestId, actorUid: uid, revision: 1, policy, createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'configurePresidentialElection',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('election policy');
+          if (session.get('phase') !== 'active') throw commandError('failed-precondition', 'Configure elections during active gameplay.', 'invalid-phase');
+        },
+        revision: {
+          // The procedure is fixed once: only revision 0, before any election exists, is current.
+          current: election.exists ? -1 : 0,
+          stale: () => {
+            throw commandError('failed-precondition', 'Election procedure is already fixed; refresh the current revision.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'election policy',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isElectionCommandReply,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const voters = electionRoster(players.docs, session);
+        const policy = normalizeElectionPolicy(data.policy, voters, sessionTurn(session.get('currentTurn')));
+        if (!policy) throw new HttpsError('invalid-argument', 'Choose eligible active players and a complete bounded election procedure.');
+        if (policy.vicePresidentEnabled && policy.eligibleVoterUids.length < 3) {
+          throw new HttpsError('invalid-argument', 'A President and distinct Vice President election require at least three eligible candidates.');
+        }
+        const profileByUid = new Map(players.docs.map(player => [player.id, player]));
+        const candidateIdsByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => [candidateUid, `candidate-${randomUUID()}`]));
+        const candidateNamesByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => {
+          const name = profileByUid.get(candidateUid)?.get('displayName');
+          return [candidateUid, typeof name === 'string' && name.trim() ? cleanName(name, 'Fleet member', 40) : 'Fleet member'];
+        }));
+        const stored: StoredPresidentialElection = { type: 'presidential-election', sessionId: data.sessionId,
+          revision: 1, state: 'scheduled', policy, candidateIdsByUid, candidateNamesByUid };
+        const projection = publicElectionProjection(stored);
+        // The facilitator sees the voter list they selected; the member session projection deliberately omits it.
+        const result = { status: 'committed', ...projection, policy: {
+          ...(projection.policy as Record<string, unknown>), eligibleVoterUids: [...policy.eligibleVoterUids],
+        } };
+        tx.set(electionRef, { ...stored, createdBy: uid, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+        tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { type: 'presidential-election-audit', action: 'configure', sessionId: data.sessionId,
+          requestId: data.requestId, actorUid: uid, revision: 1, policy, createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -43684,61 +43688,79 @@ export const castPresidentialBallot = onCall<{
   }
   const sessionRef = db.doc(`sessions/${base.sessionId}`), electionRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current`);
   const ballotRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current/ballots/${uid}`);
-  const receiptRef = commandReceiptRef(base.sessionId, base.requestId), auditRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current/audit/${base.requestId}`);
+  const auditRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current/audit/${base.requestId}`);
   const fingerprint: CommandFingerprint = { action: 'cast-presidential-ballot', sessionId: base.sessionId,
     requestId: base.requestId, actorUid: uid, instanceId: null, expectedRevision: base.expectedRevision,
     payload: { presidentChoice, vicePresidentChoice: vicePresidentChoice ?? null } };
   const result = { status: 'committed', electionRevision: base.expectedRevision, requestId: base.requestId };
   return db.runTransaction(async tx => {
-    const [player, session, electionSnap, ballot, receipt, audit] = await Promise.all([
+    const [player, session, electionSnap, ballot, audit] = await Promise.all([
       tx.get(db.doc(`sessions/${base.sessionId}/players/${uid}`)), tx.get(sessionRef), tx.get(electionRef),
-      tx.get(ballotRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(ballotRef), tx.get(auditRef),
     ]);
-    if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');
-    requireActiveGameplayPhase(session);
-    const election = storedElection(electionSnap.data(), base.sessionId);
-    if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'malformed-input');
-    if (!isActivePlayer(player) || player.get('role') !== 'player' || player.get('replacementStatus') != null || player.get('escapeState') != null) {
-      throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
-    }
-    const cycle = sessionTurn(session.get('currentTurn'));
-    const phase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
-      session.get('currentTurn'), sessionTurnLimit(session));
-    if (!phase || phase.phase !== 'team' || cycle < election.policy.openCycle || cycle > election.policy.closeCycle ||
-        !['scheduled', 'open'].includes(election.state)) {
-      throw commandError('failed-precondition', 'Ballots are available only during the configured Team cycles.', 'invalid-phase');
-    }
-    if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
-    // A receipt proves the prior write, not current authority. Check the live
-    // membership, role, game phase, election window and electorate first, while
-    // still allowing an authorized retry after another transaction advances
-    // the election revision.
-    const replay = replayBoundCommand(receipt, fingerprint, (value): value is typeof result => isRecord(value) &&
-      value.status === 'committed' && value.electionRevision === base.expectedRevision && value.requestId === base.requestId, 'secret ballot');
-    if (replay) return replay;
-    if (election.revision !== base.expectedRevision) throw commandError('failed-precondition', 'Election procedure changed; refresh before voting.', 'stale-revision');
-    const candidateIds = election.candidateIdsByUid;
-    const uidForChoice = (choice: string): string | undefined =>
-      Object.entries(candidateIds).find(([candidateUid, candidateId]) => candidateId === choice || candidateUid === choice)?.[0];
-    const presidentUid = uidForChoice(presidentChoice);
-    const vicePresidentUid = vicePresidentChoice === undefined ? undefined : uidForChoice(vicePresidentChoice);
-    if (!presidentUid || (election.policy.vicePresidentEnabled && !vicePresidentUid) ||
-        (!election.policy.vicePresidentEnabled && vicePresidentChoice !== undefined) ||
-        (vicePresidentUid && vicePresidentUid === presidentUid)) {
-      throw new HttpsError('invalid-argument', 'Ballot choices do not match the configured candidates and offices.');
-    }
-    if (base.expectedRevision !== election.revision) throw commandError('failed-precondition', 'Election procedure changed; refresh before voting.', 'stale-revision');
-    if (ballot.exists || audit.exists) throw commandError('failed-precondition', 'A secret ballot can be submitted only once.', 'conflict');
-    const nextElection: StoredPresidentialElection = { ...election, state: 'open' };
-    tx.set(ballotRef, { type: 'presidential-election-ballot', sessionId: base.sessionId, electionRevision: election.revision,
-      voterUid: uid, ballot: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) }, createdAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { type: 'presidential-election-audit', action: 'ballot', sessionId: base.sessionId,
-      requestId: base.requestId, actorUid: uid, candidateChoices: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) },
-      createdAt: FieldValue.serverTimestamp() });
-    tx.update(electionRef, { state: 'open', updatedAt: FieldValue.serverTimestamp() });
-    tx.update(sessionRef, { presidentialElection: publicElectionProjection(nextElection), updatedAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    const election = electionSnap.exists ? storedElection(electionSnap.data(), base.sessionId) : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'castPresidentialBallot',
+        actor: { uid, player, now: new Date() },
+        // A receipt proves the prior write, not current authority. Check the live
+        // game phase, election window and electorate before the receipt, while
+        // still allowing an authorized retry after another transaction advances
+        // the election revision.
+        authorize: () => {
+          if (player.get('replacementStatus') != null) {
+            throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
+          }
+          if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');
+          requireActiveGameplayPhase(session);
+          if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'malformed-input');
+          const cycle = sessionTurn(session.get('currentTurn'));
+          const phase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
+            session.get('currentTurn'), sessionTurnLimit(session));
+          if (!phase || phase.phase !== 'team' || cycle < election.policy.openCycle || cycle > election.policy.closeCycle ||
+              !['scheduled', 'open'].includes(election.state)) {
+            throw commandError('failed-precondition', 'Ballots are available only during the configured Team cycles.', 'invalid-phase');
+          }
+          if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
+        },
+        denialWording: politicsActorWording('Only a current connected player may submit a ballot.'),
+        revision: {
+          current: election?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Election procedure changed; refresh before voting.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'secret ballot',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is typeof result => isRecord(value) &&
+        value.status === 'committed' && value.electionRevision === result.electionRevision && value.requestId === result.requestId,
+      step: (): CommandStepResult<typeof result> => {
+    if (!election) throw new Error('A secret ballot passed authorization without its election.');
+        const candidateIds = election.candidateIdsByUid;
+        const uidForChoice = (choice: string): string | undefined =>
+          Object.entries(candidateIds).find(([candidateUid, candidateId]) => candidateId === choice || candidateUid === choice)?.[0];
+        const presidentUid = uidForChoice(presidentChoice);
+        const vicePresidentUid = vicePresidentChoice === undefined ? undefined : uidForChoice(vicePresidentChoice);
+        if (!presidentUid || (election.policy.vicePresidentEnabled && !vicePresidentUid) ||
+            (!election.policy.vicePresidentEnabled && vicePresidentChoice !== undefined) ||
+            (vicePresidentUid && vicePresidentUid === presidentUid)) {
+          throw new HttpsError('invalid-argument', 'Ballot choices do not match the configured candidates and offices.');
+        }
+        if (ballot.exists || audit.exists) throw commandError('failed-precondition', 'A secret ballot can be submitted only once.', 'conflict');
+        const nextElection: StoredPresidentialElection = { ...election, state: 'open' };
+        tx.set(ballotRef, { type: 'presidential-election-ballot', sessionId: base.sessionId, electionRevision: election.revision,
+          voterUid: uid, ballot: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) }, createdAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { type: 'presidential-election-audit', action: 'ballot', sessionId: base.sessionId,
+          requestId: base.requestId, actorUid: uid, candidateChoices: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) },
+          createdAt: FieldValue.serverTimestamp() });
+        tx.update(electionRef, { state: 'open', updatedAt: FieldValue.serverTimestamp() });
+        tx.update(sessionRef, { presidentialElection: publicElectionProjection(nextElection), updatedAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -43764,185 +43786,207 @@ export const resolvePresidentialElection = onCall<{
     confirmVicePresidentVacancy: raw.confirmVicePresidentVacancy === true };
   const sessionRef = db.doc(`sessions/${data.sessionId}`), electionRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current`);
   const ballotsRef = db.collection(`sessions/${data.sessionId}/presidentialElections/current/ballots`);
-  const playersRef = db.collection(`sessions/${data.sessionId}/players`), receiptRef = commandReceiptRef(data.sessionId, data.requestId);
+  const playersRef = db.collection(`sessions/${data.sessionId}/players`);
   const auditRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current/audit/${data.requestId}`);
   const fingerprint: CommandFingerprint = { action: 'resolve-presidential-election', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId, expectedRevision: data.expectedRevision,
     payload: { presidentCandidateId: data.presidentCandidateId ?? null, vicePresidentCandidateId: data.vicePresidentCandidateId ?? null,
       ...(data.confirmVicePresidentVacancy ? { confirmVicePresidentVacancy: true } : {}) } };
   return db.runTransaction(async tx => {
-    const { session } = await requireElectionFacilitator(tx, data.sessionId, uid, data.instanceId);
-    const [electionSnap, receipt, audit, ballots, players] = await Promise.all([
-      tx.get(electionRef), tx.get(receiptRef), tx.get(auditRef), tx.get(ballotsRef), tx.get(playersRef),
+    const authority = await readFacilitatorActor(tx, data.sessionId, uid, data.instanceId);
+    const { session } = authority;
+    const [electionSnap, audit, ballots, players] = await Promise.all([
+      tx.get(electionRef), tx.get(auditRef), tx.get(ballotsRef), tx.get(playersRef),
     ]);
-    requireActiveGameplayPhase(session);
-    if (!electionSnap.exists) throw new HttpsError('not-found', 'No configured presidential election.');
-    const election = storedElection(electionSnap.data(), data.sessionId);
-    if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'conflict');
-    const currentCycle = sessionTurn(session.get('currentTurn'));
-    if (currentCycle < election.policy.closeCycle) throw commandError('failed-precondition', 'The configured close cycle has not finished.', 'invalid-phase');
-    if (currentCycle === election.policy.closeCycle) {
-      const closePhase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
-        session.get('currentTurn'), sessionTurnLimit(session));
-      if (!closePhase || (closePhase.phase === 'team' && Date.now() < Date.parse(closePhase.endsAt))) {
-        throw commandError('failed-precondition', 'The configured close-cycle Team window is still open.', 'invalid-phase');
-      }
-    }
-    const replay = replayBoundCommand(receipt, fingerprint, isElectionCommandReply, 'election resolution');
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('election resolution');
-    if (!['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
-    if (election.revision !== data.expectedRevision) throw commandError('failed-precondition', 'Election changed; refresh before resolving.', 'stale-revision');
-    const storedBallots: ElectionBallot[] = ballots.docs.map(document => {
-      const value = document.data(), rawBallot = value?.ballot;
-      if (!isRecord(value) || value.type !== 'presidential-election-ballot' || value.sessionId !== data.sessionId ||
-          typeof value.voterUid !== 'string' || !isRecord(rawBallot) || typeof rawBallot.presidentUid !== 'string' ||
-          Object.keys(rawBallot).some(key => key !== 'presidentUid' && key !== 'vicePresidentUid') ||
-          (rawBallot.vicePresidentUid !== undefined && typeof rawBallot.vicePresidentUid !== 'string')) {
-        throw commandError('failed-precondition', 'A private ballot record is malformed; ask the facilitator to recover the election.', 'malformed-input');
-      }
-      return { voterUid: value.voterUid, presidentUid: rawBallot.presidentUid,
-        ...(rawBallot.vicePresidentUid ? { vicePresidentUid: rawBallot.vicePresidentUid } : {}) };
+    const election = electionSnap.exists ? storedElection(electionSnap.data(), data.sessionId) : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolvePresidentialElection',
+        actor: facilitatorAdmissionActor(uid, authority),
+        // Before the receipt, as before: the election must exist and its close window must have ended.
+        authorize: () => {
+          requireActiveGameplayPhase(session);
+          if (!electionSnap.exists) throw new HttpsError('not-found', 'No configured presidential election.');
+          if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'conflict');
+          const currentCycle = sessionTurn(session.get('currentTurn'));
+          if (currentCycle < election.policy.closeCycle) throw commandError('failed-precondition', 'The configured close cycle has not finished.', 'invalid-phase');
+          if (currentCycle === election.policy.closeCycle) {
+            const closePhase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
+              session.get('currentTurn'), sessionTurnLimit(session));
+            if (!closePhase || (closePhase.phase === 'team' && Date.now() < Date.parse(closePhase.endsAt))) {
+              throw commandError('failed-precondition', 'The configured close-cycle Team window is still open.', 'invalid-phase');
+            }
+          }
+        },
+        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('election resolution');
+          if (!election || !['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
+        },
+        revision: {
+          current: election?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Election changed; refresh before resolving.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'election resolution',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isElectionCommandReply,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+    if (!election) throw new Error('An election resolution passed authorization without its election.');
+        const storedBallots: ElectionBallot[] = ballots.docs.map(document => {
+          const value = document.data(), rawBallot = value?.ballot;
+          if (!isRecord(value) || value.type !== 'presidential-election-ballot' || value.sessionId !== data.sessionId ||
+              typeof value.voterUid !== 'string' || !isRecord(rawBallot) || typeof rawBallot.presidentUid !== 'string' ||
+              Object.keys(rawBallot).some(key => key !== 'presidentUid' && key !== 'vicePresidentUid') ||
+              (rawBallot.vicePresidentUid !== undefined && typeof rawBallot.vicePresidentUid !== 'string')) {
+            throw commandError('failed-precondition', 'A private ballot record is malformed; ask the facilitator to recover the election.', 'malformed-input');
+          }
+          return { voterUid: value.voterUid, presidentUid: rawBallot.presidentUid,
+            ...(rawBallot.vicePresidentUid ? { vicePresidentUid: rawBallot.vicePresidentUid } : {}) };
+        });
+        const shipPopulations = isRecord(session.get('shipSurvivors'))
+          ? session.get('shipSurvivors') as Record<string, number> : {};
+        let tally: ElectionTally;
+        try { tally = calculateElectionTally({ policy: election.policy, ballots: storedBallots, shipPopulations }); }
+        catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Election ballots are invalid.', 'malformed-input'); }
+        const currentOfficeRaw = session.get('presidentialOffices');
+        const currentPresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.presidentUid === 'string'
+          ? currentOfficeRaw.presidentUid
+          : players.docs.find(player => player.get('role') === 'player' &&
+            boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === 'dione-president')?.id;
+        const uidForAlias = (alias: string | undefined) => alias
+          ? Object.entries(election.candidateIdsByUid).find(([, candidateId]) => candidateId === alias)?.[0]
+          : undefined;
+        const presidentChoiceUid = uidForAlias(data.presidentCandidateId) ?? data.presidentCandidateId;
+        const viceChoiceUid = uidForAlias(data.vicePresidentCandidateId) ?? data.vicePresidentCandidateId;
+        const presidentDecision = resolveElectionWinner(tally.president, currentPresident, election.policy.tieRule, presidentChoiceUid);
+        const presidentIsUniqueVoteWinner = presidentDecision.status === 'winner' && presidentDecision.source === 'vote' &&
+          tally.president.winnerUid === presidentDecision.winnerUid;
+        const currentVicePresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.vicePresidentUid === 'string'
+          ? currentOfficeRaw.vicePresidentUid : undefined;
+        if (!tally.president.winnerUid && presidentDecision.status === 'winner' &&
+            tally.vicePresident?.winnerUid === presidentDecision.winnerUid) {
+          throw commandError('failed-precondition',
+            'The configured President tie outcome matches the unique Vice President leader. The automatic Vice President runner-up applies only when one candidate uniquely wins both office ballots. No offices have changed; choose a distinct President candidate under the configured tie rule.',
+            'conflict');
+        }
+        const viceDecision: ElectionVicePresidentDecision | undefined = election.policy.vicePresidentEnabled && tally.vicePresident
+          ? resolveVicePresidentElection(tally.vicePresident,
+            presidentIsUniqueVoteWinner ? presidentDecision.winnerUid : undefined,
+            currentVicePresident, election.policy.tieRule, viceChoiceUid, election.policy.eligibleVoterUids)
+          : undefined;
+        if (data.confirmVicePresidentVacancy && viceDecision?.status !== 'vacancy-required') {
+          throw commandError('failed-precondition',
+            'The current tally does not authorize a vacant Vice President decision; resolve the configured ballot outcome.', 'conflict');
+        }
+        if (viceDecision?.status === 'vacancy-required' && !data.confirmVicePresidentVacancy) {
+          const explanation = 'The same candidate uniquely leads both office ballots, but no other eligible candidate received a Vice President vote. No offices have changed. A current facilitator must explicitly record the Vice President office as vacant.';
+          throw new HttpsError('failed-precondition', explanation, {
+            commandError: 'conflict', resolutionRequired: 'vice-president-vacancy', explanation,
+          });
+        }
+        if (viceDecision?.status === 'conflict-pending') {
+          const explanation = viceDecision.reason === 'incumbent-would-hold-both-offices'
+            ? 'The configured tie rule retains the current Vice President, who also uniquely won President. No office changes have been written because this election procedure cannot assign that tied outcome to distinct offices.'
+            : 'The configured tie rule would retain a Vice President who is not eligible in this election. No office changes have been written.';
+          throw commandError('failed-precondition', explanation, 'conflict');
+        }
+        const recordVicePresidentVacancy = data.confirmVicePresidentVacancy && viceDecision?.status === 'vacancy-required';
+        const unresolvedPresidentTie = presidentDecision.status === 'tie-pending' ? presidentDecision.candidateUids : undefined;
+        const unresolvedVicePresidentTie = viceDecision?.status === 'tie-pending' ? viceDecision.candidateUids : undefined;
+        const nextRevision = election.revision + 1;
+        const electionWithoutPendingTies = { ...election };
+        delete electionWithoutPendingTies.pendingPresidentTie;
+        delete electionWithoutPendingTies.pendingVicePresidentTie;
+        delete electionWithoutPendingTies.vicePresidentOutcome;
+        if (unresolvedPresidentTie || unresolvedVicePresidentTie) {
+          const next: StoredPresidentialElection = { ...electionWithoutPendingTies, state: 'tie-pending', revision: nextRevision, tally,
+            ...(unresolvedPresidentTie ? { pendingPresidentTie: unresolvedPresidentTie } : {}),
+            ...(unresolvedVicePresidentTie ? { pendingVicePresidentTie: unresolvedVicePresidentTie } : {}),
+            ...(unresolvedVicePresidentTie && viceDecision?.status === 'tie-pending' && viceDecision.source === 'vp-ballot-runner-up'
+              ? { vicePresidentOutcome: 'runner-up-pending' as const } : {}) };
+          const projection = publicElectionProjection(next);
+          const result = { status: 'committed', ...projection, tally };
+          tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
+          tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
+          tx.set(auditRef, { type: 'presidential-election-audit', action: 'tally-tie-pending', sessionId: data.sessionId,
+            requestId: data.requestId, actorUid: uid, revision: nextRevision, tally, createdAt: FieldValue.serverTimestamp() });
+          return { kind: 'commit', reply: result, writes: [] };
+        }
+        if (presidentDecision.status === 'tie-pending' || viceDecision?.status === 'tie-pending') {
+          throw commandError('failed-precondition', 'A valid facilitator tie choice is required for each tied office.', 'conflict');
+        }
+        const presidentUid = presidentDecision.status === 'winner' ? presidentDecision.winnerUid : undefined;
+        const vicePresidentUid = viceDecision?.status === 'winner' ? viceDecision.winnerUid : undefined;
+        const hasPresidentWinner = Boolean(presidentUid);
+        const state = hasPresidentWinner ? 'resolved' as const : 'no-winner' as const;
+        const vicePresidentOutcome = recordVicePresidentVacancy ? 'vacant' as const
+          : presidentIsUniqueVoteWinner && presidentUid && tally.vicePresident?.winnerUid === presidentUid && vicePresidentUid
+            ? 'runner-up' as const : undefined;
+        const next: StoredPresidentialElection = { ...electionWithoutPendingTies, revision: nextRevision, state, tally,
+          ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}),
+          ...(vicePresidentOutcome ? { vicePresidentOutcome } : {}),
+          decidedCycle: sessionTurn(session.get('currentTurn')) };
+        const projection = publicElectionProjection(next);
+        const result = { status: 'committed', ...projection, tally,
+          ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}) };
+        const oldOffices = isRecord(currentOfficeRaw) ? currentOfficeRaw : {};
+        const effectivePresidentUid = presidentUid ??
+          (typeof oldOffices.presidentUid === 'string' ? oldOffices.presidentUid : undefined);
+        const effectiveVicePresidentUid = recordVicePresidentVacancy ? undefined : vicePresidentUid ??
+          (typeof oldOffices.vicePresidentUid === 'string' ? oldOffices.vicePresidentUid : undefined);
+        if ((presidentUid || vicePresidentUid) && effectivePresidentUid &&
+            effectivePresidentUid === effectiveVicePresidentUid) {
+          throw commandError('failed-precondition',
+            'Election resolution is pending because one candidate would hold both offices; the distinct-office outcome needs an explicit policy-backed resolution.',
+            'conflict');
+        }
+        const officeProjection = {
+          electionId: 'current', revision: Number.isSafeInteger(oldOffices.revision) ? Number(oldOffices.revision) + 1 : 1,
+          ...(presidentUid ? { presidentUid, presidentCandidateId: election.candidateIdsByUid[presidentUid] } :
+            typeof oldOffices.presidentUid === 'string' ? { presidentUid: oldOffices.presidentUid, presidentCandidateId: oldOffices.presidentCandidateId } : {}),
+          ...(presidentUid ? { presidentDisplayName: election.candidateNamesByUid[presidentUid] ?? 'Fleet member' } :
+            typeof oldOffices.presidentDisplayName === 'string' ? { presidentDisplayName: oldOffices.presidentDisplayName } : {}),
+          ...(recordVicePresidentVacancy ? { vicePresidentVacant: true } : vicePresidentUid
+            ? { vicePresidentUid, vicePresidentCandidateId: election.candidateIdsByUid[vicePresidentUid], vicePresidentDisplayName: election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member' }
+            : typeof oldOffices.vicePresidentUid === 'string'
+              ? { vicePresidentUid: oldOffices.vicePresidentUid, vicePresidentCandidateId: oldOffices.vicePresidentCandidateId,
+                ...(typeof oldOffices.vicePresidentDisplayName === 'string' ? { vicePresidentDisplayName: oldOffices.vicePresidentDisplayName } : {}) }
+              : oldOffices.vicePresidentVacant === true ? { vicePresidentVacant: true } : {}),
+          decidedCycle: sessionTurn(session.get('currentTurn')),
+        };
+        const details = presidentUid
+          ? `President: ${election.candidateNamesByUid[presidentUid] ?? 'Fleet member'}${vicePresidentUid ? ` // Vice President: ${election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member'}` : ''}.` +
+            (vicePresidentOutcome === 'runner-up'
+              ? ' The President led both office ballots; the Vice President is the next eligible distinct candidate on the independent Vice President ballot.' : '') +
+            (vicePresidentOutcome === 'vacant'
+              ? ' No other eligible candidate received a Vice President vote. The current facilitator explicitly recorded the Vice President office vacant; no replacement was selected.' : '')
+          : 'The configured election concluded without selecting a President.';
+        const pendingTeamAnnouncements = appendPendingTeamAnnouncement(session.get('pendingTeamAnnouncements'), {
+          id: `presidential-election-${nextRevision}`, kind: 'presidential-election',
+          title: presidentUid ? 'Presidential election result' : 'Presidential election concluded', details,
+          decidedCycle: sessionTurn(session.get('currentTurn')),
+        });
+        if (!pendingTeamAnnouncements) throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept the election outcome.', 'conflict');
+        tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
+        tx.update(sessionRef, { presidentialElection: projection,
+          ...(hasPresidentWinner ? { presidentialOffices: officeProjection } : {}),
+          pendingTeamAnnouncements, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { type: 'presidential-election-audit', action: 'resolve', sessionId: data.sessionId,
+          requestId: data.requestId, actorUid: uid, revision: nextRevision, tally,
+          presidentDecision, vicePresidentDecision: recordVicePresidentVacancy
+            ? { status: 'vacant', reason: 'no-distinct-eligible-vp-ballot-candidate', acknowledgedBy: uid }
+            : viceDecision ?? null,
+          offices: { presidentUid: presidentUid ?? null, vicePresidentUid: vicePresidentUid ?? null,
+            vicePresidentVacant: recordVicePresidentVacancy },
+          createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    const shipPopulations = isRecord(session.get('shipSurvivors'))
-      ? session.get('shipSurvivors') as Record<string, number> : {};
-    let tally: ElectionTally;
-    try { tally = calculateElectionTally({ policy: election.policy, ballots: storedBallots, shipPopulations }); }
-    catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Election ballots are invalid.', 'malformed-input'); }
-    const currentOfficeRaw = session.get('presidentialOffices');
-    const currentPresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.presidentUid === 'string'
-      ? currentOfficeRaw.presidentUid
-      : players.docs.find(player => player.get('role') === 'player' &&
-        boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === 'dione-president')?.id;
-    const uidForAlias = (alias: string | undefined) => alias
-      ? Object.entries(election.candidateIdsByUid).find(([, candidateId]) => candidateId === alias)?.[0]
-      : undefined;
-    const presidentChoiceUid = uidForAlias(data.presidentCandidateId) ?? data.presidentCandidateId;
-    const viceChoiceUid = uidForAlias(data.vicePresidentCandidateId) ?? data.vicePresidentCandidateId;
-    const presidentDecision = resolveElectionWinner(tally.president, currentPresident, election.policy.tieRule, presidentChoiceUid);
-    const presidentIsUniqueVoteWinner = presidentDecision.status === 'winner' && presidentDecision.source === 'vote' &&
-      tally.president.winnerUid === presidentDecision.winnerUid;
-    const currentVicePresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.vicePresidentUid === 'string'
-      ? currentOfficeRaw.vicePresidentUid : undefined;
-    if (!tally.president.winnerUid && presidentDecision.status === 'winner' &&
-        tally.vicePresident?.winnerUid === presidentDecision.winnerUid) {
-      throw commandError('failed-precondition',
-        'The configured President tie outcome matches the unique Vice President leader. The automatic Vice President runner-up applies only when one candidate uniquely wins both office ballots. No offices have changed; choose a distinct President candidate under the configured tie rule.',
-        'conflict');
-    }
-    const viceDecision: ElectionVicePresidentDecision | undefined = election.policy.vicePresidentEnabled && tally.vicePresident
-      ? resolveVicePresidentElection(tally.vicePresident,
-        presidentIsUniqueVoteWinner ? presidentDecision.winnerUid : undefined,
-        currentVicePresident, election.policy.tieRule, viceChoiceUid, election.policy.eligibleVoterUids)
-      : undefined;
-    if (data.confirmVicePresidentVacancy && viceDecision?.status !== 'vacancy-required') {
-      throw commandError('failed-precondition',
-        'The current tally does not authorize a vacant Vice President decision; resolve the configured ballot outcome.', 'conflict');
-    }
-    if (viceDecision?.status === 'vacancy-required' && !data.confirmVicePresidentVacancy) {
-      const explanation = 'The same candidate uniquely leads both office ballots, but no other eligible candidate received a Vice President vote. No offices have changed. A current facilitator must explicitly record the Vice President office as vacant.';
-      throw new HttpsError('failed-precondition', explanation, {
-        commandError: 'conflict', resolutionRequired: 'vice-president-vacancy', explanation,
-      });
-    }
-    if (viceDecision?.status === 'conflict-pending') {
-      const explanation = viceDecision.reason === 'incumbent-would-hold-both-offices'
-        ? 'The configured tie rule retains the current Vice President, who also uniquely won President. No office changes have been written because this election procedure cannot assign that tied outcome to distinct offices.'
-        : 'The configured tie rule would retain a Vice President who is not eligible in this election. No office changes have been written.';
-      throw commandError('failed-precondition', explanation, 'conflict');
-    }
-    const recordVicePresidentVacancy = data.confirmVicePresidentVacancy && viceDecision?.status === 'vacancy-required';
-    const unresolvedPresidentTie = presidentDecision.status === 'tie-pending' ? presidentDecision.candidateUids : undefined;
-    const unresolvedVicePresidentTie = viceDecision?.status === 'tie-pending' ? viceDecision.candidateUids : undefined;
-    const nextRevision = election.revision + 1;
-    const electionWithoutPendingTies = { ...election };
-    delete electionWithoutPendingTies.pendingPresidentTie;
-    delete electionWithoutPendingTies.pendingVicePresidentTie;
-    delete electionWithoutPendingTies.vicePresidentOutcome;
-    if (unresolvedPresidentTie || unresolvedVicePresidentTie) {
-      const next: StoredPresidentialElection = { ...electionWithoutPendingTies, state: 'tie-pending', revision: nextRevision, tally,
-        ...(unresolvedPresidentTie ? { pendingPresidentTie: unresolvedPresidentTie } : {}),
-        ...(unresolvedVicePresidentTie ? { pendingVicePresidentTie: unresolvedVicePresidentTie } : {}),
-        ...(unresolvedVicePresidentTie && viceDecision?.status === 'tie-pending' && viceDecision.source === 'vp-ballot-runner-up'
-          ? { vicePresidentOutcome: 'runner-up-pending' as const } : {}) };
-      const projection = publicElectionProjection(next);
-      const result = { status: 'committed', ...projection, tally };
-      tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-      tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
-      tx.set(auditRef, { type: 'presidential-election-audit', action: 'tally-tie-pending', sessionId: data.sessionId,
-        requestId: data.requestId, actorUid: uid, revision: nextRevision, tally, createdAt: FieldValue.serverTimestamp() });
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    }
-    if (presidentDecision.status === 'tie-pending' || viceDecision?.status === 'tie-pending') {
-      throw commandError('failed-precondition', 'A valid facilitator tie choice is required for each tied office.', 'conflict');
-    }
-    const presidentUid = presidentDecision.status === 'winner' ? presidentDecision.winnerUid : undefined;
-    const vicePresidentUid = viceDecision?.status === 'winner' ? viceDecision.winnerUid : undefined;
-    const hasPresidentWinner = Boolean(presidentUid);
-    const state = hasPresidentWinner ? 'resolved' as const : 'no-winner' as const;
-    const vicePresidentOutcome = recordVicePresidentVacancy ? 'vacant' as const
-      : presidentIsUniqueVoteWinner && presidentUid && tally.vicePresident?.winnerUid === presidentUid && vicePresidentUid
-        ? 'runner-up' as const : undefined;
-    const next: StoredPresidentialElection = { ...electionWithoutPendingTies, revision: nextRevision, state, tally,
-      ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}),
-      ...(vicePresidentOutcome ? { vicePresidentOutcome } : {}),
-      decidedCycle: sessionTurn(session.get('currentTurn')) };
-    const projection = publicElectionProjection(next);
-    const result = { status: 'committed', ...projection, tally,
-      ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}) };
-    const oldOffices = isRecord(currentOfficeRaw) ? currentOfficeRaw : {};
-    const effectivePresidentUid = presidentUid ??
-      (typeof oldOffices.presidentUid === 'string' ? oldOffices.presidentUid : undefined);
-    const effectiveVicePresidentUid = recordVicePresidentVacancy ? undefined : vicePresidentUid ??
-      (typeof oldOffices.vicePresidentUid === 'string' ? oldOffices.vicePresidentUid : undefined);
-    if ((presidentUid || vicePresidentUid) && effectivePresidentUid &&
-        effectivePresidentUid === effectiveVicePresidentUid) {
-      throw commandError('failed-precondition',
-        'Election resolution is pending because one candidate would hold both offices; the distinct-office outcome needs an explicit policy-backed resolution.',
-        'conflict');
-    }
-    const officeProjection = {
-      electionId: 'current', revision: Number.isSafeInteger(oldOffices.revision) ? Number(oldOffices.revision) + 1 : 1,
-      ...(presidentUid ? { presidentUid, presidentCandidateId: election.candidateIdsByUid[presidentUid] } :
-        typeof oldOffices.presidentUid === 'string' ? { presidentUid: oldOffices.presidentUid, presidentCandidateId: oldOffices.presidentCandidateId } : {}),
-      ...(presidentUid ? { presidentDisplayName: election.candidateNamesByUid[presidentUid] ?? 'Fleet member' } :
-        typeof oldOffices.presidentDisplayName === 'string' ? { presidentDisplayName: oldOffices.presidentDisplayName } : {}),
-      ...(recordVicePresidentVacancy ? { vicePresidentVacant: true } : vicePresidentUid
-        ? { vicePresidentUid, vicePresidentCandidateId: election.candidateIdsByUid[vicePresidentUid], vicePresidentDisplayName: election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member' }
-        : typeof oldOffices.vicePresidentUid === 'string'
-          ? { vicePresidentUid: oldOffices.vicePresidentUid, vicePresidentCandidateId: oldOffices.vicePresidentCandidateId,
-            ...(typeof oldOffices.vicePresidentDisplayName === 'string' ? { vicePresidentDisplayName: oldOffices.vicePresidentDisplayName } : {}) }
-          : oldOffices.vicePresidentVacant === true ? { vicePresidentVacant: true } : {}),
-      decidedCycle: sessionTurn(session.get('currentTurn')),
-    };
-    const details = presidentUid
-      ? `President: ${election.candidateNamesByUid[presidentUid] ?? 'Fleet member'}${vicePresidentUid ? ` // Vice President: ${election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member'}` : ''}.` +
-        (vicePresidentOutcome === 'runner-up'
-          ? ' The President led both office ballots; the Vice President is the next eligible distinct candidate on the independent Vice President ballot.' : '') +
-        (vicePresidentOutcome === 'vacant'
-          ? ' No other eligible candidate received a Vice President vote. The current facilitator explicitly recorded the Vice President office vacant; no replacement was selected.' : '')
-      : 'The configured election concluded without selecting a President.';
-    const pendingTeamAnnouncements = appendPendingTeamAnnouncement(session.get('pendingTeamAnnouncements'), {
-      id: `presidential-election-${nextRevision}`, kind: 'presidential-election',
-      title: presidentUid ? 'Presidential election result' : 'Presidential election concluded', details,
-      decidedCycle: sessionTurn(session.get('currentTurn')),
-    });
-    if (!pendingTeamAnnouncements) throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept the election outcome.', 'conflict');
-    tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-    tx.update(sessionRef, { presidentialElection: projection,
-      ...(hasPresidentWinner ? { presidentialOffices: officeProjection } : {}),
-      pendingTeamAnnouncements, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { type: 'presidential-election-audit', action: 'resolve', sessionId: data.sessionId,
-      requestId: data.requestId, actorUid: uid, revision: nextRevision, tally,
-      presidentDecision, vicePresidentDecision: recordVicePresidentVacancy
-        ? { status: 'vacant', reason: 'no-distinct-eligible-vp-ballot-candidate', acknowledgedBy: uid }
-        : viceDecision ?? null,
-      offices: { presidentUid: presidentUid ?? null, vicePresidentUid: vicePresidentUid ?? null,
-        vicePresidentVacant: recordVicePresidentVacancy },
-      createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 

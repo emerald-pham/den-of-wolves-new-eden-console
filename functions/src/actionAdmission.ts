@@ -413,6 +413,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Pending replacement refused; caller must be in the configured electorate ' +
       '(eligibleVoterUids); Team Phase within the configured open and close cycles; one ballot per ' +
       'voter; no GM path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller must ' +
+      'be in the configured electorate during its open Team cycles, so a retry outside them is refused.',
   },
   chooseBoaMissionReclamationOpportunity: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -1807,8 +1809,9 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Facilitator-only via requireElectionFacilitator; the close cycle\'s Team window ' +
-      'must have ended.',
+    callSite: 'Facilitator-only; the close cycle\'s Team window must have ended.',
+    handlerAuthorization: 'Before the receipt: a valid configured election must exist and its close ' +
+      'cycle\'s Team window must have ended, so an early retry is refused.',
   },
   resolveShipMutiny: {
     actor: [['active-player', 'verified-facilitator']],
