@@ -433,3 +433,40 @@ it.each([
     expect.objectContaining({ path: 'sessions/s1/players/player-1' }), expect.anything(),
   );
 });
+
+it('replays a stored stale eligibility reply as the previous release stored it, even once the command could commit', async () => {
+  // Stored by the previous release (main 33e8c2f60) when the setup revision had moved on.
+  const staleReply = { status: 'stale', sessionId: 's1', targetUid: 'player-1', revision: 0, setupRevision: 9 };
+  const previousRelease = {
+    reply: staleReply,
+    receipt: {
+      fingerprint: {
+        action: 'set-replacement-eligibility', sessionId: 's1', requestId: 'eligibility-previous-release',
+        actorUid: 'gm-1', instanceId: 'bridge', expectedRevision: 0,
+        payload: { targetUid: 'player-1', reason: 'dead', expectedSetupRevision: 4 },
+      },
+      result: staleReply,
+      createdAt: 'server-time',
+    },
+  };
+  const receiptPath = 'sessions/s1/commandReceipts/eligibility-previous-release';
+  const command = request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'eligibility-previous-release',
+    targetUid: 'player-1', reason: 'dead', expectedRevision: 0, expectedSetupRevision: 4,
+  });
+
+  // A stale command now stores the same receipt.
+  mock.session = { ...mock.session, setupRevision: 9 };
+  await expect(setReplacementEligibility.run(command)).resolves.toEqual(previousRelease.reply);
+  expect(mock.receipts.get(receiptPath)).toEqual(previousRelease.receipt);
+
+  // The setup revision is back where the command expected it, so only the receipt keeps it stale.
+  mock.session = { ...mock.session, setupRevision: 4 };
+  mock.receipts.clear();
+  mock.receipts.set(receiptPath, structuredClone(previousRelease.receipt));
+  mock.set.mockClear();
+  mock.update.mockClear();
+  await expect(setReplacementEligibility.run(command)).resolves.toEqual(previousRelease.reply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
