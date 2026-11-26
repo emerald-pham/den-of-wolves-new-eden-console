@@ -48,12 +48,12 @@ const projection = {
   arrivalCoordinates: ['0000'],
 };
 
-function installCaptain() {
+function installCaptain(overrides: Partial<Player> = {}) {
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity(session, {
     uid: 'captain-1', sessionId: session.id, displayName: 'Captain', role: 'player', seatId: null,
     replacementRoleId: 'gorgoneion-captain', replacementStatus: null, activeConsoleRoleId: null,
-    joinedAt: '2026-01-01T00:00:00.000Z',
+    joinedAt: '2026-01-01T00:00:00.000Z', ...overrides,
   } as Player);
   useSessionStore.getState().setConnection('live');
   useSessionStore.getState().setSessionSnapshotFreshness('server');
@@ -224,5 +224,47 @@ describe('Small Ship Jump Drive workspace', () => {
     expect(within(workspace).queryByRole('button', { name: 'Retry exact jump' })).not.toBeInTheDocument();
     expect(within(workspace).queryByText(/result is uncertain/i)).not.toBeInTheDocument();
     expect(jumps()).toEqual([]);
+  });
+
+  // A client guard's copy reaches the player word for word, so each one says what to do next.
+  it('tells a player whose Captain replacement is still pending how to reach the Jump Drive (#540)', async () => {
+    installCaptain({ replacementStatus: 'awaiting-re-role' });
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    expect(await within(workspace).findByRole('alert')).toHaveTextContent(
+      'Only the current small-craft Captain can use this Jump Drive. Return to Roles to check your station, or ask a facilitator to assign it.',
+    );
+  });
+
+  it('tells a Capybara small-craft Captain in a session without base small-craft Capybara controls whom to ask (#540)', async () => {
+    useSessionStore.getState().setSession({ ...session, expansion: 'capybara' } as GameSession);
+    render(<SmallShipJumpWorkspace smallShipId="capybara-small" />);
+
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    expect(await within(workspace).findByRole('alert')).toHaveTextContent(
+      'This session’s Capybara mode has no small-craft Capybara controls. Ask a facilitator to check the session setup.',
+    );
+  });
+
+  it('tells the Captain to refresh when the projected charge selection cannot be sent (#540)', async () => {
+    const user = userEvent.setup();
+    // An empty console id in the projection makes the charge request one the client refuses to send.
+    workspaceProjection = {
+      ...projection, phase: 'team', cycleStep: 4, cycleTurn: 4, cycleCharges: [''], charged: false,
+    };
+    useSessionStore.getState().setSession({
+      ...session,
+      turnPhase: { ...session.turnPhase!, airspace: { state: 'restricted', tickerActive: false, pressAccess: false } },
+    } as GameSession);
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await user.click(await within(workspace).findByRole('button', { name: 'Charge Jump Drive' }));
+
+    expect(await within(workspace).findByRole('alert')).toHaveTextContent(
+      'The small-craft Jump Drive charge selection could not be read. Refresh the console, then charge again.',
+    );
+    expect(charges()).toEqual([]);
   });
 });

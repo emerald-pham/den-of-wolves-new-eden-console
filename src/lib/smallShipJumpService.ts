@@ -64,7 +64,7 @@ const CAPTAIN_ROLE: Readonly<Record<SmallCraftJumpId, string>> = {
 function requireBaseMode(session: { readonly expansion?: string; readonly capybaraEnabled?: boolean }, id: SmallCraftJumpId): void {
   if (id === 'capybara-small' &&
       (session.expansion === 'capybara' || session.expansion === 'none' || session.capybaraEnabled === false)) {
-    throw new ClientGuardError('Base small-ship Capybara controls are unavailable in this Capybara mode.');
+    throw new ClientGuardError('This session’s Capybara mode has no small-craft Capybara controls. Ask a facilitator to check the session setup.');
   }
 }
 
@@ -72,7 +72,7 @@ function requireCaptain(id: SmallCraftJumpId) {
   const { session, me } = useSessionStore.getState();
   if (!session || !me || me.role !== 'player' || me.replacementRoleId !== CAPTAIN_ROLE[id] ||
       me.replacementStatus != null || me.activeConsoleRoleId != null) {
-    throw new ClientGuardError('The current small-craft Captain replacement role is required.');
+    throw new ClientGuardError('Only the current small-craft Captain can use this Jump Drive. Return to Roles to check your station, or ask a facilitator to assign it.');
   }
   requireBaseMode(session, id);
   requireFreshSessionAuthority();
@@ -195,7 +195,7 @@ export async function chargeSmallShipJumpDrive(
       !Array.isArray(command.consoles) || command.consoles.length < 1 || command.consoles.length > 2 ||
       command.consoles.at(-1) !== 'jump-drive' || new Set(command.consoles).size !== command.consoles.length ||
       command.consoles.some((id) => typeof id !== 'string' || id.length === 0)) {
-    throw new ClientGuardError('The small-craft Jump Drive charge request is malformed.');
+    throw new ClientGuardError('The small-craft Jump Drive charge selection could not be read. Refresh the console, then charge again.');
   }
   const checkpoint = captureSessionAuthority(session.id, me.uid);
   if (retryExactRequest) {
