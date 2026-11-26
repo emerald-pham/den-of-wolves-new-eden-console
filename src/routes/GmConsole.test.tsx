@@ -92,15 +92,6 @@ vi.mock('@/lib/vipHostService', () => ({
     onVisit: (visit: null) => void) => { onVisit(null); return vi.fn(); }),
 }));
 
-vi.mock('@/lib/smallShipService', () => ({
-  runSmallShipMaintenance: vi.fn(),
-  setSmallShipDocking: vi.fn(),
-}));
-
-vi.mock('@/lib/sameTableTradeService', () => ({
-  attestPlayerHeldTokenBaseline: vi.fn(),
-}));
-
 const { kickGmInstance, kickPlayer, assignRole, releaseRole, setReplacementEligibility, assignReplacementRole, setCapybaraEnabled, setDioneEnabled, setPressEnabled, setDebriefMode, setGmControlsLocked,
   replayTurnStartAnnouncement, advanceTurn, startGame, extendAirspaceWindow, setWolfAttackWindow, getWolfAttackThreatWindowOptions, stageWolfAttackPreparation, declareWolfAttack, startWolfConsoleVisit, resolveWolfConsoleSabotage, setEmergencyTimerPaused, calculateArrestPosse,
   advanceWolfAttackToLongRange,
@@ -143,7 +134,6 @@ const fakeFacilitatorFeedListeners: Listeners = {
   subscribeGmArrestCase, subscribeSessionEvents, subscribeDamageDraws,
 };
 const loadFakeFacilitatorFeedListeners = async () => fakeFacilitatorFeedListeners;
-const { runSmallShipMaintenance } = await import('@/lib/smallShipService');
 
 const local = {
   id: 'local-1', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
@@ -212,6 +202,37 @@ it('does not mount security-team locations from a cached GM session', () => {
 let commandTransport: InMemoryCommandTransport;
 const securityLocationReads = () =>
   commandTransport.calls.filter((call) => call.callable === 'getBoardingSecurityTeamLocations');
+// #541: small-ship maintenance runs through the real service on the console's
+// injected transport; these read what the console sent.
+const smallShipMaintenanceCommands = () =>
+  commandTransport.calls.filter((call) => call.callable === 'runSmallShipMaintenance').map(({ payload }) => payload);
+const lastSmallShipMaintenanceCommand = () => smallShipMaintenanceCommands().at(-1);
+const maintenanceCommand = (
+  smallShipId: string, action: string, expectedRevision: number, choices: Record<string, unknown>,
+) => ({
+  sessionId: 's1', smallShipId, action, expectedRevision, ...choices,
+  requestId: expect.any(String), instanceId: 'local-1',
+});
+
+/** The in-memory server for the base Capybara cycle: it commits each maintenance step into the session. */
+function serveCapybaraMaintenance() {
+  commandTransport.handle((callable, payload) => {
+    if (callable !== 'runSmallShipMaintenance') throw new Error(`No in-memory reply for ${callable}.`);
+    const { action, expectedRevision } = payload as { action: string; expectedRevision: number };
+    const choices = payload as { consoles?: string[]; productionConsoleId?: string };
+    const session = useSessionStore.getState().session;
+    const state = session?.smallShipStates?.['capybara-small'];
+    if (!session || !state) throw new Error('Expected the fixture Capybara state.');
+    const nextCycle = action === 'reactor'
+      ? { ...state.cycle, step: 5, revision: expectedRevision + 1, charges: [...(choices.consoles ?? [])] }
+      : { ...state.cycle, revision: expectedRevision + 1, charges: state.cycle.charges.filter((charge) => charge !== choices.productionConsoleId) };
+    useSessionStore.getState().setSession({
+      ...session,
+      smallShipStates: { ...session.smallShipStates, 'capybara-small': { ...state, cycle: nextCycle } },
+    });
+    return { status: 'committed' };
+  });
+}
 
 function renderConsole() {
   return render(
@@ -1652,8 +1673,8 @@ it('exposes the real Additional Labour consoles in the Vulcan reactor controls',
   expect(within(card).getByText('Additional Labour 2')).toBeVisible();
   await user.click(within(card).getByLabelText('Additional Labour 1'));
   await user.click(within(card).getByRole('button', { name: 'Charge selected consoles' }));
-  await waitFor(() => expect(runSmallShipMaintenance).toHaveBeenCalledWith(
-    'vulcan', 'reactor', 4, { consoles: ['additional-labour-1'] }, undefined, commandTransport,
+  await waitFor(() => expect(smallShipMaintenanceCommands()).toContainEqual(
+    maintenanceCommand('vulcan', 'reactor', 4, { consoles: ['additional-labour-1'] }),
   ));
 });
 
@@ -1673,33 +1694,21 @@ it('charges named base Capybara consoles before exposing their production action
   });
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);
-  vi.mocked(runSmallShipMaintenance).mockImplementation(async (_id, action, expectedRevision, choices) => {
-    const session = useSessionStore.getState().session;
-    const state = session?.smallShipStates?.['capybara-small'];
-    if (!session || !state) throw new Error('Expected the fixture Capybara state.');
-    const nextCycle = action === 'reactor'
-      ? { ...state.cycle, step: 5, revision: expectedRevision + 1, charges: [...(choices?.consoles ?? [])] }
-      : { ...state.cycle, revision: expectedRevision + 1, charges: state.cycle.charges.filter((charge) => charge !== choices?.productionConsoleId) };
-    useSessionStore.getState().setSession({
-      ...session,
-      smallShipStates: { ...session.smallShipStates, 'capybara-small': { ...state, cycle: nextCycle } },
-    });
-    return { status: 'committed' };
-  });
+  serveCapybaraMaintenance();
   await renderConsoleWithFleetOperations();
 
   const card = screen.getByRole('region', { name: 'Capybara small-ship operations' });
   await user.click(within(card).getByRole('checkbox', { name: 'Water Reclimator' }));
   await user.click(within(card).getByRole('checkbox', { name: 'Hydroponics' }));
   await user.click(within(card).getByRole('button', { name: 'Charge selected consoles' }));
-  await waitFor(() => expect(runSmallShipMaintenance).toHaveBeenCalledWith(
-    'capybara-small', 'reactor', 4, { consoles: ['water-reclimator', 'hydroponics'] }, undefined, commandTransport,
+  await waitFor(() => expect(smallShipMaintenanceCommands()).toContainEqual(
+    maintenanceCommand('capybara-small', 'reactor', 4, { consoles: ['water-reclimator', 'hydroponics'] }),
   ));
   await waitFor(() => expect(within(card).getByRole('button', { name: /Run Water Reclimator/ })).toBeEnabled());
 
   await user.click(within(card).getByRole('button', { name: /Run Water Reclimator/ }));
-  await waitFor(() => expect(runSmallShipMaintenance).toHaveBeenLastCalledWith(
-    'capybara-small', 'production', 5, { productionConsoleId: 'water-reclimator' }, undefined, commandTransport,
+  await waitFor(() => expect(lastSmallShipMaintenanceCommand()).toEqual(
+    maintenanceCommand('capybara-small', 'production', 5, { productionConsoleId: 'water-reclimator' }),
   ));
 });
 
@@ -1719,35 +1728,23 @@ it('charges and runs the base Capybara Fuel Processor with an explicit ore amoun
   });
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);
-  vi.mocked(runSmallShipMaintenance).mockImplementation(async (_id, action, expectedRevision, choices) => {
-    const session = useSessionStore.getState().session;
-    const state = session?.smallShipStates?.['capybara-small'];
-    if (!session || !state) throw new Error('Expected the fixture Capybara state.');
-    const nextCycle = action === 'reactor'
-      ? { ...state.cycle, step: 5, revision: expectedRevision + 1, charges: [...(choices?.consoles ?? [])] }
-      : { ...state.cycle, revision: expectedRevision + 1, charges: state.cycle.charges.filter((charge) => charge !== choices?.productionConsoleId) };
-    useSessionStore.getState().setSession({
-      ...session,
-      smallShipStates: { ...session.smallShipStates, 'capybara-small': { ...state, cycle: nextCycle } },
-    });
-    return { status: 'committed' };
-  });
+  serveCapybaraMaintenance();
   await renderConsoleWithFleetOperations();
 
   const card = screen.getByRole('region', { name: 'Capybara small-ship operations' });
   await user.click(within(card).getByRole('checkbox', { name: 'Fuel Processor' }));
   await user.click(within(card).getByRole('checkbox', { name: 'Water Reclimator' }));
   await user.click(within(card).getByRole('button', { name: 'Charge selected consoles' }));
-  await waitFor(() => expect(runSmallShipMaintenance).toHaveBeenCalledWith(
-    'capybara-small', 'reactor', 4, { consoles: ['fuel-processor', 'water-reclimator'] }, undefined, commandTransport,
+  await waitFor(() => expect(smallShipMaintenanceCommands()).toContainEqual(
+    maintenanceCommand('capybara-small', 'reactor', 4, { consoles: ['fuel-processor', 'water-reclimator'] }),
   ));
   await waitFor(() => expect(within(card).getByRole('button', { name: /Run Fuel Processor/ })).toBeEnabled());
 
   await user.selectOptions(within(card).getByRole('combobox', { name: 'Fuel Processor ore amount' }), '4');
   await user.click(within(card).getByRole('button', { name: /Run Fuel Processor/ }));
-  await waitFor(() => expect(runSmallShipMaintenance).toHaveBeenLastCalledWith(
-    'capybara-small', 'production', 5,
-    { productionConsoleId: 'fuel-processor', productionOreAmount: 4 }, undefined, commandTransport,
+  await waitFor(() => expect(lastSmallShipMaintenanceCommand()).toEqual(
+    maintenanceCommand('capybara-small', 'production', 5,
+    { productionConsoleId: 'fuel-processor', productionOreAmount: 4 }),
   ));
 });
 
