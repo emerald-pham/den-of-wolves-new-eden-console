@@ -103,19 +103,66 @@ const SPLIT_MODULE_FILES: readonly string[] = [
 
 /**
  * Each exported callable in the main callables file, or in a split-out action
- * module, that runs the command-receipt module.
+ * module, that runs the command-receipt module, with a receipt or, for an
+ * action that keeps none, through its receipt-less entry.
  */
 function moduleCallables(): ReadonlyArray<readonly [string, string]> {
-  return ['index.ts', ...SPLIT_MODULE_FILES].flatMap((file) => readFileSync(join(__dirname, file), 'utf8')
-    // Each block ends at the next top-level declaration, so a helper declared
-    // after a callable is not read as part of it.
-    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+  return ['index.ts', ...SPLIT_MODULE_FILES].flatMap((file) => topLevelBlocks(readFileSync(join(__dirname, file), 'utf8'))
     // A call may name its reply type: runCommandReceipt<Reply | StaleReply>(...).
     // A split-out module may export a factory, createXCallable, for callable x.
     .filter((block) => /^export (?:const |function create\w+Callable\()/.test(block) &&
-      /\brunCommandReceipt\s*[<(]/.test(block))
+      RUNS_MODULE.test(block))
     .map((block) => [callableName(block), block] as const));
 }
+
+/** A call into the command-receipt module's envelope, with or without a receipt. */
+const RUNS_MODULE = /\brunCommand(?:Receipt|WithoutReceipt)\s*[<(]/;
+
+/**
+ * A source file's top-level declarations. Each block ends at the next one, so
+ * a helper declared after a callable is not read as part of it.
+ */
+function topLevelBlocks(source: string): readonly string[] {
+  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/);
+}
+
+/** The attack predicate a Wolf-attack hold refuses on. */
+const ATTACK_PREDICATE = /\bwolfAttackBlocksNormalMovement\(|\brequireWolfAttackMovementReleased\(/;
+
+/** A source file's top-level functions that refuse while an attack blocks movement: its hold helpers. */
+function holdHelpers(source: string): readonly string[] {
+  return topLevelBlocks(source)
+    .filter((block) => /^(?:async )?function \w+/.test(block) && ATTACK_PREDICATE.test(block) &&
+      /\bthrow\b|\bprecondition\(/.test(block))
+    .map((block) => /^(?:async )?function (\w+)/.exec(block)![1]!);
+}
+
+/**
+ * The hold helpers a callable calls itself, outside the Wolf-attack exception
+ * predicate it declares to the module (`wolfAttackException:`), which the
+ * module runs as the row's hold.
+ */
+function inlineHoldHelpers(block: string, helpers: readonly string[]): readonly string[] {
+  const own = block.replace(/^\s*wolfAttackException:.*$/gm, '');
+  return helpers.filter((helper) => new RegExp(`\\b${helper}\\(`).test(own));
+}
+
+/** The hold helpers of the files the module-callable scan reads. */
+function moduleHoldHelpers(): readonly string[] {
+  return ['index.ts', ...SPLIT_MODULE_FILES].flatMap((file) => holdHelpers(readFileSync(join(__dirname, file), 'utf8')));
+}
+
+/**
+ * #470: module actions that call a hold helper themselves, beside the exception
+ * predicate the module runs, each with why. Neither refuses anything the
+ * declared predicate admits on a new command.
+ */
+const HOLD_HELPER_CALLED_BY_DESIGN: Readonly<Record<string, string>> = {
+  sendScoutTaxiCourier: 'a replay re-checks the hold before re-running its saved plan, as its receipt binding ' +
+    'always did; a new command meets it as the declared exception',
+  resolveWolfAttackAftermath: 'carried Scrap from a replaced attack checks the hold after its custody, as before; ' +
+    'its row is a named exception whose predicate admits it',
+};
 
 /** The callable an exported block declares: its constant, or the callable its factory makes. */
 function callableName(block: string): string {
@@ -156,6 +203,15 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   // #480's population alert dismissal and fleet group notes.
   'population alert dismissal': ['dismissPopulationAlert'],
   'fleet group notes': ['sendFleetGroupMessage'],
+};
+
+/**
+ * #470 (risk review 3, S2): actions that keep no command receipt and run on the
+ * module's receipt-less entry, so their declared actor, Wolf-attack hold and
+ * revision rule are enforced there rather than inline.
+ */
+const RECEIPTLESS_ON_MODULE: Readonly<Record<string, readonly string[]>> = {
+  'airspace phase and window': ['beginOpenAirspacePhase', 'extendAirspaceWindow'],
 };
 
 /**
@@ -215,8 +271,7 @@ const EXCEPTION_SUPPORT: Readonly<Record<string, string>> = {
 
 /** Each top-level declaration of a source file, by the name it declares. */
 function namedBlocks(file: string): ReadonlyArray<readonly [string, string]> {
-  return readFileSync(join(__dirname, file), 'utf8')
-    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+  return topLevelBlocks(readFileSync(join(__dirname, file), 'utf8'))
     .map((block) => [
       /^(?:export )?(?:const|let|function|async function|type|interface|class) (\w+)/.exec(block)?.[1] ?? '?', block,
     ] as const);
@@ -231,9 +286,7 @@ const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
 
 /** One top-level declaration of a file, up to the next one. */
 function declarationBlock(file: string, start: string): string | undefined {
-  return readFileSync(join(__dirname, file), 'utf8')
-    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
-    .find((block) => block.startsWith(start));
+  return topLevelBlocks(readFileSync(join(__dirname, file), 'utf8')).find((block) => block.startsWith(start));
 }
 
 /**
@@ -383,6 +436,61 @@ describe('command-receipt module adoption', () => {
     const offenders = moduleCallables().flatMap(([name, block]) => INLINE_ADMISSION_CHECK
       .filter(([check, pattern]) => pattern.test(block) && !DOMAIN_READS[name]?.includes(check))
       .map(([check]) => `${name}: ${check}`));
+    expect(offenders).toEqual([]);
+  });
+
+  it('leaves no Wolf-attack hold helper called inline in those actions, except the reasoned ones', () => {
+    const helpers = moduleHoldHelpers();
+    // Guards the scan: the courier's hold helper must be found.
+    expect(helpers).toContain('requireScoutTaxiCourierAttackReleased');
+    const offenders = moduleCallables()
+      .filter(([name, block]) => !(name in HOLD_HELPER_CALLED_BY_DESIGN) && inlineHoldHelpers(block, helpers).length > 0)
+      .map(([name, block]) => `${name}: ${inlineHoldHelpers(block, helpers).join(', ')}`);
+    expect(offenders).toEqual([]);
+    const blocks = new Map(moduleCallables());
+    expect(Object.keys(HOLD_HELPER_CALLED_BY_DESIGN)
+      .filter((name) => inlineHoldHelpers(blocks.get(name) ?? '', helpers).length === 0)).toEqual([]);
+  });
+
+  it('finds a hold helper a callable calls itself, but not one it declares as its exception', () => {
+    const source = [
+      'function requireCalmSkies(attack: unknown): void {',
+      "  if (wolfAttackBlocksNormalMovement(attack)) throw new HttpsError('failed-precondition', 'Wait.');",
+      '}',
+      'function keepSkiesClosed(phase: Phase, attack: unknown): Phase {',
+      '  return wolfAttackBlocksNormalMovement(attack) ? { ...phase, closed: true } : phase;',
+      '}',
+      'export const fixtureAction = onCall(async () => {',
+      '  return runCommandWithoutReceipt(tx, db, {',
+      '    admission: {',
+      '      wolfAttackException: (state) => requireCalmSkies(state),',
+      '    },',
+      '  });',
+      '});',
+    ].join('\n');
+    const helpers = holdHelpers(source);
+    expect(helpers).toEqual(['requireCalmSkies']);
+    const callable = topLevelBlocks(source).find((block) => block.startsWith('export const fixtureAction'))!;
+    expect(RUNS_MODULE.test(callable)).toBe(true);
+    expect(inlineHoldHelpers(callable, helpers)).toEqual([]);
+    const inline = callable.replace('  return runCommandWithoutReceipt', '  requireCalmSkies(attack);\n  return runCommandWithoutReceipt');
+    expect(inlineHoldHelpers(inline, helpers)).toEqual(['requireCalmSkies']);
+  });
+
+  it.each(Object.entries(RECEIPTLESS_ON_MODULE))('the receipt-less %s family runs on the module', (_family, names) => {
+    const onModule = new Set(moduleCallables().map(([name]) => name));
+    const offenders = names.flatMap((name) => {
+      const block = callableBlock(name);
+      if (!block) return [`${name}: not exported`];
+      return [
+        ...(name in ACTION_ADMISSION ? [] : [`${name}: no admission row`]),
+        ...(/\brunCommandWithoutReceipt\(/.test(block) && onModule.has(name) ? [] : [`${name}: does not run the module`]),
+        ...[...HAND_WRITTEN_ENVELOPE, ...INLINE_ADMISSION_CHECK]
+          .filter(([check, pattern]) => pattern.test(block) && !DOMAIN_READS[name]?.includes(check))
+          .map(([check]) => `${name}: ${check}`),
+        ...(HAND_ACTOR_PREDICATE.test(block) ? [`${name}: hand uid or active-player predicate`] : []),
+      ];
+    });
     expect(offenders).toEqual([]);
   });
 

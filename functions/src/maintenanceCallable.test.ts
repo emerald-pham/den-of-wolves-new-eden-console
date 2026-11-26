@@ -3765,6 +3765,68 @@ it('rejects stale, inactive-window, and non-GM airspace extensions without writi
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+it('keeps the airspace callables\' own refusal wording, code and slug once their checks run on the module', async () => {
+  // #470 (risk review 3, S2): the actor, Wolf-attack hold and cycle checks move
+  // onto the module; players keep the replies they already see.
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:05:00.000Z'));
+  mock.currentTurn = 2;
+  mock.turnPhase = {
+    turn: 2,
+    teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  };
+
+  await expect(beginOpenAirspacePhase.run(request({ sessionId: 's1', expectedTurn: 2 }, null)))
+    .rejects.toMatchObject({ code: 'unauthenticated', message: 'Sign in before joining a session.' });
+  mock.connected = false;
+  await expect(beginOpenAirspacePhase.run(request({ sessionId: 's1', expectedTurn: 2 })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'Join the session first.' });
+  mock.connected = true;
+  await expect(beginOpenAirspacePhase.run(request({ sessionId: 's1', expectedTurn: 1 })))
+    .rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'The cycle changed. Wait for the live update and try again.',
+      details: { commandError: 'stale-revision' },
+    });
+
+  mock.role = 'player';
+  await expect(extendAirspaceWindow.run(request({
+    sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, window: 'open',
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: 'This GM instance is no longer active.' });
+  mock.role = 'gm';
+  mock.owner = 'someone-else';
+  await expect(extendAirspaceWindow.run(request({
+    sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, window: 'open',
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: 'This GM instance is no longer active.' });
+  mock.owner = 'u1';
+  await expect(extendAirspaceWindow.run(request({
+    sessionId: 's1', instanceId: 'bridge', expectedTurn: 1, window: 'open',
+  }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'The cycle changed. Wait for the live update and try again.',
+    details: { commandError: 'stale-revision' },
+  });
+
+  mock.wolfAttackState = { status: 'declared', airspaceLocked: true };
+  await expect(beginOpenAirspacePhase.run(request({ sessionId: 's1', expectedTurn: 2 })))
+    .rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'The Wolf attack is resolving automatically; normal movement remains blocked until server resolution.',
+      details: { commandError: 'invalid-phase' },
+    });
+  await expect(extendAirspaceWindow.run(request({
+    sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, window: 'open',
+  }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'Airspace timing remains server-controlled while the Wolf attack resolves automatically.',
+    details: { commandError: 'invalid-phase' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('lets only the active GM pause and resume a live turn clock with an audit event', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-09-06T12:02:00.000Z'));
