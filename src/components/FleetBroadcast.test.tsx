@@ -297,3 +297,16 @@ it('switches an on-screen ticker to AIRSPACE CLOSED when its own clock reaches t
 
   expect(lastTickerText()).toBe(AIRSPACE_CLOSED_TEXT);
 });
+
+it.each([
+  ['inside the open window', { now: '2026-09-13T16:20:00.000Z' }],
+  ['while the cycle clock is paused past the deadline', { now: '2026-09-13T16:40:00.000Z', paused: true }],
+])('keeps AIRSPACE OPEN %s', (_label, clock) => {
+  const openText = 'AIRSPACE CONTROL // AIRSPACE OPEN';
+  showCycleOneAirspace({ ...clock, sourceId: 'airspace:1:lifted', text: openText });
+  expect(lastTickerText()).toBe(openText);
+
+  act(() => { vi.advanceTimersByTime(60_000); });
+
+  expect(lastTickerText()).toBe(openText);
+});
