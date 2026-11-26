@@ -312,3 +312,55 @@ it('lets the player dismiss the waiting notice without restarting the handoff', 
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
   expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(1);
 });
+
+/** Leaves the handoff failing until the console gives up, then returns the calls it made. */
+async function exhaustHandoffRetries(): Promise<number> {
+  vi.mocked(beginOpenAirspacePhase).mockRejectedValue(commandRejection('unavailable'));
+  render(<TurnPhaseCoordinator />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+  return vi.mocked(beginOpenAirspacePhase).mock.calls.length;
+}
+
+it('stops a repeating handoff failure after its retry budget and tells the player what to do', async () => {
+  const calls = await exhaustHandoffRetries();
+
+  expect(screen.getByRole('status')).toHaveTextContent(/handoff stopped/i);
+  expect(screen.getByRole('status')).toHaveTextContent(/reload this console to try again, or wait for the next cycle/i);
+  expect(calls).toBeLessThanOrEqual(6);
+  await act(async () => { await vi.advanceTimersByTimeAsync(30 * 60_000); });
+  expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(calls);
+});
+
+it('completes the handoff when a failure clears within the retry budget', async () => {
+  vi.mocked(beginOpenAirspacePhase)
+    .mockRejectedValueOnce(commandRejection('unavailable'))
+    .mockRejectedValueOnce(commandRejection('unavailable'))
+    .mockRejectedValueOnce(commandRejection('unavailable'))
+    .mockResolvedValue(undefined);
+  render(<TurnPhaseCoordinator />);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+
+  expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(4);
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
+
+it('starts the handoff again for a new cycle after the retry budget was spent', async () => {
+  await exhaustHandoffRetries();
+  expect(screen.getByRole('status')).toHaveTextContent(/handoff stopped/i);
+  vi.mocked(beginOpenAirspacePhase).mockReset();
+  vi.mocked(beginOpenAirspacePhase).mockResolvedValue(undefined);
+
+  const session = useSessionStore.getState().session;
+  if (!session?.turnPhase) throw new Error('Expected the stopped phase.');
+  await act(async () => {
+    useSessionStore.getState().setSession({ ...session, currentTurn: 3, turnPhase: { ...session.turnPhase!, turn: 3,
+      teamPhaseEndsAt: '2026-09-06T12:25:00.000Z', openAirspaceEndsAt: '2026-09-06T12:40:00.000Z' } });
+  });
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+
+  expect(beginOpenAirspacePhase).toHaveBeenCalledWith(3);
+});
