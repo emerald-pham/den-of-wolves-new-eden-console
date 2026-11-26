@@ -46624,7 +46624,7 @@ export const clearTurnAdvanceInterstitial = onCall(createTurnInterstitialHandler
 
 /** Choose the unspecified initial host for an enabled printed Union craft. */
 export const setUnionCraftStartingHost = onCall(createUnionCraftStartingHostHandler({
-  db, requireUid, requireFacilitatorInstance, requireCastingWindow,
+  db, requireUid, requireCastingWindow,
   setupForSession: session => {
     const setup = canonicalSetupForSession(session, sessionActiveRoleIds(session));
     return { activeRoleIds: setup.activeRoleIds, activeVesselIds: setup.activeVesselIds, vesselMode: vesselModeForConfiguration(setup) };
