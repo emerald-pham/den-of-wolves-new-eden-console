@@ -937,7 +937,7 @@ export const ACTION_ADMISSION = {
       'it or the Dione VIP Host replacement (maintenanceConsoleHolderUid); VIP Lounge charged at ' +
       'maintenance step 5; Maintenance action phase. A replay is answered before any card is ' +
       'selected; a stale revision selects nothing and the command transaction stores its reply.',
-    handlerAuthorization: 'Before the receipt, requireMaintenanceAuthority\'s actor-admitted variant: ' +
+    handlerAuthorization: 'Before the receipt, requireMaintenanceRoleAuthority\'s actor-admitted variant: ' +
       'a pending replacement, the configured role and replacement rules aboard the ship, the console ' +
       'named by consoleRoleId, a usable ship, and a GM\'s scoped Dione write grant.',
   },
@@ -1986,7 +1986,7 @@ export const ACTION_ADMISSION = {
       'card; unrest-check reroll window at step 4; Maintenance action phase. A replay is answered ' +
       'before any die is rolled; a stale revision rolls nothing and the command transaction stores ' +
       'its reply.',
-    handlerAuthorization: 'Before the receipt, requireMaintenanceAuthority\'s actor-admitted variant ' +
+    handlerAuthorization: 'Before the receipt, requireMaintenanceRoleAuthority\'s actor-admitted variant ' +
       'with mutiny allowed: a pending replacement, the configured role and replacement rules aboard ' +
       'the ship, the console named by consoleRoleId, and a GM\'s scoped ship write grant.',
   },
@@ -2679,7 +2679,7 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: 'Before the receipt, for a facilitator only: Dione is active in the ' +
       'session and the presented GM instance holds a scoped Dione write grant.',
     openQuestion: 'The player path does not refuse escaping players or a pending replacement, ' +
-      'while drawVipCard and rerollVipUnrest (requireMaintenanceAuthority) refuse both; the GM path ' +
+      'while drawVipCard and rerollVipUnrest (requireMaintenanceRoleAuthority) refuse both; the GM path ' +
       'likely cannot succeed because the card owner must be the caller.',
   },
   transitionCrisis: {
