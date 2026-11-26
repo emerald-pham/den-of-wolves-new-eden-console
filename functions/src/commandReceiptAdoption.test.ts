@@ -13,7 +13,9 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
   ['connection check', /\.get\('connected'\)/],
   ['Wolf-attack hold', /\bwolfAttackBlocksNormalMovement\(/],
   ['Wolf-attack hold', /\brequireWolfAttackMovementReleased\(/],
-  ['revision comparison', /expectedRevision\s*[!=]==|[!=]==\s*[\w.]*expectedRevision\b/],
+  // #483: every revision field an action compares, not only expectedRevision,
+  // is declared to the module (`revision.fields`), which compares it.
+  ['revision comparison', /expected\w*Revision\s*[!=]==|[!=]==\s*[\w.]*expected\w*Revision\b/],
   // requireConsoleAuthority repeats the escape and live GM-instance checks a
   // declared actor path makes; these actions keep only the console checks.
   ['escape or GM-instance check inside console authority', /\brequireConsoleAuthority\(/],
