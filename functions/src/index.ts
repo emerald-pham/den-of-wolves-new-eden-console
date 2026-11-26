@@ -18312,6 +18312,20 @@ function isFleetTaxiTransferReply(value: unknown): value is FleetTaxiTransferRep
     (value.sourceFuelRemaining as number) >= 0 && value.playerUids === undefined;
 }
 
+/** Each player's fleet group, host ship and connection, as the taxi planner reads its passengers. */
+function scoutTaxiPartitionMembers(
+  players: QuerySnapshot,
+  groups: ReturnType<typeof movementPursuitFleetGroups>,
+) {
+  return players.docs.map(player => {
+    const groupId = player.get('fleetGroupId') as string;
+    const group = groups.find(current => current.id === groupId);
+    return { uid: player.id, groupId,
+      hostShipId: group?.memberShipIds?.[player.id] ?? playerShipId(player) ?? '',
+      connected: player.get('connected') === true };
+  });
+}
+
 /** Commit one printed scout-taxi round trip and its selected passenger or fuel payload atomically. */
 export const sendScoutTaxiTransfer = onCall(async request => {
   const uid = requireUid(request.auth);
@@ -18325,178 +18339,212 @@ export const sendScoutTaxiTransfer = onCall(async request => {
       ...(data.payload.kind === 'players'
         ? { playerUids: [...data.payload.playerUids] }
         : { units: data.payload.units }) } };
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/fleetTaxiTransferAudits/${data.requestId}`);
   const cadenceRef = scoutCadenceRef(data.sessionId, data.expectedCycle, data.shuttleId);
   return db.runTransaction(async tx => {
-    const [session, actor, storedNavigation, players, groupSnapshots, receipt, audit, cadenceSnapshot, departure, attack,
+    const [session, actor, storedNavigation, players, groupSnapshots, audit, cadenceSnapshot, departure,
       groupMessageSnapshots] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(navigationStateRef(data.sessionId)), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
-      tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(auditRef),
       tx.get(cadenceRef), tx.get(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`)),
-      tx.get(db.doc(`sessions/${data.sessionId}/wolfAttackState/current`)),
       tx.get(db.collection(`sessions/${data.sessionId}/fleetGroupMessages`)),
     ]);
-    if (!session.exists || !isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'A connected shuttle owner is required for taxi transfer.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    if (!storedNavigation.exists || (session.get('chartSelectionLocked') !== true && session.get('configurationLocked') !== true)) {
-      throw new HttpsError('failed-precondition', 'The locked navigation authority is unavailable.');
-    }
+    const ownerRequired = 'A connected shuttle owner is required for taxi transfer.';
+    if (!session.exists) throw new HttpsError('permission-denied', ownerRequired);
     const isReply = (value: unknown): value is FleetTaxiTransferReply => isFleetTaxiTransferReply(value) &&
       value.requestId === data.requestId && value.shuttleId === data.shuttleId && value.targetShipId === data.targetShipId &&
       value.cycle === data.expectedCycle && value.kind === data.payload.kind && value.sourceGroupId === data.expectedGroupId &&
       (data.payload.kind === 'fuel' ? value.units === data.payload.units :
         Array.isArray(value.playerUids) && isDeepStrictEqual(value.playerUids, data.payload.playerUids));
-    const replay = replayBoundCommand(receipt, fingerprint, isReply, 'scout taxi transfer');
-    if (replay) {
-      const prior = audit.data();
-      if (!audit.exists || !isRecord(prior) || prior.actorUid !== uid || prior.requestId !== data.requestId) {
-        throw new HttpsError('failed-precondition', 'The prior taxi transfer audit is incomplete or outside this actor.');
-      }
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (audit.exists) throw new HttpsError('failed-precondition', 'The taxi audit has no matching receipt.');
-    requireActiveGameplayPhase(session);
-    requireActionPhase(session, 'scouting', 'player');
-    requireMissionMovementAvailable(session, [data.shuttleId]);
-    if (attack.exists && wolfAttackBlocksNormalMovement(attack.data())) {
-      throw new HttpsError('failed-precondition', 'Wait until the Wolf attack is resolved.');
-    }
-    const storedPartitionRevision = session.get('fleetPartitionRevision');
-    const partitionRevision = storedPartitionRevision === undefined ? 0 : storedPartitionRevision;
-    if (!Number.isSafeInteger(partitionRevision) || (partitionRevision as number) < 0 ||
-        (partitionRevision as number) >= Number.MAX_SAFE_INTEGER || partitionRevision !== data.expectedFleetPartitionRevision ||
-        actor.get('fleetGroupId') !== data.expectedGroupId || storedNavigation.get('revision') !== data.expectedNavigationRevision) {
-      throw commandError('failed-precondition', 'Fleet membership or navigation changed; refresh before sending the taxi.', 'conflict');
-    }
-    const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
-    const groups = movementPursuitFleetGroups(activeVesselIds, groupSnapshots, players);
-    let route;
-    try {
-      route = planScoutTaxiCommunication({
-        request: { sessionId: data.sessionId, requestId: data.requestId, shuttleId: data.shuttleId,
-          targetShipId: data.targetShipId, text: 'Taxi transfer', expectedCycle: data.expectedCycle,
-          expectedControlRevision: data.expectedControlRevision, expectedNavigationRevision: data.expectedNavigationRevision },
-        sessionId: data.sessionId, actorUid: uid,
-        actor: { uid, active: true, playerRole: actor.get('role'), connected: actor.get('connected'),
-          assignedRoleId: actor.get('assignedRoleId'), seatId: actor.get('seatId'), replacementRoleId: actor.get('replacementRoleId'),
-          fleetGroupId: actor.get('fleetGroupId') },
-        sessionPhase: session.get('phase'), currentCycle: session.get('currentTurn'), turnPhase: session.get('turnPhase'),
-        now: Date.now(), chartId: session.get('chartId'), activeRoleIds, activeVesselIds,
-        shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
-        pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
-        fleetGroups: groups, shipGalacticCoordinates: storedNavigation.get('shipGalacticCoordinates'),
-        navigationRevision: storedNavigation.get('revision'), cadence: cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
-        maintenanceCycles: session.get('maintenanceCycles'), shuttleFuelled: session.get('shuttleFuelled'),
-      });
-    } catch {
-      throw new HttpsError('failed-precondition', 'The current taxi owner, range, shuttle, or one-round-trip authority is unavailable.');
-    }
-    requireNavigableShip(session, route.anchorShipId);
-    requireNavigableShip(session, route.target.shipId);
-    const partitionMembers = players.docs.map(player => {
-      const groupId = player.get('fleetGroupId') as string;
-      const group = groups.find(current => current.id === groupId);
-      return { uid: player.id, groupId,
-        hostShipId: group?.memberShipIds?.[player.id] ?? playerShipId(player) ?? '',
-        connected: player.get('connected') === true };
+    const navigationRevision = storedNavigation.get('revision');
+    const outcome = await runCommandReceipt<FleetTaxiTransferReply>(tx, db, {
+      admission: {
+        action: 'sendScoutTaxiTransfer',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: {
+          ...playerDenials(ownerRequired),
+          'wolf-attack-hold': 'Wait until the Wolf attack is resolved.',
+        },
+        // Before the receipt, as before: a pending replacement, then the locked navigation authority.
+        authorize: () => {
+          requirePlayerReplacementSettled(actor);
+          if (!storedNavigation.exists ||
+              (session.get('chartSelectionLocked') !== true && session.get('configurationLocked') !== true)) {
+            throw new HttpsError('failed-precondition', 'The locked navigation authority is unavailable.');
+          }
+        },
+        preconditions: () => {
+          if (audit.exists) throw new HttpsError('failed-precondition', 'The taxi audit has no matching receipt.');
+          requireActiveGameplayPhase(session);
+          requireActionPhase(session, 'scouting', 'player');
+          requireMissionMovementAvailable(session, [data.shuttleId]);
+        },
+        // A changed navigation, like a changed partition or group, is refused, never stored.
+        revision: {
+          current: typeof navigationRevision === 'number' ? navigationRevision : -1,
+          stale: (): never => { throw scoutTaxiMembershipChanged(); },
+        },
+      },
+      fingerprint,
+      label: 'scout taxi transfer',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply,
+      receiptWrite: 'create',
+      // The taxi's own audit, written with its receipt, must still bind this actor and request.
+      receiptFields: {
+        record: () => ({}),
+        replay: () => {
+          const prior = audit.data();
+          if (!audit.exists || !isRecord(prior) || prior.actorUid !== uid || prior.requestId !== data.requestId) {
+            throw new HttpsError('failed-precondition', 'The prior taxi transfer audit is incomplete or outside this actor.');
+          }
+        },
+      },
+      step: (): CommandStepResult<FleetTaxiTransferReply> => {
+        const storedPartitionRevision = session.get('fleetPartitionRevision');
+        const partitionRevision = storedPartitionRevision === undefined ? 0 : storedPartitionRevision;
+        if (!Number.isSafeInteger(partitionRevision) || (partitionRevision as number) < 0 ||
+            (partitionRevision as number) >= Number.MAX_SAFE_INTEGER ||
+            partitionRevision !== data.expectedFleetPartitionRevision ||
+            actor.get('fleetGroupId') !== data.expectedGroupId) {
+          throw scoutTaxiMembershipChanged();
+        }
+        const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
+        const groups = movementPursuitFleetGroups(activeVesselIds, groupSnapshots, players);
+        let route;
+        try {
+          route = planScoutTaxiCommunication({
+            request: { sessionId: data.sessionId, requestId: data.requestId, shuttleId: data.shuttleId,
+              targetShipId: data.targetShipId, text: 'Taxi transfer', expectedCycle: data.expectedCycle,
+              expectedControlRevision: data.expectedControlRevision, expectedNavigationRevision: data.expectedNavigationRevision },
+            sessionId: data.sessionId, actorUid: uid,
+            actor: { uid, active: true, ...scoutActorFields(actor), fleetGroupId: actor.get('fleetGroupId') },
+            sessionPhase: session.get('phase'), currentCycle: session.get('currentTurn'), turnPhase: session.get('turnPhase'),
+            now: Date.now(), chartId: session.get('chartId'), activeRoleIds, activeVesselIds,
+            shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
+            pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
+            fleetGroups: groups, shipGalacticCoordinates: storedNavigation.get('shipGalacticCoordinates'),
+            navigationRevision: storedNavigation.get('revision'), cadence: cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
+            maintenanceCycles: session.get('maintenanceCycles'), shuttleFuelled: session.get('shuttleFuelled'),
+          });
+        } catch {
+          throw new HttpsError('failed-precondition', 'The current taxi owner, range, shuttle, or one-round-trip authority is unavailable.');
+        }
+        requireNavigableShip(session, route.anchorShipId);
+        requireNavigableShip(session, route.target.shipId);
+        const partitionMembers = scoutTaxiPartitionMembers(players, groups);
+        const rawInventories = session.get('shipResources');
+        if (rawInventories !== undefined && (!isRecord(rawInventories) ||
+            [route.anchorShipId, route.target.shipId].some(shipId => Object.hasOwn(rawInventories, shipId) &&
+              !isRecord(rawInventories[shipId])))) {
+          throw new HttpsError('failed-precondition', 'The current taxi fuel inventory is malformed.');
+        }
+        const inventories = data.payload.kind === 'fuel' ? shipResources(rawInventories) : undefined;
+        let plan;
+        try {
+          plan = planFleetTaxiTransfer({ actorUid: uid, groups, sourceGroupId: route.origin.groupId, targetGroupId: route.target.groupId,
+            anchorShipId: route.anchorShipId, targetShipId: route.target.shipId, payload: data.payload,
+            passengers: data.payload.kind === 'players' ? partitionMembers : [],
+            ...(inventories ? { sourceFuel: inventories[route.anchorShipId]!.fuel,
+              targetFuel: inventories[route.target.shipId]!.fuel } : {}) });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The selected taxi payload is unavailable.', 'conflict');
+        }
+        const messageSnapshot = (id: string) => groupMessageSnapshots.docs.find(snapshot => snapshot.id === id);
+        const sourceNoteSnapshot = messageSnapshot(route.origin.groupId);
+        const targetNoteSnapshot = messageSnapshot(route.target.groupId);
+        const sourceNoteHistory = sourceNoteSnapshot ? storedGroupNotes(sourceNoteSnapshot as DocumentSnapshot, route.origin.groupId) : [];
+        const targetHistory = targetNoteSnapshot ? storedGroupNotes(targetNoteSnapshot as DocumentSnapshot, route.target.groupId) : [];
+        if (sourceNoteHistory.some(note => note.id === data.requestId) || targetHistory.some(note => note.id === data.requestId)) {
+          throw new HttpsError('failed-precondition', 'The taxi announcement has no matching receipt.');
+        }
+        const partitionNextRevision = (partitionRevision as number) + 1;
+        const serverTime = new Date().toISOString();
+        const result: FleetTaxiTransferReply = plan.kind === 'fuel'
+          ? { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId, kind: 'fuel',
+            sourceGroupId: plan.sourceGroupId, targetShipId: plan.targetShipId, units: plan.units,
+            sourceFuelRemaining: plan.sourceFuel, cycle: data.expectedCycle }
+          : { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId, kind: 'players',
+            sourceGroupId: plan.sourceGroupId, targetShipId: plan.targetShipId, playerUids: plan.playerUids, cycle: data.expectedCycle };
+        const payloadText = plan.kind === 'fuel' ? `Taxi transfer delivered ${plan.units} fuel unit${plan.units === 1 ? '' : 's'}.`
+          : `Scout taxi carried ${plan.playerUids.length} player${plan.playerUids.length === 1 ? '' : 's'} to ${plan.targetShipId}.`;
+        const sourceMessage = { id: data.requestId, actorUid: uid, text: payloadText, sentAt: serverTime };
+        const targetMessage = { id: data.requestId, actorUid: uid,
+          text: plan.kind === 'fuel' ? `Scout taxi received ${plan.units} fuel unit${plan.units === 1 ? '' : 's'}.`
+            : `Scout taxi arrived with ${plan.playerUids.length} player${plan.playerUids.length === 1 ? '' : 's'}.`, sentAt: serverTime };
+        const sourceGroup = plan.groups.find(group => group.id === plan.sourceGroupId)!;
+        const targetGroup = plan.groups.find(group => group.id === plan.targetGroupId)!;
+        const writes: CommandWrite[] = [
+          { kind: 'set', reference: db.doc(`sessions/${data.sessionId}/fleetGroups/${sourceGroup.id}`),
+            fields: { ...sourceGroup, updatedAt: FieldValue.serverTimestamp() } },
+          { kind: 'set', reference: db.doc(`sessions/${data.sessionId}/fleetGroups/${targetGroup.id}`),
+            fields: { ...targetGroup, updatedAt: FieldValue.serverTimestamp() } },
+        ];
+        const nextInventories = plan.kind === 'fuel' ? {
+          ...inventories!,
+          [route.anchorShipId]: { ...inventories![route.anchorShipId]!, fuel: plan.sourceFuel },
+          [route.target.shipId]: { ...inventories![route.target.shipId]!, fuel: plan.targetFuel },
+        } : undefined;
+        writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}`), fields: {
+          fleetPartitionRevision: partitionNextRevision,
+          ...(nextInventories ? { shipResources: nextInventories } : {}), updatedAt: FieldValue.serverTimestamp(),
+        } });
+        if (plan.kind === 'players') {
+          for (const passengerUid of plan.playerUids) {
+            writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}/players/${passengerUid}`),
+              fields: { fleetGroupId: plan.targetGroupId } });
+          }
+          const navigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
+          const nextNavigationRevision = (storedNavigation.get('revision') as number) + 1;
+          writes.push({ kind: 'set', reference: navigationStateRef(data.sessionId), fields: {
+            ...navigationProjectionFields(navigation),
+            revision: nextNavigationRevision, updatedAt: FieldValue.serverTimestamp() } });
+          const passengerUids = plan.playerUids;
+          const targetGroupId = plan.targetGroupId;
+          const projectedPlayers = players.docs.map(player => ({
+            ...player, exists: true, id: player.id,
+            get: (field: string) => passengerUids.includes(player.id) && field === 'fleetGroupId'
+              ? targetGroupId : player.get(field),
+          } as DocumentSnapshot));
+          const projectedGroups = plan.groups.map(group => transactionDocumentSnapshot(
+            group.id, `sessions/${data.sessionId}/fleetGroups/${group.id}`, { ...group },
+          ));
+          // The discovery projections are their own documents, written in this transaction.
+          publishDiscoveryProjections(tx, data.sessionId, projectedPlayers, navigation, nextNavigationRevision,
+            lockedNavigationChart(session), plan.groups, true, {
+              sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: projectedGroups,
+            });
+        }
+        writes.push(
+          { kind: 'set', reference: cadenceRef, fields: route.nextCadence as unknown as Record<string, unknown> },
+          { kind: 'set', reference: db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${route.origin.groupId}`), fields: {
+            groupId: route.origin.groupId, messages: [...sourceNoteHistory.slice(-19), sourceMessage],
+            updatedAt: FieldValue.serverTimestamp(),
+          } },
+          { kind: 'set', reference: db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${route.target.groupId}`), fields: {
+            groupId: route.target.groupId, messages: [...targetHistory.slice(-19), targetMessage],
+            updatedAt: FieldValue.serverTimestamp(),
+          } },
+        );
+        // Created, as before: never overwrite an audit another writer stored after this read.
+        tx.create(auditRef, { type: 'fleet-group-scout-taxi-transfer', sessionId: data.sessionId, requestId: data.requestId,
+          actorUid: uid, shuttleId: data.shuttleId, cycle: data.expectedCycle,
+          sourceGroupId: plan.sourceGroupId, targetGroupId: plan.targetGroupId, targetShipId: plan.targetShipId,
+          payload: data.payload, routeDistance: route.distance,
+          ...(plan.kind === 'fuel' ? { sourceFuelRemaining: plan.sourceFuel, targetFuelAfter: plan.targetFuel } : {}),
+          fleetPartitionRevision: partitionNextRevision,
+          createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes };
+      },
     });
-    const rawInventories = session.get('shipResources');
-    if (rawInventories !== undefined && (!isRecord(rawInventories) ||
-        [route.anchorShipId, route.target.shipId].some(shipId => Object.hasOwn(rawInventories, shipId) &&
-          !isRecord(rawInventories[shipId])))) {
-      throw new HttpsError('failed-precondition', 'The current taxi fuel inventory is malformed.');
-    }
-    const inventories = data.payload.kind === 'fuel' ? shipResources(rawInventories) : undefined;
-    let plan;
-    try {
-      plan = planFleetTaxiTransfer({ actorUid: uid, groups, sourceGroupId: route.origin.groupId, targetGroupId: route.target.groupId,
-        anchorShipId: route.anchorShipId, targetShipId: route.target.shipId, payload: data.payload,
-        passengers: data.payload.kind === 'players' ? partitionMembers : [],
-        ...(inventories ? { sourceFuel: inventories[route.anchorShipId]!.fuel,
-          targetFuel: inventories[route.target.shipId]!.fuel } : {}) });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The selected taxi payload is unavailable.', 'conflict');
-    }
-    const messageSnapshot = (id: string) => groupMessageSnapshots.docs.find(snapshot => snapshot.id === id);
-    const sourceNoteSnapshot = messageSnapshot(route.origin.groupId);
-    const targetNoteSnapshot = messageSnapshot(route.target.groupId);
-    const sourceNoteHistory = sourceNoteSnapshot ? storedGroupNotes(sourceNoteSnapshot as DocumentSnapshot, route.origin.groupId) : [];
-    const targetHistory = targetNoteSnapshot ? storedGroupNotes(targetNoteSnapshot as DocumentSnapshot, route.target.groupId) : [];
-    if (sourceNoteHistory.some(note => note.id === data.requestId) || targetHistory.some(note => note.id === data.requestId)) {
-      throw new HttpsError('failed-precondition', 'The taxi announcement has no matching receipt.');
-    }
-    const partitionNextRevision = (partitionRevision as number) + 1;
-    const serverTime = new Date().toISOString();
-    const result: FleetTaxiTransferReply = plan.kind === 'fuel'
-      ? { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId, kind: 'fuel',
-        sourceGroupId: plan.sourceGroupId, targetShipId: plan.targetShipId, units: plan.units,
-        sourceFuelRemaining: plan.sourceFuel, cycle: data.expectedCycle }
-      : { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId, kind: 'players',
-        sourceGroupId: plan.sourceGroupId, targetShipId: plan.targetShipId, playerUids: plan.playerUids, cycle: data.expectedCycle };
-    const payloadText = plan.kind === 'fuel' ? `Taxi transfer delivered ${plan.units} fuel unit${plan.units === 1 ? '' : 's'}.`
-      : `Scout taxi carried ${plan.playerUids.length} player${plan.playerUids.length === 1 ? '' : 's'} to ${plan.targetShipId}.`;
-    const sourceMessage = { id: data.requestId, actorUid: uid, text: payloadText, sentAt: serverTime };
-    const targetMessage = { id: data.requestId, actorUid: uid,
-      text: plan.kind === 'fuel' ? `Scout taxi received ${plan.units} fuel unit${plan.units === 1 ? '' : 's'}.`
-        : `Scout taxi arrived with ${plan.playerUids.length} player${plan.playerUids.length === 1 ? '' : 's'}.`, sentAt: serverTime };
-    const sourceGroup = plan.groups.find(group => group.id === plan.sourceGroupId)!;
-    const targetGroup = plan.groups.find(group => group.id === plan.targetGroupId)!;
-    tx.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${sourceGroup.id}`), { ...sourceGroup, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${targetGroup.id}`), { ...targetGroup, updatedAt: FieldValue.serverTimestamp() });
-    const nextInventories = plan.kind === 'fuel' ? {
-      ...inventories!,
-      [route.anchorShipId]: { ...inventories![route.anchorShipId]!, fuel: plan.sourceFuel },
-      [route.target.shipId]: { ...inventories![route.target.shipId]!, fuel: plan.targetFuel },
-    } : undefined;
-    tx.update(db.doc(`sessions/${data.sessionId}`), {
-      fleetPartitionRevision: partitionNextRevision,
-      ...(nextInventories ? { shipResources: nextInventories } : {}), updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (plan.kind === 'players') for (const passengerUid of plan.playerUids) {
-      tx.update(db.doc(`sessions/${data.sessionId}/players/${passengerUid}`), {
-        fleetGroupId: plan.targetGroupId,
-      });
-    }
-    if (plan.kind === 'players') {
-      const navigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
-      const navigationRevision = (storedNavigation.get('revision') as number) + 1;
-      tx.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(navigation),
-        revision: navigationRevision, updatedAt: FieldValue.serverTimestamp() });
-      const projectedPlayers = players.docs.map(player => ({
-        ...player, exists: true, id: player.id,
-        get: (field: string) => plan.playerUids.includes(player.id) && field === 'fleetGroupId'
-          ? plan.targetGroupId : player.get(field),
-      } as DocumentSnapshot));
-      const projectedGroups = plan.groups.map(group => transactionDocumentSnapshot(
-        group.id, `sessions/${data.sessionId}/fleetGroups/${group.id}`, { ...group },
-      ));
-      publishDiscoveryProjections(tx, data.sessionId, projectedPlayers, navigation, navigationRevision,
-        lockedNavigationChart(session), plan.groups, true, {
-          sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: projectedGroups,
-        });
-    }
-    tx.set(cadenceRef, route.nextCadence);
-    tx.set(db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${route.origin.groupId}`), {
-      groupId: route.origin.groupId, messages: [...sourceNoteHistory.slice(-19), sourceMessage], updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${route.target.groupId}`), {
-      groupId: route.target.groupId, messages: [...targetHistory.slice(-19), targetMessage], updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.create(auditRef, { type: 'fleet-group-scout-taxi-transfer', sessionId: data.sessionId, requestId: data.requestId,
-      actorUid: uid, shuttleId: data.shuttleId, cycle: data.expectedCycle,
-      sourceGroupId: plan.sourceGroupId, targetGroupId: plan.targetGroupId, targetShipId: plan.targetShipId,
-      payload: data.payload, routeDistance: route.distance,
-      ...(plan.kind === 'fuel' ? { sourceFuelRemaining: plan.sourceFuel, targetFuelAfter: plan.targetFuel } : {}),
-      fleetPartitionRevision: partitionNextRevision,
-      createdAt: FieldValue.serverTimestamp() });
-    tx.create(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
+
+function scoutTaxiMembershipChanged() {
+  return commandError('failed-precondition', 'Fleet membership or navigation changed; refresh before sending the taxi.', 'conflict');
+}
 
 interface FleetPartitionReply { readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[] }
 function isFleetPartitionReply(value: unknown): value is FleetPartitionReply {

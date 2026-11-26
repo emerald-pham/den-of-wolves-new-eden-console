@@ -2160,7 +2160,9 @@ export const ACTION_ADMISSION = {
       'reconcileOnly path skips phase and attack checks but delivers nothing.',
   },
   sendScoutTaxiTransfer: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is a precondition of a new taxi only (its planner
+    // checks it): a former holder still reads back a taxi they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: [
@@ -2171,6 +2173,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Console is Starlight or Hummingbird shuttle control (holderUid is the caller, ' +
       'printed owner role); pending replacement refused; caller must be in expectedGroupId; ' +
       'expectedCycle must match; Coordination with airspace lifted.',
+    handlerAuthorization: 'Before the receipt: a pending replacement and an unlocked or missing ' +
+      'navigation authority are refused.',
   },
   setActiveRoleConfiguration: {
     actor: [[]],
