@@ -55,6 +55,8 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'away-mission discards': ['openPrivateMissionDiscards', 'discardPrivateMissionCard'],
   seats: ['claimSeat', 'releaseSeat'],
   'facilitator responsibility': ['setFacilitatorResponsibility'],
+  // #480's loyalty assignment, moved with the other older-receipt actions.
+  'loyalty assignment': ['assignLoyalty'],
 };
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
