@@ -1,7 +1,8 @@
 import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { commandError } from './commandErrors';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import type { CommandFingerprint } from './commandIdempotency';
+import { runCommandReceipt, type AdmissionDenial, type CommandReceiptTransaction, type CommandStepResult } from './commandReceipt';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { clearHeldTurnAdvancePhase } from './turnInterstitial';
 import { turnPhaseState, turnStateForPhaseContext, updateTurnStateForPhase, type TurnPhase, type TurnState } from './turnZero';
@@ -10,7 +11,8 @@ type Result = Readonly<{ status: 'cleared'; cycle: number; pausedAt: string; tur
 interface Dependencies {
   db: Pick<Firestore, 'doc' | 'runTransaction'>;
   requireUid: (auth: {uid: string} | undefined) => string;
-  isActivePlayer: (player: DocumentSnapshot) => boolean;
+  /** No longer read: the declared admission row admits the caller. */
+  isActivePlayer?: (player: DocumentSnapshot) => boolean;
   requireActiveGameplayPhase: (session: DocumentSnapshot) => void;
   serverTimestamp: () => unknown;
   now?: () => number;
@@ -24,7 +26,20 @@ function resultState(v: unknown, cycle: number, pausedAt: string): Result | unde
   return v as unknown as Result;
 }
 
-/** Current member authority precedes receipt reads; one durable hold owns one clear. */
+/** Every way a caller fails the active-member path keeps the refusal its members already see. */
+const RECONNECT_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence'] as const)
+    .map((denial) => [denial, 'Reconnect before clearing the cycle briefing.']),
+);
+
+function briefingChanged(): never {
+  throw commandError('failed-precondition','The cycle briefing changed.','stale-revision');
+}
+
+/**
+ * Current member authority precedes receipt reads; one durable hold owns one
+ * clear. The clear runs on the command-receipt module.
+ */
 export function createTurnInterstitialHandler(deps: Dependencies) {
   return async (request: {auth?: {uid: string}; data?: unknown}): Promise<Result> => {
     const uid = deps.requireUid(request.auth);
@@ -40,50 +55,70 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
     const sessionRef = deps.db.doc(`sessions/${sessionId}`);
     const playerRef = deps.db.doc(`sessions/${sessionId}/players/${uid}`);
     const holdRef = deps.db.doc(`sessions/${sessionId}/turnInterstitials/${cycle}`);
-    const receiptRef = deps.db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
     const fingerprint: CommandFingerprint = {action:'clear-turn-interstitial',sessionId,requestId,
       actorUid:uid,instanceId:null,expectedRevision:cycle,payload:{pausedAt}};
     return deps.db.runTransaction(async tx => {
-      const [session,player,hold,receipt] = await Promise.all([tx.get(sessionRef),tx.get(playerRef),tx.get(holdRef),tx.get(receiptRef)]);
+      const [session,player,hold] = await Promise.all([tx.get(sessionRef),tx.get(playerRef),tx.get(holdRef)]);
       if (!session.exists) throw new HttpsError('not-found','No such session.');
-      if (!deps.isActivePlayer(player)) throw new HttpsError('permission-denied','Reconnect before clearing the cycle briefing.');
-      deps.requireActiveGameplayPhase(session);
-      if (session.get('currentTurn') !== cycle) throw commandError('failed-precondition','The cycle briefing changed.','stale-revision');
       const phase = turnPhaseState(session.get('turnPhase'));
-      if (!phase || phase.turn !== cycle || !hold.exists || hold.get('cycle') !== cycle || hold.get('pausedAt') !== pausedAt)
-        throw commandError('failed-precondition','The cycle briefing changed.','stale-revision');
       const storedEntity = session.get('turnState');
       const maxTurn = session.get('turnLimit') ?? 6;
       const currentEntity = turnStateForPhaseContext(storedEntity,phase,cycle,maxTurn);
       // Replays report the current clock as well as retaining the original private receipt.
       // A later extension or hold cannot be overwritten by an old clear response.
-      const currentResult = (original: Result): Result => ({status:original.status,cycle:original.cycle,pausedAt:original.pausedAt,turnPhase:phase,
+      const currentResult = (original: Result): Result => ({status:original.status,cycle:original.cycle,pausedAt:original.pausedAt,turnPhase:phase!,
         ...(currentEntity ? {turnState:currentEntity} : {})});
-      if (receipt.exists) {
-        const disposition = commandReceiptDisposition(receipt.get('fingerprint'),fingerprint);
-        if (disposition.kind === 'foreign-actor') throw new HttpsError('permission-denied','This clear request belongs to another console.');
-        if (disposition.kind !== 'replay') throw commandError('failed-precondition','This clear request belongs to another action.','conflict');
-        const original = resultState(receipt.get('result'),cycle,pausedAt);
-        if (!original) throw commandError('failed-precondition','The briefing clear receipt is unavailable.','conflict');
-        return currentResult(original);
-      }
-      if (hold.get('status') === 'cleared') {
-        const original = resultState(hold.get('result'),cycle,pausedAt);
-        if (!original) throw commandError('failed-precondition','The briefing clear receipt is unavailable.','conflict');
-        return currentResult(original);
-      }
-      if (hold.get('status') !== 'held') throw commandError('failed-precondition','The cycle briefing changed.','stale-revision');
-      const now = deps.now?.() ?? Date.now();
-      const resumed = clearHeldTurnAdvancePhase(phase,cycle,pausedAt,now);
-      if (!resumed) throw commandError('failed-precondition','Clear the current briefing before resuming the clock.','stale-revision');
-      const entity = currentEntity ? updateTurnStateForPhase(resumed,currentEntity) : undefined;
-      const result: Result = {status:'cleared',cycle,pausedAt,turnPhase:resumed,...(entity ? {turnState:entity} : {})};
-      tx.update(sessionRef,{turnPhase:resumed,...(entity ? {turnState:entity} : {}),updatedAt:deps.serverTimestamp()});
-      tx.update(holdRef,{status:'cleared',result,clearedAt:new Date(now).toISOString()});
-      tx.set(receiptRef,{fingerprint,result,createdAt:deps.serverTimestamp()});
-      tx.set(deps.db.doc(`sessions/${sessionId}/events/turn-interstitial-cleared-${cycle}`),buildPrivacySafeEventRecord({
-        type:'timer-pause',payload:{action:'resumed',reason:'turn-interstitial',turn:cycle,window:'restricted'},createdAt:deps.serverTimestamp()}));
-      return result;
+      const { reply } = await runCommandReceipt(tx as unknown as CommandReceiptTransaction, deps.db, {
+        admission: {
+          action: 'clearTurnAdvanceInterstitial',
+          actor: { uid, player, now: new Date() },
+          denialWording: RECONNECT_WORDING,
+          // Before the receipt, as before: the game must be in play and the
+          // request must name the current cycle's held briefing, so a retry
+          // after the cycle moved on is refused rather than replayed. The
+          // declared revision below is therefore current whenever it is compared.
+          authorize: () => {
+            deps.requireActiveGameplayPhase(session);
+            if (session.get('currentTurn') !== cycle) briefingChanged();
+            if (!phase || phase.turn !== cycle || !hold.exists || hold.get('cycle') !== cycle || hold.get('pausedAt') !== pausedAt)
+              briefingChanged();
+          },
+          revision: {
+            current: session.get('currentTurn') as number,
+            stale: briefingChanged,
+            fields: { expectedPausedAt: { expected: pausedAt, current: hold.get('pausedAt') } },
+          },
+        },
+        fingerprint,
+        label: 'cycle briefing clear',
+        createdAt: deps.serverTimestamp(),
+        isReply: (value): value is Result => resultState(value,cycle,pausedAt) !== undefined,
+        replayed: (original) => currentResult(original),
+        step: (): CommandStepResult<Result> => {
+          // Another member already cleared this hold: answer with its clear, keeping no receipt, as before.
+          if (hold.get('status') === 'cleared') {
+            const original = resultState(hold.get('result'),cycle,pausedAt);
+            if (!original) throw commandError('failed-precondition','The briefing clear receipt is unavailable.','conflict');
+            return { kind: 'commit', reply: currentResult(original), writes: [], receipt: 'none' };
+          }
+          if (hold.get('status') !== 'held') briefingChanged();
+          const now = deps.now?.() ?? Date.now();
+          const resumed = clearHeldTurnAdvancePhase(phase!,cycle,pausedAt,now);
+          if (!resumed) throw commandError('failed-precondition','Clear the current briefing before resuming the clock.','stale-revision');
+          const entity = currentEntity ? updateTurnStateForPhase(resumed,currentEntity) : undefined;
+          const result: Result = {status:'cleared',cycle,pausedAt,turnPhase:resumed,...(entity ? {turnState:entity} : {})};
+          return { kind: 'commit', reply: result, writes: [
+            { kind: 'update', reference: sessionRef,
+              fields: {turnPhase:resumed,...(entity ? {turnState:entity} : {}),updatedAt:deps.serverTimestamp()} },
+            { kind: 'update', reference: holdRef, fields: {status:'cleared',result,clearedAt:new Date(now).toISOString()} },
+            { kind: 'set', reference: deps.db.doc(`sessions/${sessionId}/events/turn-interstitial-cleared-${cycle}`),
+              fields: buildPrivacySafeEventRecord({
+                type:'timer-pause',payload:{action:'resumed',reason:'turn-interstitial',turn:cycle,window:'restricted'},
+                createdAt:deps.serverTimestamp()}) },
+          ] };
+        },
+      });
+      return reply;
     });
   };
 }

@@ -46618,7 +46618,7 @@ function requireMissionMovementAvailable(session: DocumentSnapshot, craftIds: re
 
 /** One active member clears the exact server-held cycle briefing for every console. */
 export const clearTurnAdvanceInterstitial = onCall(createTurnInterstitialHandler({
-  db, requireUid, isActivePlayer, requireActiveGameplayPhase,
+  db, requireUid, requireActiveGameplayPhase,
   serverTimestamp: () => FieldValue.serverTimestamp(),
 }));
 
