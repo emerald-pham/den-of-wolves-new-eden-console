@@ -411,3 +411,16 @@ it('writes no facilitator receipt detail for a denied actor', async () => {
   await expect(rechargeHostConsoleFromShuttle.run(request(command, 'owner'))).rejects.toMatchObject({ code: expect.any(String) });
   expect([...mock.documents.keys()].some((path) => path.includes('/actionAuditDetails/'))).toBe(false);
 });
+
+// #481: the holder is checked by a new command's domain step, not the declared
+// row, so a caller who does not hold the craft is refused on a first request.
+it('refuses a first console recharge request from a caller who does not hold the craft, writing nothing', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  const control = session.shuttleControl as Fields;
+  session.shuttleControl = { ...control, condor: { ...control.condor as Fields, holderUid: 'someone-else' } };
+  await expect(rechargeHostConsoleFromShuttle.run(request({ ...command, requestId: 'first-from-non-holder' })))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: 'Only the current service-shuttle holder may recharge a console.' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.documents.has('sessions/s1/commandReceipts/first-from-non-holder')).toBe(false);
+});
