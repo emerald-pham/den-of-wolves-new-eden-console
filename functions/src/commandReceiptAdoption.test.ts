@@ -20,6 +20,15 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
   ['GM-instance check', /\bisLiveGmInstance\(/],
 ];
 
+/**
+ * An action whose own subject is what a check pattern reads. fleeDestroyedShip
+ * resolves the caller's destroyed-ship escape, so reading that escape state is
+ * its domain step; its declared row, not the handler, admits the caller.
+ */
+const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
+  fleeDestroyedShip: ['escape check'],
+};
+
 /** Each exported callable in the main callables file that runs the command-receipt module. */
 function moduleCallables(): ReadonlyArray<readonly [string, string]> {
   const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
@@ -57,7 +66,7 @@ describe('command-receipt module adoption', () => {
 
   it('leaves no inline actor, hold or revision check in those actions', () => {
     const offenders = moduleCallables().flatMap(([name, block]) => INLINE_ADMISSION_CHECK
-      .filter(([, pattern]) => pattern.test(block))
+      .filter(([check, pattern]) => pattern.test(block) && !DOMAIN_READS[name]?.includes(check))
       .map(([check]) => `${name}: ${check}`));
     expect(offenders).toEqual([]);
   });
