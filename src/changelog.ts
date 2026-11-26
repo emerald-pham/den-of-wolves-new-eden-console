@@ -28,7 +28,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
     },
     changes: [
       'A ship whose earlier jump failed can again jump to a system that opens an away-mission opportunity, instead of the jump failing with an error.',
-      'Once a cycle\'s open-airspace window ends, the fleet ticker and the console status line say AIRSPACE CLOSED instead of still showing AIRSPACE OPEN, including when a Wolf attack ends after the window has closed.',
+      'Once a cycle\'s open-airspace window ends, the fleet ticker and the console status line say AIRSPACE CLOSED instead of still showing AIRSPACE OPEN, including when a Wolf attack ended or reopened the airspace during the cycle.',
       'Ship and shuttle names, refuelling buttons and capacity warnings stay whole and on screen on the narrowest phones, at large text sizes, after rotating the phone and after changing text size mid-session.',
       '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
     ],
