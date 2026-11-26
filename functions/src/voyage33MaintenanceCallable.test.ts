@@ -242,3 +242,65 @@ it('finishes preserved earlier maintenance using the current command cycle', asy
   mock.session.voyage33Maintenance = { ...state, cycle: { ...state.cycle, turn: 1, step: 2, revision: 2, rationBonus: 9 } };
   await expect(runVoyage33Maintenance.run(request({ ...base, expectedCycle: 2, action: 'unrest', expectedRevision: 2 }))).resolves.toMatchObject({ status: 'committed', currentTurn: 2, cycle: { turn: 1, step: 3 } });
 });
+
+it('replays a Voyage 33-0 maintenance receipt as the previous release (0.5.87) stored it', async () => {
+  // Captured from release 0.5.87: voyage33MaintenanceRequests/{requestId}, with
+  // its own fingerprint spread beside it, the reply under `reply`, and the event
+  // and dice it committed with.
+  const cycle0587 = {
+    step: 1, revision: 1, results: {}, charges: [], turn: 1, rationBonus: 0, chargingSkipped: false,
+    startedAt: '2026-11-26T12:00:00.000Z',
+  };
+  const state0587 = {
+    id: 'voyage-33-0', hostShipId: 'aegis', dockingRevision: 0, population: 40000, unrest: 0, cycle: cycle0587,
+  };
+  const hostResources0587 = { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 };
+  const reply0587 = {
+    ...cycle0587,
+    status: 'committed', requestId: 'voyage-maint-1', sessionId: 's1', shipId: 'voyage-33-0', hostShipId: 'aegis',
+    action: 'begin', expectedRevision: 0, committedRevision: 1, expectedDockingRevision: 0,
+    currentDockingRevision: 0, currentTurn: 1, serverTime: '2026-11-26T12:00:00.000Z', cycle: cycle0587,
+    result: { state: state0587, hostResources: hostResources0587 },
+    actorUid: 'u1', actorRoleId: null, vesselId: 'voyage-33-0', phase: 'active',
+    idempotencyKey: 'voyage-maint-1', auditId: 'voyage-33-maintenance-voyage-maint-1',
+  };
+  const fingerprint0587 = {
+    kind: 'maintenance', sessionId: 's1', actorUid: 'u1', instanceId: 'gm1', expectedRevision: 0,
+    expectedDockingRevision: 0, expectedCycle: 1, action: 'begin', foodLevel: null, waterLevel: null, consoles: [],
+  };
+  const receipt0587 = {
+    ...fingerprint0587, requestId: 'voyage-maint-1', fingerprint: fingerprint0587, reply: reply0587,
+    eventId: 'voyage33-maintenance-voyage-maint-1', serverRolls: null, createdAt: 'server-time',
+  };
+  const event0587 = {
+    sessionId: 's1', actorUid: 'u1', actorRoleId: null, turn: 1, phase: 'active', type: 'maintenance',
+    requestId: 'voyage-maint-1', revision: 1, serverTime: '2026-11-26T12:00:00.000Z', visibility: 'member',
+    createdAt: 'server-time', shipId: 'voyage-33-0', shipName: 'Voyage 33-0', action: 'begin', results: {},
+  };
+  const receiptPath = 'sessions/s1/voyage33MaintenanceRequests/voyage-maint-1';
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date('2026-11-26T12:00:00.000Z'));
+    await expect(runVoyage33Maintenance.run(request(base))).resolves.toEqual(reply0587);
+    expect(Object.fromEntries(mock.set.mock.calls)).toEqual({
+      [receiptPath]: receipt0587,
+      'sessions/s1/events/voyage33-maintenance-voyage-maint-1': event0587,
+    });
+
+    // The session as 0.5.87's commit left it, with 0.5.87's stored receipt.
+    mock.set.mockReset();
+    mock.update.mockReset();
+    mock.session.voyage33Maintenance = structuredClone(state0587);
+    mock.session.shipResources = { aegis: { ...hostResources0587 } };
+    mock.receipts[receiptPath] = structuredClone(receipt0587);
+    vi.setSystemTime(new Date('2026-11-26T12:30:00.000Z'));
+    // 0.5.87's own replay reply, for a retry and for a reconciliation alike.
+    await expect(runVoyage33Maintenance.run(request(base))).resolves.toEqual({ ...reply0587, status: 'replayed' });
+    await expect(runVoyage33Maintenance.run(request({ ...base, reconcileOnly: true })))
+      .resolves.toEqual({ ...reply0587, status: 'replayed' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
