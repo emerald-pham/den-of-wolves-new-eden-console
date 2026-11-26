@@ -113,7 +113,9 @@ export const ACTION_ADMISSION = {
     callSite: 'The named alert must be pending and match its committed suspicion history.',
   },
   activateEndeavourEcmDevice: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // An escaping Scientist is refused with permission-denied in the handler's
+    // Scientist check, as before, not by the module's failed-precondition escape rule.
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedDeviceRevision', 'expectedCycle'],
@@ -123,6 +125,9 @@ export const ACTION_ADMISSION = {
       'activeConsoleRoleId are not checked; no GM path.',
     openQuestion: 'Unlike buildEndeavourScienceDevice and runWolfAgentDetectorTest, this does not ' +
       'refuse a pending replacementStatus or require activeConsoleRoleId \'shepherd-scientist\'.',
+    handlerAuthorization: 'Before the receipt, as before: the core-seated Shepherd Scientist with no replacement role, ' +
+      'then an escaping Scientist, the active Scientist role, the Endeavour holder, the Shepherd fleet state ' +
+      '(failed-precondition) and fleet group, each refused with permission-denied unless noted.',
   },
   addShipDamage: {
     // An escaping player hears the escape refusal before the facilitator one.
@@ -183,7 +188,9 @@ export const ACTION_ADMISSION = {
       'expectedRevision.',
   },
   advanceEndeavourResearchTrack: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // An escaping Scientist is refused with permission-denied in the handler's
+    // Scientist check, as before, not by the module's failed-precondition escape rule.
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedResearchRevision', 'expectedCycle'],
@@ -193,6 +200,10 @@ export const ACTION_ADMISSION = {
       'activeConsoleRoleId are not checked; no GM path.',
     openQuestion: 'Unlike buildEndeavourScienceDevice and runWolfAgentDetectorTest, this does not ' +
       'refuse a pending replacementStatus or require activeConsoleRoleId \'shepherd-scientist\'.',
+    handlerAuthorization: 'Before the receipt, as before: the core-seated Shepherd Scientist with no replacement role, ' +
+      'then an escaping Scientist, the active Scientist role, the Endeavour holder, the Shepherd fleet state ' +
+      '(failed-precondition) and fleet group, each refused with permission-denied unless noted, then the ' +
+      'Shepherd ore inventory (failed-precondition).',
   },
   advanceTurn: {
     actor: [['active-player', 'verified-facilitator']],
@@ -399,7 +410,9 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
   },
   buildEndeavourScienceDevice: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // An escaping Scientist is refused with permission-denied in the handler's
+    // Scientist check, as before, not by the module's failed-precondition escape rule.
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: [
@@ -412,6 +425,10 @@ export const ACTION_ADMISSION = {
       'pending replacementStatus, holding Endeavour in the Shepherd fleet group, and (for a new ' +
       'purchase) with activeConsoleRoleId \'shepherd-scientist\'; refused during a pursuit emergency ' +
       'window; live unpaused Team Phase only; no GM path.',
+    handlerAuthorization: 'Before the receipt, as before: the core-seated Shepherd Scientist with no replacement role, ' +
+      'no pending replacement and no other selected console, then an escaping Scientist, the active Scientist ' +
+      'role, the Endeavour holder, the Shepherd fleet state (failed-precondition) and fleet group, each refused ' +
+      'with permission-denied unless noted.',
   },
   buildFighter: {
     actor: [

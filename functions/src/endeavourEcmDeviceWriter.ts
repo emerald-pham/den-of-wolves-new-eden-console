@@ -2,7 +2,13 @@ import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } fro
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { boundCoreConsoleRole } from './consoleRolePolicy';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import type { CommandFingerprint } from './commandIdempotency';
+import { runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import {
+  endeavourControlRevision,
+  endeavourScientistAdmissionWording,
+  endeavourScientistHolderUid,
+} from './endeavourScientistAuthority';
 import {
   activateEndeavourEcmDevice as resolveEndeavourEcmDevice,
   parseEndeavourEcmDeviceState,
@@ -120,22 +126,11 @@ function fingerprintFor(uid: string, command: EndeavourEcmDeviceCommand): Endeav
   };
 }
 
-function legacyMutationRefs(sessionId: string, requestId: string) {
-  return [
-    `sessions/${sessionId}/setupMutationRequests/${requestId}`,
-    `sessions/${sessionId}/gmResponsibilityRequests/${requestId}`,
-    `sessions/${sessionId}/seatMutationRequests/${requestId}`,
-    `sessions/${sessionId}/loyaltyAssignmentRequests/${requestId}`,
-    `sessionStartRequests/${sessionId}_${requestId}`,
-    `sessions/${sessionId}/events/setup-confirm-${requestId}`,
-    `sessions/${sessionId}/events/gm-responsibility-${requestId}`,
-    `sessions/${sessionId}/events/start-${requestId}`,
-    `sessions/${sessionId}/events/seat-claim-${requestId}`,
-    `sessions/${sessionId}/events/seat-release-${requestId}`,
-    `sessions/${sessionId}/events/${requestId}`,
-    `sessions/${sessionId}/events/press-availability-${requestId}`,
-  ].map((path) => getFirestore().doc(path));
-}
+/** The ECM Device's own wording for the Scientist and Endeavour holder refusals. */
+const ECM_SCIENTIST_DENIALS = Object.freeze({
+  actor: 'Only the current connected Shepherd Scientist may use the ECM Device.',
+  holder: 'Only the current Endeavour holder may use the ECM Device.',
+});
 
 async function requireCurrentScientist(
   tx: Transaction,
@@ -148,7 +143,7 @@ async function requireCurrentScientist(
   if (!admitActor(['active-player', 'player-role'], { uid, player: actor, now }).admitted ||
       actor.get('replacementRoleId') != null ||
       boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist') {
-    throw new HttpsError('permission-denied', 'Only the current connected Shepherd Scientist may use the ECM Device.');
+    throw new HttpsError('permission-denied', ECM_SCIENTIST_DENIALS.actor);
   }
   if (!admitActor(['not-escaping'], { uid, player: actor, now }).admitted) {
     throw new HttpsError('permission-denied', 'An active Shepherd Scientist aboard a ship is required.');
@@ -162,7 +157,7 @@ async function requireCurrentScientist(
   }
   const control = parseShuttleControl(session.get('shuttleControl'))?.endeavour;
   if (!control || control.ownerRoleId !== 'shepherd-scientist' || control.holderUid !== uid) {
-    throw new HttpsError('permission-denied', 'Only the current Endeavour holder may use the ECM Device.');
+    throw new HttpsError('permission-denied', ECM_SCIENTIST_DENIALS.holder);
   }
   const activeVesselIds = session.get('activeVesselIds');
   const groupId = actor.get('fleetGroupId');
@@ -293,36 +288,6 @@ function groupEventPath(sessionId: string, groupId: string, requestId: string): 
   return `sessions/${sessionId}/fleetGroupEvents/${groupId}/events/endeavour-ecm-${requestId}`;
 }
 
-async function replayReply(
-  tx: Transaction,
-  receipt: DocumentSnapshot,
-  fingerprint: EndeavourEcmFingerprint,
-): Promise<EndeavourEcmDeviceReply | undefined> {
-  if (!receipt.exists) return undefined;
-  const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
-  if (disposition.kind === 'foreign-actor') {
-    throw new HttpsError('permission-denied', 'This ECM Device request belongs to a different actor.');
-  }
-  if (disposition.kind === 'collision') {
-    throw new HttpsError('failed-precondition', 'This ECM Device request id is bound to a different command.');
-  }
-  const result = receipt.get('result');
-  if (!isDeviceReply(result, fingerprint)) {
-    throw new HttpsError('failed-precondition', 'This ECM Device request has no replayable result.');
-  }
-  const event = await tx.get(getFirestore().doc(groupEventPath(
-    fingerprint.sessionId, result.ownerGroupId, fingerprint.requestId!,
-  )));
-  if (!event.exists || !matchesDeviceEvent(event.data(), result)) {
-    throw new HttpsError('failed-precondition', 'This ECM Device request has no matching durable group event.');
-  }
-  return { ...result, status: 'replayed' };
-}
-
-function legacyRequestExists(snapshots: readonly DocumentSnapshot[]): boolean {
-  return snapshots.some((snapshot) => snapshot.exists);
-}
-
 function buildWorkspace(
   sessionId: string,
   session: DocumentSnapshot,
@@ -400,7 +365,6 @@ export const activateEndeavourEcmDevice = onCall<{
     const db = getFirestore();
     const sessionRef = db.doc(`sessions/${command.sessionId}`);
     const actorRef = db.doc(`sessions/${command.sessionId}/players/${uid}`);
-    const receiptRef = db.doc(`sessions/${command.sessionId}/commandReceipts/${command.requestId}`);
     const researchRef = db.doc(`sessions/${command.sessionId}/serverState/endeavourResearch`);
     const constructionRef = db.doc(`sessions/${command.sessionId}/serverState/endeavourScienceDevices`);
     const deviceRef = db.doc(`sessions/${command.sessionId}/serverState/endeavourEcmDevice`);
@@ -409,133 +373,174 @@ export const activateEndeavourEcmDevice = onCall<{
     const playerProjectionsRef = db.collection(`sessions/${command.sessionId}/playerDiscoveries`);
     const playersRef = db.collection(`sessions/${command.sessionId}/players`);
     const groupsRef = db.collection(`sessions/${command.sessionId}/fleetGroups`);
-    const legacyRefs = legacyMutationRefs(command.sessionId, command.requestId);
 
     return db.runTransaction(async (tx) => {
-      const [session, actor, receipt, ...legacy] = await Promise.all([
-        tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), ...legacyRefs.map((ref) => tx.get(ref)),
-      ]);
+      const [session, actor, device] = await Promise.all([tx.get(sessionRef), tx.get(actorRef), tx.get(deviceRef)]);
       if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-      const authority = await requireCurrentScientist(tx, session, actor, command.sessionId, uid);
-      if (legacyRequestExists(legacy)) {
-        throw new HttpsError('failed-precondition', 'This ECM Device request id is already bound to a legacy command.');
-      }
-      const replay = await replayReply(tx, receipt, fingerprint);
-      if (replay) return replay;
-      requirePursuitEmergencyWindowAbsent(session);
-      if (session.get('phase') !== 'active') {
-        throw new HttpsError('failed-precondition', 'The ECM Device is available only during active gameplay.');
-      }
-      const currentCycle = session.get('currentTurn');
-      if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle) {
-        throw new HttpsError('failed-precondition', 'The ECM Device cycle changed; refresh before use.');
-      }
-      if (authority.controlRevision !== command.expectedControlRevision) {
-        throw new HttpsError('failed-precondition', 'Endeavour control changed; refresh before use.');
-      }
-
-      const [research, construction, device, navigationDoc, groupDocs, gmProjection, playerProjections, players] = await Promise.all([
-        tx.get(researchRef), tx.get(constructionRef), tx.get(deviceRef), tx.get(navigationRef), tx.get(groupsRef),
-        tx.get(gmProjectionRef), tx.get(playerProjectionsRef), tx.get(playersRef),
-      ]);
-      const state = deviceState(device);
-      if (state.revision !== command.expectedDeviceRevision) {
-        throw new HttpsError('failed-precondition', 'The ECM Device state changed; refresh before use.');
-      }
-      if (state.status === 'used') {
-        throw new HttpsError('failed-precondition', 'The ECM Device has already been used.');
-      }
-      try {
-        requireEndeavourScienceDeviceBuilt(construction.exists ? construction.data() : undefined, 'ecm-device');
-      } catch (cause) {
-        throw new HttpsError('failed-precondition',
-          cause instanceof Error ? cause.message : 'Build the ECM Device before activation.');
-      }
-      const progress = research.exists ? research.data() : {};
-      if (!researchComplete(progress)) {
-        throw new HttpsError('failed-precondition', 'ECM Device research must be complete before activation.');
-      }
-      const groups = canonicalFleetGroups(groupDocs);
-      const navigation = currentNavigation(navigationDoc, session, authority.activeVesselIds);
-      validatePursuitAuthority(navigationDoc, session, navigation, groups);
-      if (!gmProjection.exists) {
-        throw new HttpsError('failed-precondition', 'The current navigation projection is unavailable.');
-      }
-      const groupByMemberUid = currentFleetMemberGroups(groups, players);
-      if (groupByMemberUid.get(uid) !== authority.groupId) {
-        throw new HttpsError('failed-precondition', 'The Scientist navigation projection is unavailable.');
-      }
-      const projectionByUid = new Map(playerProjections.docs.map((projection) => [projection.id, projection]));
-      const currentMemberProjections = [...groupByMemberUid].map(([memberUid, groupId]) => {
-        const projection = projectionByUid.get(memberUid);
-        if (!projection) {
-          throw new HttpsError('failed-precondition', 'A current player navigation projection is missing.');
-        }
-        if (projection.get('groupId') !== groupId) {
-          throw new HttpsError('failed-precondition', 'A current player navigation projection is stale.');
-        }
-        return { projection, groupId };
-      });
-      const revision = nextNavigationRevision(navigationDoc);
-      let result: ReturnType<typeof resolveEndeavourEcmDevice>;
-      try {
-        result = resolveEndeavourEcmDevice({
-          progress,
-          state,
-          expectedRevision: command.expectedDeviceRevision,
-          navigation,
-          fleetGroups: groups,
-        });
-      } catch (cause) {
-        throw new HttpsError('failed-precondition',
-          cause instanceof Error ? cause.message : 'The ECM Device activation was rejected.');
-      }
-      if (result.state.status !== 'used' || result.state.ownerGroupId !== authority.groupId) {
-        throw new HttpsError('failed-precondition', 'The ECM Device owner group changed; refresh before use.');
-      }
-      const reply: EndeavourEcmDeviceReply = {
-        status: 'committed',
-        sessionId: command.sessionId,
-        requestId: command.requestId,
-        cycle: currentCycle as number,
-        deviceRevision: 1,
-        ownerGroupId: result.state.ownerGroupId,
-        pursuitBefore: result.state.pursuitBefore,
-        pursuitAfter: result.state.pursuitAfter,
-      };
-      const eventRef = db.doc(groupEventPath(command.sessionId, result.state.ownerGroupId, command.requestId));
-      tx.set(deviceRef, result.state);
-      tx.set(navigationRef, {
-        pursuitGroups: result.navigation.pursuitGroups,
-        revision,
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-      tx.set(gmProjectionRef, {
-        pursuitGroups: result.navigation.pursuitGroups,
-        revision,
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-      for (const { projection, groupId } of currentMemberProjections) {
-        tx.set(projection.ref, {
-          pursuitValue: result.navigation.pursuitGroups[groupId],
-          revision,
-        }, { merge: true });
-      }
-      tx.create(eventRef, {
-        type: 'endeavour-ecm-device-used',
-        sessionId: command.sessionId,
-        groupId: result.state.ownerGroupId,
-        deviceRevision: 1,
-        pursuitBefore: result.state.pursuitBefore,
-        pursuitAfter: result.state.pursuitAfter,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.create(receiptRef, {
+      let authority: Awaited<ReturnType<typeof requireCurrentScientist>> | undefined;
+      const outcome = await runCommandReceipt<EndeavourEcmDeviceReply>(tx, db, {
+        admission: {
+          action: 'activateEndeavourEcmDevice',
+          actor: { uid, player: actor, consoleHolderUid: endeavourScientistHolderUid(session), now: new Date() },
+          denialWording: endeavourScientistAdmissionWording(ECM_SCIENTIST_DENIALS),
+          // As before, the whole Scientist check, escape included (permission-denied), before the receipt.
+          authorize: async () => {
+            authority = await requireCurrentScientist(tx, session, actor, command.sessionId, uid);
+          },
+          preconditions: () => {
+            requirePursuitEmergencyWindowAbsent(session);
+            if (session.get('phase') !== 'active') {
+              throw new HttpsError('failed-precondition', 'The ECM Device is available only during active gameplay.');
+            }
+            const currentCycle = session.get('currentTurn');
+            if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle) {
+              throw new HttpsError('failed-precondition', 'The ECM Device cycle changed; refresh before use.');
+            }
+          },
+          revision: {
+            // Control, then the device, in their original order.
+            expected: command.expectedControlRevision,
+            current: endeavourControlRevision(session),
+            stale: () => {
+              throw new HttpsError('failed-precondition', 'Endeavour control changed; refresh before use.');
+            },
+            fields: {
+              expectedDeviceRevision: {
+                expected: command.expectedDeviceRevision,
+                current: parseEndeavourEcmDeviceState(device.exists ? device.data() : undefined)?.revision,
+                stale: () => {
+                  deviceState(device);
+                  throw new HttpsError('failed-precondition', 'The ECM Device state changed; refresh before use.');
+                },
+              },
+            },
+          },
+        },
         fingerprint,
-        result: reply,
+        label: 'ECM Device',
         createdAt: FieldValue.serverTimestamp(),
+        isReply: (value): value is EndeavourEcmDeviceReply => isDeviceReply(value, fingerprint),
+        legacyRequestIds: { allowedPaths: [] },
+        receiptWrite: 'create',
+        receiptFields: {
+          record: () => ({}),
+          replay: async (_stored, result) => {
+            const event = await tx.get(db.doc(groupEventPath(command.sessionId, result.ownerGroupId, command.requestId)));
+            if (!event.exists || !matchesDeviceEvent(event.data(), result)) {
+              throw new HttpsError('failed-precondition', 'This ECM Device request has no matching durable group event.');
+            }
+          },
+        },
+        replayed: (result) => ({ ...result, status: 'replayed' }),
+        step: async (): Promise<CommandStepResult<EndeavourEcmDeviceReply>> => {
+          const scientist = authority!;
+          const [research, construction, navigationDoc, groupDocs, gmProjection, playerProjections, players] =
+            await Promise.all([
+              tx.get(researchRef), tx.get(constructionRef), tx.get(navigationRef), tx.get(groupsRef),
+              tx.get(gmProjectionRef), tx.get(playerProjectionsRef), tx.get(playersRef),
+            ]);
+          const state = deviceState(device);
+          if (state.status === 'used') {
+            throw new HttpsError('failed-precondition', 'The ECM Device has already been used.');
+          }
+          try {
+            requireEndeavourScienceDeviceBuilt(construction.exists ? construction.data() : undefined, 'ecm-device');
+          } catch (cause) {
+            throw new HttpsError('failed-precondition',
+              cause instanceof Error ? cause.message : 'Build the ECM Device before activation.');
+          }
+          const progress = research.exists ? research.data() : {};
+          if (!researchComplete(progress)) {
+            throw new HttpsError('failed-precondition', 'ECM Device research must be complete before activation.');
+          }
+          const groups = canonicalFleetGroups(groupDocs);
+          const navigation = currentNavigation(navigationDoc, session, scientist.activeVesselIds);
+          validatePursuitAuthority(navigationDoc, session, navigation, groups);
+          if (!gmProjection.exists) {
+            throw new HttpsError('failed-precondition', 'The current navigation projection is unavailable.');
+          }
+          const groupByMemberUid = currentFleetMemberGroups(groups, players);
+          if (groupByMemberUid.get(uid) !== scientist.groupId) {
+            throw new HttpsError('failed-precondition', 'The Scientist navigation projection is unavailable.');
+          }
+          const projectionByUid = new Map(playerProjections.docs.map((projection) => [projection.id, projection]));
+          const currentMemberProjections = [...groupByMemberUid].map(([memberUid, groupId]) => {
+            const projection = projectionByUid.get(memberUid);
+            if (!projection) {
+              throw new HttpsError('failed-precondition', 'A current player navigation projection is missing.');
+            }
+            if (projection.get('groupId') !== groupId) {
+              throw new HttpsError('failed-precondition', 'A current player navigation projection is stale.');
+            }
+            return { projection, groupId };
+          });
+          const revision = nextNavigationRevision(navigationDoc);
+          let result: ReturnType<typeof resolveEndeavourEcmDevice>;
+          try {
+            result = resolveEndeavourEcmDevice({
+              progress,
+              state,
+              expectedRevision: command.expectedDeviceRevision,
+              navigation,
+              fleetGroups: groups,
+            });
+          } catch (cause) {
+            throw new HttpsError('failed-precondition',
+              cause instanceof Error ? cause.message : 'The ECM Device activation was rejected.');
+          }
+          if (result.state.status !== 'used' || result.state.ownerGroupId !== scientist.groupId) {
+            throw new HttpsError('failed-precondition', 'The ECM Device owner group changed; refresh before use.');
+          }
+          const reply: EndeavourEcmDeviceReply = {
+            status: 'committed',
+            sessionId: command.sessionId,
+            requestId: command.requestId,
+            cycle: session.get('currentTurn') as number,
+            deviceRevision: 1,
+            ownerGroupId: result.state.ownerGroupId,
+            pursuitBefore: result.state.pursuitBefore,
+            pursuitAfter: result.state.pursuitAfter,
+          };
+          // The group event keeps its create semantics, as before; the module writes the rest.
+          tx.create(db.doc(groupEventPath(command.sessionId, result.state.ownerGroupId, command.requestId)), {
+            type: 'endeavour-ecm-device-used',
+            sessionId: command.sessionId,
+            groupId: result.state.ownerGroupId,
+            deviceRevision: 1,
+            pursuitBefore: result.state.pursuitBefore,
+            pursuitAfter: result.state.pursuitAfter,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+          return {
+            kind: 'commit',
+            reply,
+            writes: [
+              { kind: 'set', reference: deviceRef, fields: { ...result.state } },
+              {
+                kind: 'set', reference: navigationRef, merge: true, fields: {
+                  pursuitGroups: result.navigation.pursuitGroups,
+                  revision,
+                  updatedAt: FieldValue.serverTimestamp(),
+                },
+              },
+              {
+                kind: 'set', reference: gmProjectionRef, merge: true, fields: {
+                  pursuitGroups: result.navigation.pursuitGroups,
+                  revision,
+                  updatedAt: FieldValue.serverTimestamp(),
+                },
+              },
+              ...currentMemberProjections.map(({ projection, groupId }) => ({
+                kind: 'set' as const, reference: projection.ref, merge: true as const, fields: {
+                  pursuitValue: result.navigation.pursuitGroups[groupId],
+                  revision,
+                },
+              })),
+            ],
+          };
+        },
       });
-      return reply;
+      return outcome.reply;
     });
   },
 );
