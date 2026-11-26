@@ -373,9 +373,9 @@ test('Deploy treats an automerge dispatch like a push to main, not a manual full
 
   const deployStep = deploy.jobs.deploy.steps.find((candidate) => candidate.name === 'Deploy affected Firebase surfaces');
   // A baseline that is not an ancestor of main makes the selector emit every
-  // surface; only an owner dispatch may then take the forced full deployment.
-  const deployCommands = (manual) => runWithStubs(deployStep.run, {
-    env: { MANUAL_DEPLOY: String(manual), DEPLOY_ONLY: 'hosting,firestore,functions', FIREBASE_PROJECT_ID: 'project' },
+  // surface; the batching helper then refuses its broad Functions selector.
+  const deployCommands = (manual, deployOnly = 'hosting,firestore,functions') => runWithStubs(deployStep.run, {
+    env: { MANUAL_DEPLOY: String(manual), DEPLOY_ONLY: deployOnly, FIREBASE_PROJECT_ID: 'project' },
     stubs: ['npx', 'node'],
   }).calls;
   await t.test('an automerge dispatch never reaches the forced full deployment', () => {
@@ -383,10 +383,12 @@ test('Deploy treats an automerge dispatch like a push to main, not a manual full
     assert.ok(calls.every((call) => !call.includes('--force')));
     assert.deepEqual(calls.map((call) => call.slice(0, 2)), [['node', 'scripts/deploy-firebase-surfaces.mjs']]);
   });
-  await t.test('an owner dispatch keeps the forced full deployment', () => {
-    const calls = deployCommands(true);
-    assert.deepEqual(calls.map((call) => call[0]), ['npx']);
-    assert.ok(calls[0].includes('--force'));
+  // #521: an owner's full deployment takes the helper's Hosting dist checks
+  // and ten-Function batches too; no direct CLI call goes around them.
+  await t.test('an owner dispatch deploys through the batching helper, never the CLI directly', () => {
+    const named = 'hosting,firestore,functions:loadCargo,functions:rollDice';
+    assert.deepEqual(deployCommands(true, named), [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', named]]);
+    assert.deepEqual(deployCommands(true), [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', 'hosting,firestore,functions']]);
   });
 });
 

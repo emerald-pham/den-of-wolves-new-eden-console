@@ -157,6 +157,20 @@ describe('Functions deployment selection from the import graph', () => {
     }
   });
 
+  // #521: an owner's manual full deployment goes through the batching helper,
+  // which deploys only named Functions, so it names every exported Function.
+  it('names every exported Function for a manual full deployment, so it can be batched', () => {
+    const result = classifyDeploymentRange({
+      after: 'main-tip',
+      currentMainTip: 'main-tip',
+      manual: true,
+      sourceAtRevision: (revision, file) => (revision === 'main-tip' ? BASE_TREE[file] : undefined) ?? '',
+    });
+
+    expect(result.targets).toEqual(['hosting', 'firestore', 'functions']);
+    expect(result.deployOnly).toBe('hosting,firestore,functions:loadCargo,functions:repairHull,functions:rollDice');
+  });
+
   it('fails closed with an explanation when a changed module has a shape it cannot attribute', () => {
     const lazyImport = withChanges({
       'functions/src/cargo.ts': `import { clamp } from './math';

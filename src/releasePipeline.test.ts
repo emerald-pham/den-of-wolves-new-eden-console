@@ -1259,7 +1259,7 @@ it('preflights deploy runtime dependencies and scopes deployment credentials', (
 
 it('deploys only the Firebase surfaces affected by a push', () => {
   expect(deploy).toContain('scripts/deployment-targets.mjs');
-  expect(deploy).toContain('--only "$DEPLOY_ONLY"');
+  expect(deploy).toContain('node scripts/deploy-firebase-surfaces.mjs "$FIREBASE_PROJECT_ID" "$DEPLOY_ONLY"');
   expect(deploy).toContain('targets: ${{ steps.targets.outputs.targets }}');
   expect(deploy).toContain('deploy_only: ${{ steps.targets.outputs.deploy_only }}');
   expect(deploy).toContain('needs.determine-targets.outputs.function_names');
@@ -1294,7 +1294,8 @@ it('uses a version-pinned Firebase CLI throughout CI and deployment', () => {
   expect(emulatorCommand).toContain(FIREBASE_CLI);
   expect(ci).toContain('npm run test:rules');
   expect(ci).toContain('npm run test:rules');
-  expect(deploy).toContain(FIREBASE_CLI);
+  // #521: Deploy reaches the CLI only through the batching helper, which pins it.
+  expect(readFileSync('scripts/deploy-firebase-surfaces.mjs', 'utf8')).toContain(FIREBASE_CLI);
   expect(ci).not.toContain('firebase-tools@latest');
   expect(deploy).not.toContain('firebase-tools@latest');
   expect(emulatorCommand).not.toContain('firebase-tools@latest');
