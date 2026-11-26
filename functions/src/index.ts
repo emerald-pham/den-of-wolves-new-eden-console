@@ -9236,6 +9236,21 @@ type EndeavourFieldUpgradeReply = Readonly<{
   appliedTargets: readonly Readonly<{ shipId: string; systemId: string }>[];
 }>;
 
+/** The unstored stale reply an Endeavour upgrade returns when its compare-and-set moved on. */
+type EndeavourFieldUpgradeStaleReply = Readonly<{
+  status: 'stale';
+  sessionId: string;
+  requestId: string;
+  shuttleId: 'endeavour';
+  targets: readonly Readonly<{ shipId: string; systemId: string }>[];
+  expectedControlRevision: number;
+  currentControlRevision: number;
+  expectedUpgradeRevision: number;
+  currentUpgradeRevision: number;
+  expectedCycle: number;
+  currentCycle: number;
+}>;
+
 function isEndeavourFieldUpgradeReply(
   value: unknown,
   fingerprint: CommandFingerprint,
@@ -9324,183 +9339,206 @@ export const upgradeEndeavourFieldTargets = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/endeavour-field-upgrade-${data.requestId}`);
   const researchRef = db.doc(`sessions/${data.sessionId}/serverState/endeavourResearch`);
   const upgradeStateRef = db.doc(`sessions/${data.sessionId}/serverState/endeavourFieldUpgrades`);
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, event, research, upgradeState] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(eventRef),
-      tx.get(researchRef), tx.get(upgradeStateRef),
+    const [session, actor, research, upgradeState] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(researchRef), tx.get(upgradeStateRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Only a connected Endeavour holder may upgrade consoles.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'Endeavour upgrade', []);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is EndeavourFieldUpgradeReply => isEndeavourFieldUpgradeReply(value, fingerprint),
-      'Endeavour upgrade',
-    );
-    if (replay) return { ...replay, status: 'replayed' as const };
-    if (event.exists) rejectLegacyEventReplay('Endeavour upgrade');
-    if (session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Endeavour upgrades are available only during active gameplay.', 'invalid-phase');
-    }
-    requireActionPhase(session, 'transfer', 'player');
-    const currentCycle = session.get('currentTurn');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
-        !phase || phase.turn !== currentCycle) {
-      throw commandError('failed-precondition', 'The authoritative Endeavour cycle is unavailable.', 'conflict');
-    }
-    const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-    if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-        !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
-      throw commandError(
-        'failed-precondition',
-        'Endeavour upgrades are available only during a live Coordination window.',
-        'invalid-phase',
-      );
-    }
-    const groupId = actor.get('fleetGroupId');
-    if (typeof groupId !== 'string' || groupId.length === 0) {
-      throw new HttpsError('permission-denied', 'The Endeavour holder has no fleet-group authority.');
-    }
-    const groupSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const activeRoleIds = configuredRoleIds(session);
-    const activeVesselIds = session.get('activeVesselIds');
-    const rawDockings = session.get('shuttleDockings');
-    const control = parseShuttleControl(session.get('shuttleControl'));
-    const fuelled = session.get('shuttleFuelled');
-    if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-        actor.get('replacementRoleId') != null ||
-        boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist' ||
-        !activeRoleIds.includes('shepherd-scientist') ||
-        !Array.isArray(activeVesselIds) ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        new Set(activeVesselIds).size !== activeVesselIds.length ||
-        !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) ||
-        !control?.endeavour || control.endeavour.ownerRoleId !== 'shepherd-scientist' ||
-        !isRecord(fuelled) || typeof fuelled.endeavour !== 'boolean') {
-      throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
-    }
-    if (control.endeavour.holderUid !== uid) {
-      throw new HttpsError('permission-denied', 'Only the current Endeavour holder may upgrade consoles.');
-    }
-    const dockingRows = rawDockings.filter((entry) =>
-      isRecord(entry) && entry.shuttleId === 'endeavour');
-    const docking = dockingRows[0];
-    if (dockingRows.length !== 1 || !isRecord(docking) ||
-        docking.shipId !== data.expectedHostShipId ||
-        !activeVesselIds.includes(data.expectedHostShipId) ||
-        !group.vesselIds.includes(data.expectedHostShipId)) {
-      throw commandError('failed-precondition', 'Endeavour must be docked within the holder’s current fleet group.', 'conflict');
-    }
-    if (canonicalTargets.some(({ shipId }) =>
-      !activeVesselIds.includes(shipId) || !group.vesselIds.includes(shipId))) {
-      throw new HttpsError('permission-denied', 'Choose upgrade consoles on ships in the holder’s current fleet group.');
-    }
+    const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    // Everything a new upgrade checks, through its compare-and-set, in the order it always ran.
+    const assessed = readOnce((): UnstoredStaleAssessment<EndeavourFieldUpgradeStaleReply, Readonly<{
+      result: ReturnType<typeof resolveEndeavourFieldUpgrades>;
+      currentCycle: number;
+      targetShipIds: readonly string[];
+      shipUpgradesByShip: Readonly<Record<string, readonly string[]>>;
+    }>> => {
+      if (session.get('phase') !== 'active') {
+        throw commandError('failed-precondition', 'Endeavour upgrades are available only during active gameplay.', 'invalid-phase');
+      }
+      requireActionPhase(session, 'transfer', 'player');
+      const currentCycle = session.get('currentTurn');
+      const phase = turnPhaseState(session.get('turnPhase'));
+      if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
+          !phase || phase.turn !== currentCycle) {
+        throw commandError('failed-precondition', 'The authoritative Endeavour cycle is unavailable.', 'conflict');
+      }
+      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
+      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
+          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+        throw commandError(
+          'failed-precondition',
+          'Endeavour upgrades are available only during a live Coordination window.',
+          'invalid-phase',
+        );
+      }
+      const groupId = actor.get('fleetGroupId');
+      if (!callerGroup) {
+        throw new HttpsError('permission-denied', 'The Endeavour holder has no fleet-group authority.');
+      }
+      const groupSnapshot = callerGroup.snapshot;
+      const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+      const activeRoleIds = configuredRoleIds(session);
+      const activeVesselIds = session.get('activeVesselIds');
+      const rawDockings = session.get('shuttleDockings');
+      const control = parseShuttleControl(session.get('shuttleControl'));
+      const fuelled = session.get('shuttleFuelled');
+      if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
+          actor.get('replacementRoleId') != null ||
+          boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist' ||
+          !activeRoleIds.includes('shepherd-scientist') ||
+          !Array.isArray(activeVesselIds) ||
+          activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+          new Set(activeVesselIds).size !== activeVesselIds.length ||
+          !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
+          !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) ||
+          !control?.endeavour || control.endeavour.ownerRoleId !== 'shepherd-scientist' ||
+          !isRecord(fuelled) || typeof fuelled.endeavour !== 'boolean') {
+        throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
+      }
+      if (control.endeavour.holderUid !== uid) {
+        throw new HttpsError('permission-denied', 'Only the current Endeavour holder may upgrade consoles.');
+      }
+      const dockingRows = rawDockings.filter((entry) =>
+        isRecord(entry) && entry.shuttleId === 'endeavour');
+      const docking = dockingRows[0];
+      if (dockingRows.length !== 1 || !isRecord(docking) ||
+          docking.shipId !== data.expectedHostShipId ||
+          !activeVesselIds.includes(data.expectedHostShipId) ||
+          !group.vesselIds.includes(data.expectedHostShipId)) {
+        throw commandError('failed-precondition', 'Endeavour must be docked within the holder’s current fleet group.', 'conflict');
+      }
+      if (canonicalTargets.some(({ shipId }) =>
+        !activeVesselIds.includes(shipId) || !group.vesselIds.includes(shipId))) {
+        throw new HttpsError('permission-denied', 'Choose upgrade consoles on ships in the holder’s current fleet group.');
+      }
 
-    const shipResources = session.get('shipResources');
-    const targetShipIds = [...new Set(canonicalTargets.map(({ shipId }) => shipId))];
-    const materialsByShip: Record<string, number> = {};
-    const shipUpgradesByShip: Record<string, readonly string[]> = {};
-    try {
-      for (const shipId of targetShipIds) {
-        const inventory = serviceRechargeResourceState(shipResources, shipId);
-        if (!inventory) throw new Error('The target ship material authority is unavailable.');
-        materialsByShip[shipId] = inventory.materials;
-        const installed = serviceRechargeUpgradeState(session.get('shipUpgrades'), shipId);
-        if (!installed) throw new Error('The target ship upgrade authority is malformed.');
-        const targetSystemIds = canonicalTargets
-          .filter((target) => target.shipId === shipId)
-          .map((target) => target.systemId);
-        if (targetSystemIds.some((systemId) => installed.includes(systemId))) {
-          throw new Error('A selected console is already upgraded.');
+      const shipResources = session.get('shipResources');
+      const targetShipIds = [...new Set(canonicalTargets.map(({ shipId }) => shipId))];
+      const materialsByShip: Record<string, number> = {};
+      const shipUpgradesByShip: Record<string, readonly string[]> = {};
+      try {
+        for (const shipId of targetShipIds) {
+          const inventory = serviceRechargeResourceState(shipResources, shipId);
+          if (!inventory) throw new Error('The target ship material authority is unavailable.');
+          materialsByShip[shipId] = inventory.materials;
+          const installed = serviceRechargeUpgradeState(session.get('shipUpgrades'), shipId);
+          if (!installed) throw new Error('The target ship upgrade authority is malformed.');
+          const targetSystemIds = canonicalTargets
+            .filter((target) => target.shipId === shipId)
+            .map((target) => target.systemId);
+          if (targetSystemIds.some((systemId) => installed.includes(systemId))) {
+            throw new Error('A selected console is already upgraded.');
+          }
+          shipUpgradesByShip[shipId] = [...installed, ...targetSystemIds];
         }
-        shipUpgradesByShip[shipId] = [...installed, ...targetSystemIds];
-      }
-      const result = resolveEndeavourFieldUpgrades({
-        currentCycle: currentCycle as number,
-        expectedRevision: upgradeState.exists
-          ? (isRecord(upgradeState.data()) && Number.isSafeInteger(upgradeState.data()?.revision) &&
-            (upgradeState.data()?.revision as number) >= 0
-              ? upgradeState.data()?.revision as number
-              : Number.NaN)
-          : 0,
-        fuelled: fuelled.endeavour === true,
-        targets: canonicalTargets,
-        materialsByShip,
-        researchProgress: research.exists ? research.data() : {},
-        state: upgradeState.exists ? upgradeState.data() ?? null : undefined,
-      });
-      const currentUpgradeRevision = result.state.revision - 1;
-      if (data.expectedCycle > (currentCycle as number) ||
-          data.expectedControlRevision > control.endeavour.revision ||
-          data.expectedUpgradeRevision > currentUpgradeRevision) {
-        throw commandError('failed-precondition', 'The requested Endeavour revision is ahead of current authority.', 'conflict');
-      }
-      if (data.expectedCycle !== currentCycle ||
-          data.expectedControlRevision !== control.endeavour.revision ||
-          data.expectedUpgradeRevision !== currentUpgradeRevision) {
-        return {
-          status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-          shuttleId: 'endeavour',
-          targets: canonicalTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
-          expectedControlRevision: data.expectedControlRevision,
-          currentControlRevision: control.endeavour.revision,
-          expectedUpgradeRevision: data.expectedUpgradeRevision,
-          currentUpgradeRevision,
-          expectedCycle: data.expectedCycle,
+        const result = resolveEndeavourFieldUpgrades({
           currentCycle: currentCycle as number,
+          expectedRevision: upgradeState.exists
+            ? (isRecord(upgradeState.data()) && Number.isSafeInteger(upgradeState.data()?.revision) &&
+              (upgradeState.data()?.revision as number) >= 0
+                ? upgradeState.data()?.revision as number
+                : Number.NaN)
+            : 0,
+          fuelled: fuelled.endeavour === true,
+          targets: canonicalTargets,
+          materialsByShip,
+          researchProgress: research.exists ? research.data() : {},
+          state: upgradeState.exists ? upgradeState.data() ?? null : undefined,
+        });
+        const currentUpgradeRevision = result.state.revision - 1;
+        if (data.expectedCycle > (currentCycle as number) ||
+            data.expectedControlRevision > control.endeavour.revision ||
+            data.expectedUpgradeRevision > currentUpgradeRevision) {
+          throw commandError('failed-precondition', 'The requested Endeavour revision is ahead of current authority.', 'conflict');
+        }
+        if (data.expectedCycle !== currentCycle ||
+            data.expectedControlRevision !== control.endeavour.revision ||
+            data.expectedUpgradeRevision !== currentUpgradeRevision) {
+          return { current: currentUpgradeRevision, stale: {
+            status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+            shuttleId: 'endeavour',
+            targets: canonicalTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
+            expectedControlRevision: data.expectedControlRevision,
+            currentControlRevision: control.endeavour.revision,
+            expectedUpgradeRevision: data.expectedUpgradeRevision,
+            currentUpgradeRevision,
+            expectedCycle: data.expectedCycle,
+            currentCycle: currentCycle as number,
+          } };
+        }
+        return {
+          current: currentUpgradeRevision, result, currentCycle: currentCycle as number,
+          targetShipIds, shipUpgradesByShip,
         };
+      } catch (cause) {
+        throw commandError(
+          'failed-precondition',
+          cause instanceof Error ? cause.message : 'Endeavour field upgrades were rejected.',
+          'conflict',
+        );
       }
-      const reply: EndeavourFieldUpgradeReply = {
-        status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-        shuttleId: 'endeavour', cycle: currentCycle as number,
-        upgradeRevision: result.state.revision,
-        appliedTargets: result.appliedTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
-      };
-      const resourceUpdates = Object.fromEntries(targetShipIds.map((shipId) =>
-        [`shipResources.${shipId}.materials`, result.materialsByShip[shipId]!]));
-      const upgradeUpdates = Object.fromEntries(targetShipIds.map((shipId) =>
-        [`shipUpgrades.${shipId}`, shipUpgradesByShip[shipId]!]));
-      tx.update(sessionRef, {
-        ...resourceUpdates,
-        ...upgradeUpdates,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(upgradeStateRef, result.state);
-      tx.set(eventRef, buildPrivacySafeEventRecord({
-        type: 'endeavour-field-upgrade',
-        envelope: buildAuthoritativeEventEnvelope({
-          sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
-          turn: currentCycle as number, phase: vesselActionPhase(session),
-          type: 'endeavour-field-upgrade', requestId: data.requestId,
-          revision: result.state.revision, serverTime: new Date(),
-          visibility: EventVisibility.Member,
-        }),
-        payload: {
-          shuttleId: 'endeavour',
-          targets: reply.appliedTargets,
-        },
-        createdAt: FieldValue.serverTimestamp(),
-      }));
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Endeavour field upgrades were rejected.',
-        'conflict',
-      );
-    }
+    });
+    const outcome = await runCommandReceipt<EndeavourFieldUpgradeReply | EndeavourFieldUpgradeStaleReply>(tx, db, {
+      admission: {
+        action: 'upgradeEndeavourFieldTargets',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: playerDenials('Only a connected Endeavour holder may upgrade consoles.'),
+        authorize: () => requirePlayerReplacementSettled(actor),
+        revision: unstoredStaleRevision(assessed),
+      },
+      fingerprint,
+      label: 'Endeavour upgrade',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is EndeavourFieldUpgradeReply => isEndeavourFieldUpgradeReply(value, fingerprint),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: (): CommandStepResult<EndeavourFieldUpgradeReply | EndeavourFieldUpgradeStaleReply> => {
+        const assessment = assessed();
+        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { result, currentCycle, targetShipIds, shipUpgradesByShip } = assessment;
+        const reply: EndeavourFieldUpgradeReply = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: 'endeavour', cycle: currentCycle,
+          upgradeRevision: result.state.revision,
+          appliedTargets: result.appliedTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
+        };
+        const resourceUpdates = Object.fromEntries(targetShipIds.map((shipId) =>
+          [`shipResources.${shipId}.materials`, result.materialsByShip[shipId]!]));
+        const upgradeUpdates = Object.fromEntries(targetShipIds.map((shipId) =>
+          [`shipUpgrades.${shipId}`, shipUpgradesByShip[shipId]!]));
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: {
+              ...resourceUpdates,
+              ...upgradeUpdates,
+              updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: upgradeStateRef, fields: result.state as unknown as Record<string, unknown> },
+            { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+              type: 'endeavour-field-upgrade',
+              envelope: buildAuthoritativeEventEnvelope({
+                sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
+                turn: currentCycle, phase: vesselActionPhase(session),
+                type: 'endeavour-field-upgrade', requestId: data.requestId,
+                revision: result.state.revision, serverTime: new Date(),
+                visibility: EventVisibility.Member,
+              }),
+              payload: {
+                shuttleId: 'endeavour',
+                targets: reply.appliedTargets,
+              },
+              createdAt: FieldValue.serverTimestamp(),
+            }) },
+          ],
+        };
+      },
+    });
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
 
