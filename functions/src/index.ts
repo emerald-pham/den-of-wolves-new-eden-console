@@ -1385,11 +1385,12 @@ function fleetTickerStateFromLegacy(
       sourceId: `${phase.timerPause.reason ?? 'emergency'}:${phase.turn}:${phase.timerPause.pausedAt}`,
     }, now);
   } else if (phase?.airspace.tickerActive) {
+    const airspace = tickerAirspaceState(phase, now);
     state = publishFleetTicker(sessionId, state, {
       source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
-      text: phase.airspace.state === 'restricted'
+      text: airspace === 'restricted'
         ? FLEET_TICKER_COPY.airspaceClosed : FLEET_TICKER_COPY.airspaceOpen,
-      tone: 'normal', gap: 'long', sourceId: `airspace:${phase.turn}:${phase.airspace.state}`,
+      tone: 'normal', gap: 'long', sourceId: `airspace:${phase.turn}:${airspace}`,
     }, now);
   }
   const dispatches = pressDispatchState(session.get('pressDispatch')).dispatches;
@@ -1438,6 +1439,18 @@ function fleetTickerForSession(
 }
 
 /**
+ * The airspace state the fleet ticker may announce. A lifted window whose
+ * deadline has passed is closed, even before the next cycle rewrites the
+ * stored state, so ATC never replays an outdated AIRSPACE OPEN. A paused
+ * window keeps its stored state because its deadline is not running.
+ */
+function tickerAirspaceState(phase: ActiveTurnPhase, now: string): ActiveTurnPhase['airspace']['state'] {
+  return phase.airspace.state === 'lifted' && !phase.timerPause &&
+    Date.parse(now) >= Date.parse(phase.openAirspaceEndsAt)
+    ? 'restricted' : phase.airspace.state;
+}
+
+/**
  * Mutations may migrate the still-legacy producer fields as part of their
  * source transaction. Public responses stay streamless until that write so a
  * reconnect cannot invent a new finite deadline from its local request time.
@@ -1459,7 +1472,7 @@ function fleetTickerForMutation(
   const turn = sessionTurn(session.get('currentTurn'));
   const phase = turnPhaseState(session.get('turnPhase'));
   const currentSourceId = turn === 0 ? TURN_ZERO_ATC_SOURCE_ID
-    : phase?.turn === turn ? `airspace:${turn}:${phase.airspace.state}` : undefined;
+    : phase?.turn === turn ? `airspace:${turn}:${tickerAirspaceState(phase, now)}` : undefined;
   const currentState = currentSourceId
     ? reconcileFleetTicker(retireAirspaceFleetTicker(recovered, now, currentSourceId), now) : recovered;
   let changed = false;
@@ -1503,11 +1516,12 @@ function fleetTickerBaseline(
     }, now);
   }
   if (!phase || phase.turn !== turn) return state;
+  const airspace = tickerAirspaceState(phase, now);
   return publishFleetTicker(sessionId, state, {
     source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
-    text: phase.airspace.state === 'restricted'
+    text: airspace === 'restricted'
       ? FLEET_TICKER_COPY.airspaceClosed : FLEET_TICKER_COPY.airspaceOpen,
-    tone: 'normal', gap: 'long', sourceId: `airspace:${turn}:${phase.airspace.state}`,
+    tone: 'normal', gap: 'long', sourceId: `airspace:${turn}:${airspace}`,
   }, now);
 }
 
@@ -1539,10 +1553,10 @@ function fleetTickerFiniteFallback(
     : phase?.turn === turn
       ? {
         source: 'automatic' as const, priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
-        text: phase.airspace.state === 'restricted'
+        text: tickerAirspaceState(phase, now) === 'restricted'
           ? FLEET_TICKER_COPY.airspaceClosed : FLEET_TICKER_COPY.airspaceOpen,
         tone: 'normal' as const, gap: 'long' as const,
-        sourceId: `airspace:${turn}:${phase.airspace.state}`,
+        sourceId: `airspace:${turn}:${tickerAirspaceState(phase, now)}`,
       }
       : undefined;
   if (fallback === undefined) return state;
