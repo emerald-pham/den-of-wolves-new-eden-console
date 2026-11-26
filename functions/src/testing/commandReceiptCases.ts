@@ -10,6 +10,7 @@ import {
 import type { ActorRecord, ActorSnapshots } from '../actor';
 import type { CommandFingerprint } from '../commandIdempotency';
 import {
+  replayCommandReceipt,
   runCommandReceipt,
   runCommandWithoutReceipt,
   type CommandReceiptDatabase,
@@ -222,6 +223,8 @@ type Advance = Readonly<{
   legacyReceipt?: boolean;
   /** #480: the older receipt answers only a retry with no shared receipt. */
   legacyReceiptWithoutSharedOnly?: boolean;
+  /** #482: replay before the transaction with plain reads only. */
+  preflight?: boolean;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -253,7 +256,12 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       const base = { requestId: REQUEST, actorRoleId: 'wing-commander', phase: 'active' } as const;
       return h.run(async (tx) => {
         const current = await tx.get(h.db.doc(paths().session));
-        return runCommandReceipt(tx, h.db, {
+        // A preflight gets a reader that cannot write.
+        const run = options.preflight
+          ? (input: Parameters<typeof replayCommandReceipt<CounterReply>>[2]) =>
+            replayCommandReceipt({ get: (reference) => tx.get(reference) }, h.db, input)
+          : (input: Parameters<typeof runCommandReceipt<CounterReply>>[2]) => runCommandReceipt(tx, h.db, input);
+        return run({
         fingerprint: command,
         label: 'counter advance',
         admission: {
@@ -393,6 +401,51 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await expect(advance({ replayed })).resolves.toEqual({ outcome: 'replayed', reply: { ...committed, phase: 'replayed' } });
       await advance({ replayed });
       expect(storedAt).toEqual([expect.anything(), storedAt[0]]);
+    });
+
+    it('a preflight replays a committed command with plain reads, without running the step or writing', async () => {
+      await advance();
+      stepRuns = 0;
+      const audit = await h.read(paths().audit);
+
+      await expect(advance({ preflight: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+      expect(await h.read(paths().audit)).toEqual(audit);
+    });
+
+    it('a preflight answers nothing for a new command and refuses a reused request id as the transaction would', async () => {
+      await expect(advance({ preflight: true })).resolves.toBeUndefined();
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+
+      await advance();
+      await expect(advance({ preflight: true, actorUid: 'u2' })).rejects.toMatchObject({
+        code: 'permission-denied', details: { commandError: 'unauthorized' },
+      });
+      await expect(advance({ preflight: true, step: 2 })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+      await expect(advance({ preflight: true, actor: caller({ player: { role: 'player', connected: false } }) }))
+        .rejects.toMatchObject({ code: 'permission-denied', details: { admissionDenial: 'disconnected' } });
+    });
+
+    it('a preflight leaves a replay whose audit needs a backfill to the transaction', async () => {
+      await advance();
+      await h.remove(paths().audit);
+
+      await expect(advance({ preflight: true })).resolves.toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+      await expect(advance()).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().audit)).toMatchObject({ action: 'fighter-construction', revision: 1 });
+    });
+
+    it('a preflight replays an action\'s own older receipt', async () => {
+      await advance({ legacyReceipt: true });
+
+      await expect(advance({ legacyReceipt: true, preflight: true })).resolves.toEqual({
+        outcome: 'replayed', reply: { ...committed, phase: 'legacy' },
+      });
     });
 
     it('a retry that reuses the request id with a changed payload is a collision', async () => {
