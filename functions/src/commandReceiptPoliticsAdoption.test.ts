@@ -16,6 +16,7 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'publishPressDispatch', 'dismissPressDispatch', 'setPressEnabled', 'relayPdfColonelNews',
     'publishAdmiralDirectiveCommand',
   ],
+  election: ['configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection'],
 };
 
 /** Each exported callable in the main callables file, with its source block. */
