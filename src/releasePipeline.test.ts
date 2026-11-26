@@ -1106,8 +1106,9 @@ it('tests Firestore rules before a main-branch deployment', () => {
   expect(ci).toContain("if: steps.change_scope.outputs.firestore == 'true'");
   expect(deploy).toContain('uses: ./.github/workflows/ci.yml');
   expect(deploy).toContain('needs: [determine-targets, verify]');
+  // #521: Deploy's only route to the CLI is the batching helper.
   expect(deploy.indexOf('needs: [determine-targets, verify]'))
-    .toBeLessThan(deploy.indexOf(`${FIREBASE_CLI} deploy`));
+    .toBeLessThan(deploy.indexOf('node scripts/deploy-firebase-surfaces.mjs'));
 });
 
 it('verifies risk-bearing main changes even when they select no Firebase surface', () => {
@@ -1362,10 +1363,12 @@ it('records configured slots in the shared worktree coordination file', () => {
 });
 
 it('removes retired Cloud Functions during non-interactive deployment', () => {
-  const deployment = deploy.slice(deploy.indexOf(`${FIREBASE_CLI} deploy`));
+  // #521: Deploy's only route to the CLI is the batching helper.
+  const helper = readFileSync('scripts/deploy-firebase-surfaces.mjs', 'utf8');
+  const deployment = helper.slice(helper.indexOf(`'${FIREBASE_CLI}', 'deploy'`));
 
-  expect(deployment).toContain('--non-interactive');
-  expect(deployment).toContain('--force');
+  expect(deployment).toContain("'--non-interactive'");
+  expect(deployment).toContain("'--force'");
 });
 
 it('keeps local Functions predeploy compilation while verifying CI artifacts', () => {
