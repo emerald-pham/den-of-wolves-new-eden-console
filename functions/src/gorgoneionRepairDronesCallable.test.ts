@@ -343,3 +343,19 @@ it.each([
   });
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });
+
+it('refuses a non-holder\'s first request with the Gorgoneion Captain refusal it always gave', async () => {
+  // Regression guard (#481, risk review 2 N11): the row dropped console-holder; authorize/the step still refuses a non-holder.
+  put('sessions/s1/players/doctor-holder', {
+    role: 'player', connected: true, lastSeenAt: Timestamp.fromDate(new Date()),
+    assignedRoleId: 'doctor', replacementRoleId: null, seatId: 'doctor', activeConsoleRoleId: 'doctor',
+  });
+
+  await expect(repairGorgoneionWithDrones.run(request({ ...command, requestId: 'non-holder-first' }, 'doctor-holder')))
+    .rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the current Gorgoneion Captain may use Repair Drones.',
+    });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.documents.has('sessions/s1/commandReceipts/non-holder-first')).toBe(false);
+});

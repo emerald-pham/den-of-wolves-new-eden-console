@@ -105,11 +105,12 @@ function recordDenial(
   required: ReadonlySet<ActorRequirement>,
   player: ActorRecord | undefined,
   now: Date,
+  kicked: (kickedAt: unknown) => boolean = (kickedAt) => kickedAt != null,
 ): ActorDenial | undefined {
   if (!player?.exists) return 'missing-player';
   const checksPresence = required.has('active-player');
   if (checksPresence || required.has('connected-player')) {
-    if (player.get('kickedAt') != null) return 'kicked';
+    if (kicked(player.get('kickedAt'))) return 'kicked';
     if (player.get('connected') !== true) return 'disconnected';
     if (checksPresence && !hasFreshPresence(player, now)) return 'stale-presence';
   }
@@ -155,6 +156,20 @@ export function playerRecordMeets(
   now: Date,
 ): boolean {
   return recordDenial(new Set(requirements), player, now) === undefined;
+}
+
+/**
+ * As `playerRecordMeets`, under the rule the original `isActivePlayer` applied
+ * to another player's record: only a truthy `kickedAt` counts as kicked, so a
+ * falsy stored value (0, false, '') leaves the record active. The other-player
+ * checks that moved from `isActivePlayer` keep that rule (#482).
+ */
+export function playerRecordMeetsWithTruthyKick(
+  requirements: readonly PlayerRecordRequirement[],
+  player: ActorRecord | undefined,
+  now: Date,
+): boolean {
+  return recordDenial(new Set(requirements), player, now, (kickedAt) => Boolean(kickedAt)) === undefined;
 }
 
 /**

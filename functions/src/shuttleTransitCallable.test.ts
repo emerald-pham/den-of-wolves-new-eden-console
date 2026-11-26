@@ -503,6 +503,24 @@ it('refuses a non-holder with the departure-authority conflict it always gave, n
   expect(mock.documents.get('sessions/s1/shuttleDepartures/starlight')).toMatchObject({ status: 'requested' });
 });
 
+it('refuses a non-holder\'s first request with the retarget-authority conflict it always gave', async () => {
+  // Regression guard (#481, risk review 2 N11): the row dropped console-holder; the step still refuses a non-holder.
+  await beginShuttleTransit.run(request(command));
+  const session = mock.documents.get('sessions/s1')!;
+  session.activeVesselIds = ['aegis', 'icebreaker', 'dione'];
+  mock.documents.get('sessions/s1/fleetGroups/fleet-1')!.vesselIds = ['aegis', 'icebreaker', 'dione'];
+  const before = structuredClone([...mock.documents]);
+  mock.update.mockClear(); mock.set.mockClear(); mock.create.mockClear();
+  await expect(retargetShuttleTransit.run(request({
+    sessionId: 's1', requestId: 'non-holder-retarget', shuttleId: 'starlight',
+    transitRequestId: 'transit-1', destinationShipId: 'dione', expectedControlRevision: 0, expectedCycle: 2,
+  }, 'owner'))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'The shuttle transit authority changed; refresh before retargeting.',
+  });
+  expect([...mock.documents]).toEqual(before);
+  expect(mock.update).not.toHaveBeenCalled(); expect(mock.set).not.toHaveBeenCalled(); expect(mock.create).not.toHaveBeenCalled();
+});
+
 it('rejects closed airspace, changed fleet authority, and unresolved Wolf movement without writes', async () => {
   const session = mock.documents.get('sessions/s1')!;
   (session.turnPhase as Fields).airspace = { state: 'restricted', tickerActive: true, pressAccess: false };

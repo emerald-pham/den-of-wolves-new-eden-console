@@ -811,7 +811,7 @@ import {
   type CommandWrite,
 } from './commandReceipt';
 import { replayCommandReceipt } from './commandReceipt';
-import { admitActor, playerRecordMeets, type ActorSnapshots } from './actor';
+import { admitActor, playerRecordMeets, playerRecordMeetsWithTruthyKick, type ActorSnapshots } from './actor';
 import {
   attackViewRevision, readOnce, receiptBoundReplayAudit, unstoredStaleRevision, type UnstoredStaleAssessment,
 } from './commandReceiptAdapters';
@@ -6522,7 +6522,6 @@ function startLoyaltyRecord(
   };
 }
 
-/** Start a ready casting roster exactly once through an active facilitator. */
 /** The session's GM instances as the start readiness check sees them. */
 function startGmInstances(
   instances: readonly DocumentSnapshot[],
@@ -6541,6 +6540,7 @@ function startGmInstances(
   });
 }
 
+/** Start a ready casting roster exactly once through an active facilitator. */
 export const startGame = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -6685,7 +6685,7 @@ export const startGame = onCall<{
           );
         }
         const checkedAt = new Date();
-        const connectedPlayerDocs = players.docs.filter((player) => playerRecordMeets(['active-player'], player, checkedAt));
+        const connectedPlayerDocs = players.docs.filter((player) => playerRecordMeetsWithTruthyKick(['active-player'], player, checkedAt));
         const connectedPlayers = connectedPlayerDocs.map((player) => player.id);
         const activePressHolders = connectedPlayerDocs.filter(isAuthoritativePressHolder);
         const storedPressHolderUid = authority.session.get('pressHolderUid');
@@ -10798,7 +10798,7 @@ export const dealPrivateInitialCards = onCall<{
             const holder = playerDocumentsByUid.get(control.holderUid);
             const holderGroups = canonicalFleetGroups.filter((group) =>
               group.memberUids.includes(control.holderUid));
-            if (!holder || !playerRecordMeets(['active-player'], holder, checkedAt) || holder.get('role') !== 'player' ||
+            if (!holder || !playerRecordMeetsWithTruthyKick(['active-player'], holder, checkedAt) || holder.get('role') !== 'player' ||
                 !activeRoleIds.includes(String(holder.get('assignedRoleId') ?? '')) ||
                 holder.get('fleetGroupId') !== opportunityGroup.id || holderGroups.length !== 1 ||
                 holderGroups[0]!.id !== opportunityGroup.id) return;
@@ -10852,7 +10852,7 @@ export const dealPrivateInitialCards = onCall<{
           const canonicalGroups = canonicalFleetGroups.filter((group) =>
             group.memberUids.includes(participantUid));
           const canonicalGroupId = canonicalGroups.length === 1 ? canonicalGroups[0]!.id : undefined;
-          if (!player || !playerRecordMeets(['active-player'], player, checkedAt) || player.get('role') !== 'player' ||
+          if (!player || !playerRecordMeetsWithTruthyKick(['active-player'], player, checkedAt) || player.get('role') !== 'player' ||
             typeof roleId !== 'string' || !hasCurrentRole ||
             typeof groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(groupId) ||
             canonicalGroupId !== groupId || groupId !== opportunity.groupId ||
@@ -10899,7 +10899,7 @@ export const dealPrivateInitialCards = onCall<{
           boaReclamationLapse = boaChoices.lapseReasonAtDeal(boaReclamationSelection, {
             boaControl: shuttleControls?.boa,
             recycler: actorPlayer && {
-              active: playerRecordMeets(['active-player'], actorPlayer, checkedAt), role: actorPlayer.get('role'),
+              active: playerRecordMeetsWithTruthyKick(['active-player'], actorPlayer, checkedAt), role: actorPlayer.get('role'),
               assignedRoleId: actorPlayer.get('assignedRoleId'), replacementStatus: actorPlayer.get('replacementStatus'),
             },
             participantRoleId: participants.find(({ uid: participantUid }) =>
@@ -14400,7 +14400,7 @@ export const grantPdfFighterAcePermission = onCall<{
           throw commandError('failed-precondition', 'A Fighter Ace source has already been authorized for this attack.', 'conflict');
         }
         const aceOwners = currentPdfFighterAceOwners(players.docs);
-        if (aceOwners.length !== 1 || !playerRecordMeets(['active-player'], aceOwners[0]!, new Date())) {
+        if (aceOwners.length !== 1 || !playerRecordMeetsWithTruthyKick(['active-player'], aceOwners[0]!, new Date())) {
           throw commandError('failed-precondition', 'There is no unique current P.D.F. Fighter Ace available.', 'conflict');
         }
         const ace = aceOwners[0]!;
@@ -16950,7 +16950,7 @@ export const authorFacilitatorRuleCall = onCall<{
         }
         if (call.audience === 'selected-player') {
           const target = await tx.get(db.doc(`sessions/${call.sessionId}/players/${call.recipientUid}`));
-          if (!target.exists || !playerRecordMeets(['active-player'], target, new Date()) ||
+          if (!target.exists || !playerRecordMeetsWithTruthyKick(['active-player'], target, new Date()) ||
               target.get('role') !== 'player') {
             throw commandError('failed-precondition', 'The selected recipient is not an active player.', 'conflict');
           }
@@ -21204,7 +21204,6 @@ export const jumpShip = onCall<{
         const arrivalPressureRead = await readWolfArrivalPressureForMovement(
           tx, change.sessionId, pursuitFleetGroups, change.shipId,
         );
-        supersedeEarlierFailure(identity.requestId);
 
         const move = applyShipNavigationMove({
           shipId: change.shipId,
@@ -21274,6 +21273,8 @@ export const jumpShip = onCall<{
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
         } : {};
+        // Every read above, the mission opportunity's included, precedes this first write.
+        supersedeEarlierFailure(identity.requestId);
         writeWolfArrivalPressureForMovement(
           tx,
           arrivalPressureRead,
@@ -21415,7 +21416,6 @@ export const listUnresolvedJumpFailures = onCall<{
   });
 });
 
-/** A facilitator may complete one exact failed jump with full d6 common damage draws. */
 /** The named failure record when it is still an unresolved adjudicable failure. */
 function adjudicableJumpFailure(
   snapshot: DocumentSnapshot,
@@ -21457,6 +21457,7 @@ const FACILITATOR_INSTANCE_DENIAL_WORDING = {
   'not-verified-facilitator': 'An active facilitator instance is required.',
 } as const;
 
+/** A facilitator may complete one exact failed jump with full d6 common damage draws. */
 export const adjudicateFailedJump = onCall<{
   sessionId?: string;
   instanceId?: string;
@@ -22505,7 +22506,6 @@ function isWolfAttackTimerInterventionResult(value: unknown): value is WolfAttac
     (value.turnState === undefined || turnStateState(value.turnState) !== undefined);
 }
 
-/** Hold or resume the live turn clock through the GM emergency interlock. */
 /** The emergency timer and cycle advance keep one refusal for every way a caller fails admission. */
 const LIVE_GM_INSTANCE_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
   (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
@@ -22546,6 +22546,7 @@ function emergencyTimerAttackRule(attackIntervention: boolean): (attack: unknown
   };
 }
 
+/** Hold or resume the live turn clock through the GM emergency interlock. */
 export const setEmergencyTimerPaused = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -27780,7 +27781,6 @@ function isWolfAttackStageAdvanceResult(value: unknown): value is WolfAttackStag
     rollback !== undefined && onlyKeys(rollback, ['allowed']) && rollback.allowed === false;
 }
 
-/** Close the server-owned targeting step and enter the printed Long Range step. */
 /** A stored long-range advance reply bound to this exact request and the view it advanced from. */
 function isWolfAttackLongRangeAdvanceReply(
   value: unknown,
@@ -27792,6 +27792,7 @@ function isWolfAttackLongRangeAdvanceReply(
     value.delta.from.revision === change.expectedRevision;
 }
 
+/** Close the server-owned targeting step and enter the printed Long Range step. */
 export const advanceWolfAttackToLongRange = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -29546,7 +29547,6 @@ export const getAegisCommandAndControl = onCall<{ sessionId?: unknown }>(async r
   });
 });
 
-/** Redirect one targeting receipt entry under Executive Officer authority and revision CAS. */
 /**
  * The current Wolf targeting a Command and Control choice is bound to, read
  * once a new command passes its phase checks. The module compares the attack
@@ -29563,6 +29563,7 @@ function aegisCommandAndControlTargeting(session: DocumentSnapshot, state: Docum
   return { inputs, staleView, revision: attackViewRevision(() => inputs().revision, staleView) };
 }
 
+/** Redirect one targeting receipt entry under Executive Officer authority and revision CAS. */
 export const applyAegisCommandAndControl = onCall<{
   sessionId?: unknown;
   requestId?: unknown;
@@ -32076,10 +32077,8 @@ export const commitWolfRangeSupportActionChoice = onCall<{
             actor: {
               uid,
               player,
-              // The Gorgoneion path declares no escape refusal, so an escaping
-              // shuttle holder never holds the console through it.
               consoleHolderUid: player.get('activeConsoleRoleId') === actorRoleId &&
-                sessionActiveRoleIds(session).includes(actorRoleId) && player.get('escapeState') == null ? uid : undefined,
+                sessionActiveRoleIds(session).includes(actorRoleId) ? uid : undefined,
               now: new Date(),
             },
             denialWording: {
@@ -32089,7 +32088,8 @@ export const commitWolfRangeSupportActionChoice = onCall<{
           }),
         authorize: async () => {
           if (sourceId === 'gorgoneion-missile-array') requireCurrentWolfForceFieldCaptain(player, uid, players);
-          else requirePlayerReplacementSettled(player);
+          // A shuttle source refuses a pending replacement, then an escape.
+          else requirePlayerShipActionAuthority(player);
           actorHostShipId = wolfRangeSupportActorHost(session, uid, sourceId);
           const actorGroupId = currentPlayerFleetGroupId(player);
           const actorGroupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${actorGroupId}`));
@@ -33470,7 +33470,6 @@ export const getWolfBoardingSpecialChoice = onCall<{
   });
 });
 
-/** Commit one choice made by the current Commander, craft holder, Militia Leader, reroll source, or facilitator. */
 /**
  * The console a boarding special choice names: the AEGIS Executive Officer
  * console for an AEGIS reroll. Every other kind is a replacement role,
@@ -33493,6 +33492,7 @@ function boardingSpecialDenialWording(kind: unknown, source: unknown): Readonly<
   };
 }
 
+/** Commit one choice made by the current Commander, craft holder, Militia Leader, reroll source, or facilitator. */
 export const commitWolfBoardingSpecialChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
   instanceId?: unknown; choice?: unknown;
@@ -36757,7 +36757,7 @@ export const investigateAsIntelligenceAgent = onCall<{
     const targetCard = privateLoyaltyPayload(targetLoyalty, submission.targetUid);
     const targetDisplayName = target.get('displayName');
     const actorFleetGroupId = actor.get('fleetGroupId');
-    if (!playerRecordMeets(['active-player', 'player-role'], target, new Date()) ||
+    if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], target, new Date()) ||
         typeof actorFleetGroupId !== 'string' || actorFleetGroupId.length === 0 ||
         target.get('fleetGroupId') !== actorFleetGroupId ||
         !targetCard || typeof targetDisplayName !== 'string' ||
@@ -38276,7 +38276,7 @@ export const releaseSeat = onCall<{
           const holderUid = seat.get('holderUid') as string;
           const holderRef = db.doc(`sessions/${sessionId}/players/${holderUid}`);
           const holder = await tx.get(holderRef);
-          const staleHolder = !playerRecordMeets(['active-player'], holder, new Date()) ||
+          const staleHolder = !playerRecordMeetsWithTruthyKick(['active-player'], holder, new Date()) ||
             holder.get('seatId') !== seatId;
           if (staleHolder && !intervention) {
             throw commandError('failed-precondition', 'The claimed holder and seat pointer do not agree.', 'unavailable-service');
@@ -39608,7 +39608,6 @@ const SMALL_SHIP_CAPTAIN_ROLE_IDS: Readonly<Record<SmallShipId, string>> = {
 
 type MutinyRecoveryMode = 'captain-swap' | 'replacement-transfer' | 'crew-attestation';
 
-/** Install a different captain and record the facilitator's printed 1–3 reduction. */
 type MutinyRecoveryTarget = Readonly<{ shipId: string; currentRevision: number; hostShipId?: string }> & (
   | Readonly<{ mode: 'replacement-transfer'; id: SmallShipId; replacementRoleId: string; state: SmallShipState }>
   | Readonly<{ mode: 'crew-attestation'; state: Voyage33MaintenanceState }>
@@ -39662,6 +39661,7 @@ function mutinyRecoveryTarget(
   return { mode, captainRoleId, shipId, currentRevision: vesselActionRevision(session, shipId) };
 }
 
+/** Install a different captain and record the facilitator's printed 1–3 reduction. */
 export const resolveShipMutiny = onCall<{
   sessionId?: unknown; instanceId?: unknown; requestId?: unknown;
   shipId?: unknown; newCaptainUid?: unknown; reduction?: unknown; expectedRevision?: unknown;
@@ -44560,13 +44560,13 @@ export const drawVipCard = onCall<{
   });
 });
 
-/** Transfer one unspent VIP card during the printed Coordination window. */
 /** VIP card transfer refusals keep the wording players already see. */
 const VIP_TRANSFER_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
   (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
     .map((denial) => [denial, 'Join the session before transferring a VIP card.']),
 );
 
+/** Transfer one unspent VIP card during the printed Coordination window. */
 export const transferVipCard = onCall<{
   sessionId?: unknown; requestId?: unknown; cardId?: unknown; targetUid?: unknown;
   expectedRevision?: unknown; instanceId?: unknown;
@@ -44619,7 +44619,7 @@ export const transferVipCard = onCall<{
         },
         denialWording: VIP_TRANSFER_DENIAL_WORDING,
         preconditions: () => {
-          if (!playerRecordMeets(['active-player', 'player-role'], target, new Date())) {
+          if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], target, new Date())) {
             throw commandError('failed-precondition', 'The target player is not connected.', 'conflict');
           }
           requireTurnOneForGameplay(snapshot);
@@ -45469,7 +45469,7 @@ function electionRoster(players: readonly DocumentSnapshot[], session: DocumentS
   const activeRoles = sessionActiveRoleIds(session);
   const checkedAt = new Date();
   return players.flatMap(player => {
-    if (!playerRecordMeets(['active-player', 'player-role', 'not-escaping'], player, checkedAt) ||
+    if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role', 'not-escaping'], player, checkedAt) ||
         player.get('replacementStatus') != null) return [];
     const roleId = boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId'));
     if (!roleId || roleId === 'press-officer' || !activeRoles.includes(roleId)) return [];

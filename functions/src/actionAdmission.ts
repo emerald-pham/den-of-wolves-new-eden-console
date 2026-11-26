@@ -643,10 +643,9 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: HANDLER_AUTHORIZATION.AEGIS_BERTH,
   },
   commitWolfRangeSupportActionChoice: {
-    actor: [
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
-      ['active-player', 'player-role', 'console-holder'],
-    ],
+    // One path: a shuttle source refuses escape in `authorize`, so the
+    // Gorgoneion source keeps its Captain refusal for an escaping caller.
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires the declared attack at the requested range step with ' +
       'restricted, unpaused airspace.' },
     revision: 'required',
@@ -657,7 +656,7 @@ export const ACTION_ADMISSION = {
     openQuestion: 'As with the read, the Gorgoneion Missile Array path does not refuse an escape ' +
       'state while the Highwall/Boa shuttle paths do.',
     handlerAuthorization: 'Before the receipt: the Gorgoneion path needs the unique current Captain; ' +
-      'a shuttle path refuses a pending replacement; every path must be aboard the ' +
+      'a shuttle path refuses a pending replacement, then an escape; every path must be aboard the ' +
       'source host in its current fleet group.',
   },
   completeShuttleArrival: {

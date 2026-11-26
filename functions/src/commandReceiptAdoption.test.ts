@@ -67,8 +67,43 @@ const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
   // retry replays, which is the receipt's own binding, not a revision rule.
   sendScoutTaxiCourier: ['further revision comparison'],
   setEmergencyTimerPaused: ['further revision comparison'],
+  // Escape applies to the Highwall and Boa shuttle sources but never to the
+  // Gorgoneion Missile Array, which shares the row, so the row cannot declare
+  // it; `authorize` refuses it for a shuttle source only (#480, risk review 2 S1).
+  commitWolfRangeSupportActionChoice: ['escape check'],
   ...Object.fromEntries(REVISIONS_STILL_INLINE.filter((name) => name !== 'resolveShipMutiny')
     .map((name) => [name, ['further revision comparison']])),
+};
+
+/**
+ * #483 (spec review 2, a1): module actions whose declared row admits the caller
+ * without the holder or actor check the action needs, which instead runs in
+ * `preconditions` or the domain step, after the receipt is read. An exact retry
+ * therefore replays before that check (a former holder still reads back their
+ * command), while a new command is refused there with its original code. Each
+ * is an open gap until its check moves into the row or `authorize`; the list
+ * may only shrink.
+ */
+const ACTOR_CHECKED_AFTER_RECEIPT: Readonly<Record<string, string>> = {
+  requestShuttleDeparture: 'shuttle holder, in the domain step',
+  beginShuttleTransit: 'shuttle and departure holder, in the domain step',
+  evacuateShuttleSurvivorsCommand: 'shuttle holder, in the domain step',
+  retargetShuttleTransit: 'transit and shuttle holder, in the domain step',
+  completeShuttleArrival: 'transit holder, in the arrival step',
+  transferShuttleCargoCommand: 'shuttle holder, in the transfer assessment',
+  rechargeHostConsoleFromShuttle: 'shuttle holder, in the recharge assessment and on replay',
+  repairConsolesFromBlacksmith: 'Engineer console and Blacksmith holder, in the repair assessment',
+  repairConsolesFromChacau: 'Engineer console and Chacau holder, in the repair assessment',
+  recycleWithBoa: 'Capybara Recycler and Boa holder, in the recycling assessment',
+  upgradeEndeavourFieldTargets: 'Scientist and Endeavour holder, in the upgrade assessment',
+  sendScoutTaxiTransfer: 'taxi owner and holder, in the taxi plan',
+  sendScoutTaxiCourier: 'taxi owner and holder, in the courier plan, which a replay re-runs',
+  chooseBoaMissionReclamationOpportunity: 'every actor check (row `[[]]`): Recycler and Boa holder, in preconditions',
+  submitWolfHomingBeacon: 'Wolf authority (loyalty, cover role, escape), in the step',
+  submitWolfIntelligence: 'Wolf authority (loyalty, cover role, escape), in the step',
+  submitWolfSupplySabotage: 'Wolf authority (loyalty, cover role, escape), in the step',
+  commitPdfFighterAceCombat: 'unique current Ace, escape included, in the step',
+  discardPrivateMissionCard: 'recorded mission participant, in the step',
 };
 
 /** Split-out action modules that import the command-receipt module directly (#467). */
@@ -237,6 +272,15 @@ describe('command-receipt module adoption', () => {
     const revision = INLINE_ADMISSION_CHECK.find(([check]) => check === 'further revision comparison')![1];
     const blocks = new Map(moduleCallables());
     expect(REVISIONS_STILL_INLINE.filter((name) => !revision.test(blocks.get(name) ?? ''))).toEqual([]);
+  });
+
+  it('lists, without growing, the declared module actions whose holder or actor check runs after the receipt', () => {
+    const blocks = new Map(moduleCallables());
+    const listed = Object.keys(ACTOR_CHECKED_AFTER_RECEIPT);
+    expect(listed.filter((name) => !(name in ACTION_ADMISSION) || !blocks.has(name) ||
+      'ownReceipt' in ACTION_ADMISSION[name as keyof typeof ACTION_ADMISSION])).toEqual([]);
+    // Shrink only: a new action admits its caller in its row or `authorize`.
+    expect(listed.length).toBeLessThanOrEqual(19);
   });
 
   it.each(Object.entries(MOVED_TO_MODULE))('the %s family runs only through the module', (_family, names) => {

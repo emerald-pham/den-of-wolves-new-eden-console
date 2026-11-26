@@ -193,3 +193,78 @@ it('composes both VIP Host handlers with a clearly simulated GM physical-visit a
   expect(mock.update).not.toHaveBeenCalled();
   expect(entropy.randomInt).not.toHaveBeenCalled();
 });
+
+it('replays a VIP Host visit attestation receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const release0586 = {
+    reply: {
+      status: 'committed', type: 'vip-host-visit-attestation', sessionId: 'vip-flow-session',
+      requestId: 'visit-0586', shipId: 'aegis', cycle: 4, revision: 1, benefitStatus: 'available',
+    },
+    replay: {
+      status: 'replayed', type: 'vip-host-visit-attestation', sessionId: 'vip-flow-session',
+      requestId: 'visit-0586', shipId: 'aegis', cycle: 4, revision: 1, benefitStatus: 'available',
+    },
+    documents: {
+      'sessions/vip-flow-session/vipHostVisits/4': {
+        type: 'vip-host-physical-visit', sessionId: 'vip-flow-session', cycle: 4, hostUid: 'host-uid',
+        hostRoleId: 'vip-host', hostShipId: 'dione', shipId: 'aegis', attestedByUid: 'gm-uid',
+        instanceId: 'gm-1', requestId: 'visit-0586', createdAt: 'server-time',
+      },
+      'sessions/vip-flow-session/vipHostMaintenanceGrants/aegis/cycles/4': {
+        type: 'vip-host-maintenance-grant', sessionId: 'vip-flow-session', hostUid: 'host-uid', shipId: 'aegis',
+        cycle: 4, status: 'available', revision: 1, attestedByUid: 'gm-uid', visitRequestId: 'visit-0586',
+        grantRequestId: 'visit-0586', updatedAt: 'server-time',
+      },
+      'sessions/vip-flow-session/vipHostMaintenanceBenefits/aegis/cycles/4': {
+        type: 'vip-host-maintenance-benefit', sessionId: 'vip-flow-session', shipId: 'aegis', cycle: 4,
+        status: 'available', revision: 1, requestId: 'visit-0586', updatedAt: 'server-time',
+      },
+      'sessions/vip-flow-session/vipHostVisitAudits/visit-0586': {
+        type: 'vip-host-visit-audit', sessionId: 'vip-flow-session', cycle: 4, shipId: 'aegis',
+        hostUid: 'host-uid', actorUid: 'gm-uid', instanceId: 'gm-1', requestId: 'visit-0586',
+        createdAt: 'server-time',
+      },
+      'sessions/vip-flow-session/commandReceipts/visit-0586': {
+        fingerprint: {
+          action: 'attest-vip-host-visit', sessionId: 'vip-flow-session', requestId: 'visit-0586',
+          actorUid: 'gm-uid', instanceId: 'gm-1', expectedRevision: 0,
+          payload: { expectedCycle: 4, shipId: 'aegis' },
+        },
+        result: {
+          status: 'committed', type: 'vip-host-visit-attestation', sessionId: 'vip-flow-session',
+          requestId: 'visit-0586', shipId: 'aegis', cycle: 4, revision: 1, benefitStatus: 'available',
+        },
+        createdAt: 'server-time',
+      },
+    } as Record<string, Fields>,
+  };
+  const receiptFamily = /\/(commandReceipts|actionAudits|actionAuditDetails|events|audit|vipHostVisitAudits)\//;
+  const family = (entries: Iterable<[string, Fields]>) =>
+    Object.fromEntries([...entries].filter(([path]) => receiptFamily.test(path)));
+  const visit = { ...visitRequest, requestId: 'visit-0586' };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-26T12:00:00.000Z'));
+  try {
+    provision();
+    const beforeCommit = new Map([...mock.documents].map(([path, fields]) => [path, structuredClone(fields)]));
+
+    // An attestation committed now stores the same receipt and visit audit.
+    await expect(attestVipHostVisit.run(request(visit))).resolves.toEqual(release0586.reply);
+    expect(family(mock.documents)).toEqual(family(Object.entries(release0586.documents)));
+
+    mock.documents.clear();
+    for (const [path, fields] of beforeCommit) put(path, fields);
+    for (const [path, fields] of Object.entries(release0586.documents)) put(path, fields);
+    const stored = JSON.stringify([...mock.documents]);
+    mock.set.mockClear();
+    mock.update.mockClear();
+
+    await expect(attestVipHostVisit.run(request(visit))).resolves.toEqual(release0586.replay);
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(JSON.stringify([...mock.documents])).toBe(stored);
+  } finally {
+    vi.useRealTimers();
+  }
+});

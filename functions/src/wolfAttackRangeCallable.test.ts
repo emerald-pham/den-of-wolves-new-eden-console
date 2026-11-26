@@ -3093,6 +3093,42 @@ it.each([
   expect([...testState.documents]).toEqual(saved);
 });
 
+it('refuses an escaping non-Captain the Gorgoneion support choice with the Captain refusal, as before the module', async () => {
+  // Escape never applied to the Gorgoneion Missile Array source (#480 risk review 2, S1).
+  admitRangeSupportChoices();
+  const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1',
+    sourceId: 'gorgoneion-missile-array', range: 'short-range' }, 'gorg-captain-1'));
+  const payload = { sessionId: 's1', requestId: 'escaping-gorg-support', expectedTurn: 1,
+    expectedRevision: view.revision, sourceId: 'gorgoneion-missile-array', range: 'short-range', use: false };
+  const miner = testState.documents.get('sessions/s1/players/miner-1')!;
+  put('sessions/s1/players/miner-1', { ...miner, escapeState: escaping });
+  const captain = testState.documents.get('sessions/s1/players/gorg-captain-1')!;
+  put('sessions/s1/players/gorg-captain-1', { ...captain, escapeState: escaping, replacementStatus: 'awaiting-role' });
+  const saved = structuredClone([...testState.documents]);
+
+  for (const uid of ['miner-1', 'gorg-captain-1']) {
+    await expect(commitWolfRangeSupportActionChoice.run(request(payload, uid))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'The current Gorgoneion Captain replacement is required.',
+    });
+  }
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('still refuses an escaping shuttle holder the support choice with the escape refusal', async () => {
+  admitRangeSupportChoices();
+  const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall',
+    range: 'short-range' }, 'miner-1'));
+  const miner = testState.documents.get('sessions/s1/players/miner-1')!;
+  put('sessions/s1/players/miner-1', { ...miner, escapeState: escaping });
+  const saved = structuredClone([...testState.documents]);
+  await expect(commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall',
+    range: 'short-range', requestId: 'escaping-highwall-support', expectedTurn: 1,
+    expectedRevision: view.revision, use: false }, 'miner-1'))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
+  });
+  expect([...testState.documents]).toEqual(saved);
+});
+
 it('refuses an escaping source officer off the console with the console refusal before granting Ace permission', async () => {
   const f = admitCurrentAce();
   put('sessions/s1/players/escaper', { uid: 'escaper', role: 'player', connected: true, assignedRoleId: 'quartermaster',

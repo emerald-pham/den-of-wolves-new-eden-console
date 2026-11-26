@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { Timestamp } from 'firebase-admin/firestore';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 const cryptoMock = vi.hoisted(() => ({ randomInt: vi.fn(), randomUUID: vi.fn() }));
@@ -450,4 +451,17 @@ it('keeps the resource choice and the committed server roll in one facilitator-o
   await expect(runHighwallMining.run(request(command))).resolves.toMatchObject({ status: 'replayed' });
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.documents.get(detailPath)).toBe(detail);
+});
+
+it('refuses a non-holder\'s first request with the Highwall holder refusal it always gave', async () => {
+  // Regression guard (#481, risk review 2 N11): the row dropped console-holder; authorize/the step still refuses a non-holder.
+  // The Miner console owner, connected, fresh and in the dock's fleet group, while another player holds Highwall.
+  mock.documents.get('sessions/s1/players/owner')!.lastSeenAt = Timestamp.now();
+  cryptoMock.randomInt.mockClear();
+
+  await expect(runHighwallMining.run(request({ ...command, requestId: 'non-holder-first' }, 'owner')))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'Only the current Highwall holder may mine.' });
+  expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.documents.has('sessions/s1/commandReceipts/non-holder-first')).toBe(false);
 });
