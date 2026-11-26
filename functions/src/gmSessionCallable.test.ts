@@ -245,8 +245,19 @@ function instance(id: string, uid: string, fields: StoredDocument = {}) {
   }
 }
 
+// Test-only GM password. The digest was computed independently with
+// `printf '%s' 'test-gm-passphrase' | shasum -a 256`; production reads its own
+// digest from serverConfig/gmAccess, which no repository file holds.
+const TEST_GM_PASSWORD = 'test-gm-passphrase';
+const TEST_GM_PASSWORD_SHA256 = '6bf3552f42035f58d855c076cc36110a5b817a2f36a6da926697c8e5d7d06632';
+
+function configureGmAccess(fields: StoredDocument = { passwordSha256: TEST_GM_PASSWORD_SHA256 }) {
+  put('serverConfig/gmAccess', fields);
+}
+
 async function login() {
-  await loginGmAccess.run(request({ password: 'bananasplit' }));
+  configureGmAccess();
+  await loginGmAccess.run(request({ password: TEST_GM_PASSWORD }));
 }
 
 function request<T extends Record<string, unknown>>(data: T, uid = 'u1') {
@@ -746,11 +757,38 @@ describe('GM instance ownership', () => {
   });
 
   it('logs in and out of persistent GM access', async () => {
-    await expect(loginGmAccess.run(request({ password: 'bananasplit' })))
+    configureGmAccess();
+    await expect(loginGmAccess.run(request({ password: TEST_GM_PASSWORD })))
       .resolves.toEqual({ authenticated: true });
     expect(read('gmAccess/u1')).toMatchObject({ uid: 'u1' });
 
     await expect(logoutGmAccess.run(request({}))).resolves.toEqual({ authenticated: false });
+    expect(read('gmAccess/u1')).toBeUndefined();
+  });
+
+  it('accepts only the password whose digest serverConfig/gmAccess holds', async () => {
+    // Digest of 'second-test-passphrase', computed independently with shasum.
+    configureGmAccess({
+      passwordSha256: 'f7822a5ec11b8b693f93761602fe0342322e99d1f360e4b29d490f20d9add275',
+    });
+
+    await expect(loginGmAccess.run(request({ password: TEST_GM_PASSWORD })))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+    expect(read('gmAccess/u1')).toBeUndefined();
+
+    await expect(loginGmAccess.run(request({ password: 'second-test-passphrase' })))
+      .resolves.toEqual({ authenticated: true });
+    expect(read('gmAccess/u1')).toMatchObject({ uid: 'u1' });
+  });
+
+  it('refuses every GM login while serverConfig/gmAccess is missing or malformed', async () => {
+    await expect(loginGmAccess.run(request({ password: TEST_GM_PASSWORD })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+
+    configureGmAccess({ passwordSha256: 'not-a-digest' });
+    await expect(loginGmAccess.run(request({ password: TEST_GM_PASSWORD })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+
     expect(read('gmAccess/u1')).toBeUndefined();
   });
 

@@ -1,12 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import { GM_ACCESS_TIMEOUT_MS, isGmAccessActive, isGmAccessPassword } from './gmAccess';
+import { GM_ACCESS_TIMEOUT_MS, checkGmAccessPassword, isGmAccessActive } from './gmAccess';
+
+// Test-only passphrase. Its digest was computed independently with
+// `printf '%s' 'test-gm-passphrase' | shasum -a 256`, never with gmAccess.ts.
+const TEST_PASSWORD = 'test-gm-passphrase';
+const TEST_CONFIG = {
+  passwordSha256: '6bf3552f42035f58d855c076cc36110a5b817a2f36a6da926697c8e5d7d06632',
+};
 
 describe('GM access password', () => {
-  it('accepts the configured password and rejects other values', () => {
-    expect(isGmAccessPassword('bananasplit')).toBe(true);
-    expect(isGmAccessPassword('not-the-password')).toBe(false);
-    expect(isGmAccessPassword('')).toBe(false);
-    expect(isGmAccessPassword(null)).toBe(false);
+  it('accepts only the password whose digest the server config holds', () => {
+    expect(checkGmAccessPassword(TEST_PASSWORD, TEST_CONFIG)).toBe('accepted');
+    expect(checkGmAccessPassword('not-the-password', TEST_CONFIG)).toBe('rejected');
+    expect(checkGmAccessPassword('', TEST_CONFIG)).toBe('rejected');
+    expect(checkGmAccessPassword(null, TEST_CONFIG)).toBe('rejected');
+  });
+
+  it('refuses every password when the server config is missing or malformed', () => {
+    for (const config of [
+      undefined,
+      null,
+      {},
+      { passwordSha256: '' },
+      { passwordSha256: 'not-a-digest' },
+      { passwordSha256: TEST_CONFIG.passwordSha256.slice(1) },
+      { passwordSha256: TEST_CONFIG.passwordSha256.toUpperCase() },
+      { passwordSha256: 42 },
+    ]) {
+      expect(checkGmAccessPassword(TEST_PASSWORD, config)).toBe('unconfigured');
+    }
   });
 
   it('expires remembered GM access after the safety window', () => {
