@@ -42,6 +42,13 @@ const PAGES = [
     ready: '.console-workspace select',
   },
   {
+    name: 'endeavour-shuttle', route: '/shuttles/endeavour',
+    state: preparedSession('shepherd-scientist', {shuttleControl: {endeavour: {
+      shuttleId: 'endeavour', ownerRoleId: 'shepherd-scientist', ownerUid: UID, holderUid: UID, revision: 1,
+    }}}),
+    ready: '.console-workspace select',
+  },
+  {
     name: 'shepherd-scientist-ship', route: '/ships/shepherd/roles/shepherd-scientist',
     state: preparedSession('shepherd-scientist'),
     ready: '.console-workspace .jump-drive',
@@ -104,6 +111,8 @@ async function measureClipping(page) {
 const WHOLE_WORD_LABELS = ['.jump-drive__power-scale span', '.jump-drive__telemetry span', 'dt', 'th'].join(',');
 // Headings and buttons may break a word only where a hyphen is shown.
 const HEADINGS_AND_BUTTONS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', '.console-workspace__eyebrow', 'button'].join(',');
+// Everything a player reads as a heading, control or label.
+const HEADINGS_CONTROLS_AND_LABELS = [WHOLE_WORD_LABELS, HEADINGS_AND_BUTTONS, 'label'].join(',');
 
 // Each word split across lines inside the visible matches of `selector`, with the
 // character positions where a new line starts. A break straight after a written
@@ -139,7 +148,7 @@ async function measureWordBreaks(page, selector) {
         for (const match of node.data.matchAll(/\S+/g)) {
           const breaks = lineStarts(node, match.index, match[0].length);
           if (breaks.length === 0) continue;
-          const written = breaks.filter((at) => /[-‐­]/.test(match[0][at - 1]));
+          const written = breaks.filter((at) => /[-\u2010\u00ad]/.test(match[0][at - 1]));
           const rest = breaks.filter((at) => !written.includes(at));
           let hyphenated = [];
           if (rest.length > 0) {
@@ -351,6 +360,21 @@ test('at default text on 390 and 320 px phones, no select cuts off any of its ch
     }
   }
   assert.deepEqual(failures, [], `Select choices cut off at default text:\n${failures.join('\n')}`);
+});
+
+test('at default text on 390 and 320 px phones, no heading, button or label splits a word', async () => {
+  const failures = [];
+  for (const viewport of [PHONE, NARROW_PHONE]) {
+    for (const target of PAGES) {
+      await withConsolePage(target, viewport, async (page) => {
+        await setRootFontSize(page, '16px');
+        const split = (await measureWordBreaks(page, HEADINGS_CONTROLS_AND_LABELS))
+          .filter(({word, breaks}) => breaks.some((at) => !/[-\u2010\u00ad]/.test(word[at - 1])));
+        if (split.length > 0) failures.push(`${target.name} ${viewport.width}x${viewport.height}:\n  ${split.map(shownSplit).join('\n  ')}`);
+      });
+    }
+  }
+  assert.deepEqual(failures, [], `Words split at default text:\n${failures.join('\n')}`);
 });
 
 test('the scout-taxi courier button text doubles with a 200% root font', async () => {
