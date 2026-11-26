@@ -275,5 +275,25 @@ export function caughtErrorMessage(cause: unknown, fallback: string = commandErr
   return fallback;
 }
 
+/** A command that failed before anything was sent, for example because its request id could not be minted. */
+export type UnsentCommand = Readonly<{ kind: 'unsent'; message: string }>;
+
+/**
+ * Send a command, returning a failure thrown before anything was sent as an
+ * `unsent` outcome carrying its player copy (see `caughtErrorMessage`), so a
+ * panel handles every result without its own try block.
+ */
+export async function sendCommand<Reply>(
+  commands: Pick<CommandClient, 'send'>,
+  spec: ActionSpec<Reply>,
+  fallback?: string,
+): Promise<CommandResult<Reply> | UnsentCommand> {
+  try {
+    return await commands.send(spec);
+  } catch (cause) {
+    return { kind: 'unsent', message: caughtErrorMessage(cause, fallback) };
+  }
+}
+
 /** The client panels use unless a test supplies one built on the in-memory adapter. */
 export const defaultCommandClient: CommandClient = createCommandClient(callableCommandTransport);
