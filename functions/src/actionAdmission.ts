@@ -1651,7 +1651,9 @@ export const ACTION_ADMISSION = {
       'deadline); expectedCycle and expectedHostShipId also compared.',
   },
   repairConsolesFromChacau: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The Engineer console and the Chacau holder are preconditions of a new
+    // repair only: a former holder still reads back a repair they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],

@@ -612,9 +612,8 @@ import {
 } from './eventEnvelope';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import {
-  ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION, actionAuditActorRoleId, actionAuditMatchesReceipt,
+  ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION, actionAuditActorRoleId,
   actionAuditRecordMatches, buildActionAuditDetailRecord, buildActionAuditRecord,
-  buildReceiptBoundActionAuditRecord,
   type ActionAuditAction, type ActionAuditDetail,
   type ReceiptBoundActionAudit,
 } from './actionAudit';
@@ -4875,36 +4874,6 @@ function writeVesselActionAudit(
 }
 
 /**
- * Player shuttle receipts bind the actor, request and committed revision, but
- * not the original phase or role. A replay therefore validates an existing
- * audit exactly and never creates one: receipts committed before standardized
- * audits stay unaudited instead of inventing their attribution.
- */
-function verifyReceiptBoundActionAuditForReplay(
-  auditSnapshot: DocumentSnapshot,
-  binding: ReceiptBoundActionAudit,
-  label: string,
-): void {
-  if (!auditSnapshot.exists) return;
-  if (!actionAuditMatchesReceipt(auditSnapshot.data(), binding)) {
-    throw commandError(
-      'failed-precondition',
-      `This ${label} receipt has a mismatched standardized audit record.`,
-      'conflict',
-    );
-  }
-}
-
-function rejectOrphanedActionAudit(auditSnapshot: DocumentSnapshot, label: string): void {
-  if (!auditSnapshot.exists) return;
-  throw commandError(
-    'failed-precondition',
-    `This ${label} request has a standardized audit without its bound receipt.`,
-    'conflict',
-  );
-}
-
-/**
  * Write an automatic procedure's facilitator-only choice and committed result
  * beside its metadata audit, in the same transaction and only when that audit
  * is created. Replays and stale or denied requests never write it.
@@ -4918,20 +4887,6 @@ function writeActionAuditDetail(
     db.doc(`sessions/${binding.sessionId}/actionAuditDetails/${binding.requestId}`),
     buildActionAuditDetailRecord(binding, detail, FieldValue.serverTimestamp()),
   );
-}
-
-function writeReceiptBoundActionAudit(
-  tx: Transaction,
-  auditRef: DocumentReference,
-  binding: ReceiptBoundActionAudit,
-  actorRoleId: unknown,
-  phase: LifecyclePhase,
-  detail: ActionAuditDetail,
-): void {
-  tx.set(auditRef, buildReceiptBoundActionAuditRecord(
-    binding, actorRoleId, phase, FieldValue.serverTimestamp(),
-  ));
-  writeActionAuditDetail(tx, binding, detail);
 }
 
 function ensureVesselActionAuditForReplay(
@@ -8740,158 +8695,178 @@ export const repairConsolesFromMacaw = onCall<{
   const fingerprint = macawRepairCommandFingerprint(uid, data);
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/macaw-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
-  const auditBinding = (revision: number): ReceiptBoundActionAudit => ({
-    sessionId: data.sessionId, actorUid: uid, action: 'macaw-repair',
-    requestId: data.requestId, revision,
-  });
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(eventRef),
-      tx.get(actionAuditRef),
+    const [session, actor, event, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player' ||
-        actor.get('activeConsoleRoleId') !== 'capybara-captain') {
-      throw new HttpsError('permission-denied', 'Only a connected Macaw holder may repair consoles.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'Macaw repair', []);
-    const replay = replayBoundCommand(
-      receipt, fingerprint as CommandFingerprint,
-      (value): value is MacawRepairCallableReply => isMacawRepairCallableReply(value, fingerprint),
-      'Macaw repair',
-    );
-    if (replay) {
-      verifyReceiptBoundActionAuditForReplay(actionAudit, auditBinding(replay.repairRevision), 'Macaw repair');
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (event.exists) rejectLegacyEventReplay('Macaw repair');
-    rejectOrphanedActionAudit(actionAudit, 'Macaw repair');
-    if (session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Macaw repair is available only during active gameplay.', 'invalid-phase');
-    }
-    requireActionPhase(session, 'transfer', 'player');
-    const currentCycle = session.get('currentTurn');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
-        !phase || phase.turn !== currentCycle) {
-      throw commandError('failed-precondition', 'The current Coordination cycle is unavailable.', 'conflict');
-    }
-    const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-    if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-        !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
-      throw commandError(
-        'failed-precondition',
-        'Macaw repair is available only during a live Coordination window.',
-        'invalid-phase',
-      );
-    }
-    const groupId = actor.get('fleetGroupId');
-    if (typeof groupId !== 'string' || groupId.length === 0) {
-      throw new HttpsError('permission-denied', 'The Macaw holder has no fleet-group authority.');
-    }
-    const groupSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const activeVesselIds = session.get('activeVesselIds');
-    const rawDockings = session.get('shuttleDockings');
-    const control = parseShuttleControl(session.get('shuttleControl'));
-    const fuelled = session.get('shuttleFuelled');
-    const ledger = parseMacawRepairLedger(session.get('macawRepairs'));
-    if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-        !Array.isArray(activeVesselIds) ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-        session.get('capybaraEnabled') === false ||
-        !control || !control.macaw || !isRecord(fuelled) || !ledger ||
-        !configuredRoleIds(session).includes('capybara-captain')) {
-      throw commandError('failed-precondition', 'The authoritative Macaw repair state is unavailable.', 'conflict');
-    }
-    let result: ReturnType<typeof resolveMacawRepair>;
-    try {
-      const macawDockings = rawDockings.filter((docking) =>
-        isRecord(docking) && docking.shuttleId === 'macaw');
-      if (macawDockings.length !== 1) {
-        throw new Error('Macaw repairs require exactly one authoritative docked host.');
+    const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    // Everything a new repair checks, through its compare-and-set, in the order it always ran.
+    const assessed = readOnce((): UnstoredStaleAssessment<CoordinationRepairStaleReply<'macaw'>, Readonly<{
+      fresh: Exclude<ReturnType<typeof resolveMacawRepair>, { status: 'stale' }>; currentCycle: number;
+    }>> => {
+      if (session.get('phase') !== 'active') {
+        throw commandError('failed-precondition', 'Macaw repair is available only during active gameplay.', 'invalid-phase');
       }
-      const hostShipId = macawDockings[0]?.shipId;
-      if (hostShipId !== data.expectedHostShipId || !group.vesselIds.includes(hostShipId)) {
-        throw new Error('The docked host is outside the holder’s current fleet group.');
+      requireActionPhase(session, 'transfer', 'player');
+      const currentCycle = session.get('currentTurn');
+      const phase = turnPhaseState(session.get('turnPhase'));
+      if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
+          !phase || phase.turn !== currentCycle) {
+        throw commandError('failed-precondition', 'The current Coordination cycle is unavailable.', 'conflict');
       }
-      const damage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
-      const resources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
-      const capybaraResources = serviceRechargeResourceState(session.get('shipResources'), 'capybara');
-      const deck = SHIP_DAMAGE_DECKS[hostShipId];
-      if (!damage || !resources || !capybaraResources || !deck || !activeVesselIds.includes('capybara')) {
-        throw new Error('The authoritative Capybara Scrap ledger is unavailable.');
+      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
+      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
+          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+        throw commandError(
+          'failed-precondition',
+          'Macaw repair is available only during a live Coordination window.',
+          'invalid-phase',
+        );
       }
-      result = resolveMacawRepair({
-        actorUid: uid, actorRoleId: actor.get('assignedRoleId') as string,
-        currentCycle: currentCycle as number, expectedCycle: data.expectedCycle,
-        expectedControlRevision: data.expectedControlRevision,
-        expectedRepairRevision: data.expectedRepairRevision,
-        expectedHostShipId: data.expectedHostShipId, fleetGroupVesselIds: group.vesselIds,
-        systemIds: data.systemIds, control: control.macaw!, dockings: rawDockings,
-        fuelled: fuelled.macaw === true, damage, scrap: capybaraResources.scrap ?? 0,
-        knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
-      });
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Macaw repair was rejected.',
-        'conflict',
-      );
-    }
-    if (result.status === 'stale') {
-      return {
-        status: 'stale' as const, sessionId: data.sessionId, requestId: data.requestId,
-        shuttleId: 'macaw' as const, expectedHostShipId: data.expectedHostShipId,
-        systemIds: [...data.systemIds],
-        expectedControlRevision: data.expectedControlRevision,
-        currentControlRevision: result.currentControlRevision,
-        expectedRepairRevision: data.expectedRepairRevision,
-        currentRepairRevision: result.currentRepairRevision,
-        expectedCycle: data.expectedCycle,
-        currentCycle: result.currentCycle,
-      };
-    }
-    const reply: MacawRepairCallableReply = {
-      status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-      shuttleId: 'macaw', hostShipId: result.hostShipId,
-      systemIds: result.repairedSystemIds, scrapRemaining: result.scrap,
-      cycle: currentCycle as number, repairRevision: result.ledger.revision,
-    };
-    tx.update(sessionRef, {
-      [`shipDamage.${result.hostShipId}`]: result.damage,
-      'shipResources.capybara.scrap': result.scrap,
-      macawRepairs: result.ledger,
-      updatedAt: FieldValue.serverTimestamp(),
+      if (!callerGroup) {
+        throw new HttpsError('permission-denied', 'The Macaw holder has no fleet-group authority.');
+      }
+      const groupId = callerGroup.id;
+      const groupSnapshot = callerGroup.snapshot;
+      const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+      const activeVesselIds = session.get('activeVesselIds');
+      const rawDockings = session.get('shuttleDockings');
+      const control = parseShuttleControl(session.get('shuttleControl'));
+      const fuelled = session.get('shuttleFuelled');
+      const ledger = parseMacawRepairLedger(session.get('macawRepairs'));
+      if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
+          !Array.isArray(activeVesselIds) ||
+          activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+          !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
+          !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
+          session.get('capybaraEnabled') === false ||
+          !control || !control.macaw || !isRecord(fuelled) || !ledger ||
+          !configuredRoleIds(session).includes('capybara-captain')) {
+        throw commandError('failed-precondition', 'The authoritative Macaw repair state is unavailable.', 'conflict');
+      }
+      let result: ReturnType<typeof resolveMacawRepair>;
+      try {
+        const macawDockings = rawDockings.filter((docking) =>
+          isRecord(docking) && docking.shuttleId === 'macaw');
+        if (macawDockings.length !== 1) {
+          throw new Error('Macaw repairs require exactly one authoritative docked host.');
+        }
+        const hostShipId = macawDockings[0]?.shipId;
+        if (hostShipId !== data.expectedHostShipId || !group.vesselIds.includes(hostShipId)) {
+          throw new Error('The docked host is outside the holder’s current fleet group.');
+        }
+        const damage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
+        const resources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
+        const capybaraResources = serviceRechargeResourceState(session.get('shipResources'), 'capybara');
+        const deck = SHIP_DAMAGE_DECKS[hostShipId];
+        if (!damage || !resources || !capybaraResources || !deck || !activeVesselIds.includes('capybara')) {
+          throw new Error('The authoritative Capybara Scrap ledger is unavailable.');
+        }
+        result = resolveMacawRepair({
+          actorUid: uid, actorRoleId: actor.get('assignedRoleId') as string,
+          currentCycle: currentCycle as number, expectedCycle: data.expectedCycle,
+          expectedControlRevision: data.expectedControlRevision,
+          expectedRepairRevision: data.expectedRepairRevision,
+          expectedHostShipId: data.expectedHostShipId, fleetGroupVesselIds: group.vesselIds,
+          systemIds: data.systemIds, control: control.macaw!, dockings: rawDockings,
+          fuelled: fuelled.macaw === true, damage, scrap: capybaraResources.scrap ?? 0,
+          knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
+        });
+      } catch (cause) {
+        throw commandError(
+          'failed-precondition',
+          cause instanceof Error ? cause.message : 'Macaw repair was rejected.',
+          'conflict',
+        );
+      }
+      if (result.status === 'stale') {
+        return { current: ledger.revision, stale: {
+          status: 'stale' as const, sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: 'macaw' as const, expectedHostShipId: data.expectedHostShipId,
+          systemIds: [...data.systemIds],
+          expectedControlRevision: data.expectedControlRevision,
+          currentControlRevision: result.currentControlRevision,
+          expectedRepairRevision: data.expectedRepairRevision,
+          currentRepairRevision: result.currentRepairRevision,
+          expectedCycle: data.expectedCycle,
+          currentCycle: result.currentCycle,
+        } };
+      }
+      return { current: ledger.revision, fresh: result, currentCycle: currentCycle as number };
     });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'macaw-repair',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
-        turn: currentCycle as number, phase: vesselActionPhase(session),
-        type: 'macaw-repair', requestId: data.requestId,
-        revision: result.ledger.revision, serverTime: new Date(),
-        visibility: EventVisibility.Member,
-      }),
-      payload: {
-        shuttleId: 'macaw', hostShipId: result.hostShipId,
-        systemIds: result.repairedSystemIds,
-        scrapSpent: result.repairedSystemIds.length * MACAW_REPAIR_COST,
+    const outcome = await runCommandReceipt<MacawRepairCallableReply | CoordinationRepairStaleReply<'macaw'>>(tx, db, {
+      admission: {
+        action: 'repairConsolesFromMacaw',
+        actor: {
+          uid, player: actor, now: new Date(),
+          consoleHolderUid: actor.get('activeConsoleRoleId') === 'capybara-captain' ? uid : undefined,
+        },
+        denialWording: consoleHolderDenials('Only a connected Macaw holder may repair consoles.'),
+        authorize: () => requirePlayerReplacementSettled(actor),
+        preconditions: () => {
+          if (event.exists) rejectLegacyEventReplay('Macaw repair');
+        },
+        revision: unstoredStaleRevision(assessed),
       },
+      fingerprint: fingerprint as CommandFingerprint,
+      label: 'Macaw repair',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    writeReceiptBoundActionAudit(
-      tx, actionAuditRef, auditBinding(reply.repairRevision), actionAuditActorRoleId(actor),
-      vesselActionPhase(session), { choice: fingerprint.payload, result: reply },
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    return reply;
+      isReply: (value): value is MacawRepairCallableReply => isMacawRepairCallableReply(value, fingerprint),
+      audit: {
+        action: 'macaw-repair',
+        classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as MacawRepairCallableReply).repairRevision),
+      },
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<MacawRepairCallableReply | CoordinationRepairStaleReply<'macaw'>> => {
+        const assessment = assessed();
+        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { fresh: result, currentCycle } = assessment;
+        const reply: MacawRepairCallableReply = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: 'macaw', hostShipId: result.hostShipId,
+          systemIds: result.repairedSystemIds, scrapRemaining: result.scrap,
+          cycle: currentCycle, repairRevision: result.ledger.revision,
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: {
+              [`shipDamage.${result.hostShipId}`]: result.damage,
+              'shipResources.capybara.scrap': result.scrap,
+              macawRepairs: result.ledger,
+              updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+              type: 'macaw-repair',
+              envelope: buildAuthoritativeEventEnvelope({
+                sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
+                turn: currentCycle, phase: vesselActionPhase(session),
+                type: 'macaw-repair', requestId: data.requestId,
+                revision: result.ledger.revision, serverTime: new Date(),
+                visibility: EventVisibility.Member,
+              }),
+              payload: {
+                shuttleId: 'macaw', hostShipId: result.hostShipId,
+                systemIds: result.repairedSystemIds,
+                scrapSpent: result.repairedSystemIds.length * MACAW_REPAIR_COST,
+              },
+              createdAt: FieldValue.serverTimestamp(),
+            }) },
+          ],
+          audit: {
+            revision: reply.repairRevision,
+            actorRoleId: actionAuditActorRoleId(actor),
+            phase: vesselActionPhase(session),
+            detail: { choice: fingerprint.payload, result: reply },
+          },
+        };
+      },
+    });
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
 
@@ -9129,176 +9104,194 @@ export const repairConsolesFromChacau = onCall(async request => {
   const fingerprint = chacauRepairCommandFingerprint(uid, data);
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/chacau-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
-  const auditBinding = (revision: number): ReceiptBoundActionAudit => ({
-    sessionId: data.sessionId, actorUid: uid, action: 'chacau-repair',
-    requestId: data.requestId, revision,
-  });
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(eventRef),
-      tx.get(actionAuditRef),
+    const [session, actor, event, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Only a connected Refinery 124 Engineer may repair consoles with Chacau.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'Chacau repair', []);
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is ChacauRepairReply => isChacauRepairCallableReply(value, fingerprint),
-      'Chacau repair',
-    );
-    if (replay) {
-      verifyReceiptBoundActionAuditForReplay(actionAudit, auditBinding(replay.repairRevision), 'Chacau repair');
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (event.exists) rejectLegacyEventReplay('Chacau repair');
-    rejectOrphanedActionAudit(actionAudit, 'Chacau repair');
-    if (session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Chacau repair is available only during active gameplay.', 'invalid-phase');
-    }
-    requireActionPhase(session, 'transfer', 'player');
-    const currentCycle = session.get('currentTurn');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!Number.isSafeInteger(currentCycle) || !phase || phase.turn !== currentCycle) {
-      throw commandError('failed-precondition', 'The current Coordination state is unavailable.', 'invalid-phase');
-    }
-    const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-    if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-        !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
-      throw commandError('failed-precondition', 'Chacau repair is available only during a live Coordination window.', 'invalid-phase');
-    }
-    const assignedRoleId = actor.get('assignedRoleId');
-    const activeConsoleRoleId = actor.get('activeConsoleRoleId');
-    const activeRoleIds = session.get('activeRoleIds');
-    const groupId = actor.get('fleetGroupId');
-    if (assignedRoleId !== 'refinery-124-engineer' ||
-        activeConsoleRoleId !== 'refinery-124-engineer' ||
-        !Array.isArray(activeRoleIds) || !activeRoleIds.includes('refinery-124-engineer')) {
-      throw commandError('failed-precondition', 'Only the current Refinery 124 Engineer may repair consoles with Chacau.', 'conflict');
-    }
-    if (typeof groupId !== 'string' || groupId.length === 0) {
-      throw new HttpsError('permission-denied', 'The Refinery 124 Engineer has no fleet-group authority.');
-    }
-    const groupSnapshot = await tx.get(db.doc('sessions/' + data.sessionId + '/fleetGroups/' + groupId));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const activeVesselIds = session.get('activeVesselIds');
-    const rawDockings = session.get('shuttleDockings');
-    const control = parseShuttleControl(session.get('shuttleControl'));
-    const fuelled = session.get('shuttleFuelled');
-    const ledger = parseChacauRepairLedger(session.get('chacauRepairs'));
-    if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-        !Array.isArray(activeVesselIds) ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        !activeVesselIds.includes('refinery-124') ||
-        !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-        !control || !control.chacau || control.chacau.shuttleId !== 'chacau' ||
-        control.chacau.ownerRoleId !== 'refinery-124-engineer' ||
-        control.chacau.holderUid !== uid || !Number.isSafeInteger(control.chacau.revision) ||
-        !isRecord(fuelled) || !ledger) {
-      throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
-    }
-    const chacauDockings = rawDockings.filter((docking) =>
-      isRecord(docking) && docking.shuttleId === 'chacau');
-    if (chacauDockings.length !== 1) {
-      throw commandError('failed-precondition', 'Chacau repairs require one authoritative docked host.', 'conflict');
-    }
-    const hostShipId = isRecord(chacauDockings[0]) ? chacauDockings[0].shipId : undefined;
-    if (hostShipId !== data.expectedHostShipId || typeof hostShipId !== 'string' ||
-        !group.vesselIds.includes(hostShipId) || !activeVesselIds.includes(hostShipId)) {
-      throw commandError('failed-precondition', 'The docked host is outside the holder’s current fleet group.', 'conflict');
-    }
-
-    const currentControlRevision = control.chacau.revision;
-    const currentRepairRevision = ledger.revision;
-    const stale = currentCycle !== data.expectedCycle ||
-      currentControlRevision !== data.expectedControlRevision ||
-      currentRepairRevision !== data.expectedRepairRevision;
-    if (stale) {
-      const countersAreMonotonic = currentCycle >= data.expectedCycle &&
-        currentControlRevision >= data.expectedControlRevision &&
-        currentRepairRevision >= data.expectedRepairRevision;
-      const stateAdvanced = currentCycle > data.expectedCycle ||
-        currentControlRevision > data.expectedControlRevision ||
-        currentRepairRevision > data.expectedRepairRevision;
-      if (!countersAreMonotonic || !stateAdvanced) {
-        throw commandError('failed-precondition', 'Chacau repair state does not match the current authoritative revision.', 'conflict');
+    const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    // Everything a new repair checks, through its compare-and-set, in the order it always ran.
+    const assessed = readOnce((): UnstoredStaleAssessment<ChacauRepairStaleReply, Readonly<{
+      fresh: ReturnType<typeof resolveChacauRepair>; currentCycle: number;
+    }>> => {
+      if (session.get('phase') !== 'active') {
+        throw commandError('failed-precondition', 'Chacau repair is available only during active gameplay.', 'invalid-phase');
       }
-    }
-    let result: ReturnType<typeof resolveChacauRepair>;
-    try {
-      const damage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
-      const resources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
-      const deck = SHIP_DAMAGE_DECKS[hostShipId];
-      if (!damage || !resources || !deck) throw new Error('The docked host repair state is unavailable.');
-      result = resolveChacauRepair({
-        actorUid: uid, actorRoleId: actor.get('assignedRoleId') as string,
-        currentCycle: currentCycle as number,
-        // A stale request can receive a fresh CAS only if its requested action
-        // would still be eligible against the state read in this transaction.
-        expectedCycle: stale ? currentCycle as number : data.expectedCycle,
-        expectedControlRevision: stale ? currentControlRevision : data.expectedControlRevision,
-        expectedRepairRevision: stale ? currentRepairRevision : data.expectedRepairRevision,
-        expectedHostShipId: data.expectedHostShipId,
-        fleetGroupVesselIds: group.vesselIds,
-        systemIds: data.systemIds, control: control.chacau!, dockings: rawDockings,
-        fuelled: fuelled.chacau === true, damage, materials: resources.materials ?? 0,
-        knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
-      });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Chacau repair was rejected.', 'conflict');
-    }
-    if (stale) {
-      return {
-        status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-        shuttleId: 'chacau', expectedHostShipId: data.expectedHostShipId,
-        systemIds: data.systemIds,
-        expectedControlRevision: data.expectedControlRevision,
-        currentControlRevision,
-        expectedRepairRevision: data.expectedRepairRevision,
-        currentRepairRevision,
-        expectedCycle: data.expectedCycle,
-        currentCycle: currentCycle as number,
-      } satisfies ChacauRepairStaleReply;
-    }
-    const reply: ChacauRepairReply = {
-      status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-      shuttleId: 'chacau', hostShipId: result.hostShipId,
-      systemIds: result.repairedSystemIds, materialsRemaining: result.materials,
-      cycle: currentCycle as number, repairRevision: result.ledger.revision,
-    };
-    tx.update(sessionRef, {
-      [`shipDamage.${result.hostShipId}`]: result.damage,
-      [`shipResources.${result.hostShipId}.materials`]: result.materials,
-      chacauRepairs: result.ledger,
-      updatedAt: FieldValue.serverTimestamp(),
+      requireActionPhase(session, 'transfer', 'player');
+      const currentCycle = session.get('currentTurn');
+      const phase = turnPhaseState(session.get('turnPhase'));
+      if (!Number.isSafeInteger(currentCycle) || !phase || phase.turn !== currentCycle) {
+        throw commandError('failed-precondition', 'The current Coordination state is unavailable.', 'invalid-phase');
+      }
+      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
+      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
+          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+        throw commandError('failed-precondition', 'Chacau repair is available only during a live Coordination window.', 'invalid-phase');
+      }
+      const assignedRoleId = actor.get('assignedRoleId');
+      const activeConsoleRoleId = actor.get('activeConsoleRoleId');
+      const activeRoleIds = session.get('activeRoleIds');
+      const groupId = actor.get('fleetGroupId');
+      if (assignedRoleId !== 'refinery-124-engineer' ||
+          activeConsoleRoleId !== 'refinery-124-engineer' ||
+          !Array.isArray(activeRoleIds) || !activeRoleIds.includes('refinery-124-engineer')) {
+        throw commandError('failed-precondition', 'Only the current Refinery 124 Engineer may repair consoles with Chacau.', 'conflict');
+      }
+      if (!callerGroup) {
+        throw new HttpsError('permission-denied', 'The Refinery 124 Engineer has no fleet-group authority.');
+      }
+      const groupSnapshot = callerGroup.snapshot;
+      const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+      const activeVesselIds = session.get('activeVesselIds');
+      const rawDockings = session.get('shuttleDockings');
+      const control = parseShuttleControl(session.get('shuttleControl'));
+      const fuelled = session.get('shuttleFuelled');
+      const ledger = parseChacauRepairLedger(session.get('chacauRepairs'));
+      if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
+          !Array.isArray(activeVesselIds) ||
+          activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+          !activeVesselIds.includes('refinery-124') ||
+          !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
+          !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
+          !control || !control.chacau || control.chacau.shuttleId !== 'chacau' ||
+          control.chacau.ownerRoleId !== 'refinery-124-engineer' ||
+          control.chacau.holderUid !== uid || !Number.isSafeInteger(control.chacau.revision) ||
+          !isRecord(fuelled) || !ledger) {
+        throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
+      }
+      const chacauDockings = rawDockings.filter((docking) =>
+        isRecord(docking) && docking.shuttleId === 'chacau');
+      if (chacauDockings.length !== 1) {
+        throw commandError('failed-precondition', 'Chacau repairs require one authoritative docked host.', 'conflict');
+      }
+      const hostShipId = isRecord(chacauDockings[0]) ? chacauDockings[0].shipId : undefined;
+      if (hostShipId !== data.expectedHostShipId || typeof hostShipId !== 'string' ||
+          !group.vesselIds.includes(hostShipId) || !activeVesselIds.includes(hostShipId)) {
+        throw commandError('failed-precondition', 'The docked host is outside the holder’s current fleet group.', 'conflict');
+      }
+
+      const currentControlRevision = control.chacau.revision;
+      const currentRepairRevision = ledger.revision;
+      const stale = currentCycle !== data.expectedCycle ||
+        currentControlRevision !== data.expectedControlRevision ||
+        currentRepairRevision !== data.expectedRepairRevision;
+      if (stale) {
+        const countersAreMonotonic = currentCycle >= data.expectedCycle &&
+          currentControlRevision >= data.expectedControlRevision &&
+          currentRepairRevision >= data.expectedRepairRevision;
+        const stateAdvanced = currentCycle > data.expectedCycle ||
+          currentControlRevision > data.expectedControlRevision ||
+          currentRepairRevision > data.expectedRepairRevision;
+        if (!countersAreMonotonic || !stateAdvanced) {
+          throw commandError('failed-precondition', 'Chacau repair state does not match the current authoritative revision.', 'conflict');
+        }
+      }
+      let result: ReturnType<typeof resolveChacauRepair>;
+      try {
+        const damage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
+        const resources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
+        const deck = SHIP_DAMAGE_DECKS[hostShipId];
+        if (!damage || !resources || !deck) throw new Error('The docked host repair state is unavailable.');
+        result = resolveChacauRepair({
+          actorUid: uid, actorRoleId: actor.get('assignedRoleId') as string,
+          currentCycle: currentCycle as number,
+          // A stale request can receive a fresh CAS only if its requested action
+          // would still be eligible against the state read in this transaction.
+          expectedCycle: stale ? currentCycle as number : data.expectedCycle,
+          expectedControlRevision: stale ? currentControlRevision : data.expectedControlRevision,
+          expectedRepairRevision: stale ? currentRepairRevision : data.expectedRepairRevision,
+          expectedHostShipId: data.expectedHostShipId,
+          fleetGroupVesselIds: group.vesselIds,
+          systemIds: data.systemIds, control: control.chacau!, dockings: rawDockings,
+          fuelled: fuelled.chacau === true, damage, materials: resources.materials ?? 0,
+          knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
+        });
+      } catch (cause) {
+        throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Chacau repair was rejected.', 'conflict');
+      }
+      if (stale) {
+        return { current: ledger.revision, stale: {
+          status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: 'chacau', expectedHostShipId: data.expectedHostShipId,
+          systemIds: data.systemIds,
+          expectedControlRevision: data.expectedControlRevision,
+          currentControlRevision,
+          expectedRepairRevision: data.expectedRepairRevision,
+          currentRepairRevision,
+          expectedCycle: data.expectedCycle,
+          currentCycle: currentCycle as number,
+        } };
+      }
+      return { current: ledger.revision, fresh: result, currentCycle: currentCycle as number };
     });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'chacau-repair',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
-        turn: currentCycle as number, phase: vesselActionPhase(session),
-        type: 'chacau-repair', requestId: data.requestId,
-        revision: result.ledger.revision, serverTime: new Date(),
-        visibility: EventVisibility.Member,
-      }),
-      payload: {
-        shuttleId: 'chacau', hostShipId: result.hostShipId,
-        systemIds: result.repairedSystemIds, materialsSpent: result.repairedSystemIds.length * CHACAU_REPAIR_COST,
+    const outcome = await runCommandReceipt<ChacauRepairReply | ChacauRepairStaleReply>(tx, db, {
+      admission: {
+        action: 'repairConsolesFromChacau',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: playerDenials('Only a connected Refinery 124 Engineer may repair consoles with Chacau.'),
+        authorize: () => requirePlayerReplacementSettled(actor),
+        preconditions: () => {
+          if (event.exists) rejectLegacyEventReplay('Chacau repair');
+        },
+        revision: unstoredStaleRevision(assessed),
       },
+      fingerprint,
+      label: 'Chacau repair',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    writeReceiptBoundActionAudit(
-      tx, actionAuditRef, auditBinding(reply.repairRevision), actionAuditActorRoleId(actor),
-      vesselActionPhase(session), { choice: fingerprint.payload, result: reply },
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    return reply;
+      isReply: (value): value is ChacauRepairReply => isChacauRepairCallableReply(value, fingerprint),
+      audit: {
+        action: 'chacau-repair',
+        classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as ChacauRepairReply).repairRevision),
+      },
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<ChacauRepairReply | ChacauRepairStaleReply> => {
+        const assessment = assessed();
+        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { fresh: result, currentCycle } = assessment;
+        const reply: ChacauRepairReply = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: 'chacau', hostShipId: result.hostShipId,
+          systemIds: result.repairedSystemIds, materialsRemaining: result.materials,
+          cycle: currentCycle, repairRevision: result.ledger.revision,
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: {
+              [`shipDamage.${result.hostShipId}`]: result.damage,
+              [`shipResources.${result.hostShipId}.materials`]: result.materials,
+              chacauRepairs: result.ledger,
+              updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+              type: 'chacau-repair',
+              envelope: buildAuthoritativeEventEnvelope({
+                sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
+                turn: currentCycle, phase: vesselActionPhase(session),
+                type: 'chacau-repair', requestId: data.requestId,
+                revision: result.ledger.revision, serverTime: new Date(),
+                visibility: EventVisibility.Member,
+              }),
+              payload: {
+                shuttleId: 'chacau', hostShipId: result.hostShipId,
+                systemIds: result.repairedSystemIds, materialsSpent: result.repairedSystemIds.length * CHACAU_REPAIR_COST,
+              },
+              createdAt: FieldValue.serverTimestamp(),
+            }) },
+          ],
+          audit: {
+            revision: reply.repairRevision,
+            actorRoleId: actionAuditActorRoleId(actor),
+            phase: vesselActionPhase(session),
+            detail: { choice: fingerprint.payload, result: reply },
+          },
+        };
+      },
+    });
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
 
