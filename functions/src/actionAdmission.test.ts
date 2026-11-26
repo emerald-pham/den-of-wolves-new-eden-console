@@ -105,6 +105,18 @@ describe('action admission declarations', () => {
     }
   });
 
+  it('checks a player-only escape state only on a path a verified facilitator also takes', () => {
+    // On any other path a facilitator-role record that holds the console and
+    // carries an escape state would pass the escape check (risk review 1b N1).
+    for (const [name, row] of Object.entries(ACTION_ADMISSION)) {
+      for (const path of row.actor) {
+        const requirements: readonly string[] = path;
+        expect(!requirements.includes('player-not-escaping') || requirements.includes('verified-facilitator'),
+          `${name} checks a player-only escape state on ${JSON.stringify(path)}`).toBe(true);
+      }
+    }
+  });
+
   it('gives every row an actor path, a Wolf attack hold and a revision rule', () => {
     for (const [name, declared] of Object.entries(ACTION_ADMISSION)) {
       const row: typeof declared & { trigger?: string } = declared;
