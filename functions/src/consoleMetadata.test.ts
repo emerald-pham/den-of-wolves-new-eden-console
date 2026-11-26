@@ -117,7 +117,7 @@ describe('server-only console metadata', () => {
       });
       expect(metadata.resolver.followOnPrompts).toHaveLength(1);
       expect(metadata.resolver.followOnPrompts[0]).toMatch(/^\d+[a-z]?$/);
-      unavailableOwners.add(metadata.resolver.followOnPrompts[0]);
+      unavailableOwners.add(metadata.resolver.followOnPrompts[0]!);
     }
     expect([...unavailableOwners].sort()).toEqual(['182', '202', '231']);
   });

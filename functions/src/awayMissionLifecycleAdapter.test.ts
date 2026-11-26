@@ -6,9 +6,16 @@ import {
   projectAwayMissionPublicState,
   missionBlocksCommittedCraftMovement,
   markAwayMissionOverrun,
+  type AwayMissionLifecycleRecord,
 } from './awayMissionLifecycleAdapter';
 import { missionDeck, missionDeckStateFromCards } from './missionDeck';
 import { createMissionLifecycleState } from './missionLifecycle';
+
+// Fixtures are valid by construction; a null record is a broken fixture, not a case under test.
+function requireRecord(record: AwayMissionLifecycleRecord | null): AwayMissionLifecycleRecord {
+  if (!record) throw new Error('Expected a valid away mission record fixture.');
+  return record;
+}
 
 function fixture() {
   const cards = missionDeck();
@@ -36,7 +43,7 @@ function fixture() {
     ],
   });
   if (!lifecycle) throw new Error('Expected valid lifecycle fixture.');
-  return createAwayMissionLifecycleRecord({
+  return requireRecord(createAwayMissionLifecycleRecord({
     sessionId: 'session-1',
     groupId: 'fleet-1',
     sourceCycle: 3,
@@ -45,7 +52,7 @@ function fixture() {
       { participantUid: 'alice', craftIds: ['starlight'] },
       { participantUid: 'bob', craftIds: ['capybara-small'] },
     ],
-  });
+  }));
 }
 
 function warriorFixture() {
@@ -66,7 +73,7 @@ function warriorFixture() {
     ],
   });
   if (!lifecycle) throw new Error('Expected valid Warrior mission fixture.');
-  return createAwayMissionLifecycleRecord({
+  return requireRecord(createAwayMissionLifecycleRecord({
     sessionId: 'session-1',
     groupId: 'fleet-1',
     sourceCycle: 3,
@@ -75,7 +82,7 @@ function warriorFixture() {
       { participantUid: 'alice', craftIds: ['starlight'] },
       { participantUid: 'bob', craftIds: ['warrior'] },
     ],
-  });
+  }));
 }
 
 function hummingbirdFixture() {
@@ -91,13 +98,13 @@ function hummingbirdFixture() {
     initialCards: [{ participantUid: 'explorer', cardId: '10♥' }],
   });
   if (!lifecycle) throw new Error('Expected valid Hummingbird mission fixture.');
-  return createAwayMissionLifecycleRecord({
+  return requireRecord(createAwayMissionLifecycleRecord({
     sessionId: 'session-1',
     groupId: 'fleet-1',
     sourceCycle: 3,
     lifecycle,
     participantCrafts: [{ participantUid: 'explorer', craftIds: ['hummingbird'] }],
-  });
+  }));
 }
 
 function boaReclamationFixture() {
@@ -116,14 +123,14 @@ function boaReclamationFixture() {
     initialCards: [{ participantUid: 'boa-player', cardId: '10♥' }],
   });
   if (!lifecycle) throw new Error('Expected valid Boa reclamation lifecycle fixture.');
-  return createAwayMissionLifecycleRecord({
+  return requireRecord(createAwayMissionLifecycleRecord({
     sessionId: 'session-boa',
     groupId: 'fleet-1',
     sourceCycle: 3,
     lifecycle,
     participantCrafts: [{ participantUid: 'boa-player', craftIds: ['boa'] }],
     boaReclamation: { actorUid: 'boa-player', opportunityId: 'D-1' },
-  } as never);
+  } as never));
 }
 
 function boaSeventeenDifficultyFixture(facilitatorCardId: '4♣' | '5♣') {
@@ -143,14 +150,14 @@ function boaSeventeenDifficultyFixture(facilitatorCardId: '4♣' | '5♣') {
     initialCards: [{ participantUid: 'boa-player', cardId: '4♥' }],
   });
   if (!lifecycle) throw new Error('Expected valid 17-difficulty Boa lifecycle fixture.');
-  return createAwayMissionLifecycleRecord({
+  return requireRecord(createAwayMissionLifecycleRecord({
     sessionId: 'session-boa-seventeen',
     groupId: 'fleet-1',
     sourceCycle: 3,
     lifecycle,
     participantCrafts: [{ participantUid: 'boa-player', craftIds: ['boa'] }],
     boaReclamation: { actorUid: 'boa-player', opportunityId: 'A-1' },
-  } as never);
+  } as never));
 }
 
 function act(
@@ -371,13 +378,13 @@ describe('away-mission lifecycle adapter', () => {
         initialCards: [{ participantUid: 'colonel', cardId: '10♥' }],
       });
       if (!lifecycle) throw new Error('Expected valid PDF Colonel mission fixture.');
-      let record = createAwayMissionLifecycleRecord({
+      let record = requireRecord(createAwayMissionLifecycleRecord({
         sessionId: 'session-1',
         groupId: 'fleet-1',
         sourceCycle: 3,
         lifecycle,
         participantCrafts: [{ participantUid: 'colonel', craftIds: ['pdf-escort-fighter-wing'] }],
-      });
+      }));
       const step = (type: string, command: Record<string, unknown>, actorUid: string, authority = {}) => {
         const result = act(record, type, command, actorUid, authority);
         expect(result.status).toBe('committed');

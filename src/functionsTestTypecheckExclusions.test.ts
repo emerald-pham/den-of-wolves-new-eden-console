@@ -6,10 +6,10 @@ import { describe, expect, it } from 'vitest';
 
 const CONFIG = resolve(process.cwd(), 'scripts/tsconfig.functions-tests.json');
 
-// The Functions test type-check excludes files that failed it when it was
-// introduced (#529). Lower this when #532 or #533 clear files from the list;
-// never raise it: a new type error is fixed, not excluded.
-const MAX_EXCLUSIONS = 63;
+// The Functions test type-check excluded files that failed it when it was
+// introduced (#529); #533 and #549 cleared them all. Never raise this: a new
+// type error is fixed, not excluded.
+const MAX_EXCLUSIONS = 0;
 
 function readExclusions(): string[] {
   const { config, error } = ts.parseConfigFileTextToJson(CONFIG, readFileSync(CONFIG, 'utf8'));

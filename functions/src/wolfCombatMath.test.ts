@@ -26,6 +26,7 @@ import {
   type WolfFleetTargetId,
   type WolfRandomInt,
   type WolfTargetingReceipt,
+  type WolfFighterAceActionReceipt,
 } from './wolfCombatMath';
 import { INITIAL_SHIP_SURVIVORS } from './shipPopulation';
 import { startTurnPhase } from './turnZero';
@@ -45,11 +46,17 @@ function firstTurnRoster(): ReturnType<typeof wolfCombatRoster> {
   return wolfCombatRoster(targeting);
 }
 
-function completeFleetState(): Record<WolfFleetTargetId, FleetCombatState> {
-  return Object.fromEntries(CORE_WOLF_TARGET_RING.map(target => [target, {
+// Combat state for every core ring target; the expansion Capybara is absent unless a test adds it.
+function completeFleetState(): Partial<Record<WolfFleetTargetId, FleetCombatState>> {
+  return Object.fromEntries(CORE_WOLF_TARGET_RING.map((target): [WolfFleetTargetId, FleetCombatState] => [target, {
     damage: { damagedSystemIds: [], destroyed: false },
     population: INITIAL_SHIP_SURVIVORS[target]!,
-  }])) as Record<WolfFleetTargetId, FleetCombatState>;
+  }]));
+}
+
+// A range receipt records destruction damage for every expansion ring target.
+function noDestructionDamage(): Record<WolfFleetTargetId, number> {
+  return { aegis: 0, dione: 0, icebreaker: 0, quellon: 0, shepherd: 0, 'refinery-124': 0, capybara: 0 };
 }
 
 describe('central Wolf combat math', () => {
@@ -518,7 +525,7 @@ describe('central Wolf combat math', () => {
     const ranges = (['long-range', 'medium-range', 'short-range'] as const).map((range) => ({
       range, targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
       dice: [], assignments: [], targetShifts: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
-      destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])),
+      destructionDamageByTarget: noDestructionDamage(),
     }));
     let randomCalls = 0;
     const phase = startTurnPhase(1, 1_000);
@@ -555,13 +562,13 @@ describe('central Wolf combat math', () => {
       actionId: 'ordinary-long-hit', sourceId: 'aegis-missile-launchers',
       range: 'long-range' as const, fixedDamage: 1, maxTargets: 1,
     };
-    const permission = { type: 'pdf-fighter-ace-permission', attackId: 'attack-ace-replay', turn: 1,
+    const permission: WolfFighterAceActionReceipt['permissionActor'] = { type: 'pdf-fighter-ace-permission', attackId: 'attack-ace-replay', turn: 1,
       sourceId: 'pdf-escort-fighter-wing', fighterIndex: 0, aceUid: 'ace-actor', actorUid: 'colonel-actor',
       actorRoleId: 'refinery-124-pdf-colonel', requestId: 'ace-permission-replay', revision: 2 };
-    const sourceStateBefore = { sourceId: 'pdf-escort-fighter-wing', fighters: 4, losses: 0, revision: 1,
+    const sourceStateBefore: WolfFighterAceActionReceipt['sourceStateBefore'] = { sourceId: 'pdf-escort-fighter-wing', fighters: 4, losses: 0, revision: 1,
       durableRevision: 1, launched: true, attackId: 'attack-ace-replay', cycle: 1 };
     const sourceStateAfter = { ...sourceStateBefore, fighters: 3, losses: 1, revision: 2, durableRevision: 2 };
-    const fighterAceAction = {
+    const fighterAceAction: WolfFighterAceActionReceipt = {
       type: 'pdf-fighter-ace-action', attackId: 'attack-ace-replay', turn: 1, revision: 17,
       requestId: 'ace-action-replay', actorUid: 'ace-actor', actorRoleId: 'pdf-fighter-ace', fighterUid: 'ace-actor',
       sourceId: 'pdf-escort-fighter-wing', fighterIndex: 0,
@@ -623,7 +630,7 @@ describe('central Wolf combat math', () => {
     const ranges = (['long-range', 'medium-range', 'short-range'] as const).map((range) => ({
       range, targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
       dice: [], assignments: [], targetShifts: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
-      destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])),
+      destructionDamageByTarget: noDestructionDamage(),
     }));
     const permission = { type: 'pdf-fighter-ace-permission', attackId: 'another-attack', turn: 1,
       sourceId: 'pdf-escort-fighter-wing', fighterIndex: 0, aceUid: 'ace-actor', actorUid: 'colonel-actor',
@@ -665,7 +672,7 @@ describe('central Wolf combat math', () => {
     const emptyRange = (range: 'long-range' | 'medium-range' | 'short-range', roster: readonly WolfCombatShip[]) => ({
       range, targetSnapshot: rangeSnapshot(roster), targetShifts: [], dice: [], assignments: [],
       unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
-      destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])),
+      destructionDamageByTarget: noDestructionDamage(),
     });
     const actionTime = new Date(2_000).toISOString();
     const permission = {
@@ -718,7 +725,7 @@ describe('central Wolf combat math', () => {
     const ranges = (['long-range', 'medium-range', 'short-range'] as const).map((range) => ({
       range, targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
       targetShifts: [], dice: [], assignments: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
-      destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])),
+      destructionDamageByTarget: noDestructionDamage(),
     }));
     const time = new Date(2_000).toISOString();
     const permission = { type: 'pdf-fighter-ace-permission', attackId: 'stale-roster-attack', turn: 1,
@@ -758,19 +765,19 @@ describe('central Wolf combat math', () => {
     };
     const initial = wolfCombatRoster(targeting);
     const current = [{ ...initial[0]!, damageTaken: 2 }];
-    const permission = {
+    const permission: WolfFighterAceActionReceipt['permissionActor'] = {
       type: 'pdf-fighter-ace-permission', attackId: 'short-ace-attack', turn: 1,
       sourceId: 'fighter-wing-alpha', fighterIndex: 0, aceUid: 'ace-actor', actorUid: 'wing-commander',
       actorRoleId: 'wing-commander', requestId: 'short-ace-permission', revision: 4,
     };
-    const sourceStateBefore = {
+    const sourceStateBefore: WolfFighterAceActionReceipt['sourceStateBefore'] = {
       sourceId: 'fighter-wing-alpha', fighters: 3, losses: 1, revision: 5, durableRevision: 8,
       launched: true, attackId: 'short-ace-attack', cycle: 1,
     };
     const sourceStateAfter = {
       ...sourceStateBefore, fighters: 2, losses: 2, revision: 6, durableRevision: 9,
     };
-    const fighterAceAction = {
+    const fighterAceAction: WolfFighterAceActionReceipt = {
       type: 'pdf-fighter-ace-action', attackId: 'short-ace-attack', turn: 1, revision: 9,
       requestId: 'short-ace-action', actorUid: 'ace-actor', actorRoleId: 'pdf-fighter-ace', fighterUid: 'ace-actor',
       sourceId: 'fighter-wing-alpha', fighterIndex: 0, permissionActor: permission,
@@ -813,7 +820,7 @@ describe('central Wolf combat math', () => {
     const currentRanges = (['long-range', 'medium-range', 'short-range'] as const).map((range) => ({
       range, targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
       dice: [], assignments: [], targetShifts: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
-      destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])),
+      destructionDamageByTarget: noDestructionDamage(),
     }));
     const legacyRanges = currentRanges.map((range) => {
       const { targetSnapshot, targetShifts, ...legacy } = range;
@@ -846,7 +853,7 @@ describe('central Wolf combat math', () => {
     const ranges = (['long-range', 'medium-range', 'short-range'] as const).map((range) => ({
       range, targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
       dice: [], assignments: [], targetShifts: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
-      destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])),
+      destructionDamageByTarget: noDestructionDamage(),
     }));
     const { targetSnapshot, targetShifts, ...legacyLong } = ranges[0]!;
     void targetSnapshot;
@@ -871,7 +878,7 @@ describe('central Wolf combat math', () => {
     const ranges = (['long-range', 'medium-range', 'short-range'] as const).map((range) => ({
       range, targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
       dice: [], assignments: [], targetShifts: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
-      destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])),
+      destructionDamageByTarget: noDestructionDamage(),
     }));
     const { targetSnapshot, targetShifts: _targetShifts, ...legacyShort } = ranges[2]!;
     void targetSnapshot;
@@ -988,7 +995,7 @@ describe('central Wolf combat math', () => {
     const ranges = (['long-range', 'medium-range', 'short-range'] as const).map((range) => ({
       range, targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
       dice: [], assignments: [], targetShifts: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
-      destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])),
+      destructionDamageByTarget: noDestructionDamage(),
     }));
     const receipt = finalizeWolfAttack({
       requestId: 'attack-survivors', targeting, roster, ranges,
@@ -1017,7 +1024,7 @@ describe('central Wolf combat math', () => {
     const ranges = (['long-range', 'medium-range', 'short-range'] as const).map((range) => ({
       range, targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
       dice: [], assignments: [], targetShifts: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],
-      destructionDamageByTarget: Object.fromEntries(EXPANDED_WOLF_TARGET_RING.map((target) => [target, 0])),
+      destructionDamageByTarget: noDestructionDamage(),
     }));
     const capybaraDamage = {
       damagedSystemIds: [

@@ -7,7 +7,7 @@ type Fields = Record<string, unknown>;
 
 const mock = vi.hoisted(() => {
   const documents = new Map<string, Fields>();
-  const queue = { enqueue: vi.fn(async () => undefined) };
+  const queue = { enqueue: vi.fn<(task: unknown, options?: { id?: string }) => Promise<undefined>>(async () => undefined) };
   const ref = (path: string, isCollection = false, query: {
     after?: string;
     limit?: number;
@@ -162,7 +162,7 @@ it('uses deterministic task IDs so repeated scans are idempotent', async () => {
   await expect(reconcileAirspaceClosureTaskPage()).resolves.toMatchObject({ enqueued: 1 });
 
   expect(mock.queue.enqueue).toHaveBeenCalledTimes(2);
-  expect(mock.queue.enqueue.mock.calls.map(([, options]) => (options as { id: string }).id))
+  expect(mock.queue.enqueue.mock.calls.map(([, options]) => options?.id))
     .toEqual([expected.taskId, expected.taskId]);
 });
 

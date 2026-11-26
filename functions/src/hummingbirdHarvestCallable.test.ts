@@ -553,7 +553,7 @@ it('returns a same-cycle stale allocation envelope without changing cargo or wri
 });
 
 it.each([
-  ['another actor', () => undefined, 'u2', 'permission-denied'],
+  ['another actor', (): void => undefined, 'u2', 'permission-denied'],
   ['wrong console role', () => {
     mock.documents.get('sessions/s1/players/u1')!.activeConsoleRoleId = 'quellon-captain';
   }, 'u1', 'permission-denied'],

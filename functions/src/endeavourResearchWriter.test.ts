@@ -47,6 +47,7 @@ vi.mock('firebase-admin/firestore', () => ({
   FieldValue: { serverTimestamp: () => 'server-time' },
   Timestamp: class MockTimestamp {
     constructor(private readonly value: Date) {}
+    static fromDate(value: Date) { return new MockTimestamp(value); }
     toDate() { return this.value; }
   },
 }));
@@ -235,7 +236,7 @@ describe('Endeavour Team research writer', () => {
     ['disconnected Scientist', (actor: Fields) => { actor.connected = false; }],
     ['kicked Scientist', (actor: Fields) => { actor.kickedAt = 'removed'; }],
     ['stale Scientist presence', (actor: Fields) => {
-      actor.lastSeenAt = new Timestamp(new Date(Date.now() - 60 * 60 * 1000));
+      actor.lastSeenAt = Timestamp.fromDate(new Date(Date.now() - 60 * 60 * 1000));
     }],
     ['malformed Scientist presence', (actor: Fields) => { actor.lastSeenAt = 'not-a-timestamp'; }],
   ])('denies %s before any state write', async (_label, mutate) => {

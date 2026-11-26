@@ -42,8 +42,8 @@ function jumpedAttempt(overrides: Partial<{
   destination: string;
   fuel: number;
   transitionId: string;
-}> = {}): JumpAttemptResult {
-  return resolveJumpAttempt({
+}> = {}): Extract<JumpAttemptResult, { status: 'jumped' }> {
+  const attempt = resolveJumpAttempt({
     shipId: VOYAGE_33_ID,
     origin: '0000',
     destination: '5143',
@@ -56,6 +56,8 @@ function jumpedAttempt(overrides: Partial<{
     transitionId: 'voyage-jump-1',
     ...overrides,
   });
+  if (attempt.status !== 'jumped') throw new Error(`Expected a jumped attempt, got ${attempt.status}.`);
+  return attempt;
 }
 
 function commitInput(overrides: Partial<Parameters<typeof resolveVoyage33JumpCommit>[0]> = {}) {

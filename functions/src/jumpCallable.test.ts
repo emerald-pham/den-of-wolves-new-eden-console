@@ -463,7 +463,7 @@ beforeEach(() => {
           },
     };
     if (path === 'sessions/s1/serverState/navigation') {
-      const protectedFields = {
+      const protectedFields: Record<string, unknown> = {
         ...fields,
         ...(protectedPursuitWindow ? { pursuitEmergencyWindow: protectedPursuitWindow } : {}),
         revision: mock.navigationRevision,
@@ -476,7 +476,7 @@ beforeEach(() => {
       };
     }
     if (path === 'sessions/s1/serverState/voyage33Movement') {
-      const record = mock.voyage33Movement === undefined
+      const record: Record<string, unknown> | undefined = mock.voyage33Movement === undefined
         ? undefined : { movementState: mock.voyage33Movement };
       return {
         exists: record !== undefined,
@@ -2652,7 +2652,7 @@ it('adds the server-owned Ram Scoop upgrade bonus to the successful jump award',
   await jumpShip.run(request({
     sessionId: 's1', instanceId: 'bridge', shipId: 'icebreaker',
     requestId: 'ram-scoop-upgraded', destination: '5143',
-  })).then((reply) => expect(reply).toMatchObject({ ramScoopOreGain: 15, remainingOre: 15 }));
+  })).then((reply: unknown) => expect(reply).toMatchObject({ ramScoopOreGain: 15, remainingOre: 15 }));
 
   expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
     'shipResources.icebreaker.ore': 15,
