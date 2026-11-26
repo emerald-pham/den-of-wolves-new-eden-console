@@ -1162,6 +1162,9 @@ export const ACTION_ADMISSION = {
     openQuestion: 'Role is not checked on the non-GM path, so the escape/replacement refusal only ' +
       'applies while role is player; a non-gm, non-player record holding a ship console role would ' +
       'bypass it.',
+    handlerAuthorization: 'Before the receipt: a non-facilitator needs a configured active role aboard ' +
+      'the named ship that its replacement still allows, with no pending replacement (a mutinous ship ' +
+      'may still jump); a GM needs the scoped GM ship console write grant for that ship.',
   },
   jumpSmallShip: {
     actor: [

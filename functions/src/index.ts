@@ -19857,9 +19857,7 @@ export const jumpShip = onCall<{
   const blind = change.blind === true;
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const attackStateRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current`);
   const fleetGroupsRef = db.collection(`sessions/${change.sessionId}/fleetGroups`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'jump-ship', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     identity.expectedRevision ?? null, {
@@ -19877,230 +19875,572 @@ export const jumpShip = onCall<{
   const emergencyDamageEntropy: number[] = [];
 
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, false, true, true,
-    );
-    const [session, attackState, player, storedNavigation, players, fleetGroups, voyageMovementSnapshot] =
-      await Promise.all([
-        tx.get(sessionRef),
-        tx.get(attackStateRef),
-        tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
-        tx.get(navigationStateRef(change.sessionId)),
-        tx.get(db.collection(`sessions/${change.sessionId}/players`)),
-        tx.get(fleetGroupsRef),
-        tx.get(voyage33MovementRef(change.sessionId)),
-      ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const demoDenial = getSinglePlayerDemoJumpDenial(
       session.get('singlePlayerDemo') !== undefined && session.get('singlePlayerDemo') !== null,
     );
     if (demoDenial) {
       throw commandError('failed-precondition', demoDenial.message, 'invalid-phase');
     }
-    const prior = await tx.get(receiptRef);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'ship jump');
-    if (replay) return replay;
-    requireWolfAttackMovementReleased(attackState);
+    const [storedNavigation, players, fleetGroups, voyageMovementSnapshot] = await Promise.all([
+      tx.get(navigationStateRef(change.sessionId)),
+      tx.get(db.collection(`sessions/${change.sessionId}/players`)),
+      tx.get(fleetGroupsRef),
+      tx.get(voyage33MovementRef(change.sessionId)),
+    ]);
     const emergencyWindow = pursuitEmergencyWindowState(session, storedNavigation);
-    if (emergencyWindow) {
-      if (!change.emergency || emergencyWindow.status !== 'offered') {
-        throw commandError('failed-precondition',
-          'Jump actions are paused until the facilitator resolves the pursuit emergency decision.', 'invalid-phase');
-      }
-      requireActiveGameplayPhase(session, true);
-    } else {
-      requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
-    }
-    requireHostMissionMovementAvailable(session, change.shipId);
-    requireNavigableShip(session, change.shipId);
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'jump-ship');
-      const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    if (change.shipId === 'capybara' && session.get('capybaraEnabled') === false) {
-      throw commandError('failed-precondition', 'Capybara is not in this session.', 'conflict');
-    }
-    if (change.shipId === 'dione' && session.get('dioneEnabled') === false) {
-      throw commandError('failed-precondition', 'Dione is not in this session.', 'conflict');
-    }
-    const chart = lockedNavigationChart(session);
-    const activeVesselIds = activeVesselIdsForSession(session);
-    const currentNavigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
-    const currentTurn = sessionTurn(session.get('currentTurn'));
-    const rawNavigation = storedNavigation.exists &&
-      typeof (storedNavigation as unknown as { data?: unknown }).data === 'function'
-      ? storedNavigation.data()
-      : undefined;
-    const rawCoordinates = rawNavigation === undefined
-      ? session.get('shipGalacticCoordinates')
-      : isRecord(rawNavigation) ? rawNavigation.shipGalacticCoordinates : undefined;
-    const rawCurrentCoordinate: string | undefined = isRecord(rawCoordinates)
-      ? (() => {
-        const coordinate = rawCoordinates[change.shipId];
-        return typeof coordinate === 'string' ? coordinate : undefined;
-      })()
-      : undefined;
-    if (blind && (!rawCurrentCoordinate || neighborsForCoordinate(rawCurrentCoordinate) === undefined)) {
-      throw commandError(
-        'failed-precondition',
-        'The blind jump requires a valid authoritative current node in the locked chart.',
-        'malformed-input',
-      );
-    }
-    const currentCoordinate = blind
-      ? rawCurrentCoordinate!
-      : currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000';
-    const blindNeighbors = blind ? neighborsForCoordinate(currentCoordinate) : undefined;
-    if (blind && (!blindNeighbors || blindNeighbors.length === 0)) {
-      throw commandError(
-        'failed-precondition',
-        'The locked chart has no connected destination for this blind jump.',
-        'malformed-input',
-      );
-    }
-    const currentCycles = typeof session.get('maintenanceCycles') === 'object' && session.get('maintenanceCycles') !== null
-      ? session.get('maintenanceCycles') as Record<string, unknown>
-      : {};
-    const currentCycle = typeof currentCycles[change.shipId] === 'object' && currentCycles[change.shipId] !== null
-      ? currentCycles[change.shipId] as Record<string, unknown>
-      : {};
-    const charges = Array.isArray(currentCycle.charges)
-      ? currentCycle.charges.filter((charge): charge is string => typeof charge === 'string')
-      : [];
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'jumpShip',
+        actor: shipCrewActor(uid, command, change.shipId),
+        authorize: () => requireShipCrewAuthority(tx, change.sessionId, uid, command, change.shipId, {
+          instanceId: change.instanceId, scopedGmGrant: true, allowMutinyResolution: true,
+        }),
+        denialWording: { ...SHIP_CREW_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
+        preconditions: () => {
+          if (emergencyWindow) {
+            if (!change.emergency || emergencyWindow.status !== 'offered') {
+              throw commandError('failed-precondition',
+                'Jump actions are paused until the facilitator resolves the pursuit emergency decision.', 'invalid-phase');
+            }
+            requireActiveGameplayPhase(session, true);
+          } else {
+            requireActionPhase(session, 'jump', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          }
+          requireHostMissionMovementAvailable(session, change.shipId);
+          requireNavigableShip(session, change.shipId);
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'jump-ship'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'ship jump',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        if (change.shipId === 'capybara' && session.get('capybaraEnabled') === false) {
+          throw commandError('failed-precondition', 'Capybara is not in this session.', 'conflict');
+        }
+        if (change.shipId === 'dione' && session.get('dioneEnabled') === false) {
+          throw commandError('failed-precondition', 'Dione is not in this session.', 'conflict');
+        }
+        const chart = lockedNavigationChart(session);
+        const activeVesselIds = activeVesselIdsForSession(session);
+        const currentNavigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
+        const currentTurn = sessionTurn(session.get('currentTurn'));
+        const rawNavigation = storedNavigation.exists &&
+          typeof (storedNavigation as unknown as { data?: unknown }).data === 'function'
+          ? storedNavigation.data()
+          : undefined;
+        const rawCoordinates = rawNavigation === undefined
+          ? session.get('shipGalacticCoordinates')
+          : isRecord(rawNavigation) ? rawNavigation.shipGalacticCoordinates : undefined;
+        const rawCurrentCoordinate: string | undefined = isRecord(rawCoordinates)
+          ? (() => {
+            const coordinate = rawCoordinates[change.shipId];
+            return typeof coordinate === 'string' ? coordinate : undefined;
+          })()
+          : undefined;
+        if (blind && (!rawCurrentCoordinate || neighborsForCoordinate(rawCurrentCoordinate) === undefined)) {
+          throw commandError(
+            'failed-precondition',
+            'The blind jump requires a valid authoritative current node in the locked chart.',
+            'malformed-input',
+          );
+        }
+        const currentCoordinate = blind
+          ? rawCurrentCoordinate!
+          : currentNavigation.shipGalacticCoordinates[change.shipId] ?? '0000';
+        const blindNeighbors = blind ? neighborsForCoordinate(currentCoordinate) : undefined;
+        if (blind && (!blindNeighbors || blindNeighbors.length === 0)) {
+          throw commandError(
+            'failed-precondition',
+            'The locked chart has no connected destination for this blind jump.',
+            'malformed-input',
+          );
+        }
+        const currentCycles = typeof session.get('maintenanceCycles') === 'object' && session.get('maintenanceCycles') !== null
+          ? session.get('maintenanceCycles') as Record<string, unknown>
+          : {};
+        const currentCycle = typeof currentCycles[change.shipId] === 'object' && currentCycles[change.shipId] !== null
+          ? currentCycles[change.shipId] as Record<string, unknown>
+          : {};
+        const charges = Array.isArray(currentCycle.charges)
+          ? currentCycle.charges.filter((charge): charge is string => typeof charge === 'string')
+          : [];
 
-    const inventories = shipResources(session.get('shipResources'));
-    const inventory = inventories[change.shipId];
-    if (!inventory) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
-    const damage = shipDamage(session.get('shipDamage'))[change.shipId] ?? {
-      damagedSystemIds: [], destroyed: false,
-    };
-    const damaged = damage.damagedSystemIds.includes('jump-drive');
-    const upgrades = typeof session.get('shipUpgrades') === 'object' && session.get('shipUpgrades') !== null
-      ? session.get('shipUpgrades') as Record<string, unknown>
-      : {};
-    const upgradeList = upgrades[change.shipId];
-    const upgraded = Array.isArray(upgradeList) && upgradeList.some((upgrade) => upgrade === 'jump-drive');
-    const ramScoopUpgraded = change.shipId === 'icebreaker' &&
-      Array.isArray(upgradeList) && upgradeList.includes('ram-scoop');
-    const state = shipJumpStates(session.get('shipJumpStates'))[change.shipId] ?? {};
-    const emergencyGroups = change.emergency
-      ? movementPursuitFleetGroups(activeVesselIds, fleetGroups, players)
-      : [];
-    if (change.emergency) requireMovementPursuitAuthority(storedNavigation, session);
-    const currentGroup = emergencyGroups.find((group) => group.vesselIds.includes(change.shipId));
-    const pursuitValue = currentGroup ? currentNavigation.pursuitGroups[currentGroup.id] : undefined;
-    const pursuitEmergencyEligible = pursuitValue !== undefined && pursuitValue >= 10;
-    if (change.emergency && !change.failureRequestId &&
-        (!pursuitEmergencyEligible || emergencyWindow?.status !== 'offered')) {
-      throw commandError('failed-precondition',
-        'A pursuit emergency jump requires an active facilitator offer.', 'conflict');
-    }
-    if (emergencyWindow && (emergencyWindow.cycle !== currentTurn ||
-        emergencyWindow.navigationRevision !== storedNavigation.get('revision') ||
-        !emergencyWindow.groupIds.includes(currentGroup?.id ?? '') || !pursuitEmergencyEligible)) {
-      throw commandError('failed-precondition', 'The pursuit emergency window changed; refresh before jumping.', 'stale-revision');
-    }
-    const currentFailureId = change.emergency ? change.failureRequestId : state.lastFailureRequestId;
-    if (change.emergency && change.failureRequestId &&
-        change.failureRequestId !== state.lastFailureRequestId) {
-      throw commandError('failed-precondition', 'That failed jump is no longer the current ship failure.', 'conflict');
-    }
-    const currentFailureSnapshot = currentFailureId
-      ? await tx.get(shipJumpFailureRef(change.sessionId, currentFailureId))
-      : undefined;
+        const inventories = shipResources(session.get('shipResources'));
+        const inventory = inventories[change.shipId];
+        if (!inventory) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
+        const damage = shipDamage(session.get('shipDamage'))[change.shipId] ?? {
+          damagedSystemIds: [], destroyed: false,
+        };
+        const damaged = damage.damagedSystemIds.includes('jump-drive');
+        const upgrades = typeof session.get('shipUpgrades') === 'object' && session.get('shipUpgrades') !== null
+          ? session.get('shipUpgrades') as Record<string, unknown>
+          : {};
+        const upgradeList = upgrades[change.shipId];
+        const upgraded = Array.isArray(upgradeList) && upgradeList.some((upgrade) => upgrade === 'jump-drive');
+        const ramScoopUpgraded = change.shipId === 'icebreaker' &&
+          Array.isArray(upgradeList) && upgradeList.includes('ram-scoop');
+        const state = shipJumpStates(session.get('shipJumpStates'))[change.shipId] ?? {};
+        const emergencyGroups = change.emergency
+          ? movementPursuitFleetGroups(activeVesselIds, fleetGroups, players)
+          : [];
+        if (change.emergency) requireMovementPursuitAuthority(storedNavigation, session);
+        const currentGroup = emergencyGroups.find((group) => group.vesselIds.includes(change.shipId));
+        const pursuitValue = currentGroup ? currentNavigation.pursuitGroups[currentGroup.id] : undefined;
+        const pursuitEmergencyEligible = pursuitValue !== undefined && pursuitValue >= 10;
+        if (change.emergency && !change.failureRequestId &&
+            (!pursuitEmergencyEligible || emergencyWindow?.status !== 'offered')) {
+          throw commandError('failed-precondition',
+            'A pursuit emergency jump requires an active facilitator offer.', 'conflict');
+        }
+        if (emergencyWindow && (emergencyWindow.cycle !== currentTurn ||
+            emergencyWindow.navigationRevision !== storedNavigation.get('revision') ||
+            !emergencyWindow.groupIds.includes(currentGroup?.id ?? '') || !pursuitEmergencyEligible)) {
+          throw commandError('failed-precondition', 'The pursuit emergency window changed; refresh before jumping.', 'stale-revision');
+        }
+        const currentFailureId = change.emergency ? change.failureRequestId : state.lastFailureRequestId;
+        if (change.emergency && change.failureRequestId &&
+            change.failureRequestId !== state.lastFailureRequestId) {
+          throw commandError('failed-precondition', 'That failed jump is no longer the current ship failure.', 'conflict');
+        }
+        const currentFailureSnapshot = currentFailureId
+          ? await tx.get(shipJumpFailureRef(change.sessionId, currentFailureId))
+          : undefined;
 
-    const supersedeEarlierFailure = (replacementRequestId: string): void => {
-      if (!currentFailureId || currentFailureId === replacementRequestId || !currentFailureSnapshot?.exists) return;
-      const priorFailure = currentFailureSnapshot.data();
-      if (isRecord(priorFailure) && priorFailure.status === 'unresolved') {
-        tx.update(shipJumpFailureRef(change.sessionId, currentFailureId), {
-          status: 'resolved', resolution: 'superseded-by-new-attempt',
-          resolvedAt: FieldValue.serverTimestamp(),
-        });
-      }
-    };
+        const supersedeEarlierFailure = (replacementRequestId: string): void => {
+          if (!currentFailureId || currentFailureId === replacementRequestId || !currentFailureSnapshot?.exists) return;
+          const priorFailure = currentFailureSnapshot.data();
+          if (isRecord(priorFailure) && priorFailure.status === 'unresolved') {
+            tx.update(shipJumpFailureRef(change.sessionId, currentFailureId), {
+              status: 'resolved', resolution: 'superseded-by-new-attempt',
+              resolvedAt: FieldValue.serverTimestamp(),
+            });
+          }
+        };
 
-    if (!change.emergency && state.lastJumpTurn === currentTurn) {
-      throw commandError('failed-precondition', 'This ship has already jumped this cycle.', 'conflict');
-    }
+        if (!change.emergency && state.lastJumpTurn === currentTurn) {
+          throw commandError('failed-precondition', 'This ship has already jumped this cycle.', 'conflict');
+        }
 
-    if (!change.emergency && (currentCycle.turn !== currentTurn || !charges.includes('jump-drive'))) {
-      const failureState = state;
-      const reply = {
-        status: 'not-charged' as const,
-        shipId: change.shipId,
-        origin: currentCoordinate,
-        ...(blind ? { blind: true } : { destination: requestedDestination! }),
-        failureRequestId: identity.requestId,
-        state: failureState,
-        ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-          identity.requestId, 'jump-ship'),
-      };
-      tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
-        requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
-        ...(blind ? {} : { destination: requestedDestination! }),
-        failureStatus: 'not-charged', failureRevision: currentRevision,
-        currentTurn, fuelAtFailure: inventory.fuel, adjudicable: false, actorUid: uid,
-        occurredAt: now.toISOString(),
-      }));
-      tx.update(sessionRef, { [`shipJumpStates.${change.shipId}`]: failureState,
-        updatedAt: FieldValue.serverTimestamp() });
-      writeShipJumpEvent(tx, {
-        sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
-        shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
-        phase: vesselActionPhase(session), revision: currentRevision, outcome: 'not-charged',
-        occurredAt: now.toISOString(),
-      });
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
+        if (!change.emergency && (currentCycle.turn !== currentTurn || !charges.includes('jump-drive'))) {
+          const failureState = state;
+          const reply = {
+            status: 'not-charged' as const,
+            shipId: change.shipId,
+            origin: currentCoordinate,
+            ...(blind ? { blind: true } : { destination: requestedDestination! }),
+            failureRequestId: identity.requestId,
+            state: failureState,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'jump-ship'),
+          };
+          tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
+            requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
+            ...(blind ? {} : { destination: requestedDestination! }),
+            failureStatus: 'not-charged', failureRevision: currentRevision,
+            currentTurn, fuelAtFailure: inventory.fuel, adjudicable: false, actorUid: uid,
+            occurredAt: now.toISOString(),
+          }));
+          tx.update(sessionRef, { [`shipJumpStates.${change.shipId}`]: failureState,
+            updatedAt: FieldValue.serverTimestamp() });
+          writeShipJumpEvent(tx, {
+            sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
+            shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
+            phase: vesselActionPhase(session), revision: currentRevision, outcome: 'not-charged',
+            occurredAt: now.toISOString(),
+          });
+          return { kind: 'commit', reply, writes: [] };
+        }
 
-    const destination = (() => {
-      if (!blind) return requestedDestination!;
-      const adjacent = blindNeighbors!;
-      const priorSelection = stableBlindDestination;
-      if (priorSelection?.origin === currentCoordinate && priorSelection.chart === chart &&
-          adjacent.includes(priorSelection.destination)) {
-        return priorSelection.destination;
-      }
-      const selectedIndex = randomInt(0, adjacent.length);
-      const selectedDestination = adjacent[selectedIndex];
-      if (typeof selectedDestination !== 'string') {
-        throw commandError('failed-precondition', 'The blind-jump destination could not be resolved.', 'conflict');
-      }
-      stableBlindDestination = { origin: currentCoordinate, chart, destination: selectedDestination };
-      return selectedDestination;
-    })();
+        const destination = (() => {
+          if (!blind) return requestedDestination!;
+          const adjacent = blindNeighbors!;
+          const priorSelection = stableBlindDestination;
+          if (priorSelection?.origin === currentCoordinate && priorSelection.chart === chart &&
+              adjacent.includes(priorSelection.destination)) {
+            return priorSelection.destination;
+          }
+          const selectedIndex = randomInt(0, adjacent.length);
+          const selectedDestination = adjacent[selectedIndex];
+          if (typeof selectedDestination !== 'string') {
+            throw commandError('failed-precondition', 'The blind-jump destination could not be resolved.', 'conflict');
+          }
+          stableBlindDestination = { origin: currentCoordinate, chart, destination: selectedDestination };
+          return selectedDestination;
+        })();
 
-    if (change.emergency) {
-      const failureData = currentFailureSnapshot?.exists ? currentFailureSnapshot.data() : undefined;
-      const sameFailure = currentFailureId !== undefined &&
-        currentFailureSnapshot?.exists === true && currentFailureSnapshot.id === currentFailureId &&
-        currentFailureSnapshot.ref.path === shipJumpFailurePath(change.sessionId, currentFailureId) &&
-        isRecord(failureData) && failureData.type === 'ship-jump-failure' &&
-        failureData.requestId === currentFailureId &&
-        failureData.status === 'unresolved' && failureData.shipId === change.shipId &&
-        ['fuel-shortage', 'drive-failure', 'wrong-destination'].includes(String(failureData.failureStatus)) &&
-        failureData.adjudicable === true &&
-        failureData.failureRevision === currentRevision && failureData.fuelAtFailure === inventory.fuel &&
-        failureData.currentTurn === currentTurn && failureData.origin === currentCoordinate;
-      if (change.failureRequestId && !sameFailure) {
-        throw commandError('failed-precondition', 'The failed jump changed; refresh before using emergency drive.', 'conflict');
-      }
-      try {
-        const emergency = resolveEmergencyJump({
-          shipId: change.shipId, origin: currentCoordinate, destination,
-          currentTurn, fuel: inventory.fuel,
-          eligible: pursuitEmergencyEligible || sameFailure,
-          now, transitionId, state,
-        });
+        if (change.emergency) {
+          const failureData = currentFailureSnapshot?.exists ? currentFailureSnapshot.data() : undefined;
+          const sameFailure = currentFailureId !== undefined &&
+            currentFailureSnapshot?.exists === true && currentFailureSnapshot.id === currentFailureId &&
+            currentFailureSnapshot.ref.path === shipJumpFailurePath(change.sessionId, currentFailureId) &&
+            isRecord(failureData) && failureData.type === 'ship-jump-failure' &&
+            failureData.requestId === currentFailureId &&
+            failureData.status === 'unresolved' && failureData.shipId === change.shipId &&
+            ['fuel-shortage', 'drive-failure', 'wrong-destination'].includes(String(failureData.failureStatus)) &&
+            failureData.adjudicable === true &&
+            failureData.failureRevision === currentRevision && failureData.fuelAtFailure === inventory.fuel &&
+            failureData.currentTurn === currentTurn && failureData.origin === currentCoordinate;
+          if (change.failureRequestId && !sameFailure) {
+            throw commandError('failed-precondition', 'The failed jump changed; refresh before using emergency drive.', 'conflict');
+          }
+          try {
+            const emergency = resolveEmergencyJump({
+              shipId: change.shipId, origin: currentCoordinate, destination,
+              currentTurn, fuel: inventory.fuel,
+              eligible: pursuitEmergencyEligible || sameFailure,
+              now, transitionId, state,
+            });
+            const ramScoopCharged = change.shipId === 'icebreaker' &&
+              currentCycle.turn === currentTurn && charges.includes('ram-scoop');
+            const ramScoopOreGain = resolveRamScoopOreGain(emergency, {
+              charged: ramScoopCharged,
+              damaged: damage.destroyed || damage.damagedSystemIds.includes('ram-scoop'),
+              upgraded: ramScoopUpgraded,
+            });
+            const nextIcebreakerOre = ramScoopOreGain > 0
+              ? addResourceAmount(inventory.ore, ramScoopOreGain)
+              : undefined;
+            const remainingConsoleIds = new Set((SHIP_DAMAGE_DECKS[change.shipId] ?? [])
+              .filter(({ systemId }) => systemId !== 'jump-drive' && !systemId.startsWith('armoured-hull-') &&
+                !damage.damagedSystemIds.includes(systemId))
+              .map(({ systemId }) => systemId));
+            const systemsToDamage = Math.ceil(remainingConsoleIds.size / 2);
+            let emergencyDamage: ShipDamageState = {
+              damagedSystemIds: [...new Set([...damage.damagedSystemIds, 'jump-drive'])],
+              destroyed: damage.destroyed,
+            };
+            const damageDraws: Array<{ card: string; systemId: string; systemName: string; recycled: boolean }> = [];
+            let damageDrawIndex = 0;
+            for (let index = 0; index < systemsToDamage; index += 1) {
+              const draw = drawShipDamage(change.shipId, emergencyDamage,
+                (upperBound) => {
+                  const entropy = emergencyDamageEntropy[damageDrawIndex] ??= randomInt(0, 0x1_0000_0000);
+                  damageDrawIndex += 1;
+                  return Math.floor((entropy / 0x1_0000_0000) * upperBound);
+                },
+                remainingConsoleIds);
+              emergencyDamage = draw.state;
+              if (!draw.destroyed) {
+                remainingConsoleIds.delete(draw.card.systemId);
+                damageDraws.push({ ...draw.card, recycled: draw.recycled });
+              }
+            }
+            const move = applyShipNavigationMove({
+              shipId: change.shipId, destination, now,
+              eventIdPrefix: transitionId, navigationalError: false,
+              coordinates: currentNavigation.shipGalacticCoordinates,
+              logs: currentNavigation.shipNavigationLogs, shipNames: FLEET_SHIP_NAMES,
+            });
+            const voyageMovementState = voyage33HostMovementState(
+              session, voyageMovementSnapshot, change.shipId, move.destination,
+            );
+            const missionOpportunity = await missionOpportunityForMovement(
+              tx, change.sessionId, emergencyGroups, currentNavigation,
+              change.shipId, move.destination, chart, currentTurn, transitionId,
+            );
+            const arrivalPressureRead = await readWolfArrivalPressureForMovement(
+              tx, change.sessionId, emergencyGroups, change.shipId,
+            );
+            const damageConsequences = await jumpDamageConsequences({
+              tx, sessionId: change.sessionId, session, shipId: change.shipId,
+              requestId: identity.requestId, occurredAt: now.toISOString(),
+              previousDamage: damage, nextDamage: emergencyDamage,
+              damagedSystemIds: [
+                ...(damage.damagedSystemIds.includes('jump-drive') ? [] : ['jump-drive']),
+                ...damageDraws.map((draw) => draw.systemId),
+              ],
+              affectedPlayers: Array.isArray(players?.docs) ? players.docs : [player], revision: currentRevision + 1,
+            });
+            const nextCycle = {
+              ...currentCycle,
+              charges: currentCycle.turn === currentTurn ? charges.filter((charge) => charge !== 'jump-drive') : charges,
+              results: {
+                ...(isRecord(currentCycle.results) ? currentCycle.results : {}),
+                ftl: `EMERGENCY FTL jump // ${emergency.origin} → ${emergency.destination} // ${emergency.length.toUpperCase()} // all fuel consumed.`,
+              },
+            };
+            const revision = currentRevision + 1;
+            const navigationRevision = nextNavigationRevision(storedNavigation);
+            const movedNavigation = navigationState({
+              ...currentNavigation,
+              shipGalacticCoordinates: move.coordinates, shipNavigationLogs: move.logs,
+              scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
+              systemHistory: currentNavigation.systemHistory, pursuitGroups: currentNavigation.pursuitGroups,
+            }, activeVesselIds);
+            const nextNavigation = movementPursuitNavigation(
+              withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, transitionId),
+              emergencyGroups, change.shipId, move.destination, chart,
+            );
+            const emergencyDecision = pursuitEmergencyDecisionAfterMovement(
+              session, nextNavigation, emergencyGroups, currentTurn, navigationRevision,
+              now.toISOString(), change.shipId, emergencyWindow,
+            );
+            const pursuitFailure = emergencyDecision.terminal && damageConsequences.gameOutcome === undefined
+              ? {
+                type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
+                cycle: currentTurn, navigationRevision, occurredAt: now.toISOString(),
+              }
+              : undefined;
+            const terminalWindowPatch = pursuitFailure ? {
+              phase: 'failure', gameOutcome: pursuitFailure,
+              survivorOutcome: survivorOutcomeForSession(
+                change.sessionId, session,
+                { ...shipDamage(session.get('shipDamage')), [change.shipId]: emergencyDamage },
+                currentTurn, now.toISOString(),
+              ),
+              turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
+              turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+            } : {};
+            writeWolfArrivalPressureForMovement(
+              tx, arrivalPressureRead, change.sessionId, emergencyGroups, nextNavigation, change.shipId,
+              move.destination, chart, currentTurn, transitionId,
+            );
+            writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
+            tx.set(navigationStateRef(change.sessionId), {
+              ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
+              ...(emergencyDecision.window ? { pursuitEmergencyWindow: emergencyDecision.window } : {}),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            publishDiscoveryProjections(
+              tx, change.sessionId, Array.isArray(players?.docs) ? players.docs : [player],
+              nextNavigation, navigationRevision, chart, emergencyGroups, false,
+              { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
+              { sessionId: change.sessionId, movementState: voyageMovementState },
+              { window: emergencyDecision.window },
+            );
+            writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
+            tx.update(sessionRef, {
+              shipGalacticCoordinates: removeLegacyNavigationField(),
+              [`shipResources.${change.shipId}.fuel`]: 0,
+              ...(nextIcebreakerOre === undefined ? {} : { 'shipResources.icebreaker.ore': nextIcebreakerOre }),
+              [`maintenanceCycles.${change.shipId}`]: nextCycle,
+              [`shipJumpStates.${change.shipId}`]: emergency.state,
+              [`shipJumpTransitions.${change.shipId}`]: emergency.transition,
+              shipNavigationLogs: removeLegacyNavigationField(), pursuitGroups: removeLegacyNavigationField(),
+              voyage33Movement: FieldValue.delete(),
+              ...damageConsequences,
+              ...(emergencyDecision.window ? {
+                phase: 'active',
+                pursuitEmergencyWindow: publicPursuitEmergencyWindow(emergencyDecision.window),
+              } : emergencyDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+              ...terminalWindowPatch,
+              ...vesselActionRevisionPatch(change.shipId, revision), updatedAt: FieldValue.serverTimestamp(),
+            });
+            if (!damage.damagedSystemIds.includes('jump-drive')) {
+              tx.set(db.doc(`sessions/${change.sessionId}/damageDraws/emergency-${identity.requestId}-jump-drive`), {
+                type: 'ship-damage', shipId: change.shipId, systemId: 'jump-drive',
+                systemName: 'Jump Drive', source: 'emergency-jump', createdAt: FieldValue.serverTimestamp(),
+              });
+            }
+            damageDraws.forEach((draw, index) => tx.set(
+              db.doc(`sessions/${change.sessionId}/damageDraws/emergency-${identity.requestId}-${index + 1}`),
+              { type: 'ship-damage', shipId: change.shipId, ...draw,
+                source: 'emergency-jump', createdAt: FieldValue.serverTimestamp() },
+            ));
+            if (currentFailureId && currentFailureSnapshot?.exists) {
+              const priorFailure = currentFailureSnapshot.data();
+              if (isRecord(priorFailure) && priorFailure.status === 'unresolved') {
+                tx.update(shipJumpFailureRef(change.sessionId, currentFailureId), {
+                  status: 'resolved', resolution: sameFailure ? 'emergency-jump' : 'superseded-by-emergency',
+                  resolvedAt: FieldValue.serverTimestamp(),
+                });
+              }
+            }
+            writeShipJumpEvent(tx, {
+              sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
+              shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
+              phase: vesselActionPhase(session), revision, outcome: 'emergency', occurredAt: now.toISOString(),
+              payload: { length: emergency.length, fuelSpent: inventory.fuel,
+                ...(ramScoopOreGain > 0 ? { ramScoopOreGain } : {}),
+                damageCount: damageDraws.length + (damage.damagedSystemIds.includes('jump-drive') ? 0 : 1), emergency: true },
+            });
+            const reply = {
+              ...emergency, fuelCost: inventory.fuel, fuelSpent: inventory.fuel,
+              damage: emergencyDamage, damageDraws, shipId: change.shipId,
+              ...(ramScoopOreGain > 0 ? { ramScoopOreGain, remainingOre: nextIcebreakerOre } : {}),
+              ...(emergencyDecision.window ? {
+                pursuitEmergencyWindow: publicPursuitEmergencyWindow(emergencyDecision.window),
+              } : {}),
+              ...(emergencyDecision.cleared ? { pursuitEmergencyWindowCleared: true } : {}),
+              ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
+              ...(missionOpportunity ? { missionOpportunityId: missionOpportunity.id } : {}),
+              ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
+                identity.requestId, 'jump-ship'),
+            };
+            return { kind: 'commit', reply, writes: [] };
+          } catch (cause) {
+            if (cause instanceof HttpsError) throw cause;
+            throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Emergency jump failed.', 'conflict');
+          }
+        }
+
+        const attemptedLength = jumpLengthBetween(currentCoordinate, destination);
+        if (attemptedLength) {
+          const requiredFuel = jumpFuelCost(change.shipId, attemptedLength, upgraded);
+          if (inventory.fuel < requiredFuel) {
+            supersedeEarlierFailure(identity.requestId);
+            const failureState = { ...state, lastFailureRequestId: identity.requestId };
+            const reply = {
+              status: 'fuel-shortage' as const,
+              shipId: change.shipId,
+              origin: currentCoordinate,
+              ...(blind ? {} : { destination }),
+              availableFuel: inventory.fuel,
+              requiredFuel,
+              failureRequestId: identity.requestId,
+              state: failureState,
+              ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+                identity.requestId, 'jump-ship'),
+            };
+            tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
+              requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
+              destination, failureStatus: 'fuel-shortage', failureRevision: currentRevision,
+              currentTurn, fuelAtFailure: inventory.fuel, requiredFuel, adjudicable: true,
+              actorUid: uid, occurredAt: now.toISOString(),
+            }));
+            tx.update(sessionRef, {
+              [`shipJumpStates.${change.shipId}`]: failureState, updatedAt: FieldValue.serverTimestamp(),
+            });
+            writeShipJumpEvent(tx, {
+              sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
+              shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
+              phase: vesselActionPhase(session), revision: currentRevision, outcome: 'fuel-shortage',
+              occurredAt: now.toISOString(), payload: { length: attemptedLength },
+            });
+            return { kind: 'commit', reply, writes: [] };
+          }
+        }
+
+        let result: JumpAttemptResult;
+        try {
+          const attempt = {
+            shipId: change.shipId,
+            origin: currentCoordinate,
+            destination,
+            currentTurn,
+            fuel: inventory.fuel,
+            charged: true,
+            damaged: damage.damagedSystemIds.includes('jump-drive'),
+            upgraded,
+            now,
+            transitionId,
+            state,
+            // A roll of six is a non-random preflight value. The real roll is
+            // sampled only after route/fuel/lock guards have passed below.
+            integrityRoll: 6,
+          };
+          result = resolveJumpAttempt(attempt);
+          if (damaged && result.status === 'jumped') {
+            integrityRoll ??= randomInt(1, 7);
+            result = resolveJumpAttempt({ ...attempt, integrityRoll });
+          }
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'The jump drive rejected the departure.',
+            'conflict',
+          );
+        }
+
+        if (result.status === 'integrity-locked') {
+          const reply = {
+            ...(blind ? withoutBlindJumpDestination(result) : result),
+            shipId: change.shipId,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'jump-ship'),
+          };
+          writeShipJumpEvent(tx, {
+            sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
+            shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
+            phase: vesselActionPhase(session), revision: currentRevision, outcome: 'integrity-locked',
+            occurredAt: now.toISOString(),
+          });
+          return { kind: 'commit', reply, writes: [] };
+        }
+        if (result.status === 'integrity-lockout') {
+          const revision = currentRevision + 1;
+          supersedeEarlierFailure(identity.requestId);
+          const failureState = { ...result.state, lastFailureRequestId: identity.requestId };
+          const failureReply = blind
+            ? { ...withoutBlindJumpDestination(result), state: failureState }
+            : { ...result, state: failureState };
+          tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
+            requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
+            destination, failureStatus: 'wrong-destination', failureRevision: revision,
+            currentTurn, fuelAtFailure: inventory.fuel, adjudicable: true,
+            actorUid: uid, occurredAt: now.toISOString(),
+          }));
+          tx.update(sessionRef, {
+            [`shipJumpStates.${change.shipId}`]: failureState,
+            ...vesselActionRevisionPatch(change.shipId, revision),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          const reply = {
+            ...failureReply,
+            shipId: change.shipId,
+            failureRequestId: identity.requestId,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
+              identity.requestId, 'jump-ship'),
+          };
+          writeShipJumpEvent(tx, {
+            sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
+            shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
+            phase: vesselActionPhase(session), revision, outcome: 'wrong-destination',
+            occurredAt: now.toISOString(),
+          });
+          return { kind: 'commit', reply, writes: [] };
+        }
+        if (result.status === 'drive-failure') {
+          supersedeEarlierFailure(identity.requestId);
+          const failureState = { ...result.state, lastFailureRequestId: identity.requestId };
+          tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
+            requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
+            destination, failureStatus: 'drive-failure', failureRevision: currentRevision,
+            currentTurn, fuelAtFailure: inventory.fuel,
+            requiredFuel: attemptedLength ? jumpFuelCost(change.shipId, attemptedLength, upgraded) : undefined,
+            failureRoll: integrityRoll, failureThreshold: upgraded ? 1 : 3, adjudicable: true,
+            actorUid: uid, occurredAt: now.toISOString(),
+          }));
+          tx.update(sessionRef, { [`shipJumpStates.${change.shipId}`]: failureState,
+            updatedAt: FieldValue.serverTimestamp() });
+          const reply = {
+            ...(blind ? withoutBlindJumpDestination(result) : result),
+            shipId: change.shipId,
+            failureRequestId: identity.requestId,
+            failureRoll: integrityRoll,
+            failureThreshold: upgraded ? 1 : 3,
+            state: failureState,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'jump-ship'),
+          };
+          writeShipJumpEvent(tx, {
+            sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
+            shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
+            phase: vesselActionPhase(session), revision: currentRevision, outcome: 'drive-failure',
+            occurredAt: now.toISOString(), payload: {
+              length: attemptedLength ?? undefined, failureRoll: integrityRoll,
+              failureThreshold: upgraded ? 1 : 3,
+            },
+          });
+          return { kind: 'commit', reply, writes: [] };
+        }
+
         const ramScoopCharged = change.shipId === 'icebreaker' &&
-          currentCycle.turn === currentTurn && charges.includes('ram-scoop');
-        const ramScoopOreGain = resolveRamScoopOreGain(emergency, {
+          currentCycle.turn === currentTurn && charges.includes('ram-scoop') &&
+          !damage.destroyed && !damage.damagedSystemIds.includes('ram-scoop');
+        const ramScoopOreGain = resolveRamScoopOreGain(result, {
           charged: ramScoopCharged,
           damaged: damage.destroyed || damage.damagedSystemIds.includes('ram-scoop'),
           upgraded: ramScoopUpgraded,
@@ -20108,496 +20448,157 @@ export const jumpShip = onCall<{
         const nextIcebreakerOre = ramScoopOreGain > 0
           ? addResourceAmount(inventory.ore, ramScoopOreGain)
           : undefined;
-        const remainingConsoleIds = new Set((SHIP_DAMAGE_DECKS[change.shipId] ?? [])
-          .filter(({ systemId }) => systemId !== 'jump-drive' && !systemId.startsWith('armoured-hull-') &&
-            !damage.damagedSystemIds.includes(systemId))
-          .map(({ systemId }) => systemId));
-        const systemsToDamage = Math.ceil(remainingConsoleIds.size / 2);
-        let emergencyDamage: ShipDamageState = {
-          damagedSystemIds: [...new Set([...damage.damagedSystemIds, 'jump-drive'])],
-          destroyed: damage.destroyed,
-        };
-        const damageDraws: Array<{ card: string; systemId: string; systemName: string; recycled: boolean }> = [];
-        let damageDrawIndex = 0;
-        for (let index = 0; index < systemsToDamage; index += 1) {
-          const draw = drawShipDamage(change.shipId, emergencyDamage,
-            (upperBound) => {
-              const entropy = emergencyDamageEntropy[damageDrawIndex] ??= randomInt(0, 0x1_0000_0000);
-              damageDrawIndex += 1;
-              return Math.floor((entropy / 0x1_0000_0000) * upperBound);
-            },
-            remainingConsoleIds);
-          emergencyDamage = draw.state;
-          if (!draw.destroyed) {
-            remainingConsoleIds.delete(draw.card.systemId);
-            damageDraws.push({ ...draw.card, recycled: draw.recycled });
-          }
-        }
+
+        const pursuitFleetGroups = movementPursuitFleetGroups(activeVesselIds, fleetGroups, players);
+        requireMovementPursuitAuthority(storedNavigation, session);
+        const arrivalPressureRead = await readWolfArrivalPressureForMovement(
+          tx, change.sessionId, pursuitFleetGroups, change.shipId,
+        );
+        supersedeEarlierFailure(identity.requestId);
+
         const move = applyShipNavigationMove({
-          shipId: change.shipId, destination, now,
-          eventIdPrefix: transitionId, navigationalError: false,
+          shipId: change.shipId,
+          destination,
+          now,
+          eventIdPrefix: transitionId,
+          navigationalError: false,
           coordinates: currentNavigation.shipGalacticCoordinates,
-          logs: currentNavigation.shipNavigationLogs, shipNames: FLEET_SHIP_NAMES,
+          logs: currentNavigation.shipNavigationLogs,
+          shipNames: FLEET_SHIP_NAMES,
         });
         const voyageMovementState = voyage33HostMovementState(
           session, voyageMovementSnapshot, change.shipId, move.destination,
         );
         const missionOpportunity = await missionOpportunityForMovement(
-          tx, change.sessionId, emergencyGroups, currentNavigation,
-          change.shipId, move.destination, chart, currentTurn, transitionId,
+          tx,
+          change.sessionId,
+          pursuitFleetGroups,
+          currentNavigation,
+          change.shipId,
+          move.destination,
+          chart,
+          currentTurn,
+          transitionId,
         );
-        const arrivalPressureRead = await readWolfArrivalPressureForMovement(
-          tx, change.sessionId, emergencyGroups, change.shipId,
-        );
-        const damageConsequences = await jumpDamageConsequences({
-          tx, sessionId: change.sessionId, session, shipId: change.shipId,
-          requestId: identity.requestId, occurredAt: now.toISOString(),
-          previousDamage: damage, nextDamage: emergencyDamage,
-          damagedSystemIds: [
-            ...(damage.damagedSystemIds.includes('jump-drive') ? [] : ['jump-drive']),
-            ...damageDraws.map((draw) => draw.systemId),
-          ],
-          affectedPlayers: Array.isArray(players?.docs) ? players.docs : [player], revision: currentRevision + 1,
-        });
         const nextCycle = {
           ...currentCycle,
-          charges: currentCycle.turn === currentTurn ? charges.filter((charge) => charge !== 'jump-drive') : charges,
+          charges: charges.filter((charge) => charge !== 'jump-drive'),
           results: {
-            ...(isRecord(currentCycle.results) ? currentCycle.results : {}),
-            ftl: `EMERGENCY FTL jump // ${emergency.origin} → ${emergency.destination} // ${emergency.length.toUpperCase()} // all fuel consumed.`,
+            ...(typeof currentCycle.results === 'object' && currentCycle.results !== null
+              ? currentCycle.results as Record<string, unknown>
+              : {}),
+            ftl: `FTL jump complete // ${result.origin} → ${result.destination} // ${result.length.toUpperCase()} // ${result.fuelCost} fuel.`,
           },
         };
         const revision = currentRevision + 1;
         const navigationRevision = nextNavigationRevision(storedNavigation);
         const movedNavigation = navigationState({
           ...currentNavigation,
-          shipGalacticCoordinates: move.coordinates, shipNavigationLogs: move.logs,
+          shipGalacticCoordinates: move.coordinates,
+          shipNavigationLogs: move.logs,
           scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
-          systemHistory: currentNavigation.systemHistory, pursuitGroups: currentNavigation.pursuitGroups,
+          systemHistory: currentNavigation.systemHistory,
+          pursuitGroups: currentNavigation.pursuitGroups,
         }, activeVesselIds);
         const nextNavigation = movementPursuitNavigation(
           withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, transitionId),
-          emergencyGroups, change.shipId, move.destination, chart,
+          pursuitFleetGroups,
+          change.shipId,
+          move.destination,
+          chart,
         );
-        const emergencyDecision = pursuitEmergencyDecisionAfterMovement(
-          session, nextNavigation, emergencyGroups, currentTurn, navigationRevision,
-          now.toISOString(), change.shipId, emergencyWindow,
+        const movementDecision = pursuitEmergencyDecisionAfterMovement(
+          session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
+          now.toISOString(), change.shipId,
         );
-        const pursuitFailure = emergencyDecision.terminal && damageConsequences.gameOutcome === undefined
-          ? {
-            type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
-            cycle: currentTurn, navigationRevision, occurredAt: now.toISOString(),
-          }
-          : undefined;
+        const pursuitFailure = movementDecision.terminal ? {
+          type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
+          cycle: currentTurn, navigationRevision, occurredAt: now.toISOString(),
+        } : undefined;
         const terminalWindowPatch = pursuitFailure ? {
           phase: 'failure', gameOutcome: pursuitFailure,
           survivorOutcome: survivorOutcomeForSession(
-            change.sessionId, session,
-            { ...shipDamage(session.get('shipDamage')), [change.shipId]: emergencyDamage },
+            change.sessionId, session, shipDamage(session.get('shipDamage')),
             currentTurn, now.toISOString(),
           ),
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
         } : {};
         writeWolfArrivalPressureForMovement(
-          tx, arrivalPressureRead, change.sessionId, emergencyGroups, nextNavigation, change.shipId,
-          move.destination, chart, currentTurn, transitionId,
+          tx,
+          arrivalPressureRead,
+          change.sessionId,
+          pursuitFleetGroups,
+          nextNavigation,
+          change.shipId,
+          move.destination,
+          chart,
+          currentTurn,
+          transitionId,
         );
         writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
         tx.set(navigationStateRef(change.sessionId), {
           ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
-          ...(emergencyDecision.window ? { pursuitEmergencyWindow: emergencyDecision.window } : {}),
+          ...(movementDecision.window ? { pursuitEmergencyWindow: movementDecision.window } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
         publishDiscoveryProjections(
-          tx, change.sessionId, Array.isArray(players?.docs) ? players.docs : [player],
-          nextNavigation, navigationRevision, chart, emergencyGroups, false,
+          tx,
+          change.sessionId,
+          Array.isArray(players?.docs) ? players.docs : [player],
+          nextNavigation,
+          navigationRevision,
+          chart,
+          pursuitFleetGroups,
+          false,
           { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
           { sessionId: change.sessionId, movementState: voyageMovementState },
-          { window: emergencyDecision.window },
+          { window: movementDecision.window },
         );
         writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
         tx.update(sessionRef, {
           shipGalacticCoordinates: removeLegacyNavigationField(),
-          [`shipResources.${change.shipId}.fuel`]: 0,
+          [`shipResources.${change.shipId}.fuel`]: result.remainingFuel,
           ...(nextIcebreakerOre === undefined ? {} : { 'shipResources.icebreaker.ore': nextIcebreakerOre }),
           [`maintenanceCycles.${change.shipId}`]: nextCycle,
-          [`shipJumpStates.${change.shipId}`]: emergency.state,
-          [`shipJumpTransitions.${change.shipId}`]: emergency.transition,
-          shipNavigationLogs: removeLegacyNavigationField(), pursuitGroups: removeLegacyNavigationField(),
+          [`shipJumpStates.${change.shipId}`]: result.state,
+          [`shipJumpTransitions.${change.shipId}`]: result.transition,
+          shipNavigationLogs: removeLegacyNavigationField(),
+          pursuitGroups: removeLegacyNavigationField(),
           voyage33Movement: FieldValue.delete(),
-          ...damageConsequences,
-          ...(emergencyDecision.window ? {
-            phase: 'active',
-            pursuitEmergencyWindow: publicPursuitEmergencyWindow(emergencyDecision.window),
-          } : emergencyDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+          ...(movementDecision.window ? {
+            pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
+          } : movementDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
           ...terminalWindowPatch,
-          ...vesselActionRevisionPatch(change.shipId, revision), updatedAt: FieldValue.serverTimestamp(),
-        });
-        if (!damage.damagedSystemIds.includes('jump-drive')) {
-          tx.set(db.doc(`sessions/${change.sessionId}/damageDraws/emergency-${identity.requestId}-jump-drive`), {
-            type: 'ship-damage', shipId: change.shipId, systemId: 'jump-drive',
-            systemName: 'Jump Drive', source: 'emergency-jump', createdAt: FieldValue.serverTimestamp(),
-          });
-        }
-        damageDraws.forEach((draw, index) => tx.set(
-          db.doc(`sessions/${change.sessionId}/damageDraws/emergency-${identity.requestId}-${index + 1}`),
-          { type: 'ship-damage', shipId: change.shipId, ...draw,
-            source: 'emergency-jump', createdAt: FieldValue.serverTimestamp() },
-        ));
-        if (currentFailureId && currentFailureSnapshot?.exists) {
-          const priorFailure = currentFailureSnapshot.data();
-          if (isRecord(priorFailure) && priorFailure.status === 'unresolved') {
-            tx.update(shipJumpFailureRef(change.sessionId, currentFailureId), {
-              status: 'resolved', resolution: sameFailure ? 'emergency-jump' : 'superseded-by-emergency',
-              resolvedAt: FieldValue.serverTimestamp(),
-            });
-          }
-        }
-        writeShipJumpEvent(tx, {
-          sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
-          shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
-          phase: vesselActionPhase(session), revision, outcome: 'emergency', occurredAt: now.toISOString(),
-          payload: { length: emergency.length, fuelSpent: inventory.fuel,
-            ...(ramScoopOreGain > 0 ? { ramScoopOreGain } : {}),
-            damageCount: damageDraws.length + (damage.damagedSystemIds.includes('jump-drive') ? 0 : 1), emergency: true },
+          ...vesselActionRevisionPatch(change.shipId, revision),
+          updatedAt: FieldValue.serverTimestamp(),
         });
         const reply = {
-          ...emergency, fuelCost: inventory.fuel, fuelSpent: inventory.fuel,
-          damage: emergencyDamage, damageDraws, shipId: change.shipId,
-          ...(ramScoopOreGain > 0 ? { ramScoopOreGain, remainingOre: nextIcebreakerOre } : {}),
-          ...(emergencyDecision.window ? {
-            pursuitEmergencyWindow: publicPursuitEmergencyWindow(emergencyDecision.window),
-          } : {}),
-          ...(emergencyDecision.cleared ? { pursuitEmergencyWindowCleared: true } : {}),
-          ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
+          ...result,
+          shipId: change.shipId,
+          ...(ramScoopOreGain > 0 ? { ramScoopOreGain } : {}),
+          ...(nextIcebreakerOre === undefined ? {} : { remainingOre: nextIcebreakerOre }),
           ...(missionOpportunity ? { missionOpportunityId: missionOpportunity.id } : {}),
+          ...(movementDecision.window ? {
+            pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
+          } : {}),
+          ...(movementDecision.cleared ? { pursuitEmergencyWindowCleared: true } : {}),
+          ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
           ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
             identity.requestId, 'jump-ship'),
         };
-        tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-        return reply;
-      } catch (cause) {
-        if (cause instanceof HttpsError) throw cause;
-        throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Emergency jump failed.', 'conflict');
-      }
-    }
-
-    const attemptedLength = jumpLengthBetween(currentCoordinate, destination);
-    if (attemptedLength) {
-      const requiredFuel = jumpFuelCost(change.shipId, attemptedLength, upgraded);
-      if (inventory.fuel < requiredFuel) {
-        supersedeEarlierFailure(identity.requestId);
-        const failureState = { ...state, lastFailureRequestId: identity.requestId };
-        const reply = {
-          status: 'fuel-shortage' as const,
-          shipId: change.shipId,
-          origin: currentCoordinate,
-          ...(blind ? {} : { destination }),
-          availableFuel: inventory.fuel,
-          requiredFuel,
-          failureRequestId: identity.requestId,
-          state: failureState,
-          ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-            identity.requestId, 'jump-ship'),
-        };
-        tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
-          requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
-          destination, failureStatus: 'fuel-shortage', failureRevision: currentRevision,
-          currentTurn, fuelAtFailure: inventory.fuel, requiredFuel, adjudicable: true,
-          actorUid: uid, occurredAt: now.toISOString(),
-        }));
-        tx.update(sessionRef, {
-          [`shipJumpStates.${change.shipId}`]: failureState, updatedAt: FieldValue.serverTimestamp(),
-        });
         writeShipJumpEvent(tx, {
           sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
           shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
-          phase: vesselActionPhase(session), revision: currentRevision, outcome: 'fuel-shortage',
-          occurredAt: now.toISOString(), payload: { length: attemptedLength },
+          phase: vesselActionPhase(session), revision, outcome: 'completed',
+          occurredAt: now.toISOString(), payload: {
+            length: result.length, fuelSpent: result.fuelCost,
+            ...(ramScoopOreGain > 0 ? { ramScoopOreGain } : {}),
+          },
         });
-        tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-        return reply;
-      }
-    }
-
-    let result: JumpAttemptResult;
-    try {
-      const attempt = {
-        shipId: change.shipId,
-        origin: currentCoordinate,
-        destination,
-        currentTurn,
-        fuel: inventory.fuel,
-        charged: true,
-        damaged: damage.damagedSystemIds.includes('jump-drive'),
-        upgraded,
-        now,
-        transitionId,
-        state,
-        // A roll of six is a non-random preflight value. The real roll is
-        // sampled only after route/fuel/lock guards have passed below.
-        integrityRoll: 6,
-      };
-      result = resolveJumpAttempt(attempt);
-      if (damaged && result.status === 'jumped') {
-        integrityRoll ??= randomInt(1, 7);
-        result = resolveJumpAttempt({ ...attempt, integrityRoll });
-      }
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'The jump drive rejected the departure.',
-        'conflict',
-      );
-    }
-
-    if (result.status === 'integrity-locked') {
-      const reply = {
-        ...(blind ? withoutBlindJumpDestination(result) : result),
-        shipId: change.shipId,
-        ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-          identity.requestId, 'jump-ship'),
-      };
-      writeShipJumpEvent(tx, {
-        sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
-        shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
-        phase: vesselActionPhase(session), revision: currentRevision, outcome: 'integrity-locked',
-        occurredAt: now.toISOString(),
-      });
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-    if (result.status === 'integrity-lockout') {
-      const revision = currentRevision + 1;
-      supersedeEarlierFailure(identity.requestId);
-      const failureState = { ...result.state, lastFailureRequestId: identity.requestId };
-      const failureReply = blind
-        ? { ...withoutBlindJumpDestination(result), state: failureState }
-        : { ...result, state: failureState };
-      tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
-        requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
-        destination, failureStatus: 'wrong-destination', failureRevision: revision,
-        currentTurn, fuelAtFailure: inventory.fuel, adjudicable: true,
-        actorUid: uid, occurredAt: now.toISOString(),
-      }));
-      tx.update(sessionRef, {
-        [`shipJumpStates.${change.shipId}`]: failureState,
-        ...vesselActionRevisionPatch(change.shipId, revision),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      const reply = {
-        ...failureReply,
-        shipId: change.shipId,
-        failureRequestId: identity.requestId,
-        ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
-          identity.requestId, 'jump-ship'),
-      };
-      writeShipJumpEvent(tx, {
-        sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
-        shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
-        phase: vesselActionPhase(session), revision, outcome: 'wrong-destination',
-        occurredAt: now.toISOString(),
-      });
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-    if (result.status === 'drive-failure') {
-      supersedeEarlierFailure(identity.requestId);
-      const failureState = { ...result.state, lastFailureRequestId: identity.requestId };
-      tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
-        requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
-        destination, failureStatus: 'drive-failure', failureRevision: currentRevision,
-        currentTurn, fuelAtFailure: inventory.fuel,
-        requiredFuel: attemptedLength ? jumpFuelCost(change.shipId, attemptedLength, upgraded) : undefined,
-        failureRoll: integrityRoll, failureThreshold: upgraded ? 1 : 3, adjudicable: true,
-        actorUid: uid, occurredAt: now.toISOString(),
-      }));
-      tx.update(sessionRef, { [`shipJumpStates.${change.shipId}`]: failureState,
-        updatedAt: FieldValue.serverTimestamp() });
-      const reply = {
-        ...(blind ? withoutBlindJumpDestination(result) : result),
-        shipId: change.shipId,
-        failureRequestId: identity.requestId,
-        failureRoll: integrityRoll,
-        failureThreshold: upgraded ? 1 : 3,
-        state: failureState,
-        ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-          identity.requestId, 'jump-ship'),
-      };
-      writeShipJumpEvent(tx, {
-        sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
-        shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
-        phase: vesselActionPhase(session), revision: currentRevision, outcome: 'drive-failure',
-        occurredAt: now.toISOString(), payload: {
-          length: attemptedLength ?? undefined, failureRoll: integrityRoll,
-          failureThreshold: upgraded ? 1 : 3,
-        },
-      });
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-
-    const ramScoopCharged = change.shipId === 'icebreaker' &&
-      currentCycle.turn === currentTurn && charges.includes('ram-scoop') &&
-      !damage.destroyed && !damage.damagedSystemIds.includes('ram-scoop');
-    const ramScoopOreGain = resolveRamScoopOreGain(result, {
-      charged: ramScoopCharged,
-      damaged: damage.destroyed || damage.damagedSystemIds.includes('ram-scoop'),
-      upgraded: ramScoopUpgraded,
-    });
-    const nextIcebreakerOre = ramScoopOreGain > 0
-      ? addResourceAmount(inventory.ore, ramScoopOreGain)
-      : undefined;
-
-    const pursuitFleetGroups = movementPursuitFleetGroups(activeVesselIds, fleetGroups, players);
-    requireMovementPursuitAuthority(storedNavigation, session);
-    const arrivalPressureRead = await readWolfArrivalPressureForMovement(
-      tx, change.sessionId, pursuitFleetGroups, change.shipId,
-    );
-    supersedeEarlierFailure(identity.requestId);
-
-    const move = applyShipNavigationMove({
-      shipId: change.shipId,
-      destination,
-      now,
-      eventIdPrefix: transitionId,
-      navigationalError: false,
-      coordinates: currentNavigation.shipGalacticCoordinates,
-      logs: currentNavigation.shipNavigationLogs,
-      shipNames: FLEET_SHIP_NAMES,
-    });
-    const voyageMovementState = voyage33HostMovementState(
-      session, voyageMovementSnapshot, change.shipId, move.destination,
-    );
-    const missionOpportunity = await missionOpportunityForMovement(
-      tx,
-      change.sessionId,
-      pursuitFleetGroups,
-      currentNavigation,
-      change.shipId,
-      move.destination,
-      chart,
-      currentTurn,
-      transitionId,
-    );
-    const nextCycle = {
-      ...currentCycle,
-      charges: charges.filter((charge) => charge !== 'jump-drive'),
-      results: {
-        ...(typeof currentCycle.results === 'object' && currentCycle.results !== null
-          ? currentCycle.results as Record<string, unknown>
-          : {}),
-        ftl: `FTL jump complete // ${result.origin} → ${result.destination} // ${result.length.toUpperCase()} // ${result.fuelCost} fuel.`,
-      },
-    };
-    const revision = currentRevision + 1;
-    const navigationRevision = nextNavigationRevision(storedNavigation);
-    const movedNavigation = navigationState({
-      ...currentNavigation,
-      shipGalacticCoordinates: move.coordinates,
-      shipNavigationLogs: move.logs,
-      scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
-      systemHistory: currentNavigation.systemHistory,
-      pursuitGroups: currentNavigation.pursuitGroups,
-    }, activeVesselIds);
-    const nextNavigation = movementPursuitNavigation(
-      withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, transitionId),
-      pursuitFleetGroups,
-      change.shipId,
-      move.destination,
-      chart,
-    );
-    const movementDecision = pursuitEmergencyDecisionAfterMovement(
-      session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
-      now.toISOString(), change.shipId,
-    );
-    const pursuitFailure = movementDecision.terminal ? {
-      type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
-      cycle: currentTurn, navigationRevision, occurredAt: now.toISOString(),
-    } : undefined;
-    const terminalWindowPatch = pursuitFailure ? {
-      phase: 'failure', gameOutcome: pursuitFailure,
-      survivorOutcome: survivorOutcomeForSession(
-        change.sessionId, session, shipDamage(session.get('shipDamage')),
-        currentTurn, now.toISOString(),
-      ),
-      turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
-      turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
-    } : {};
-    writeWolfArrivalPressureForMovement(
-      tx,
-      arrivalPressureRead,
-      change.sessionId,
-      pursuitFleetGroups,
-      nextNavigation,
-      change.shipId,
-      move.destination,
-      chart,
-      currentTurn,
-      transitionId,
-    );
-    writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
-    tx.set(navigationStateRef(change.sessionId), {
-      ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
-      ...(movementDecision.window ? { pursuitEmergencyWindow: movementDecision.window } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    publishDiscoveryProjections(
-      tx,
-      change.sessionId,
-      Array.isArray(players?.docs) ? players.docs : [player],
-      nextNavigation,
-      navigationRevision,
-      chart,
-      pursuitFleetGroups,
-      false,
-      { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
-      { sessionId: change.sessionId, movementState: voyageMovementState },
-      { window: movementDecision.window },
-    );
-    writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
-    tx.update(sessionRef, {
-      shipGalacticCoordinates: removeLegacyNavigationField(),
-      [`shipResources.${change.shipId}.fuel`]: result.remainingFuel,
-      ...(nextIcebreakerOre === undefined ? {} : { 'shipResources.icebreaker.ore': nextIcebreakerOre }),
-      [`maintenanceCycles.${change.shipId}`]: nextCycle,
-      [`shipJumpStates.${change.shipId}`]: result.state,
-      [`shipJumpTransitions.${change.shipId}`]: result.transition,
-      shipNavigationLogs: removeLegacyNavigationField(),
-      pursuitGroups: removeLegacyNavigationField(),
-      voyage33Movement: FieldValue.delete(),
-      ...(movementDecision.window ? {
-        pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
-      } : movementDecision.cleared ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
-      ...terminalWindowPatch,
-      ...vesselActionRevisionPatch(change.shipId, revision),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    const reply = {
-      ...result,
-      shipId: change.shipId,
-      ...(ramScoopOreGain > 0 ? { ramScoopOreGain } : {}),
-      ...(nextIcebreakerOre === undefined ? {} : { remainingOre: nextIcebreakerOre }),
-      ...(missionOpportunity ? { missionOpportunityId: missionOpportunity.id } : {}),
-      ...(movementDecision.window ? {
-        pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
-      } : {}),
-      ...(movementDecision.cleared ? { pursuitEmergencyWindowCleared: true } : {}),
-      ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
-      ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
-        identity.requestId, 'jump-ship'),
-    };
-    writeShipJumpEvent(tx, {
-      sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
-      shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
-      phase: vesselActionPhase(session), revision, outcome: 'completed',
-      occurredAt: now.toISOString(), payload: {
-        length: result.length, fuelSpent: result.fuelCost,
-        ...(ramScoopOreGain > 0 ? { ramScoopOreGain } : {}),
+        return { kind: 'commit', reply, writes: [] };
       },
     });
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
