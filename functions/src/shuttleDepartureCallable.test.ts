@@ -285,6 +285,13 @@ it.each([
   expect(mock.documents.get('sessions/s1')?.shuttleDepartures).toBeUndefined();
 });
 
+it('refuses a non-holder with the holder conflict it always gave, not a permission denial', async () => {
+  await expect(requestShuttleDeparture.run(request({ ...command, requestId: 'non-holder' }, 'owner'))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Only the current shuttle holder may request departure.',
+  });
+  expect(mock.documents.get('sessions/s1/shuttleDepartures/starlight')).toBeUndefined();
+});
+
 it('rejects closed airspace, a cross-group destination, and unresolved Wolf movement', async () => {
   const session = mock.documents.get('sessions/s1')!;
   (session.turnPhase as Fields).airspace = { state: 'restricted', tickerActive: true, pressAccess: false };

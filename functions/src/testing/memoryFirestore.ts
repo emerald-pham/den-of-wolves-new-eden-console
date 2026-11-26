@@ -10,7 +10,9 @@
  *   missing one;
  * - `set` with `{ merge: true }` deep-merges maps into the document, and with
  *   `{ mergeFields }` replaces only those top-level fields; both create a
- *   missing document.
+ *   missing document;
+ * - `create` refuses, at commit, a document that exists by then, and commits
+ *   nothing else from the transaction.
  *
  * It is test-only: `functions/tsconfig.json` keeps `src/testing` out of the
  * deployed build.
@@ -37,6 +39,7 @@ export interface MemoryTransaction {
   ): MemoryTransaction;
   update(reference: MemoryReference, fields: MemoryFields): MemoryTransaction;
   delete(reference: MemoryReference): MemoryTransaction;
+  create(reference: MemoryReference, fields: MemoryFields): MemoryTransaction;
 }
 
 export interface MemoryFirestore {
@@ -109,6 +112,7 @@ export function createMemoryFirestore(): MemoryFirestore {
 
   async function runTransaction<T>(work: (tx: MemoryTransaction) => Promise<T>): Promise<T> {
     const writes: Array<() => void> = [];
+    const creates: string[] = [];
     const pending = new Map<string, MemoryFields | undefined>();
     const current = (path: string) => (pending.has(path) ? pending.get(path) : documents.get(path));
     const tx: MemoryTransaction = {
@@ -140,8 +144,17 @@ export function createMemoryFirestore(): MemoryFirestore {
         writes.push(() => documents.delete(target.path));
         return tx;
       },
+      create(target, fields) {
+        const value = structuredClone(fields);
+        creates.push(target.path);
+        pending.set(target.path, value);
+        writes.push(() => documents.set(target.path, value));
+        return tx;
+      },
     };
     const result = await work(tx);
+    const existing = creates.find((path) => documents.has(path));
+    if (existing !== undefined) throw new Error(`Document already exists: ${existing}`);
     for (const write of writes) write();
     return result;
   }
