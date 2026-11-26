@@ -212,6 +212,10 @@ const STEP_WRITES_THROUGH_MODULE: readonly string[] = [
   'attestVipHostVisit',
   'configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection',
   'addShipDamage', 'applyShipCounterSteps', 'scavengeDestroyedShipStores',
+  'drawVipCard', 'transferVipCard', 'rerollVipUnrest',
+  'recordPresidentActionCommand', 'recordPresidentialVisit', 'updatePoliticalCapital',
+  'consentCommissarPurge', 'applyCommissarPurge',
+  'setFleetRedAlert', 'revealAndroidProof', 'investigateAsIntelligenceAgent',
 ];
 
 const DIRECT_TRANSACTION_WRITE = /\btx\.(set|update|delete)\(/;
