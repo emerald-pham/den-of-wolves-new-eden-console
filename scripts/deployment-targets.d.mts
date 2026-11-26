@@ -22,7 +22,14 @@ export interface DeploymentRangeClassification extends DeploymentTargetClassific
 
 export function classifyChangedFiles(
   files: readonly string[],
-  options?: { readonly manual?: boolean; readonly versionMetadataOnly?: boolean },
+  options?: {
+    readonly manual?: boolean;
+    readonly versionMetadataOnly?: boolean;
+    /** Both revisions of package.json when it changed; only the exact tracker command aliases deploy nothing. */
+    readonly packageJsonChange?: { readonly beforePackage: unknown; readonly afterPackage: unknown };
+    /** Both revisions of firebase.json when it changed; its changed top-level sections choose the targets. */
+    readonly firebaseJsonChange?: { readonly beforeFirebase: unknown; readonly afterFirebase: unknown };
+  },
 ): DeploymentTargetClassification;
 
 export function classifyDeploymentRange(options: {

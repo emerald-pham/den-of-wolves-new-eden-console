@@ -310,6 +310,51 @@ describe('risk-based CI gates', () => {
     });
   });
 
+  it('turns on no product gates for a range that changes only root repository metadata', () => {
+    // Deploy selection already treats these root files as deploying nothing;
+    // no build, lint or test step reads them either.
+    for (const file of ['.gitignore', '.editorconfig']) {
+      expect(classifyRiskGates([file]), file).toEqual({
+        documentationOnly: false,
+        roadmapChanged: false,
+        trackerChanged: false,
+        rootInstall: false,
+        functionsInstall: false,
+        lint: false,
+        unit: false,
+        functions: false,
+        firestore: false,
+        webBuild: false,
+        ticker: false,
+        font: false,
+        typography: false,
+        render: false,
+        bundle: false,
+      });
+    }
+  });
+
+  it('still turns on every gate for an unknown root file, even beside root repository metadata', () => {
+    // .gitattributes rewrites the bytes a checkout builds from; a root .npmrc
+    // changes what npm ci installs.
+    for (const files of [['.gitattributes'], ['.npmrc'], ['mystery.cfg'], ['.gitignore', 'mystery.cfg']]) {
+      expect(classifyRiskGates(files), files.join(',')).toMatchObject({
+        rootInstall: true,
+        functionsInstall: true,
+        lint: true,
+        unit: true,
+        functions: true,
+        firestore: true,
+        webBuild: true,
+        ticker: true,
+        font: true,
+        typography: true,
+        render: true,
+        bundle: true,
+      });
+    }
+  });
+
   it('fails closed for unknown paths and manual releases', () => {
     for (const profile of [
       classifyRiskGates(['unexpected.production']),
