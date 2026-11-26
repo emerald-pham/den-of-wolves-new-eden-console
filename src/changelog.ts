@@ -27,7 +27,7 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
-      'Console pages now keep titles, readouts and controls on screen when your phone uses very large text.',
+      'Consoles now keep titles, readouts and controls on screen when your phone uses very large text.',
       'A single-player demo left asleep through its Cycle 1 airspace window now settles when it wakes instead of getting stuck.',
       'A console that wakes after its airspace window closed now says so and waits for the next cycle instead of retrying in the background.',
       'Same-table trade keeps showing that it is checking your held-token counts until they arrive, instead of briefly saying your baseline is not recorded.',

@@ -3,14 +3,25 @@ import { RESOURCE_IDS, type ShipResourceInventory } from './resources';
 import type { MissionRewardResourceId } from './missionCards';
 import { isNonRewardMissionEffect } from './missionRewards';
 
-interface RewardAmounts { readonly resources: unknown }
+/**
+ * A stored reward record, re-validated here before delivery. Production passes
+ * MissionOpportunityRewardResult and AwayMissionSpecialReward records; Boa
+ * routing also reads the opportunity, branch, effects and Bulk Haulage fields.
+ */
+interface StoredRewardRecord {
+  readonly resources: unknown;
+  readonly opportunityId?: unknown;
+  readonly branch?: unknown;
+  readonly effects?: unknown;
+  readonly bulkHaulageApplied?: unknown;
+}
 export interface MissionRewardDeliveryInput {
   readonly shipId: string;
   readonly inventory: unknown;
   readonly population: unknown;
   readonly minerals: unknown;
-  readonly rewards: readonly RewardAmounts[];
-  readonly specialRewards: readonly RewardAmounts[];
+  readonly rewards: readonly StoredRewardRecord[];
+  readonly specialRewards: readonly StoredRewardRecord[];
 }
 
 export interface BoaMissionRewardDeliveryInput extends MissionRewardDeliveryInput {
@@ -77,7 +88,7 @@ export function planBoaMissionRewardDelivery(
   const matches = input.rewards.filter((reward) => record(reward) &&
     reward.opportunityId === input.boaReclamationOpportunityId);
   if (matches.length !== 1) return null;
-  const selected = matches[0] as unknown as Record<string, unknown>;
+  const selected = matches[0]!;
   const selectedResources = selected.resources;
   const effects = selected.effects;
   // Only a kept non-reward consequence may accompany the Scrap; any reward effect means a broken replacement.
