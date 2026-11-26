@@ -1,4 +1,5 @@
 export const GENERATED_ROADMAP_FILES: readonly string[];
+export const ROOT_REPOSITORY_METADATA_FILES: readonly string[];
 
 export interface RiskGateProfile {
   readonly documentationOnly: boolean;
