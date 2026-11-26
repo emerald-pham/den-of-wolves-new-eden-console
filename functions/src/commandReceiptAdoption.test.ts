@@ -202,6 +202,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Gorgoneion mission support': ['applyGorgoneionMissionSupport'],
   'fighter-wing correction': ['setFighterWingCount'],
   'Hummingbird harvest': ['rollHummingbirdHarvest', 'allocateHummingbirdHarvest'],
+  'small-craft docking and maintenance': ['setSmallShipDocking', 'runSmallShipMaintenance'],
 };
 
 /**
