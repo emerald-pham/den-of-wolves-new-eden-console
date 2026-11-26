@@ -127,6 +127,7 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'facilitator responsibility': ['setFacilitatorResponsibility'],
   // #480's loyalty assignment, moved with the other older-receipt actions.
   'loyalty assignment': ['assignLoyalty'],
+  'GM kicks': ['kickPlayer', 'kickGmInstance'],
 };
 
 /**
