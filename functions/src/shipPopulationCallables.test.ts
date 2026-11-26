@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 const mock = vi.hoisted(() => ({
   get: vi.fn(), update: vi.fn(), role: 'gm', owner: 'u1', connected: true,
+  escapeState: undefined as unknown,
   phase: 'active', shipId: 'capybara', population: 16000, unrest: 0,
   alerts: {} as Record<string, unknown>, unrestAlerts: {} as Record<string, unknown>,
   receipts: {} as Record<string, Record<string, unknown>>,
@@ -35,6 +36,7 @@ function request(data: Record<string, unknown>, uid = 'u1') {
 }
 beforeEach(() => {
   mock.role = 'gm'; mock.owner = 'u1'; mock.connected = true; mock.phase = 'active';
+  mock.escapeState = undefined;
   mock.shipId = 'capybara'; mock.population = 16000; mock.unrest = 0;
   mock.alerts = {}; mock.unrestAlerts = {};
   mock.receipts = {}; mock.audits = {}; mock.set.mockReset();
@@ -50,7 +52,7 @@ beforeEach(() => {
     }
     if (path.endsWith('/gmInstances')) return { docs: [{ id: 'gm1' }, { id: 'gm2' }] };
     const fields: Record<string, unknown> = path.includes('/players/')
-      ? { role: mock.role, connected: mock.connected }
+      ? { role: mock.role, connected: mock.connected, escapeState: mock.escapeState }
       : path.includes('/gmInstances/') ? { uid: mock.owner, connected: true, lastSeenAt: new Date() }
       : {
         activeVesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124', 'capybara'],
@@ -225,4 +227,23 @@ it('moves an exact mission rescue count to the next printed marker without disca
   await expect(adjustShipPopulation.run(request({ ...data, shipId: 'dione' })))
     .resolves.toMatchObject({ amount: 95000 });
   expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ 'shipSurvivors.dione': 95000 }));
+});
+
+// A former player who escaped a destroyed ship and later became a facilitator
+// keeps the escape state on their record; only a player is escape-checked.
+const RECORDED_ESCAPE = {
+  status: 'fled', shipId: 'aegis', destructionEventId: 'damage-destroyed-aegis', revision: 8,
+};
+it('lets a verified GM whose player record still carries an escape state adjust population', async () => {
+  mock.escapeState = RECORDED_ESCAPE;
+  await expect(adjustShipPopulation.run(request({ ...data, requestId: 'escape-population' })))
+    .resolves.toMatchObject({ actorUid: 'u1', vesselId: 'capybara', amount: 15000 });
+});
+it('still refuses a population change to an escaping player with the escape refusal', async () => {
+  mock.role = 'player';
+  mock.escapeState = RECORDED_ESCAPE;
+  await expect(adjustShipPopulation.run(request({ ...data, requestId: 'escape-population' }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
 });
