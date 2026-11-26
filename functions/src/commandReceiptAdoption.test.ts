@@ -335,18 +335,17 @@ function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
  * #483: the main-file declarations that still refuse a legacy unbound record
  * by hand (`rejectLegacyEventReplay`) instead of declaring it to the module
  * (`unboundRecords`) or its legacy request-id handling. Each is an open gap.
+ * The Admiral directive, President action and political capital events are
+ * keyed by the next revision, not the request id, so an ordinary stale request
+ * meets the event its successor wrote: declared to the module, it would hear
+ * the unbound refusal instead of its stale one, so they stay in the step.
  * The list may only shrink: a listed declaration that no longer refuses by
  * hand must leave it.
  */
 const LEGACY_EVENT_STILL_INLINE: readonly string[] = [
-  'attestVipHostVisit', 'commitPdfFighterAceCombat', 'configurePresidentialElection', 'createWolfAmnestyOffer',
-  'deliverWolfCultIntelligence', 'evacuateShuttleSurvivorsCommand', 'grantPdfFighterAcePermission',
-  'launchAegisFighterWing', 'launchDioneMaliades', 'launchPdfEscortWing', 'publishAdmiralDirectiveCommand',
-  'publishWolfCommanderAddress', 'recordCivilUnrestResolution',
-  'recordPresidentActionCommand', 'recordPresidentialVisit', 'recordWolfAmnestyConsequence',
-  'resolveArrestCaseDisposition',
-  'resolvePresidentialElection', 'respondToWolfAmnesty', 'revealAndroidProof', 'runHighwallMining', 'setPressEnabled',
-  'updatePoliticalCapital', 'validateWolfAttackDeclaration',
+  'commitPdfFighterAceCombat', 'deliverWolfCultIntelligence', 'evacuateShuttleSurvivorsCommand',
+  'publishAdmiralDirectiveCommand', 'recordPresidentActionCommand', 'updatePoliticalCapital',
+  'validateWolfAttackDeclaration',
 ];
 
 const HAND_LEGACY_REFUSAL = /\brejectLegacyEventReplay\(/;
