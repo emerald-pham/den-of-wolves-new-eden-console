@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 import type { TurnPhase } from './turnZero';
 
 type StoredDocument = Record<string, unknown>;
@@ -303,7 +303,7 @@ const EXPECTED_ROSTERS: Readonly<Record<CompositionCount, readonly string[]>> = 
 };
 
 function request<T extends Record<string, unknown>>(data: T, uid: string) {
-  return { data, auth: { uid } } as CallableRequest<T>;
+  return callableRequest(data, uid);
 }
 
 function read(path: string) {

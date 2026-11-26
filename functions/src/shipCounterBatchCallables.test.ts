@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 const mock = vi.hoisted(() => ({
   get: vi.fn(), update: vi.fn(), role: 'gm', owner: 'u1', connected: true,
@@ -50,9 +50,9 @@ function request(data: Record<string, unknown>, uid = 'u1') {
   const withRevision = data.counter === undefined || data.expectedRevision !== undefined
     ? data
     : { ...data, expectedRevision: 0 };
-  return { data: withRevision.requestId === undefined
+  return callableRequest(withRevision.requestId === undefined
     ? { ...withRevision, requestId: 'test-counter' }
-    : withRevision, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+    : withRevision, uid);
 }
 
 beforeEach(() => {
@@ -247,25 +247,19 @@ it('fails closed when a stale population reply cannot project a value on the pri
   mock.revision = 3;
   mock.population = 100_001;
 
-  await expect(applyShipCounterSteps.run({
-    data: {
+  await expect(applyShipCounterSteps.run(callableRequest({
       sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'population',
       steps: [1], expectedRevision: 1, requestId: 'malformed-stale-population',
-    },
-    auth: { uid: 'u1' },
-  } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({ code: 'failed-precondition' });
+    }, 'u1'))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
 
 it('requires an explicit expected revision for ordered counter batches', async () => {
-  await expect(applyShipCounterSteps.run({
-    data: {
+  await expect(applyShipCounterSteps.run(callableRequest({
       sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'unrest',
       steps: [1], requestId: 'missing-counter-revision',
-    },
-    auth: { uid: 'u1' },
-  } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({ code: 'invalid-argument' });
+    }, 'u1'))).rejects.toMatchObject({ code: 'invalid-argument' });
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });

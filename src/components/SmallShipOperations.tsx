@@ -3,7 +3,9 @@ import { SMALL_SHIPS, SHIPS } from '@/data/ships';
 import type { SmallShipId, SmallShipState } from '@/types/game';
 import { runSmallShipMaintenance, setSmallShipDocking } from '@/lib/smallShipService';
 import { useSessionStore } from '@/store/useSessionStore';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { useCommandClient } from '@/lib/commandClientContext';
+import { commandErrorGuidance } from '@/lib/commandErrors';
+import { caughtErrorMessage } from '@/lib/commandClient';
 import { VULCAN_ADDITIONAL_LABOUR_CONSOLES } from '@/data/vulcanLabour';
 
 const SMALL_SHIP_IDS: readonly SmallShipId[] = ['gorgoneion', 'capybara-small', 'warrior', 'vulcan'];
@@ -38,6 +40,7 @@ interface SmallShipCardProps {
 function SmallShipCard({ id, state, currentTurn, activeHostShipIds, available, capybaraMode }: SmallShipCardProps) {
   const vessel = SMALL_SHIPS.find((entry) => entry.id === id);
   const rules = SMALL_SHIP_RULES[id];
+  const commands = useCommandClient();
   const [hostShipId, setHostShipId] = useState(state?.hostShipId ?? '');
   const [foodLevel, setFoodLevel] = useState(0);
   const [waterLevel, setWaterLevel] = useState(0);
@@ -86,10 +89,10 @@ function SmallShipCard({ id, state, currentTurn, activeHostShipIds, available, c
     setError('');
     setPending(true);
     try {
-      await runSmallShipMaintenance(id, action, cycle?.revision ?? 0, choices);
+      await runSmallShipMaintenance(id, action, cycle?.revision ?? 0, choices, undefined, commands.transport);
       setConsoles([]);
     } catch (cause) {
-      setError(normalizeCommandError(cause).message);
+      setError(caughtErrorMessage(cause, commandErrorGuidance('unknown')));
     } finally {
       setPending(false);
     }
@@ -99,9 +102,9 @@ function SmallShipCard({ id, state, currentTurn, activeHostShipIds, available, c
     setError('');
     setPending(true);
     try {
-      await setSmallShipDocking(id, docked ? hostShipId : null, docked, state?.dockingRevision ?? 0);
+      await setSmallShipDocking(id, docked ? hostShipId : null, docked, state?.dockingRevision ?? 0, undefined, commands.transport);
     } catch (cause) {
-      setError(normalizeCommandError(cause).message);
+      setError(caughtErrorMessage(cause, commandErrorGuidance('unknown')));
     } finally {
       setPending(false);
     }

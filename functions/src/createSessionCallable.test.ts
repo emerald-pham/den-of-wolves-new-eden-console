@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 const mock = vi.hoisted(() => ({
   get: vi.fn(),
@@ -66,7 +66,7 @@ function expectPublicSessionSnapshot(value: unknown) {
 }
 
 function request(data: Record<string, unknown>, uid = 'u1') {
-  return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+  return callableRequest(data, uid);
 }
 
 function snapshot(fields: Record<string, unknown> = {}, exists = true) {
@@ -339,10 +339,7 @@ it('keeps the created member snapshot free of private game material', async () =
 });
 
 it('does not write a creation event for unauthenticated or exhausted code-collision requests', async () => {
-  await expect(createSession.run({
-    data: { requestId: 'unauthenticated-create', playerCount: 8 },
-    auth: null,
-  } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({ code: 'unauthenticated' });
+  await expect(createSession.run(callableRequest({ requestId: 'unauthenticated-create', playerCount: 8 }))).rejects.toMatchObject({ code: 'unauthenticated' });
   expect(mock.set).not.toHaveBeenCalled();
 
   mock.get.mockImplementation(async (ref: { path: string }) => {
@@ -964,7 +961,7 @@ it('does not replay a setup receipt for an inactive or foreign facilitator', asy
     return snapshot({}, false);
   });
   await expect(confirmSetup.run(command)).rejects.toMatchObject({ code: 'permission-denied' });
-  await expect(confirmSetup.run({ ...command, auth: { uid: 'u2' } })).rejects.toMatchObject({
+  await expect(confirmSetup.run(callableRequest(command.data, 'u2'))).rejects.toMatchObject({
     code: 'permission-denied',
   });
 });

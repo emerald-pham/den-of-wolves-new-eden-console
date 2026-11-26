@@ -35,6 +35,7 @@ vi.mock('firebase-functions/v2/firestore', () => ({
 }));
 
 import { createAutomaticScoutResolver } from './scoutAutomaticResolution';
+import { callableRequest, documentChange, firestoreEvent, mockedTriggerOptions } from './testing/requests';
 import { createResolvePendingScoutRequest, readPrivateScoutResult, listGmScoutResolutionLog } from './scoutResultCallable';
 
 const commitMap = vi.fn(async () => undefined);
@@ -50,8 +51,9 @@ const pending = {
   anchorShipId: 'aegis', receivingShipId: 'aegis', cycle: 1,
   targetCoordinate: '0408', scan, createdAt: 'server-time',
 };
-const event = () => ({ params: { sessionId: 'session-1', requestId: 'scan-1' },
-  data: { before: { exists: false }, after: { exists: true } } });
+const requestPath = 'sessions/session-1/scoutRequests/scan-1';
+const event = (before?: Fields, after: Fields | undefined = pending) => firestoreEvent(
+  { sessionId: 'session-1', requestId: 'scan-1' }, documentChange(requestPath, before, after));
 const put = (path: string, value: Fields) => mock.documents.set(path, value);
 const receipt = () => ({ fingerprint: {
   action: 'request-scout', sessionId: 'session-1', requestId: 'scan-1', actorUid: 'comms-1',
@@ -81,7 +83,7 @@ beforeEach(() => {
 
 describe('automatic committed scouting', () => {
   it('resolves the current Comms player choice without any GM identity or extra input', async () => {
-    expect(resolver.options).toMatchObject({ document: 'sessions/{sessionId}/scoutRequests/{requestId}', retry: true });
+    expect(mockedTriggerOptions(resolver)).toMatchObject({ document: 'sessions/{sessionId}/scoutRequests/{requestId}', retry: true });
     await resolver.run(event());
     expect(mock.documents.get('sessions/session-1/scoutResults/scan-1')).toMatchObject({
       requesterUid: 'comms-1', systemFact: { coordinate: '0408', code: 'O' } });
@@ -105,19 +107,19 @@ describe('automatic committed scouting', () => {
   it('delivers the committed fact only to its requester while a disconnected requester can recover later', async () => {
     put('sessions/session-1/players/comms-1', { role: 'player', connected: false });
     await resolver.run(event());
-    await expect(readPrivateScoutResult.run({ data: { sessionId: 'session-1', requestId: 'scan-1' },
-      auth: { uid: 'other' } } as never)).rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(readPrivateScoutResult.run(callableRequest({ sessionId: 'session-1', requestId: 'scan-1' },
+      'other'))).rejects.toMatchObject({ code: 'permission-denied' });
     put('sessions/session-1/players/comms-1', { role: 'player', connected: true, lastSeenAt: now });
-    await expect(readPrivateScoutResult.run({ data: { sessionId: 'session-1', requestId: 'scan-1' },
-      auth: { uid: 'comms-1' } } as never)).resolves.toMatchObject({ systemFact: { code: 'O' } });
+    await expect(readPrivateScoutResult.run(callableRequest({ sessionId: 'session-1', requestId: 'scan-1' },
+      'comms-1'))).resolves.toMatchObject({ systemFact: { code: 'O' } });
   });
 
   it('lets the protected GM recovery path replay an automatic result without overwriting its authority', async () => {
     await resolver.run(event());
     put('sessions/session-1/players/gm-1', { role: 'gm', connected: true, lastSeenAt: now });
     put('sessions/session-1/gmInstances/gm-browser', { uid: 'gm-1', connected: true, lastSeenAt: now });
-    await expect(manual.run({ auth: { uid: 'gm-1' }, data: {
-      sessionId: 'session-1', requestId: 'scan-1', instanceId: 'gm-browser' } } as never))
+    await expect(manual.run(callableRequest({
+      sessionId: 'session-1', requestId: 'scan-1', instanceId: 'gm-browser' }, 'gm-1')))
       .resolves.toMatchObject({ status: 'replayed' });
     expect(mock.documents.get('sessions/session-1/scoutResolutionAudits/scan-1')).toMatchObject({
       facilitatorUid: null, resolutionMode: 'automatic' });
@@ -143,8 +145,8 @@ describe('automatic committed scouting', () => {
     });
 
   it('does not process deletion, request mutation or a closed session', async () => {
-    await resolver.run({ ...event(), data: { before: { exists: true }, after: { exists: false } } });
-    await resolver.run({ ...event(), data: { before: { exists: true }, after: { exists: true } } });
+    await resolver.run(event(pending, undefined));
+    await resolver.run(event(pending, pending));
     put('sessions/session-1', { ...mock.documents.get('sessions/session-1'), phase: 'ended' });
     await resolver.run(event());
     expect(commitMap).not.toHaveBeenCalled(); expect(mock.create).not.toHaveBeenCalled();

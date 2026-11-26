@@ -7419,3 +7419,30 @@ body {
   color: var(--cic-danger);
   text-shadow: none;
 }
+
+.airspace-wait {
+  position: fixed;
+  z-index: 19;
+  left: max(1rem, env(safe-area-inset-left));
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  width: min(24rem, calc(100vw - 2rem));
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.85rem 3rem 0.85rem 1rem;
+  background: var(--cic-panel);
+  color: var(--cic-ink);
+  font: 0.72rem/1.5 var(--cic-mono);
+}
+
+.airspace-wait strong { color: var(--cic-amber); }
+.airspace-wait button {
+  position: absolute;
+  top: 0.3rem;
+  right: 0.3rem;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--cic-ink);
+  font-size: 1.5rem;
+}

@@ -1,4 +1,4 @@
-import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
+import type { DocumentReference, DocumentSnapshot } from 'firebase-admin/firestore';
 import { shipForRole } from './crewAccess';
 import { replacementRoleFor } from './replacementRoles';
 import { isResourceShipId } from './resources';
@@ -397,7 +397,7 @@ export function playerDiscoveryProjection(
 }
 
 export function writePlayerDiscoveryProjection(
-  tx: Transaction,
+  tx: { set(reference: DocumentReference, fields: ReturnType<typeof playerDiscoveryProjection>): unknown },
   ref: DocumentReference,
   player: Pick<DocumentSnapshot, 'get'>,
   navigation: NavigationState,
