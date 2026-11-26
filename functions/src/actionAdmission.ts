@@ -1428,8 +1428,10 @@ export const ACTION_ADMISSION = {
       'replay too.',
   },
   popShipConfetti: {
+    // The firing console is the named role or a short crew's crewmate role
+    // (canOperateRole), or the Press holder, so its handler authorization checks it.
     actor: [
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
+      ['active-player', 'player-role', 'not-escaping'],
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'allowed',
@@ -1440,6 +1442,9 @@ export const ACTION_ADMISSION = {
       'dispensers may need a second connected officer\'s approval; Press shuttle needs the active ' +
       'Press Officer holder with no core station. GM path: live instance plus a ship console write ' +
       'grant for that ship. AEGIS dispenser disabled; one use per ship except Press.',
+    handlerAuthorization: 'Before the Press receipt, as before: a pending replacement, a GM\'s ship ' +
+      'write grant, active gameplay, the ship, the Press holder or console rule, a spent dispenser ' +
+      'and the role\'s firing decision.',
   },
   proposePermissionedDismantling: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],

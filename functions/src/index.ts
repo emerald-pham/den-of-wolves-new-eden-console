@@ -36737,6 +36737,29 @@ export const applyRolePreset = onCall<{
   return rejectLegacySetupMutation();
 });
 
+/** The connected officers whose active consoles belong to this ship, for its dispenser approvals. */
+function confettiConnectedOfficerRoles(
+  connectedPlayers: QuerySnapshot, activeRoleIds: readonly string[], shipId: string,
+): Array<{ uid: string; roleId: string }> {
+  return connectedPlayers.docs
+    .filter((connectedPlayer) => isActivePlayer(connectedPlayer) &&
+      ['player', 'gm'].includes(String(connectedPlayer.get('role'))) &&
+      activeRoleIds.includes(String(connectedPlayer.get('activeConsoleRoleId'))) &&
+      isOfficerRoleForShip(connectedPlayer.get('activeConsoleRoleId'), shipId))
+    .map((connectedPlayer) => ({
+      uid: connectedPlayer.id,
+      roleId: String(connectedPlayer.get('activeConsoleRoleId')),
+    }));
+}
+
+/** The active console roles the connected crew holds, for the short-crew console rule. */
+function confettiCrewRoleIds(connectedPlayers: QuerySnapshot, activeRoleIds: readonly string[]): string[] {
+  return connectedPlayers.docs
+    .filter(member => isActivePlayer(member) && ['player', 'gm'].includes(String(member.get('role'))))
+    .map(member => member.get('activeConsoleRoleId'))
+    .filter((roleId): roleId is string => typeof roleId === 'string' && activeRoleIds.includes(roleId));
+}
+
 /** Fire a ship's one-use confetti dispenser and atomically add its GM log event. */
 export const popShipConfetti = onCall<{
   sessionId?: string; shipId?: string; roleId?: string; requestId?: string; instanceId?: string;
@@ -36748,7 +36771,6 @@ export const popShipConfetti = onCall<{
     throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
   }
   const identity = shipId === 'snn-press-shuttle' ? requireVesselActionRequest(request.data ?? {}) : null;
-  const receiptRef = identity ? commandReceiptRef(activation.sessionId, identity.requestId) : null;
   const fingerprint = identity ? vesselActionFingerprint('press-confetti', activation.sessionId,
     identity.requestId, uid, null, null, { shipId, roleId: activation.roleId }) : null;
   const sessionRef = db.doc(`sessions/${activation.sessionId}`);
@@ -36764,171 +36786,179 @@ export const popShipConfetti = onCall<{
     ? gmShipConsoleWriteGrantRef(activation.sessionId, activation.instanceId)
     : null;
 
-  const status = await db.runTransaction(async (tx): Promise<'fired' | 'awaiting-officer'> => {
+  type ConfettiStatus = 'fired' | 'awaiting-officer';
+  const status = await db.runTransaction(async (tx): Promise<ConfettiStatus> => {
     const [session, player, approval, connectedPlayers, instance, grant] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(approvalRef),
       tx.get(connectedPlayersQuery),
-      instanceRef ? tx.get(instanceRef) : null,
+      instanceRef ? tx.get(instanceRef) : undefined,
       grantRef ? tx.get(grantRef) : null,
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
-    requirePlayerShipActionAuthority(player);
-    if (player.get('role') === 'gm' && (
-      !activation.instanceId || !instance || !isLiveGmInstance(instance, player, uid) ||
-      !grant || !hasGmShipConsoleWriteGrant(grant, activation.sessionId, activation.instanceId, uid, shipId)
-    )) {
-      throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
-    }
-    requireActiveGameplayPhase(session);
-
-    if (shipId !== 'snn-press-shuttle' && !activeVesselIdsForSession(session).includes(shipId)) {
-      throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
-    }
-    if (shipId === 'snn-press-shuttle' && session.get('pressEnabled') === false) {
-      throw new HttpsError('permission-denied', 'Press is disabled.');
-    }
-    if (
-      shipId === 'snn-press-shuttle' &&
-      (
-        activation.roleId !== 'press-officer' ||
-        !['player', 'gm'].includes(String(player.get('role'))) ||
-        player.get('connected') !== true ||
-        player.get('activeConsoleRoleId') !== 'press-officer' ||
-        hasCoreStation(player) ||
-        (typeof session.get('pressHolderUid') === 'string' &&
-          session.get('pressHolderUid') !== uid) ||
-        connectedPlayers.docs.some((candidate) =>
-          candidate.id !== uid && isAuthoritativePressHolder(candidate))
-      )
-    ) {
-      throw new HttpsError(
-        'permission-denied',
-        'Only the active Press Officer may fire this dispenser.',
-      );
-    }
-    if (shipId === 'capybara' && session.get('capybaraEnabled') === false) {
-      throw commandError('failed-precondition', 'Capybara is not in this convoy.', 'conflict');
-    }
-    if (shipId === 'dione' && session.get('dioneEnabled') === false) {
-      throw commandError('failed-precondition', 'Dione is not in this convoy.', 'conflict');
-    }
     const activeRoleIds = (session.get('activeRoleIds') as string[] | undefined) ??
       DEFAULT_ACTIVE_ROLE_IDS;
-    const connectedOfficerRoles = connectedPlayers.docs
-      .filter((connectedPlayer) => isActivePlayer(connectedPlayer) &&
-        ['player', 'gm'].includes(String(connectedPlayer.get('role'))) &&
-        activeRoleIds.includes(String(connectedPlayer.get('activeConsoleRoleId'))) &&
-        isOfficerRoleForShip(connectedPlayer.get('activeConsoleRoleId'), shipId))
-      .map((connectedPlayer) => ({
-        uid: connectedPlayer.id,
-        roleId: String(connectedPlayer.get('activeConsoleRoleId')),
-      }));
+    const connectedOfficerRoles = confettiConnectedOfficerRoles(connectedPlayers, activeRoleIds, shipId);
     const used = (session.get('confettiUsedShipIds') as string[] | undefined) ?? [];
-    if (shipForRole(activation.roleId) && player.get('role') !== 'gm') {
-      const ownRoleId = player.get('activeConsoleRoleId');
-      if (!replacementAuthorityAllowsRole(
-        player.get('replacementRoleId'), activation.roleId, player.get('replacementStatus'),
-      ) ||
-          !activeRoleIds.includes(activation.roleId) ||
-          player.get('role') !== 'player' ||
-          typeof ownRoleId !== 'string' ||
-          !activeRoleIds.includes(ownRoleId) ||
-          !canOperateRole(
-            ownRoleId,
+    let decision: ReturnType<typeof confettiActivationDecision> | undefined;
+    const admission: CommandAdmission<ConfettiStatus> = {
+      action: 'popShipConfetti',
+      actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+      denialWording: {
+        'missing-player': 'Join the session first.', 'kicked': 'Join the session first.',
+        'disconnected': 'Join the session first.', 'stale-presence': 'Join the session first.',
+        'not-verified-facilitator': 'Select this ship for GM write access first.',
+      },
+      // Everything the dispenser checked before its Press receipt, in its order:
+      // a pending replacement, a GM's ship write grant, the live game, the
+      // ship, the Press holder or the console rule, a spent dispenser and the
+      // role's firing decision.
+      authorize: () => {
+        requirePlayerReplacementSettled(player);
+        if (player.get('role') === 'gm' && (!activation.instanceId ||
+            !grant || !hasGmShipConsoleWriteGrant(grant, activation.sessionId, activation.instanceId, uid, shipId))) {
+          throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
+        }
+        requireActiveGameplayPhase(session);
+        if (shipId !== 'snn-press-shuttle' && !activeVesselIdsForSession(session).includes(shipId)) {
+          throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
+        }
+        if (shipId === 'snn-press-shuttle' && session.get('pressEnabled') === false) {
+          throw new HttpsError('permission-denied', 'Press is disabled.');
+        }
+        // A connected caller is already admitted by the declared actor path.
+        if (
+          shipId === 'snn-press-shuttle' &&
+          (
+            activation.roleId !== 'press-officer' ||
+            !['player', 'gm'].includes(String(player.get('role'))) ||
+            player.get('activeConsoleRoleId') !== 'press-officer' ||
+            hasCoreStation(player) ||
+            (typeof session.get('pressHolderUid') === 'string' &&
+              session.get('pressHolderUid') !== uid) ||
+            connectedPlayers.docs.some((candidate) =>
+              candidate.id !== uid && isAuthoritativePressHolder(candidate))
+          )
+        ) {
+          throw new HttpsError(
+            'permission-denied',
+            'Only the active Press Officer may fire this dispenser.',
+          );
+        }
+        if (shipId === 'capybara' && session.get('capybaraEnabled') === false) {
+          throw commandError('failed-precondition', 'Capybara is not in this convoy.', 'conflict');
+        }
+        if (shipId === 'dione' && session.get('dioneEnabled') === false) {
+          throw commandError('failed-precondition', 'Dione is not in this convoy.', 'conflict');
+        }
+        if (shipForRole(activation.roleId) && player.get('role') !== 'gm') {
+          const ownRoleId = player.get('activeConsoleRoleId');
+          if (!replacementAuthorityAllowsRole(
+            player.get('replacementRoleId'), activation.roleId, player.get('replacementStatus'),
+          ) ||
+              !activeRoleIds.includes(activation.roleId) ||
+              player.get('role') !== 'player' ||
+              typeof ownRoleId !== 'string' ||
+              !activeRoleIds.includes(ownRoleId) ||
+              !canOperateRole(ownRoleId, activation.roleId, confettiCrewRoleIds(connectedPlayers, activeRoleIds),
+                activeRoleIds)) {
+            throw new HttpsError('permission-denied', 'This console is read only with the current crew.');
+          }
+        }
+        if (
+          !shipForRole(activation.roleId) &&
+          activation.roleId !== 'press-officer' &&
+          !activeRoleIds.includes(activation.roleId)
+        ) {
+          throw commandError('failed-precondition', 'That role is not active in this session.', 'conflict');
+        }
+        if (shipId !== 'aegis' && !canPopShipConfetti(used, shipId)) {
+          throw new HttpsError('already-exists', 'That dispenser has already been used.');
+        }
+        try {
+          decision = confettiActivationDecision(
+            shipId,
             activation.roleId,
-            connectedPlayers.docs
-              .filter(member => isActivePlayer(member) && ['player', 'gm'].includes(String(member.get('role'))))
-              .map(member => member.get('activeConsoleRoleId'))
-              .filter((roleId): roleId is string => typeof roleId === 'string' && activeRoleIds.includes(roleId)),
-            activeRoleIds,
-          )) {
-        throw new HttpsError('permission-denied', 'This console is read only with the current crew.');
-      }
-    }
-    if (
-      !shipForRole(activation.roleId) &&
-      activation.roleId !== 'press-officer' &&
-      !activeRoleIds.includes(activation.roleId)
-    ) {
-      throw commandError('failed-precondition', 'That role is not active in this session.', 'conflict');
-    }
-    if (shipId !== 'aegis' && !canPopShipConfetti(used, shipId)) {
-      throw new HttpsError('already-exists', 'That dispenser has already been used.');
-    }
-    let decision;
-    try {
-      decision = confettiActivationDecision(
-        shipId,
-        activation.roleId,
-        uid,
-        liveConfettiApprovals(
-          shipId,
-          (approval.get('approvals') as Array<{ uid: string; roleId: string }> | undefined) ?? [],
-          connectedOfficerRoles,
-        ),
-        [uid, ...connectedOfficerRoles.map((operator) => operator.uid)],
-      );
-    } catch {
-      throw new HttpsError('permission-denied', 'That role cannot fire this ship dispenser.');
-    }
-    if (receiptRef && fingerprint && identity) {
-      await rejectForeignLegacyM1Command(tx, activation.sessionId, identity.requestId, 'Press dispenser', []);
-      const prior = await tx.get(receiptRef);
-      const replay = replayBoundCommand(prior, fingerprint,
-        (value): value is 'fired' => value === 'fired', 'Press dispenser');
-      if (replay) return replay;
-    }
-    if (decision.kind === 'awaiting-officer') {
-      tx.set(approvalRef, { approvals: decision.approvals, updatedAt: FieldValue.serverTimestamp() });
-      return 'awaiting-officer';
-    }
-    const signalRefs = confettiSignalTargets(
-      shipId,
-      (session.get('shuttleDockings') as Array<{ shuttleId: string; shipId: string }> | undefined) ??
-        INITIAL_SHUTTLE_DOCKINGS,
-    ).map((targetShipId) => db.doc(
-      `sessions/${activation.sessionId}/shipConfetti/${targetShipId}`,
-    ));
-    const signals = await Promise.all(signalRefs.map((signalRef) => tx.get(signalRef)));
-    const reusable = isReusableConfettiSource(shipId);
-    const existingSignalIsOwn = Boolean(
-      signals[0]?.exists && isShipDispenserSignal(String(signals[0].get('shipId')), shipId),
-    );
-    if ((!reusable && existingSignalIsOwn) || !canPopShipConfetti(used, shipId)) {
-      throw new HttpsError('already-exists', 'That dispenser has already been used.');
-    }
-    const event = {
-      type: 'ship-confetti',
-      shipId,
-      shipName: FLEET_SHIP_NAMES[shipId],
-      actorUid: uid,
-      actorName: cleanName(player.get('displayName'), 'Player', 40),
-      actorRoleName: decision.actorRoleName,
-      createdAt: FieldValue.serverTimestamp(),
+            uid,
+            liveConfettiApprovals(
+              shipId,
+              (approval.get('approvals') as Array<{ uid: string; roleId: string }> | undefined) ?? [],
+              connectedOfficerRoles,
+            ),
+            [uid, ...connectedOfficerRoles.map((operator) => operator.uid)],
+          );
+        } catch {
+          throw new HttpsError('permission-denied', 'That role cannot fire this ship dispenser.');
+        }
+      },
     };
-    tx.update(sessionRef, reusable ? {
-      updatedAt: FieldValue.serverTimestamp(),
-    } : {
-      confettiUsedShipIds: FieldValue.arrayUnion(shipId),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (reusable) signalRefs.forEach((signalRef) => tx.set(signalRef, event));
-    else tx.create(signalRefs[0]!, event);
-    tx.delete(approvalRef);
-    if (shouldLogShipConfettiEvent(shipId)) {
-      tx.create(eventRef, buildPrivacySafeEventRecord({
+    const step = async (): Promise<CommandStepResult<ConfettiStatus>> => {
+      const decided = decision!;
+      if (decided.kind === 'awaiting-officer') {
+        // An approval keeps no receipt, as before: the retry asks again.
+        return {
+          kind: 'commit', reply: 'awaiting-officer', receipt: 'none',
+          writes: [{ kind: 'set', reference: approvalRef,
+            fields: { approvals: decided.approvals, updatedAt: FieldValue.serverTimestamp() } }],
+        };
+      }
+      const signalRefs = confettiSignalTargets(
+        shipId,
+        (session.get('shuttleDockings') as Array<{ shuttleId: string; shipId: string }> | undefined) ??
+          INITIAL_SHUTTLE_DOCKINGS,
+      ).map((targetShipId) => db.doc(
+        `sessions/${activation.sessionId}/shipConfetti/${targetShipId}`,
+      ));
+      const signals = await Promise.all(signalRefs.map((signalRef) => tx.get(signalRef)));
+      const reusable = isReusableConfettiSource(shipId);
+      const existingSignalIsOwn = Boolean(
+        signals[0]?.exists && isShipDispenserSignal(String(signals[0].get('shipId')), shipId),
+      );
+      if ((!reusable && existingSignalIsOwn) || !canPopShipConfetti(used, shipId)) {
+        throw new HttpsError('already-exists', 'That dispenser has already been used.');
+      }
+      const event = {
         type: 'ship-confetti',
-        payload: event,
-        createdAt: event.createdAt,
-      }));
-    }
-    if (receiptRef && fingerprint) {
-      tx.set(receiptRef, { fingerprint, result: 'fired', createdAt: FieldValue.serverTimestamp() });
-    }
-    return 'fired';
+        shipId,
+        shipName: FLEET_SHIP_NAMES[shipId],
+        actorUid: uid,
+        actorName: cleanName(player.get('displayName'), 'Player', 40),
+        actorRoleName: decided.actorRoleName,
+        createdAt: FieldValue.serverTimestamp(),
+      };
+      const writes: CommandWrite[] = [{ kind: 'update', reference: sessionRef, fields: reusable ? {
+        updatedAt: FieldValue.serverTimestamp(),
+      } : {
+        confettiUsedShipIds: FieldValue.arrayUnion(shipId),
+        updatedAt: FieldValue.serverTimestamp(),
+      } }];
+      // A one-use signal and the GM log event are created, never overwritten, as before.
+      if (reusable) signalRefs.forEach((signalRef) => writes.push({ kind: 'set', reference: signalRef, fields: event }));
+      else tx.create(signalRefs[0]!, event);
+      writes.push({ kind: 'delete', reference: approvalRef });
+      if (shouldLogShipConfettiEvent(shipId)) {
+        tx.create(eventRef, buildPrivacySafeEventRecord({
+          type: 'ship-confetti',
+          payload: event,
+          createdAt: event.createdAt,
+        }));
+      }
+      return { kind: 'commit', reply: 'fired', writes };
+    };
+    // Only the Press dispenser carries a request id; a ship dispenser has nothing to replay.
+    const { reply } = identity && fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'Press dispenser', createdAt: FieldValue.serverTimestamp(),
+        isReply: (value): value is ConfettiStatus => value === 'fired',
+        legacyRequestIds: { allowedPaths: [] },
+        step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission, command: { sessionId: activation.sessionId, actorUid: uid, expectedRevision: null },
+        label: 'ship dispenser', step,
+      });
+    return reply;
   });
 
   return { shipId, status };
