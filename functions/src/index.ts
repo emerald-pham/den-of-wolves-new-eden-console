@@ -16394,9 +16394,9 @@ export const submitCivilUnrestGrievance = onCall<{
         action: 'submitCivilUnrestGrievance',
         actor: { uid, player, now: new Date() },
         denialWording: politicsActorWording(notActivePlayer),
-        // Before the receipt, as before: the Team Phase window, the crisis at the
-        // expected crisis revision and the caller's current team, so a retry is
-        // refused once any of them has changed.
+        // Before the receipt, as before: the Team Phase window, the crisis and the
+        // caller's current team, so a retry is refused once any of them has
+        // changed; the declared crisis revision is compared before it too.
         authorize: () => {
     requireActiveGameplayPhase(session);
     if (!civilUnrestTeamPhase(session)) {
@@ -16407,9 +16407,6 @@ export const submitCivilUnrestGrievance = onCall<{
         !['delivered', 'debated', 'escalated'].includes(crisis.get('state')) ||
         !Number.isSafeInteger(crisis.get('revision')) || (crisis.get('revision') as number) < 1) {
       throw commandError('failed-precondition', 'Civil Unrest is not accepting grievances in this crisis state.', 'invalid-phase');
-    }
-    if (crisis.get('revision') !== grievance.expectedCrisisRevision) {
-      throw commandError('failed-precondition', 'The crisis changed. Refresh before submitting your grievance.', 'stale-revision');
     }
     if (entitledShips.length === 0) {
       throw commandError('permission-denied', 'Your current role is not assigned to an affected team.', 'unauthorized');
@@ -16429,12 +16426,23 @@ export const submitCivilUnrestGrievance = onCall<{
     }
         },
         // The fingerprint keeps expectedRevision null (both revisions are in its
-        // payload); the declared rule compares the grievance revision.
+        // payload); the declared rule compares the grievance revision, and the
+        // crisis revision before the receipt, so a retry is refused once it moved.
         revision: {
           expected: grievance.expectedGrievanceRevision,
           current: currentRevision,
           stale: () => {
             throw commandError('failed-precondition', 'Your team grievance changed. Refresh before revising it.', 'stale-revision');
+          },
+          fields: {
+            expectedCrisisRevision: {
+              expected: grievance.expectedCrisisRevision,
+              current: crisis.get('revision'),
+              beforeReceipt: true,
+              stale: () => {
+                throw commandError('failed-precondition', 'The crisis changed. Refresh before submitting your grievance.', 'stale-revision');
+              },
+            },
           },
         },
       },
@@ -16443,6 +16451,7 @@ export const submitCivilUnrestGrievance = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is CivilUnrestGrievanceResult => isCivilUnrestGrievanceResult(value, grievance.sessionId),
       step: (): CommandStepResult<CivilUnrestGrievanceResult> => {
+    const writes = recordCommandWrites();
     if (!shipId || !currentRef) throw new Error('A grievance passed authorization without its ship.');
     const storedPublic = publicProjection.exists ? publicProjection.data() : undefined;
     const publicGrievances = storedPublic && Array.isArray(storedPublic.grievances)
@@ -16464,12 +16473,12 @@ export const submitCivilUnrestGrievance = onCall<{
       status: 'committed', sessionId: grievance.sessionId, crisisId: grievance.crisisId,
       shipId, visibility: grievance.visibility, revision,
     };
-    tx.set(currentRef, {
+    writes.set(currentRef, {
       type: 'civil-unrest-grievance', sessionId: grievance.sessionId, crisisId: grievance.crisisId,
       shipId, visibility: grievance.visibility, text: grievance.text, revision,
       crisisRevision: grievance.expectedCrisisRevision, updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(currentRef.collection('audit').doc(grievance.requestId), {
+    writes.set(currentRef.collection('audit').doc(grievance.requestId), {
       type: 'civil-unrest-grievance', action: 'submit', sessionId: grievance.sessionId,
       crisisId: grievance.crisisId, shipId, visibility: grievance.visibility, text: grievance.text,
       revision, crisisRevision: grievance.expectedCrisisRevision, actorUid: uid,
@@ -16478,12 +16487,12 @@ export const submitCivilUnrestGrievance = onCall<{
     const nextPublicGrievances = publicGrievances
       .filter((entry) => entry.shipId !== shipId)
       .concat(grievance.visibility === 'public' ? [{ shipId, text: grievance.text, revision }] : []);
-    tx.set(publicRef, {
+    writes.set(publicRef, {
       type: 'civil-unrest-public', sessionId: grievance.sessionId, crisisId: grievance.crisisId,
       state: crisis.get('state'), revision: grievance.expectedCrisisRevision,
       grievances: nextPublicGrievances, updatedAt: FieldValue.serverTimestamp(),
     });
-    return { kind: 'commit', reply: result, writes: [] };
+    return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -39755,60 +39764,87 @@ export const resolveShipMutiny = onCall<{
       if (!target) throw new Error('A mutiny recovery revision is read only after its target is found.');
       return target;
     };
+    /** A small-craft transfer's outgoing and incoming Captains, checked first in its step. */
+    const transferCaptains = (found: Extract<MutinyRecoveryTarget, { mode: 'replacement-transfer' }>) => {
+      const { replacementRoleId, state } = found;
+      if (!isSmallShipInMutiny(state)) {
+        throw commandError('failed-precondition', 'This small craft is not in mutiny.', 'conflict');
+      }
+      const holders = players.docs.filter((member) =>
+        member.get('replacementRoleId') === replacementRoleId);
+      const oldCaptain = holders[0];
+      const newCaptain = players.docs.find((member) => member.id === data.newCaptainUid);
+      if (holders.length !== 1 || !oldCaptain || oldCaptain.get('role') !== 'player' ||
+          oldCaptain.get('replacementStatus') != null ||
+          oldCaptain.get('seatId') !== null || oldCaptain.get('activeConsoleRoleId') !== null ||
+          playerEscapeState(oldCaptain)) {
+        throw commandError(
+          'failed-precondition',
+          'The current small-craft Captain assignment is unavailable.',
+          'conflict',
+        );
+      }
+      if (!newCaptain || newCaptain.id === oldCaptain.id || !isActivePlayer(newCaptain) ||
+          newCaptain.get('role') !== 'player' || newCaptain.get('replacementRoleId') != null ||
+          newCaptain.get('replacementStatus') != null ||
+          playerEscapeState(newCaptain)) {
+        throw commandError(
+          'failed-precondition',
+          'Choose a different active player with no current replacement role.',
+          'conflict',
+        );
+      }
+      return { oldCaptain, newCaptain };
+    };
+    // A transfer's incoming Captain is the request's, so their eligibility is
+    // read before the receipt and its revision declared to the module.
+    const eligibilityRef = data.recoveryMode === 'replacement-transfer' && typeof data.newCaptainUid === 'string'
+      ? db.doc(`sessions/${data.sessionId}/replacementEligibility/${data.newCaptainUid}`)
+      : undefined;
+    const transferEligibility = eligibilityRef ? await tx.get(eligibilityRef) : undefined;
+    /**
+     * The incoming Captain's eligibility revision, compared by the module.
+     * Where the step refuses the transfer before it ever compared it, this
+     * reads as the expected value, so the step's own refusal still comes first.
+     */
+    const transferEligibilityRevision = (): unknown => {
+      if (!target || target.mode !== 'replacement-transfer' || !transferEligibility) {
+        return data.expectedEligibilityRevision;
+      }
+      try {
+        transferCaptains(target);
+      } catch {
+        return data.expectedEligibilityRevision;
+      }
+      return replacementRevision(transferEligibility);
+    };
+    const staleEligibility = () => commandError(
+      'failed-precondition',
+      'The replacement Captain needs a current unconsumed eligibility decision.',
+      'stale-revision',
+    );
+    // The recovery records its writes for the module to apply with the receipt.
+    const writes = recordCommandWrites();
     const recover = async (): Promise<Record<string, unknown>> => {
       const found = requireTarget();
       if (found.mode === 'replacement-transfer') {
         const { id, replacementRoleId, state, currentRevision } = found;
-        if (!isSmallShipInMutiny(state)) {
-          throw commandError('failed-precondition', 'This small craft is not in mutiny.', 'conflict');
-        }
-        const holders = players.docs.filter((member) =>
-          member.get('replacementRoleId') === replacementRoleId);
-        const oldCaptain = holders[0];
-        const newCaptain = players.docs.find((member) => member.id === data.newCaptainUid);
-        if (holders.length !== 1 || !oldCaptain || oldCaptain.get('role') !== 'player' ||
-            oldCaptain.get('replacementStatus') != null ||
-            oldCaptain.get('seatId') !== null || oldCaptain.get('activeConsoleRoleId') !== null ||
-            playerEscapeState(oldCaptain)) {
-          throw commandError(
-            'failed-precondition',
-            'The current small-craft Captain assignment is unavailable.',
-            'conflict',
-          );
-        }
-        if (!newCaptain || newCaptain.id === oldCaptain.id || !isActivePlayer(newCaptain) ||
-            newCaptain.get('role') !== 'player' || newCaptain.get('replacementRoleId') != null ||
-            newCaptain.get('replacementStatus') != null ||
-            playerEscapeState(newCaptain)) {
-          throw commandError(
-            'failed-precondition',
-            'Choose a different active player with no current replacement role.',
-            'conflict',
-          );
-        }
-        const eligibilityRef = db.doc(
-          `sessions/${data.sessionId}/replacementEligibility/${newCaptain.id}`,
-        );
+        const { oldCaptain, newCaptain } = transferCaptains(found);
+        const eligibility = transferEligibility!;
+        const eligibilityPath = eligibilityRef!;
         const storedSeatId = newCaptain.get('seatId');
         const newSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
           ? db.doc(`sessions/${data.sessionId}/seats/${storedSeatId}`)
           : undefined;
-        const [eligibility, newSeat] = await Promise.all([
-          tx.get(eligibilityRef),
-          newSeatRef ? tx.get(newSeatRef) : Promise.resolve(undefined),
-        ]);
+        const newSeat = newSeatRef ? await tx.get(newSeatRef) : undefined;
         const eligibilityRevision = replacementRevision(eligibility);
+        // The module has compared the eligibility revision with the request's.
         if (!eligibility.exists || eligibility.get('eligible') !== true ||
             eligibilityRevision < 1 || eligibilityRevision >= Number.MAX_SAFE_INTEGER ||
-            eligibilityRevision !== data.expectedEligibilityRevision ||
             eligibility.get('sessionId') !== data.sessionId ||
             eligibility.get('targetUid') !== newCaptain.id ||
             !isReplacementEligibilityReason(eligibility.get('reason'))) {
-          throw commandError(
-            'failed-precondition',
-            'The replacement Captain needs a current unconsumed eligibility decision.',
-            'stale-revision',
-          );
+          throw staleEligibility();
         }
         if (newSeatRef && (!newSeat?.exists || newSeat.get('status') !== 'claimed' ||
             newSeat.get('holderUid') !== newCaptain.id || newSeat.get('roleId') !== storedSeatId)) {
@@ -39845,26 +39881,26 @@ export const resolveShipMutiny = onCall<{
           mutiny: resolved.mutiny,
           cycle: { ...state.cycle, revision: currentRevision + 1 },
         };
-        tx.update(oldCaptain.ref, {
+        writes.update(oldCaptain.ref, {
           replacementRoleId: null,
           replacementStatus: 'awaiting-re-role',
           activeConsoleRoleId: null,
           seatId: null,
         });
-        tx.update(newCaptain.ref, {
+        writes.update(newCaptain.ref, {
           replacementRoleId,
           replacementStatus: null,
           activeConsoleRoleId: null,
           seatId: null,
         });
         if (newSeatRef) {
-          tx.update(newSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+          writes.update(newSeatRef, { status: 'open', holderUid: null, claimedAt: null });
         }
-        tx.delete(db.doc(`sessions/${data.sessionId}/roleBriefs/${oldCaptain.id}`));
-        tx.delete(playerDiscoveryProjectionRef(data.sessionId, oldCaptain.id));
-        tx.delete(playerDiscoveryProjectionRef(data.sessionId, newCaptain.id));
-        tx.set(db.doc(`sessions/${data.sessionId}/roleBriefs/${newCaptain.id}`), privateBrief);
-        tx.set(eligibilityRef, {
+        writes.delete(db.doc(`sessions/${data.sessionId}/roleBriefs/${oldCaptain.id}`));
+        writes.delete(playerDiscoveryProjectionRef(data.sessionId, oldCaptain.id));
+        writes.delete(playerDiscoveryProjectionRef(data.sessionId, newCaptain.id));
+        writes.set(db.doc(`sessions/${data.sessionId}/roleBriefs/${newCaptain.id}`), privateBrief);
+        writes.set(eligibilityPath, {
           ...eligibility.data(),
           eligible: false,
           consumedAt: FieldValue.serverTimestamp(),
@@ -39873,7 +39909,7 @@ export const resolveShipMutiny = onCall<{
           revision: eligibilityRevision + 1,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           [`smallShipStates.${id}`]: nextState,
           setupRevision: setupRevisionAfter,
           updatedAt: FieldValue.serverTimestamp(),
@@ -39889,7 +39925,7 @@ export const resolveShipMutiny = onCall<{
           ...vesselActionEnvelope(session, player, uid, id, currentRevision + 1,
             data.requestId, 'resolve-ship-mutiny', found.hostShipId),
         };
-        tx.set(recoveryRef, {
+        writes.set(recoveryRef, {
           sessionId: data.sessionId,
           shipId: id,
           mode: 'replacement-transfer',
@@ -39906,7 +39942,7 @@ export const resolveShipMutiny = onCall<{
           serverTime,
           createdAt: FieldValue.serverTimestamp(),
         });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'mutiny-recovery',
           payload: { shipId: id, reduction: data.reduction },
           createdAt: FieldValue.serverTimestamp(),
@@ -39927,7 +39963,7 @@ export const resolveShipMutiny = onCall<{
           mutiny: resolved.mutiny,
           cycle: { ...state.cycle, revision: currentRevision + 1 },
         };
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           voyage33Maintenance: nextState,
           updatedAt: FieldValue.serverTimestamp(),
         });
@@ -39942,7 +39978,7 @@ export const resolveShipMutiny = onCall<{
           ...vesselActionEnvelope(session, player, uid, VOYAGE_33_ID, currentRevision + 1,
             data.requestId, 'resolve-ship-mutiny', found.hostShipId),
         };
-        tx.set(recoveryRef, {
+        writes.set(recoveryRef, {
           sessionId: data.sessionId,
           shipId: VOYAGE_33_ID,
           mode: 'crew-attestation',
@@ -39960,7 +39996,7 @@ export const resolveShipMutiny = onCall<{
           serverTime,
           createdAt: FieldValue.serverTimestamp(),
         });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'mutiny-recovery',
           payload: { shipId: VOYAGE_33_ID, reduction: data.reduction },
           createdAt: FieldValue.serverTimestamp(),
@@ -40023,7 +40059,7 @@ export const resolveShipMutiny = onCall<{
         const alerts = { ...(session.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
         delete alerts[data.shipId];
         const revision = currentRevision + 1;
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           [`shipUnrest.${data.shipId}`]: resolved.unrest,
           [`shipMutinies.${data.shipId}`]: resolved.mutiny,
           [`shipCommandCaptains.${data.shipId}`]: newCaptain.id,
@@ -40039,7 +40075,7 @@ export const resolveShipMutiny = onCall<{
           ...vesselActionEnvelope(session, player, uid, data.shipId, revision,
             data.requestId, 'resolve-ship-mutiny'),
         };
-        tx.set(recoveryRef, {
+        writes.set(recoveryRef, {
           sessionId: data.sessionId, shipId: data.shipId, mode: 'acting-appointment',
           oldCaptainUid: typeof priorAppointedUid === 'string' ? priorAppointedUid : null,
           newCaptainUid: newCaptain.id, oldRoleId: null, newRoleId: priorRoleId,
@@ -40047,7 +40083,7 @@ export const resolveShipMutiny = onCall<{
           actorUid: uid, requestId: data.requestId, revision, serverTime,
           createdAt: FieldValue.serverTimestamp(),
         });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'mutiny-recovery', payload: { shipId: data.shipId, reduction: data.reduction },
           createdAt: FieldValue.serverTimestamp(),
         }));
@@ -40141,18 +40177,18 @@ export const resolveShipMutiny = onCall<{
       );
       const alerts = { ...(session.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
       delete alerts[data.shipId];
-      tx.update(oldCaptain.ref, {
+      writes.update(oldCaptain.ref, {
         assignedRoleId: priorRoleId, seatId: priorRoleId, activeConsoleRoleId: null,
       });
-      tx.update(newCaptain.ref, {
+      writes.update(newCaptain.ref, {
         assignedRoleId: captainRoleId, seatId: captainRoleId, activeConsoleRoleId: null,
       });
-      tx.update(oldSeatRef, { holderUid: newCaptain.id });
-      tx.update(newSeatRef, { holderUid: oldCaptain.id });
-      tx.set(db.doc(`sessions/${data.sessionId}/roleBriefs/${oldCaptain.id}`), oldBrief);
-      tx.set(db.doc(`sessions/${data.sessionId}/roleBriefs/${newCaptain.id}`), newBrief);
+      writes.update(oldSeatRef, { holderUid: newCaptain.id });
+      writes.update(newSeatRef, { holderUid: oldCaptain.id });
+      writes.set(db.doc(`sessions/${data.sessionId}/roleBriefs/${oldCaptain.id}`), oldBrief);
+      writes.set(db.doc(`sessions/${data.sessionId}/roleBriefs/${newCaptain.id}`), newBrief);
       for (const [friendUid, payload] of friendUpdates) {
-        tx.update(db.doc(`sessions/${data.sessionId}/secrets/loyalty-${friendUid}`), { payload });
+        writes.update(db.doc(`sessions/${data.sessionId}/secrets/loyalty-${friendUid}`), { payload });
       }
       if (oldWolf !== newWolf) {
         const nextWolfRoles = (wolfRoleIds as string[]).filter(roleId =>
@@ -40160,10 +40196,10 @@ export const resolveShipMutiny = onCall<{
         nextWolfRoles.push(oldWolf ? priorRoleId : captainRoleId);
         nextWolfRoles.sort((left, right) =>
           (ROLE_IDS as readonly string[]).indexOf(left) - (ROLE_IDS as readonly string[]).indexOf(right));
-        tx.update(wolfAssignment.ref, { payload: { ...wolfPayload, roleIds: nextWolfRoles } });
+        writes.update(wolfAssignment.ref, { payload: { ...wolfPayload, roleIds: nextWolfRoles } });
       }
       const revision = currentRevision + 1;
-      tx.update(sessionRef, {
+      writes.update(sessionRef, {
         [`shipUnrest.${data.shipId}`]: result.unrest,
         [`shipMutinies.${data.shipId}`]: result.mutiny,
         [`shipCommandCaptains.${data.shipId}`]: newCaptain.id,
@@ -40178,7 +40214,7 @@ export const resolveShipMutiny = onCall<{
         ...vesselActionEnvelope(session, player, uid, data.shipId, revision,
           data.requestId, 'resolve-ship-mutiny'),
       };
-      tx.set(recoveryRef, {
+      writes.set(recoveryRef, {
         sessionId: data.sessionId, shipId: data.shipId, mode: 'role-swap',
         oldCaptainUid: oldCaptain.id, newCaptainUid: newCaptain.id,
         oldRoleId: captainRoleId, newRoleId: priorRoleId,
@@ -40186,7 +40222,7 @@ export const resolveShipMutiny = onCall<{
         actorUid: uid, requestId: data.requestId, revision, serverTime,
         createdAt: FieldValue.serverTimestamp(),
       });
-      tx.set(eventRef, buildPrivacySafeEventRecord({
+      writes.set(eventRef, buildPrivacySafeEventRecord({
         type: 'mutiny-recovery', payload: { shipId: data.shipId, reduction: data.reduction },
         createdAt: FieldValue.serverTimestamp(),
       }));
@@ -40215,6 +40251,13 @@ export const resolveShipMutiny = onCall<{
                 data.requestId, 'resolve-ship-mutiny', hostShipId),
             };
           },
+          fields: eligibilityRef ? {
+            expectedEligibilityRevision: {
+              expected: data.expectedEligibilityRevision,
+              get current() { return transferEligibilityRevision(); },
+              stale: () => { throw staleEligibility(); },
+            },
+          } : undefined,
         },
       },
       fingerprint,
@@ -40222,7 +40265,7 @@ export const resolveShipMutiny = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isVesselActionResult,
       replayed: (stored) => stored.status === 'committed' ? { ...stored, status: 'replayed' } : stored,
-      step: async () => ({ kind: 'commit', reply: await recover(), writes: [] }),
+      step: async () => ({ kind: 'commit', reply: await recover(), writes: writes.writes }),
     });
     return reply;
   });
