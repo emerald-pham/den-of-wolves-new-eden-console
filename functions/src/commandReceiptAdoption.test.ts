@@ -201,6 +201,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'scout taxi courier': ['sendScoutTaxiCourier'],
   'Gorgoneion mission support': ['applyGorgoneionMissionSupport'],
   'fighter-wing correction': ['setFighterWingCount'],
+  'Hummingbird harvest': ['rollHummingbirdHarvest', 'allocateHummingbirdHarvest'],
 };
 
 /**
