@@ -44,6 +44,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'shuttle departure, transit and evacuation': [
     'requestShuttleDeparture', 'beginShuttleTransit', 'evacuateShuttleSurvivorsCommand',
   ],
+  'scouting': ['requestScout', 'sendScoutTaxiCourier', 'sendScoutTaxiTransfer', 'shareKnownSystemDetails'],
 };
 
 describe('command-receipt module adoption', () => {
