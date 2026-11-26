@@ -309,17 +309,17 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
 const STEP_WRITES_STILL_DIRECT: readonly string[] = [
   'adjudicateFailedJump', 'admitVoyage33', 'advanceTurn', 'advanceWolfAttackToLongRange',
   'applyWolfCommanderRangeTargetAdjustment', 'applyWolfCommanderTargetRerolls', 'assignWolfRangeTargets',
-  'chooseBoaMissionReclamationOpportunity', 'clearTurnAdvanceInterstitial', 'commitPdfFighterAceCombat',
+  'commitPdfFighterAceCombat',
   'commitWolfBoardingDefenceChoice', 'commitWolfBoardingSpecialChoice', 'commitWolfCommanderAttackDial',
   'commitWolfEscortRangeActionChoice', 'commitWolfFighterRangeActionChoice', 'commitWolfForceFieldChoice',
-  'commitWolfRangeActionChoice', 'commitWolfRangeSupportActionChoice', 'completeShuttleArrival', 'confirmFleetPartition',
+  'commitWolfRangeActionChoice', 'commitWolfRangeSupportActionChoice', 'confirmFleetPartition',
   'confirmSetup', 'dealPrivateInitialCards', 'declareWolfAttack', 'deliverWolfCultIntelligence',
   'evacuateShuttleSurvivorsCommand', 'finishWolfCommanderTargetingRerolls', 'fleeDestroyedShip', 'jumpShip', 'kickPlayer',
   'moveShipToLocation', 'passWolfFighterLaunchChoice', 'popShipConfetti', 'requestScout', 'resolveShipMutiny',
-  'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage', 'retargetShuttleTransit', 'rollHummingbirdHarvest',
+  'resolveWolfConsoleSabotage', 'retargetShuttleTransit', 'rollHummingbirdHarvest',
   'runMaintenance', 'sendScoutTaxiCourier', 'sendScoutTaxiTransfer', 'setEmergencyTimerPaused', 'setWolfAttackWindow',
   'shareKnownSystemDetails', 'stageWolfAttackPreparation', 'startGame', 'submitCivilUnrestGrievance',
-  'submitWolfHomingBeacon', 'submitWolfIntelligence', 'submitWolfSupplySabotage', 'activateEndeavourEcmDevice',
+  'submitWolfHomingBeacon', 'submitWolfIntelligence', 'submitWolfSupplySabotage',
 ];
 
 /**
