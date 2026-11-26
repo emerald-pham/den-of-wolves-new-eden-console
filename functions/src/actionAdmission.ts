@@ -1760,6 +1760,19 @@ export const ACTION_ADMISSION = {
       'enabled, live Coordination window; expectedCycle also compared.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
   },
+  refreshWolfAttackDecisionSummaryOnPlayerChange: {
+    actor: [],
+    trigger: 'document-write',
+    wolfAttack: { exception: 'It runs the attack\'s own continuation, as advanceWolfAttackLifecycle does: it acts ' +
+      'only while an attack is declared with airspace locked, and does nothing otherwise.' },
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Runs on each write of a player record that changes its connection, kick, replacement, console, ' +
+      'role, seat or fleet group; then, as the lifecycle trigger does, re-reads the session and attack in its ' +
+      'transaction, refreshes the facilitator\'s decision summary and advances a step only while the attack\'s ' +
+      'turn and revision match the live session in its restricted airspace phase with no timer pause, otherwise ' +
+      'it changes nothing.',
+  },
   refreshPresence: {
     actor: [['active-player']],
     wolfAttack: 'allowed',
