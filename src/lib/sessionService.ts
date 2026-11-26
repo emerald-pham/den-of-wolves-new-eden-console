@@ -4,7 +4,7 @@ import { commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
 import { signInAnonymously } from 'firebase/auth';
 import { auth } from './firebase';
 import { causeOutcomeUnknown, CommandFailure } from './commandClient';
-import { callableCommandTransport, transportCallable, type CommandTransport } from './callableCommandTransport';
+import { callableCommandTransport, type CommandTransport } from './callableCommandTransport';
 import {
   isCleanupCommand, selectGmAccessAuthenticated, selectHasLiveServerSnapshot, useSessionStore,
 } from '@/store/useSessionStore';
@@ -355,11 +355,16 @@ export function setSessionCommandTransport(transport: CommandTransport): () => v
   return () => { sessionCommandTransport = previous; };
 }
 
-/** A named callable on the session transport, read when the call is made. */
+/**
+ * A named callable on the session transport, read when the call is made, in
+ * the `{ data }` reply shape the session module's parsers expect.
+ */
 function commandCallable<Payload, Reply = unknown>(
   callable: string,
 ): (payload: Payload) => Promise<{ readonly data: Reply }> {
-  return transportCallable<Payload, Reply>(callable, sessionCommandTransport);
+  return async (payload) => ({
+    data: await sessionCommandTransport.call(callable, payload as Readonly<Record<string, unknown>>) as Reply,
+  });
 }
 
 function commandId(): string {
