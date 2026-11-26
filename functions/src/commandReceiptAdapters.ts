@@ -31,6 +31,15 @@ export function attackViewRevision(
   };
 }
 
+/** The stale reply its assessment built; only a stale assessment has one. */
+function assessedStale<S>(assess: () => Readonly<{ stale?: S }>): () => S {
+  return () => {
+    const { stale } = assess();
+    if (stale === undefined) throw new Error('A stale declared revision needs a stale assessment.');
+    return stale;
+  };
+}
+
 /**
  * The declared revision of an action that answers a stale view without a
  * receipt. Its compare-and-set over every
@@ -43,13 +52,24 @@ export function unstoredStaleRevision<S>(
 ) {
   return {
     get current() { return assess().current; },
-    stale: (): S => {
-      const { stale } = assess();
-      if (stale === undefined) throw new Error('A stale declared revision needs a stale assessment.');
-      return stale;
-    },
+    stale: assessedStale(assess),
     unstored: true as const,
     ...(fields ? { fields } : {}),
+  };
+}
+
+/**
+ * The same assessment declared as a further revision field, for an action
+ * whose primary revision is another one, such as a dock compared first.
+ */
+export function unstoredStaleField<S>(
+  assess: () => Readonly<{ current: number; stale?: S }>,
+  expected: unknown,
+): CommandRevisionField<S> {
+  return {
+    expected,
+    get current() { return assess().current; },
+    stale: assessedStale(assess),
   };
 }
 

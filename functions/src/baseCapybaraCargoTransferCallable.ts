@@ -3,7 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import type { CommandFingerprint } from './commandIdempotency';
 import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
-import { readOnce, type UnstoredStaleAssessment } from './commandReceiptAdapters';
+import { readOnce, unstoredStaleField, type UnstoredStaleAssessment } from './commandReceiptAdapters';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
 import { playerRecordMeets, requireSignedInUid } from './actor';
 import {
@@ -349,17 +349,7 @@ export const transferBaseCapybaraCargo = onCall<{
           },
           stale: () => failClosed('The Capybara dock changed. Refresh before transferring.'),
           unstored: true,
-          fields: {
-            expectedRevision: {
-              expected: command.expectedRevision,
-              get current() { return assess().current; },
-              stale: () => {
-                const { stale } = assess();
-                if (stale === undefined) throw new Error('A stale cargo revision needs a stale assessment.');
-                return stale;
-              },
-            },
-          },
+          fields: { expectedRevision: unstoredStaleField(assess, command.expectedRevision) },
         },
       },
       fingerprint,
