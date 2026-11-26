@@ -14,7 +14,7 @@ import {
   type AdmissionPath,
   type DeclaredActionName,
 } from './actionAdmission';
-import { admitActor, type ActorDenial, type ActorSnapshots } from './actor';
+import { admitActor, signedInUid, type ActorDenial, type ActorSnapshots } from './actor';
 import { commandError, REQUEST_RECOVERY_GUIDANCE, type CommandErrorKind } from './commandErrors';
 import {
   commandReceiptDisposition,
@@ -35,7 +35,8 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * 5. refuse an audit, or a record the action writes beside its receipt, that
  *    has no bound receipt (an action outside the audit contract reads no audit);
  * 6. run the action's call-site preconditions, then its declared Wolf-attack
- *    hold and revision rule;
+ *    hold and revision rule, then refuse a record keyed by the revision the
+ *    command commits that has no bound receipt;
  * 7. run the action's domain step, which commits or is a terminal no-op;
  * 8. write the domain writes, audit, facilitator detail and receipt together.
  *
@@ -249,6 +250,14 @@ export type CommandReceiptInput<R> = Readonly<{
    */
   unboundRecords?: readonly string[];
   /**
+   * Documents the action writes together with its receipt whose id is the
+   * revision the command commits, not its request id. A stale request names
+   * the record its successor wrote, so one found is refused as a legacy
+   * unbound command only once a new command has passed its preconditions,
+   * Wolf-attack hold and revision rule; a stale request hears its stale reply.
+   */
+  revisionKeyedUnboundRecords?: readonly string[];
+  /**
    * Shape a replayed reply from the stored one and the stored receipt's
    * `createdAt`, such as filling a time older releases did not store. The
    * stored receipt is never rewritten.
@@ -399,6 +408,19 @@ function admissionDenied(
 
 function isFacilitatorPath(path: AdmissionPath): boolean {
   return path.includes('verified-facilitator') || path.includes('gm-role');
+}
+
+/**
+ * The caller's uid for a callable on this module: the signed-in uid every
+ * declared actor path requires implicitly. A request with none is refused with
+ * the module's shared unauthenticated denial before the action reads anything,
+ * so no callable on the module checks sign-in by hand. An action may keep the
+ * sign-in wording its players already see.
+ */
+export function commandCallerUid(auth: { readonly uid?: unknown } | null | undefined, wording?: string): string {
+  const uid = signedInUid(auth);
+  if (uid !== undefined) return uid;
+  throw admissionDenied('unauthenticated', undefined, wording === undefined ? undefined : { unauthenticated: wording });
 }
 
 /**
@@ -553,9 +575,20 @@ async function runDeclaredStep<R>(
   attack: CommandReceiptSnapshot | undefined,
   label: string,
   expectedRevision: unknown,
+  revisionKeyedUnbound: readonly CommandReceiptSnapshot[],
   step: () => CommandStepResult<R> | Promise<CommandStepResult<R>>,
 ): Promise<CommandStepResult<R>> {
-  return checkDeclared(row, admission, attack, label, expectedRevision) ?? await step();
+  const stale = checkDeclared(row, admission, attack, label, expectedRevision);
+  if (stale) return stale;
+  refuseUnbound(revisionKeyedUnbound, label);
+  return step();
+}
+
+/** A record the action writes with its receipt, found without that receipt. */
+function refuseUnbound(records: readonly CommandReceiptSnapshot[], label: string): void {
+  if (records.some((snapshot) => snapshot.exists)) {
+    throw conflict(`This ${label} request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`);
+  }
 }
 
 function applyWrites(tx: CommandReceiptTransaction, writes: readonly CommandWrite[]): void {
@@ -605,7 +638,7 @@ export async function runCommandWithoutReceipt<R>(
   const attack = row.wolfAttack === 'allowed'
     ? undefined
     : await tx.get(db.doc(`sessions/${command.sessionId}/wolfAttackState/current`));
-  const result = await runDeclaredStep(row, input.admission, attack, label, command.expectedRevision, input.step);
+  const result = await runDeclaredStep(row, input.admission, attack, label, command.expectedRevision, [], input.step);
   if (result.kind === 'commit') {
     if (result.audit !== undefined) throw new Error(`A ${label} command with no request id cannot carry an audit.`);
     applyWrites(tx, result.writes);
@@ -674,15 +707,17 @@ async function runEnvelope<R>(
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
   const audited = input.audit;
   const unboundPaths = input.unboundRecords ?? [];
+  const revisionKeyedPaths = input.revisionKeyedUnboundRecords ?? [];
   const legacyPaths = input.legacyRequestIds ? legacyCommandPaths(sessionId, requestId) : [];
   const ownLegacy = input.legacyReceipt;
   // An action with no standardized audit never reads one, as before the module.
-  const [[receipt, unbound, legacy, ownLegacyReceipt], audit, attack] = await Promise.all([
+  const [[receipt, unbound, legacy, ownLegacyReceipt, revisionKeyedUnbound], audit, attack] = await Promise.all([
     Promise.all([
       reader.get(receiptRef),
       Promise.all(unboundPaths.map((path) => reader.get(db.doc(path)))),
       Promise.all(legacyPaths.map((path) => reader.get(db.doc(path)))),
       ownLegacy ? reader.get(db.doc(ownLegacy.path)) : Promise.resolve(undefined),
+      Promise.all(revisionKeyedPaths.map((path) => reader.get(db.doc(path)))),
     ]),
     input.audit ? reader.get(auditRef) : Promise.resolve(undefined),
     row.wolfAttack === 'allowed' || (!writer && !input.checkNew)
@@ -720,16 +755,18 @@ async function runEnvelope<R>(
   if (ownLegacy && ownLegacyReceipt?.exists) return { outcome: 'replayed', reply: ownLegacy.replay(ownLegacyReceipt) };
 
   if (audit?.exists) throw conflict(`This ${label} request has a standardized audit without its bound receipt.`);
-  if (unbound.some((snapshot) => snapshot.exists)) {
-    throw conflict(`This ${label} request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`);
-  }
+  refuseUnbound(unbound, label);
   if (!writer) {
-    if (input.checkNew) checkDeclared(row, input.admission, attack, label, fingerprint.expectedRevision);
+    if (input.checkNew && !checkDeclared(row, input.admission, attack, label, fingerprint.expectedRevision)) {
+      refuseUnbound(revisionKeyedUnbound, label);
+    }
     return undefined;
   }
   const tx = writer;
 
-  const result = await runDeclaredStep(row, input.admission, attack, label, fingerprint.expectedRevision, input.step);
+  const result = await runDeclaredStep(
+    row, input.admission, attack, label, fingerprint.expectedRevision, revisionKeyedUnbound, input.step,
+  );
   if (result.kind === 'stale-unstored') return { outcome: 'stale', reply: result.reply };
   if (result.kind === 'commit') {
     if ((input.audit === undefined) !== (result.audit === undefined)) {

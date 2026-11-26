@@ -72,7 +72,8 @@ export type ActorDecision =
   | Readonly<{ admitted: true; uid: string }>
   | Readonly<{ admitted: false; denial: ActorDenial }>;
 
-function signedInUid(auth: { readonly uid?: unknown } | null | undefined): string | undefined {
+/** The signed-in uid a callable request carries, if any; it refuses nothing. */
+export function signedInUid(auth: { readonly uid?: unknown } | null | undefined): string | undefined {
   return typeof auth?.uid === 'string' && auth.uid.length > 0 ? auth.uid : undefined;
 }
 
@@ -158,10 +159,31 @@ export function playerRecordMeets(
 }
 
 /**
- * Return the signed-in uid or refuse with the action's own unauthenticated
- * message, so each action keeps the wording players already see.
+ * A session member who can still take part: the record exists, is connected,
+ * is not kicked and has fresh presence (a legacy record with no last-seen time
+ * passes). It asks nothing of role or escape state. This is a fact about a
+ * player record (a crew member, a target, a console holder, a GM instance's
+ * owner), not an admission: a callable on the command-receipt module admits
+ * its caller through its declared actor paths.
  */
-export function requireSignedInUid(auth: { readonly uid?: unknown } | null | undefined, message: string): string {
+export function isActiveSessionMember(player: ActorRecord, now: Date = new Date()): boolean {
+  return playerRecordMeets(['active-player'], player, now);
+}
+
+/** The sign-in wording shared by every action that names none of its own. */
+const SIGN_IN_TO_JOIN = 'Sign in before joining a session.';
+
+/**
+ * Return the signed-in uid or refuse with the action's own unauthenticated
+ * message, so each action keeps the wording players already see. It is the
+ * one uid helper for declared exceptions and exports that are not game
+ * actions; a callable on the command-receipt module takes its caller's uid
+ * from that module (`commandCallerUid`).
+ */
+export function requireSignedInUid(
+  auth: { readonly uid?: unknown } | null | undefined,
+  message: string = SIGN_IN_TO_JOIN,
+): string {
   const uid = signedInUid(auth);
   if (uid === undefined) throw commandError('unauthenticated', message, 'unauthenticated');
   return uid;

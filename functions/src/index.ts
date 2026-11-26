@@ -232,7 +232,6 @@ import {
   requireAwayMissionDiscardReadyRequest,
   requireAwayMissionCardDiscardRequest,
   requireSessionSeatRequest,
-  requireUid,
   requireSetupConfirmationRequest,
   requirePressDispatchDismissalRequest,
   requirePressDispatchRequest,
@@ -809,8 +808,8 @@ import {
   type CommandStepResult,
   type CommandWrite,
 } from './commandReceipt';
-import { NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, replayCommandReceipt } from './commandReceipt';
-import { admitActor, playerRecordMeets, type ActorSnapshots } from './actor';
+import { commandCallerUid, NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, replayCommandReceipt } from './commandReceipt';
+import { admitActor, isActiveSessionMember, playerRecordMeets, requireSignedInUid, type ActorSnapshots } from './actor';
 import {
   attackViewRevision, readOnce, receiptBoundReplayAudit, unstoredStaleRevision, type UnstoredStaleAssessment,
 } from './commandReceiptAdapters';
@@ -900,14 +899,12 @@ const sameTableTradeCallables = createSameTableTradeCallables({
 
 const gorgoneionMissionSupportCallables = createGorgoneionMissionSupportCallables({
   db,
-  isActivePlayer: (player) => isActivePlayer(player as DocumentSnapshot),
   serverTimestamp: () => FieldValue.serverTimestamp(),
 });
 
 const boaChoices = createBoaChoiceStore(db);
 const boaMissionReclamationCallables = createBoaMissionReclamationCallables({
   db,
-  isActivePlayer: (player) => isActivePlayer(player as DocumentSnapshot),
   serverTimestamp: () => FieldValue.serverTimestamp(),
 });
 
@@ -1054,7 +1051,6 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
     },
   },
   serverTimestamp: () => FieldValue.serverTimestamp(),
-  isActivePlayer: (player) => isActivePlayer(player as DocumentSnapshot),
   requireActiveGm: async (transaction, sessionId, uid, instanceId) => {
     await requireFacilitatorInstance(transaction as Transaction, sessionId, uid, instanceId);
   },
@@ -1141,7 +1137,6 @@ const permissionedDismantlingCallables = createPermissionedDismantlingCallables(
 
 const voyage33MovementCallables = createVoyage33MovementCallables({
   db,
-  requireUid,
   requireShipCounterAuthority,
   serverTimestamp: () => FieldValue.serverTimestamp(),
   deleteField: () => FieldValue.delete(),
@@ -1197,7 +1192,6 @@ function writeVoyageMovementAuthority(
 
 const smallShipJumpCallables = createSmallShipJumpCallables({
   db,
-  requireUid,
   requireSmallShipCaptainAuthority,
   requireSmallShipMode,
   serverTimestamp: () => FieldValue.serverTimestamp(),
@@ -1241,7 +1235,6 @@ function voyage33HostMovementState(
 
 const getBoardingSecurityTeamLocationsCallable = createBoardingSecurityTeamCallable({
   db,
-  requireUid,
   requireFacilitatorInstance,
 });
 
@@ -3808,16 +3801,6 @@ function isKickedPlayer(player: DocumentSnapshot): boolean {
   return player.exists && player.get('kickedAt') !== undefined && player.get('kickedAt') !== null;
 }
 
-function isActivePlayer(player: DocumentSnapshot): boolean {
-  if (!isConnectedPlayer(player)) return false;
-  const lastSeenAt = player.get('lastSeenAt');
-  // All current player records carry this timestamp. Keeping old records
-  // without it usable avoids evicting a legacy table during migration.
-  if (lastSeenAt === undefined) return true;
-  return lastSeenAt instanceof Timestamp &&
-    !isPresenceStale(lastSeenAt.toDate(), new Date());
-}
-
 /**
  * A reconnect gets a new identity generation so an older queued disconnect
  * cannot clean up the membership created by that reconnect. Legacy player
@@ -3917,7 +3900,7 @@ function liveGmInstanceDocs(
     const uid = instance.get('uid');
     if (typeof uid !== 'string') return false;
     const owner = playersByUid.get(uid);
-    if (!owner || !isActivePlayer(owner) || owner.get('role') !== 'gm') return false;
+    if (!owner || !isActiveSessionMember(owner) || owner.get('role') !== 'gm') return false;
     return isLiveSetupGm({
       id: instance.id,
       uid,
@@ -3933,7 +3916,7 @@ function isLiveGmInstance(
   uid: string,
 ): boolean {
   if (!instance.exists || instance.get('uid') !== uid ||
-      !isActivePlayer(player) || player.get('role') !== 'gm') return false;
+      !isActiveSessionMember(player) || player.get('role') !== 'gm') return false;
   return isLiveSetupGm({
     id: typeof instance.id === 'string' ? instance.id : '',
     uid,
@@ -3962,7 +3945,7 @@ function hasPressSeat(player: DocumentSnapshot): boolean {
 }
 
 function isAuthoritativePressHolder(player: DocumentSnapshot): boolean {
-  return isActivePlayer(player) && player.get('role') === 'player' &&
+  return isActiveSessionMember(player) && player.get('role') === 'player' &&
     player.get('activeConsoleRoleId') === 'press-officer' && !hasCoreStation(player);
 }
 
@@ -4744,7 +4727,7 @@ async function membershipIsActive(
   if (!sessionId) return false;
   const player = await tx.get(db.doc(`sessions/${sessionId}/players/${uid}`));
   const lastSeenAt = player.get('lastSeenAt') as Timestamp | undefined;
-  return isActivePlayer(player) && (
+  return isActiveSessionMember(player) && (
     lastSeenAt === undefined ||
     (lastSeenAt instanceof Timestamp && !isPresenceStale(lastSeenAt.toDate(), new Date()))
   );
@@ -4948,7 +4931,7 @@ export const createSession = onCall<{
   options?: unknown;
 }>(
   async (request) => {
-    const uid = requireUid(request.auth);
+    const uid = requireSignedInUid(request.auth);
     const creation = requireSessionCreationRequest(request.data ?? {});
     const name = cleanName(request.data?.name, 'New session', 80);
     const displayName = cleanName(request.data?.displayName, 'GM', 40);
@@ -5405,14 +5388,6 @@ function vesselActionFingerprint(
   return { action, sessionId, requestId, actorUid, instanceId, expectedRevision, payload };
 }
 
-function rejectLegacyEventReplay(label: string): never {
-  throw commandError(
-    'failed-precondition',
-    `This ${label} request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`,
-    'conflict',
-  );
-}
-
 function isCastingMutationResult(value: unknown, sessionId: string): value is CastingMutationResult {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const result = value as Record<string, unknown>;
@@ -5684,7 +5659,7 @@ export const confirmSetup = onCall<{
   wolfCultEnabled?: unknown;
   activeRoleIds?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const command = requireSetupConfirmationRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
   const requestRef = db.doc(`sessions/${command.sessionId}/setupMutationRequests/${command.requestId}`);
@@ -6028,7 +6003,7 @@ async function requireFacilitatorInstance(
     }
     : null;
   if (
-    !isActivePlayer(player) || player.get('role') !== 'gm' ||
+    !isActiveSessionMember(player) || player.get('role') !== 'gm' ||
     liveInstance === null || liveInstance.uid !== uid ||
     !isLiveSetupGm(liveInstance)
   ) {
@@ -6096,7 +6071,7 @@ const castingCompanionCommands = createCastingCommands({
   requireGm: requireFacilitatorInstance,
   emulator: process.env.FUNCTIONS_EMULATOR === 'true',
   verifyIdentity: async request => {
-    const uid = requireUid(request.auth);
+    const uid = requireSignedInUid(request.auth);
     const raw = request as typeof request & { rawRequest?: { headers?: { authorization?: string } } };
     const authorization = raw.rawRequest?.headers?.authorization;
     if (!authorization?.startsWith('Bearer ')) throw new HttpsError('unauthenticated', 'unauthenticated');
@@ -6135,7 +6110,7 @@ export const setFacilitatorResponsibility = onCall<{
   mode?: unknown;
   targetInstanceId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const responsibility = requireFacilitatorResponsibilityRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${responsibility.sessionId}`);
   const instancesRef = db.collection(`sessions/${responsibility.sessionId}/gmInstances`);
@@ -6389,7 +6364,7 @@ export const startGame = onCall<{
   requestId?: unknown;
   expectedSetupRevision?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const start = requireGameStartRequest(request.data ?? {});
   const fingerprint: StartRequestFingerprint = {
     sessionId: start.sessionId,
@@ -7042,7 +7017,7 @@ function shuttleControlOwner(players: readonly DocumentSnapshot[], shuttleId: st
 
 /** The shuttle's recipient: an active player record, or undefined. */
 function connectedShuttleRecipient(players: readonly DocumentSnapshot[], targetUid: string): DocumentSnapshot | undefined {
-  const target = players.filter(isActivePlayer).find((player) => player.id === targetUid);
+  const target = players.filter((player) => isActiveSessionMember(player)).find((player) => player.id === targetUid);
   return target?.get('role') === 'player' ? target : undefined;
 }
 
@@ -7056,7 +7031,7 @@ export const transferShuttleControlCommand = onCall<{
   targetUid?: unknown;
   expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const occurredAt = new Date().toISOString();
   const raw = request.data;
   const allowedKeys = new Set([
@@ -7412,7 +7387,7 @@ export const transferShuttleCargoCommand = onCall<{
   sessionId?: unknown; requestId?: unknown; shuttleId?: unknown; resourceId?: unknown;
   direction?: unknown; amount?: unknown; expectedControlRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'requestId', 'shuttleId', 'resourceId', 'direction', 'amount',
@@ -7643,7 +7618,7 @@ export const rechargeHostConsoleFromShuttle = onCall<{
   expectedControlRevision?: unknown; expectedMaintenanceRevision?: unknown; expectedCycle?: unknown;
   productionScrap?: unknown; productionOreAmount?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'requestId', 'shuttleId', 'consoleId', 'expectedHostShipId',
@@ -7987,7 +7962,7 @@ export const repairConsolesFromBlacksmith = onCall<{
   expectedRepairRevision?: unknown; expectedCycle?: unknown; expectedHostShipId?: unknown;
   systemIds?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'requestId', 'expectedControlRevision', 'expectedRepairRevision',
@@ -8269,7 +8244,7 @@ export const repairConsolesFromPhilia = onCall<{
   expectedRepairRevision?: unknown; expectedCycle?: unknown; expectedHostShipId?: unknown;
   systemIds?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'requestId', 'expectedControlRevision', 'expectedRepairRevision',
@@ -8528,7 +8503,7 @@ export const repairConsolesFromMacaw = onCall<{
   expectedRepairRevision?: unknown; expectedCycle?: unknown; expectedHostShipId?: unknown;
   systemIds?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = parseMacawRepairCallableCommand(request.data);
   if (!data) throw new HttpsError('invalid-argument', 'Invalid Macaw repair request.');
   const fingerprint = macawRepairCommandFingerprint(uid, data);
@@ -8713,7 +8688,7 @@ export const recycleWithBoa = onCall<{
   expectedControlRevision?: unknown; expectedRecyclingRevision?: unknown;
   expectedCycle?: unknown; expectedHostShipId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = parseBoaRecyclingCallableCommand(request.data);
   if (!data) throw new HttpsError('invalid-argument', 'Invalid Boa recycling request.');
   const fingerprint = boaRecyclingCommandFingerprint(uid, data);
@@ -8959,7 +8934,7 @@ type ChacauRepairReply = Readonly<{
 
 /** Repair one or two damaged consoles through Chacau's Refinery 124 authority. */
 export const repairConsolesFromChacau = onCall(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = parseChacauRepairCallableCommand(request.data);
   if (!data) throw new HttpsError('invalid-argument', 'Invalid Chacau repair request.');
   const fingerprint = chacauRepairCommandFingerprint(uid, data);
@@ -9227,7 +9202,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
   expectedCycle?: unknown;
   targets?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowedKeys = new Set([
     'sessionId', 'requestId', 'expectedHostShipId', 'expectedControlRevision', 'expectedUpgradeRevision',
@@ -9522,7 +9497,7 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
   amount?: unknown; expectedControlRevision?: unknown; expectedCycle?: unknown;
   expectedEvacuationRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'requestId', 'shuttleId', 'destinationShipId', 'amount',
@@ -9793,7 +9768,7 @@ export const requestShuttleDeparture = onCall<{
   expectedControlRevision?: unknown;
   expectedCycle?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'requestId', 'shuttleId', 'destinationShipId',
@@ -9982,7 +9957,7 @@ export const beginShuttleTransit = onCall<{
   expectedControlRevision?: unknown;
   expectedCycle?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'requestId', 'shuttleId', 'expectedDepartureRequestId',
@@ -10179,7 +10154,7 @@ export const retargetShuttleTransit = onCall<{
   expectedControlRevision?: unknown;
   expectedCycle?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'requestId', 'shuttleId', 'transitRequestId', 'destinationShipId',
@@ -10473,7 +10448,7 @@ export const dealPrivateInitialCards = onCall<{
   missionLeaderUid?: unknown;
   participantUids?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const command = requireAwayMissionCardDealRequest(request.data ?? {});
   const eventRef = db.doc(`sessions/${command.sessionId}/events/mission-cards-dealt-${command.requestId}`);
   const opportunityRef = db.doc(missionOpportunityDocumentPath(command.sessionId, command.opportunityId));
@@ -11259,7 +11234,7 @@ export const openPrivateMissionDiscards = onCall<{
   expectedSetupRevision?: unknown;
   missionId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const command = requireAwayMissionDiscardReadyRequest(request.data ?? {});
   const eventRef = db.doc(`sessions/${command.sessionId}/events/mission-discards-opened-${command.requestId}`);
   const missionRef = db.doc(
@@ -11451,7 +11426,7 @@ export const discardPrivateMissionCard = onCall<{
   missionId?: unknown;
   cardId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const command = requireAwayMissionCardDiscardRequest(request.data ?? {});
   const eventRef = db.doc(`sessions/${command.sessionId}/events/mission-card-discarded-${command.requestId}`);
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
@@ -11626,7 +11601,7 @@ export const setShipPreference = onCall<{
   requestId?: unknown;
   shipId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const preference = requireCastingPreferenceRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${preference.sessionId}`);
   const playerRef = db.doc(`sessions/${preference.sessionId}/players/${uid}`);
@@ -11710,7 +11685,7 @@ export const assignRole = onCall<{
   targetUid?: unknown;
   roleId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const assignment = requireRoleAssignmentRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${assignment.sessionId}`);
   const eventRef = db.doc(`sessions/${assignment.sessionId}/events/${assignment.requestId}`);
@@ -11841,7 +11816,7 @@ export const releaseRole = onCall<{
   requestId?: unknown;
   targetUid?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const release = requireRoleReleaseRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${release.sessionId}`);
   const eventRef = db.doc(`sessions/${release.sessionId}/events/${release.requestId}`);
@@ -12088,7 +12063,7 @@ export const setReplacementEligibility = onCall<{
   expectedRevision?: unknown;
   expectedSetupRevision?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const decision = requireReplacementEligibilityRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${decision.sessionId}`);
   const targetRef = db.doc(`sessions/${decision.sessionId}/players/${decision.targetUid}`);
@@ -12220,7 +12195,7 @@ export const assignReplacementRole = onCall<{
   expectedRevision?: unknown;
   expectedSetupRevision?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const assignment = requireReplacementAssignmentRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${assignment.sessionId}`);
   const targetRef = db.doc(`sessions/${assignment.sessionId}/players/${assignment.targetUid}`);
@@ -12498,7 +12473,7 @@ function isCanonicalLoyaltyHolder(
   players: readonly DocumentSnapshot[],
   activeRoleIds: readonly string[],
 ): boolean {
-  if (!player || !player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player') {
+  if (!player || !player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player') {
     return false;
   }
   const assignedRoleId = player.get('assignedRoleId');
@@ -12563,7 +12538,7 @@ function loyaltyCensusEntryFromSecret(
   if (!uid || !hasExactPrivateSecretAudience(secret, uid)) return null;
   const holder = players.find((candidate) => candidate.id === uid);
   const eligibleCoreHolder = isPersistedCanonicalLoyaltyHolder(holder, uid, players, activeRoleIds);
-  const eligiblePressHolder = Boolean(holder && isActivePlayer(holder) && holder.get('role') === 'player' && hasPressState(holder));
+  const eligiblePressHolder = Boolean(holder && isActiveSessionMember(holder) && holder.get('role') === 'player' && hasPressState(holder));
   if (!eligibleCoreHolder && !eligiblePressHolder) return null;
   const payload = secret.get('payload');
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null;
@@ -12806,7 +12781,7 @@ export const setFacilitatorCensusNote = onCall<{
   targetUid?: unknown;
   note?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireFacilitatorCensusNoteRequest(request.data ?? {});
   const censusRef = db.doc(`sessions/${change.sessionId}/loyaltyCensus/current`);
   const auditRef = db.doc(`sessions/${change.sessionId}/loyaltyCensus/current/audit/${change.requestId}`);
@@ -12951,7 +12926,7 @@ export const calculateArrestPosse = onCall<{
   defenders?: unknown;
   adjustment?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const calculation = requireArrestPosseCalculationRequest(request.data ?? {});
   const currentRef = db.doc(`sessions/${calculation.sessionId}/arrestPosseCalculations/current`);
   const censusRef = db.doc(`sessions/${calculation.sessionId}/loyaltyCensus/current`);
@@ -13148,7 +13123,7 @@ export const resolveArrestPosse = onCall<{
   sessionId?: unknown; instanceId?: unknown; requestId?: unknown; expectedCycle?: unknown;
   expectedRevision?: unknown; targetUid?: unknown; presentPlayerUids?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const command = arrestPosseOutcomeRequest(request.data ?? {});
   const currentRef = db.doc(`sessions/${command.sessionId}/arrestPosseCalculations/current`);
   const targetRef = db.doc(`sessions/${command.sessionId}/players/${command.targetUid}`);
@@ -13340,7 +13315,7 @@ export const resolveArrestCaseDisposition = onCall<{
   expectedCycle?: unknown; expectedRevision?: unknown; expectedSetupRevision?: unknown;
   disposition?: unknown; ruling?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const command = arrestCaseDispositionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
   const caseRef = db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}`);
@@ -13505,7 +13480,7 @@ function isVipHostVisitResult(value: unknown, sessionId: string): value is VipHo
 export const attestVipHostVisit = onCall<{
   sessionId?: unknown; instanceId?: unknown; requestId?: unknown; expectedCycle?: unknown; shipId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'instanceId', 'requestId', 'expectedCycle', 'shipId'];
   if (!isRecord(raw) || Object.keys(raw).length !== allowed.length ||
@@ -13637,7 +13612,7 @@ export const rerollHostedShipMaintenance = onCall<{
   expectedGrantRevision?: unknown; expectedMaintenanceRevision?: unknown; dieIndex?: unknown;
   instanceId?: unknown; consoleRoleId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'shipId', 'requestId', 'expectedCycle', 'expectedGrantRevision',
     'expectedMaintenanceRevision', 'dieIndex', 'instanceId', 'consoleRoleId']);
@@ -14005,7 +13980,7 @@ function isPdfFighterAceFatalReplay(
 }
 
 function currentPdfFighterAce(player: DocumentSnapshot, uid: string): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementStatus') != null || player.get('replacementRoleId') !== 'pdf-fighter-ace' ||
       player.get('activeConsoleRoleId') !== null) {
     throw new HttpsError('permission-denied', 'Only the current P.D.F. Fighter Ace can use this action.');
@@ -14174,7 +14149,7 @@ function isPdfFighterAceCombatView(value: unknown, sessionId: string): value is 
 
 /** Return only opaque contact labels and the current range to the active Fighter Ace. */
 export const getPdfFighterAceCombatView = onCall<{ sessionId?: unknown }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).length !== 1 || !isCanonicalRequestId(raw.sessionId)) {
     throw new HttpsError('invalid-argument', 'A valid sessionId is required.');
@@ -14257,7 +14232,7 @@ function isPdfFighterAcePermissionView(value: unknown, sessionId: string): value
 export const getPdfFighterAcePermissionView = onCall<{
   sessionId?: unknown; sourceId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).length !== 2 || !isCanonicalRequestId(raw.sessionId) ||
       !isPdfFighterAceSourceId(raw.sourceId)) {
@@ -14277,7 +14252,7 @@ export const getPdfFighterAcePermissionView = onCall<{
   requireActiveGameplayPhase(session);
   requireUsableShip(session, sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis');
   const aceOwners = currentPdfFighterAceOwners(players.docs);
-  const ace = aceOwners.length === 1 && isActivePlayer(aceOwners[0]!) ? aceOwners[0] : undefined;
+  const ace = aceOwners.length === 1 && isActiveSessionMember(aceOwners[0]!) ? aceOwners[0] : undefined;
   let aceAvailable = false;
   if (ace && currentPlayerShipInGroups(ace, ace.id, fleetGroups.docs) === 'refinery-124' &&
       currentPlayerFleetGroupId(ace) === currentPlayerFleetGroupId(officer)) {
@@ -14318,7 +14293,7 @@ export const grantPdfFighterAcePermission = onCall<{
   sessionId?: unknown; requestId?: unknown; attackId?: unknown; expectedRevision?: unknown;
   sourceId?: unknown; fighterIndex?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'attackId', 'expectedRevision', 'sourceId', 'fighterIndex']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) ||
@@ -14520,7 +14495,7 @@ export const commitPdfFighterAceCombat = onCall<{
   targetId?: unknown; range?: unknown; sourceId?: unknown; fighterIndex?: unknown;
   permissionRequestId?: unknown; permissionRevision?: unknown; targetShift?: unknown; extraTargetId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'attackId', 'expectedRevision', 'targetId', 'range', 'sourceId',
     'fighterIndex', 'permissionRequestId', 'permissionRevision', 'targetShift', 'extraTargetId']);
@@ -14845,7 +14820,7 @@ function isWolfCultIntelligenceResult(
 
 /** The uids of the session's active facilitators, who see facilitator-only projections. */
 function activeFacilitatorUids(players: readonly DocumentSnapshot[]): string[] {
-  return players.filter((player) => isActivePlayer(player) && player.get('role') === 'gm').map((player) => player.id);
+  return players.filter((player) => isActiveSessionMember(player) && player.get('role') === 'gm').map((player) => player.id);
 }
 
 /** Deliver the four source-defined Wolf Cult facts to its current holder. */
@@ -14859,7 +14834,7 @@ export const deliverWolfCultIntelligence = onCall<{
   agentUid?: unknown;
   codeWord?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const intelligence = requireWolfCultIntelligenceRequest(request.data ?? {});
   const currentRef = db.doc(`sessions/${intelligence.sessionId}/wolfCultIntelligence/current`);
   const authorityRef = db.doc(`sessions/${intelligence.sessionId}/wolfCultIntelligenceAuthority/current`);
@@ -15105,7 +15080,7 @@ export const transitionCrisis = onCall<{
   deliveryPressure?: unknown;
   formalAnnouncement?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const crisis = requireCrisisTransitionRequest(request.data ?? {});
   const currentRef = db.doc(`sessions/${crisis.sessionId}/crisisState/current`);
   const approachingVesselResponseRef = db.doc(`sessions/${crisis.sessionId}/approachingVesselResponses/current`);
@@ -15509,7 +15484,7 @@ export const setDiseaseQuarantine = onCall<{
   expectedCrisisRevision?: unknown;
   expectedQuarantineRevision?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'instanceId', 'requestId', 'action',
@@ -15757,7 +15732,7 @@ export const admitVoyage33 = onCall<{
   expectedRevision?: unknown;
   crisisId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const admissionRequest = requireVoyage33AdmissionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${admissionRequest.sessionId}`);
   const crisisRef = db.doc(`sessions/${admissionRequest.sessionId}/crisisState/current`);
@@ -16013,7 +15988,7 @@ export const recordApproachingVesselResponse = onCall<{
   contingencyObjectives?: unknown;
   rationale?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const decision = requireApproachingVesselResponseRequest(request.data ?? {});
   const crisisRef = db.doc(`sessions/${decision.sessionId}/crisisState/current`);
   const responseRef = db.doc(`sessions/${decision.sessionId}/approachingVesselResponses/current`);
@@ -16141,7 +16116,7 @@ export const recordZealotryResponse = onCall<{
   customResponse?: unknown;
   rationale?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const response = requireZealotryResponseRequest(request.data ?? {});
   const currentCrisisRef = db.doc(`sessions/${response.sessionId}/crisisState/current`);
   const currentResponseRef = db.doc(`sessions/${response.sessionId}/zealotryResponses/current`);
@@ -16319,7 +16294,7 @@ export const recordCivilUnrestResolution = onCall<{
   consequence?: unknown;
   rationale?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const response = requireCivilUnrestResolutionRequest(request.data ?? {});
   const currentCrisisRef = db.doc(`sessions/${response.sessionId}/crisisState/current`);
   const currentResolutionRef = db.doc(`sessions/${response.sessionId}/civilUnrestResolutions/current`);
@@ -16467,7 +16442,7 @@ export const submitCivilUnrestGrievance = onCall<{
   visibility?: unknown;
   text?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const grievance = requireCivilUnrestGrievanceRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${grievance.sessionId}`);
   const playerRef = db.doc(`sessions/${grievance.sessionId}/players/${uid}`);
@@ -16649,7 +16624,7 @@ export const authorArbourVision = onCall<{
   kind?: unknown;
   text?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const vision = requireArbourVisionRequest(request.data ?? {});
   const currentRef = db.doc(`sessions/${vision.sessionId}/arbourVisions/current`);
   const recipientRef = db.doc(`sessions/${vision.sessionId}/arbourVisions/${vision.targetUid}`);
@@ -16878,7 +16853,7 @@ export const authorFacilitatorRuleCall = onCall<{
   recipientUid?: unknown;
   supersedesCallId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const call = requireFacilitatorRuleCallRequest(request.data ?? {});
   const currentRef = db.doc(`sessions/${call.sessionId}/facilitatorRuleCalls/gm-current`);
   const historyRef = db.doc(`sessions/${call.sessionId}/facilitatorRuleCalls/history-${call.requestId}`);
@@ -17086,7 +17061,7 @@ export const setCandidatePlanCheckpoint = onCall<{
   requestId?: unknown;
   planExists?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireCandidatePlanCheckpointRequest(request.data ?? {});
   const navigationRef = navigationStateRef(change.sessionId);
   const fingerprint: CommandFingerprint = {
@@ -17262,7 +17237,7 @@ export const assignLoyalty = onCall<{
   suspicion?: unknown;
   partnerUid?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const assignment = requireLoyaltyAssignmentRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${assignment.sessionId}`);
   const targetRef = db.doc(`sessions/${assignment.sessionId}/players/${assignment.targetUid}`);
@@ -17568,7 +17543,7 @@ export const revealAndroidProof = onCall<{
   sessionId?: unknown;
   requestId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const disclosure = requireAndroidDisclosureRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${disclosure.sessionId}`);
   const playerRef = db.doc(`sessions/${disclosure.sessionId}/players/${uid}`);
@@ -17667,7 +17642,7 @@ async function groupNoteAuthority(tx: Transaction, sessionId: string, uid: strin
     tx.get(db.doc(`sessions/${sessionId}`)), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
     tx.get(db.collection(`sessions/${sessionId}/players`)), tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
   ]);
-  if (!session.exists || !isActivePlayer(player)) throw new HttpsError('permission-denied', 'An active session member is required.');
+  if (!session.exists || !isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'An active session member is required.');
   requireActiveGameplayPhase(session);
   const parsedGroups = movementPursuitFleetGroups(activeVesselIdsForSession(session), groups, players);
   const groupId = player.get('fleetGroupId');
@@ -17707,7 +17682,7 @@ function appendGroupNote(
 
 /** Server-only storage; every read rechecks the live audience after a partition. */
 export const readFleetGroupMessages = onCall(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const data = groupNoteRequest(request.data, false);
   return db.runTransaction(async tx => {
     const group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
@@ -17728,7 +17703,7 @@ const GROUP_NOTE_MEMBER_WORDING = politicsActorWording(
 );
 
 export const sendFleetGroupMessage = onCall(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = groupNoteRequest(request.data, true);
   const fingerprint: CommandFingerprint = { action: 'send-fleet-group-message', sessionId: data.sessionId,
     requestId: data.requestId!, actorUid: uid, instanceId: null, expectedRevision: null,
@@ -17801,7 +17776,7 @@ function isPdfNewsRelayReply(value: unknown): value is PdfNewsRelayReply {
  * The Press still decides whether and how to publish it.
  */
 export const relayPdfColonelNews = onCall(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = parsePdfNewsRelayRequest(request.data);
   const fingerprint: CommandFingerprint = { action: 'relay-pdf-colonel-news', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: null, expectedRevision: null,
@@ -17915,7 +17890,7 @@ function isFleetKnownSystemShareReply(value: unknown): value is FleetKnownSystem
 
 /** Deliver only server-known scan facts, directly into selected same-group ship projections. */
 export const shareKnownSystemDetails = onCall(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = parseFleetKnownSystemShareRequest(request.data);
   const fingerprint: CommandFingerprint = { action: 'share-known-system-details', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: null,
@@ -18072,13 +18047,13 @@ function parseFleetGroupNavigationRequest(raw: unknown): FleetGroupNavigationReq
 
 /** Return a current group-only map and server-time shuttle samples. */
 export const readFleetGroupNavigation = onCall(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const data = parseFleetGroupNavigationRequest(request.data);
   const gmView = data.viewerShipId !== undefined;
   // Every live page samples this roster-wide plot automatically. Establish
   // membership, then charge the member's own bucket before the collection scans.
   const preflightActor = await db.doc(`sessions/${data.sessionId}/players/${uid}`).get();
-  if (!isActivePlayer(preflightActor)) {
+  if (!isActiveSessionMember(preflightActor)) {
     throw new HttpsError('permission-denied', 'A current session member is required.');
   }
   await enforceExpensiveCallableRateLimit(db, { callableName: 'readFleetGroupNavigation', sessionId: data.sessionId, uid });
@@ -18090,7 +18065,7 @@ export const readFleetGroupNavigation = onCall(async request => {
       tx.get(db.collection(`sessions/${data.sessionId}/players`)),
       tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)),
     ]);
-    if (!session.exists || !isActivePlayer(actor)) {
+    if (!session.exists || !isActiveSessionMember(actor)) {
       throw new HttpsError('permission-denied', 'A current session member is required.');
     }
     if (gmView) {
@@ -18203,7 +18178,7 @@ export const readFleetGroupNavigation = onCall(async request => {
 
 /** One authorized courier round trip; this never opens ordinary cross-group reads. */
 export const sendScoutTaxiCourier = onCall(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'requestId', 'shuttleId', 'targetShipId', 'text',
     'expectedCycle', 'expectedControlRevision', 'expectedNavigationRevision', 'reconcileOnly'];
@@ -18487,7 +18462,7 @@ function scoutTaxiPartitionMembers(
 
 /** Commit one printed scout-taxi round trip and its selected passenger or fuel payload atomically. */
 export const sendScoutTaxiTransfer = onCall(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = parseFleetTaxiTransferRequest(request.data);
   const fingerprint: CommandFingerprint = { action: 'scout-taxi-transfer', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: null,
@@ -18723,7 +18698,7 @@ function isFleetPartitionReply(value: unknown): value is FleetPartitionReply {
 
 /** Confirm physical partitions from server coordinates; the browser cannot assign groups or pursuit. */
 export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: string; requestId: string; expectedNavigationRevision: number }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = request.data;
   if (!isRecord(data) || Object.keys(data).some(key => !['sessionId', 'instanceId', 'requestId', 'expectedNavigationRevision'].includes(key)) ||
       typeof data.sessionId !== 'string' || !/^[\w-]{1,128}$/.test(data.sessionId) ||
@@ -19031,7 +19006,7 @@ export const getCurrentMemberSession = onCall(async request => currentMemberSess
 /** Redeem a legacy four-digit or current six-digit code and register presence. */
 export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
   async (request) => {
-    const uid = requireUid(request.auth);
+    const uid = requireSignedInUid(request.auth);
     const joinCode = request.data?.joinCode ?? '';
     if (!isJoinCode(joinCode)) {
       throw new HttpsError('invalid-argument', 'Enter a complete session code.');
@@ -19288,7 +19263,7 @@ export const joinSession = onCall<{ joinCode?: string; displayName?: string }>(
 
 /** Refresh a locally remembered session after a browser reload or reopen. */
 export const resumeSession = onCall<{ sessionId?: string }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const { sessionId } = requireSessionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
@@ -19563,7 +19538,7 @@ function gmInstanceClaimedAtToken(value: unknown): string | undefined {
 
 /** Establish persistent GM access for this anonymous browser identity. */
 export const loginGmAccess = onCall<{ password?: string }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const { password } = requireGmAccessLoginRequest(request.data ?? {});
   if (!isGmAccessPassword(password)) {
     throw new HttpsError('permission-denied', 'GM access credentials rejected.');
@@ -19580,7 +19555,7 @@ export const logoutGmAccess = onCall<{
   sessionId?: string | null;
   instanceId?: string | null;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const logout = requireGmAccessLogoutRequest(request.data ?? {});
   const logoutSessionId = logout.sessionId;
   const logoutInstanceId = logout.instanceId;
@@ -19601,7 +19576,7 @@ export const logoutGmAccess = onCall<{
       tx.delete(gmShipConsoleWriteGrantRef(logoutSessionId, logoutInstanceId));
       const anotherOwnedInstance = activeInstances.docs.some((candidate) =>
         candidate.id !== logoutInstanceId && candidate.get('uid') === uid);
-      if (isActivePlayer(player) && !anotherOwnedInstance) {
+      if (isActiveSessionMember(player) && !anotherOwnedInstance) {
         tx.update(playerRef, { role: 'player' });
       }
     });
@@ -19619,7 +19594,7 @@ export const claimGmInstance = onCall<{
   resume?: true;
   expectedClaimedAt?: string;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const claim = requireGmClaimRequest(request.data ?? {});
   const accessRef = db.doc(`gmAccess/${uid}`);
   const sessionRef = db.doc(`sessions/${claim.sessionId}`);
@@ -19648,7 +19623,7 @@ export const claimGmInstance = onCall<{
       throw new HttpsError('permission-denied', 'Log in to GM access before claiming the GM console.');
     }
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
+    if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
     if (hasCoreSeat(player) || hasCoreAssignment(player)) {
       throw commandError('failed-precondition', 'Release your core station before joining as GM.', 'conflict');
     }
@@ -19754,7 +19729,7 @@ export const setGmShipConsoleWriteGrant = onCall<{
   enabled?: unknown;
   claimedAt?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const grant = requireGmShipConsoleWriteGrantRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${grant.sessionId}`);
   const playerRef = db.doc(`sessions/${grant.sessionId}/players/${uid}`);
@@ -19803,10 +19778,10 @@ export const setGmShipConsoleWriteGrant = onCall<{
 
 /** Return every active GM browser instance to a session member. */
 export const listGmInstances = onCall<{ sessionId?: string }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const { sessionId } = requireSessionRequest(request.data ?? {});
   const player = await db.doc(`sessions/${sessionId}/players/${uid}`).get();
-  if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
+  if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
   await enforceExpensiveCallableRateLimit(db, { callableName: 'listGmInstances', sessionId, uid });
   const instances = await db.collection(`sessions/${sessionId}/gmInstances`)
     .orderBy('claimedAt', 'asc')
@@ -19859,7 +19834,7 @@ async function removeGmInstanceWrites(
 
 /** Remove another active GM instance. The caller must itself be an active instance. */
 export const kickGmInstance = onCall(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data: unknown = request.data;
   const action = requireGmInstanceActionRequest(
     typeof data === 'object' && data !== null ? data : {},
@@ -19915,7 +19890,7 @@ export const kickGmInstance = onCall(async (request) => {
  * receipt after the released instance stopped being live.
  */
 export const releaseGmInstance = onCall(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const data: unknown = request.data;
   const action = requireGmInstanceActionRequest(
     typeof data === 'object' && data !== null ? data : {},
@@ -19948,7 +19923,7 @@ export const releaseGmInstance = onCall(async (request) => {
     // Releasing the final GM instance removes the very authority that sent
     // this command. Its still-active original member may recover only the
     // exact committed receipt; this never authorizes another mutation.
-    if (!liveCaller && !isActivePlayer(callerPlayer)) {
+    if (!liveCaller && !isActiveSessionMember(callerPlayer)) {
       throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
     }
     // Its own replay, kept by hand (see its admission row).
@@ -19982,7 +19957,7 @@ export const releaseGmInstance = onCall(async (request) => {
 
 /** Remove a player browser from this session and permanently deny its return. */
 export const kickPlayer = onCall(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data: unknown = request.data;
   const action = requirePlayerKickRequest(
     typeof data === 'object' && data !== null ? data : {},
@@ -20117,7 +20092,7 @@ export const triggerDradisContact = onCall<{
   sessionId?: string;
   instanceId?: string;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const action = requireGmInstanceRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${action.sessionId}`);
   const playerRef = db.doc(`sessions/${action.sessionId}/players/${uid}`);
@@ -20150,7 +20125,7 @@ export const setCapybaraEnabled = onCall<{
   instanceId?: string;
   capybaraEnabled?: boolean;
 }>(async (request) => {
-  requireUid(request.auth);
+  requireSignedInUid(request.auth);
   return rejectLegacySetupMutation();
 });
 
@@ -20162,7 +20137,7 @@ export const setPressEnabled = onCall<{
   pressEnabled?: boolean;
   expectedRevision?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const setting = requirePressAvailabilityRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${setting.sessionId}`);
   const playerRef = db.doc(`sessions/${setting.sessionId}/players/${uid}`);
@@ -20303,7 +20278,7 @@ export const setDioneEnabled = onCall<{
   instanceId?: string;
   dioneEnabled?: boolean;
 }>(async (request) => {
-  requireUid(request.auth);
+  requireSignedInUid(request.auth);
   return rejectLegacySetupMutation();
 });
 
@@ -20316,7 +20291,7 @@ export const moveShipToLocation = onCall<{
   requestId?: string;
   expectedRevision?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireShipNavigationMoveRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
@@ -20696,7 +20671,7 @@ export const jumpShip = onCall<{
   emergency?: boolean;
   failureRequestId?: string;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireShipJumpRequest(request.data ?? {});
   const requestedDestination = change.destination;
   const blind = change.blind === true;
@@ -21454,7 +21429,7 @@ export const listUnresolvedJumpFailures = onCall<{
   sessionId?: string;
   instanceId?: string;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const query = requireJumpFailureListRequest(request.data ?? {});
   return db.runTransaction(async (tx) => {
     const authority = await requireFacilitatorInstance(tx, query.sessionId, uid, query.instanceId);
@@ -21562,7 +21537,7 @@ export const adjudicateFailedJump = onCall<{
   destination?: string;
   consequence?: string;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireFailedJumpAdjudicationRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
   const failureRef = shipJumpFailureRef(change.sessionId, change.failureRequestId);
@@ -21886,7 +21861,7 @@ export const setShipConsoleLock = onCall<{
   requestId?: string;
   expectedRevision?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireShipConsoleLockRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
@@ -21957,7 +21932,7 @@ export const setGmControlsLocked = onCall<{
   instanceId?: string;
   locked?: boolean;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const setting = requireGmControlsLockRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${setting.sessionId}`);
   const playerRef = db.doc(`sessions/${setting.sessionId}/players/${uid}`);
@@ -21991,7 +21966,7 @@ export const setDebriefMode = onCall<{
   instanceId?: string;
   active?: boolean;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const setting = requireDebriefModeRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${setting.sessionId}`);
   const playerRef = db.doc(`sessions/${setting.sessionId}/players/${uid}`);
@@ -22049,7 +22024,7 @@ export const advanceTurn = onCall<{
   pursuitEmergencyDecision?: 'offer' | 'decline';
   expectedPursuitNavigationRevision?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const advance = requireTurnAdvanceRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${advance.sessionId}`);
   const playerRef = db.doc(`sessions/${advance.sessionId}/players/${uid}`);
@@ -22343,7 +22318,7 @@ export { reconcileAirspaceClosureTasks };
 export const startSinglePlayerDemo = onCall<{
   sessionId?: string;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const { sessionId } = requireSessionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
@@ -22357,7 +22332,7 @@ export const startSinglePlayerDemo = onCall<{
       tx.get(connectedPlayersQuery),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) {
+    if (!isActiveSessionMember(player)) {
       throw new HttpsError('permission-denied', 'Join the session first.');
     }
     if (session.get('phase') === 'closed') {
@@ -22391,7 +22366,7 @@ export const replayTurnStartAnnouncement = onCall<{
   sessionId?: string;
   instanceId?: string;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const action = requireGmInstanceRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${action.sessionId}`);
   const playerRef = db.doc(`sessions/${action.sessionId}/players/${uid}`);
@@ -22433,7 +22408,7 @@ export const beginOpenAirspacePhase = onCall<{
   sessionId?: unknown;
   expectedTurn?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const requestData = requireOpenAirspacePhaseRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${requestData.sessionId}`);
   const playerRef = db.doc(`sessions/${requestData.sessionId}/players/${uid}`);
@@ -22445,7 +22420,7 @@ export const beginOpenAirspacePhase = onCall<{
       tx.get(sessionRef), tx.get(playerRef), tx.get(attackStateRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
+    if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
     requireActiveGameplayPhase(session);
     if (sessionTurn(session.get('currentTurn')) !== requestData.expectedTurn) {
       throw commandError('failed-precondition', 'The cycle changed. Wait for the live update and try again.', 'stale-revision');
@@ -22510,7 +22485,7 @@ export const extendAirspaceWindow = onCall<{
   expectedTurn?: unknown;
   window?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const requestData = requireAirspaceWindowExtensionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${requestData.sessionId}`);
   const playerRef = db.doc(`sessions/${requestData.sessionId}/players/${uid}`);
@@ -22695,7 +22670,7 @@ export const setEmergencyTimerPaused = onCall<{
   reason?: unknown;
   dangerConfirmed?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data ?? {};
   const allowedRequestFields = new Set([
     'sessionId', 'instanceId', 'expectedTurn', 'paused', 'requestId',
@@ -23065,7 +23040,7 @@ export const getWolfAttackThreatWindowOptions = onCall<{
   instanceId?: unknown;
   targetGroupId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some((key) => !['sessionId', 'instanceId', 'targetGroupId'].includes(key)) ||
       typeof raw.sessionId !== 'string' || !/^[\w-]{1,128}$/.test(raw.sessionId) ||
@@ -23139,7 +23114,7 @@ export const setWolfAttackWindow = onCall<{
   threatSiteCode?: unknown;
   threatSourceId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireWolfAttackWindowRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
   const projectionRef = db.doc(`sessions/${change.sessionId}/wolfAttackWindow/current`);
@@ -23393,7 +23368,7 @@ export const commitWolfCommanderAttackDial = onCall<{
   expectedNavigationRevision?: unknown;
   targetGroupId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedCycle', 'expectedNavigationRevision', 'targetGroupId']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key))) {
@@ -23577,7 +23552,7 @@ export const commitWolfCommanderAttackDial = onCall<{
 
 /** Read only the live group pursuit choices and once-per-cycle dial status. */
 export const getWolfCommanderCycleAttackDial = onCall<{ sessionId?: unknown }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (isRecord(raw) && Object.keys(raw).some((key) => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'The Commander pursuit dial query accepts only sessionId.');
@@ -23703,7 +23678,7 @@ export const publishWolfCommanderAddress = onCall<{
   expectedCycle?: unknown;
   message?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedCycle', 'message']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key))) {
@@ -23810,7 +23785,7 @@ export const createWolfAmnestyOffer = onCall<{
   targetShipId?: unknown;
   responseDeadlineMinutes?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedCycle', 'targetShipId', 'responseDeadlineMinutes']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key))) {
@@ -23934,7 +23909,7 @@ export const respondToWolfAmnesty = onCall<{
   expectedRevision?: unknown;
   answer?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedRevision', 'answer']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key))) {
@@ -24055,7 +24030,7 @@ export const recordWolfAmnestyConsequence = onCall<{
   expectedRevision?: unknown;
   text?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'instanceId', 'requestId', 'expectedRevision', 'text']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key))) {
@@ -24158,7 +24133,7 @@ export const recordWolfAmnestyConsequence = onCall<{
 
 /** Return only the current amnesty offer to its Commander, target captain, or facilitator. */
 export const getWolfAmnestyView = onCall<{ sessionId?: unknown }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (isRecord(raw) && Object.keys(raw).some((key) => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'The amnesty query accepts only sessionId.');
@@ -24173,7 +24148,7 @@ export const getWolfAmnestyView = onCall<{ sessionId?: unknown }>(async request 
       tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(offerRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'An active session member is required.');
+    if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'An active session member is required.');
     const isGm = player.get('role') === 'gm';
     const isCommander = player.get('role') === 'player' && player.get('replacementRoleId') === 'wolf-commander' &&
       player.get('replacementStatus') == null && assignedWolfCommanderUidsFromPlayers(players).includes(uid);
@@ -24227,7 +24202,7 @@ export const stageWolfAttackPreparation = onCall<{
   modifiers?: unknown;
   notes?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireWolfAttackPreparationRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
   const projectionRef = db.doc(`sessions/${change.sessionId}/wolfAttackPreparation/current`);
@@ -25383,7 +25358,7 @@ export const declareWolfAttack = onCall<{
   requestId?: unknown;
   expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (isRecord(raw)) {
     const allowed = new Set(['sessionId', 'instanceId', 'requestId', 'expectedRevision']);
@@ -26761,7 +26736,7 @@ function wolfAttackDecisionSummary(
     if (shipId) currentShipByUid.set(player.id, shipId);
   }
   const actor = (player: DocumentSnapshot): WolfAttackDecisionActorProjection => ({
-    uid: player.id, connected: isActivePlayer(player),
+    uid: player.id, connected: isActiveSessionMember(player),
   });
   const commanders = players.filter((player) => player.get('role') === 'player' &&
     player.get('replacementRoleId') === 'wolf-commander');
@@ -26856,7 +26831,7 @@ function wolfAttackDecisionSummary(
       : damage === 'unknown'
         ? { status: 'unavailable', actors: executiveOfficers.map(actor), reason: 'damage-unknown' }
         : { status: 'pending', actors: executiveOfficers.map(actor),
-          ...(!executiveOfficers.some((player) => isActivePlayer(player))
+          ...(!executiveOfficers.some((player) => isActiveSessionMember(player))
             ? { reason: 'executive-officer-disconnected' } : {}) };
   }
 
@@ -27944,7 +27919,7 @@ export const advanceWolfAttackToLongRange = onCall<{
   reason?: unknown;
   dangerConfirmed?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'instanceId', 'requestId', 'expectedTurn', 'expectedRevision', 'reason', 'dangerConfirmed',
@@ -28279,7 +28254,7 @@ function wolfCommanderTargetingInputs(
 }
 
 function requireWolfCommanderPlayer(player: DocumentSnapshot, uid: string): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementStatus') != null) {
     throw new HttpsError('permission-denied', 'Only the active Wolf Commander player may use this action.');
   }
@@ -28494,7 +28469,7 @@ function currentRoleForAmnestyShip(player: DocumentSnapshot, targetShipId: strin
 }
 
 function requireAegisExecutiveOfficerPlayer(player: DocumentSnapshot, uid: string): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('activeConsoleRoleId') !== 'executive-officer' ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== 'executive-officer') {
     throw new HttpsError('permission-denied', 'The active AEGIS Executive Officer console is required.');
@@ -28547,7 +28522,7 @@ async function requireAegisAttackBerth(
 }
 
 function requireAegisWingCommanderPlayer(player: DocumentSnapshot, uid: string): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('activeConsoleRoleId') !== 'wing-commander' ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== 'wing-commander') {
     throw new HttpsError('permission-denied', 'The active AEGIS Wing Commander console is required.');
@@ -29067,7 +29042,7 @@ function aegisCommandAndControlDamageState(session: DocumentSnapshot): 'damaged'
 export const getWolfCommanderTargeting = onCall<{
   sessionId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (isRecord(raw) && Object.keys(raw).some((key) => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'The Commander targeting query accepts only sessionId.');
@@ -29106,7 +29081,7 @@ export const applyWolfCommanderTargetRerolls = onCall<{
   expectedRevision?: unknown;
   rosterIndexes?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (isRecord(raw)) {
     const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'rosterIndexes']);
@@ -29234,7 +29209,7 @@ export const finishWolfCommanderTargetingRerolls = onCall<{
   expectedTurn?: unknown;
   expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some((key) =>
     !['sessionId', 'requestId', 'expectedTurn', 'expectedRevision'].includes(key))) {
@@ -29347,7 +29322,7 @@ export const applyWolfCommanderRangeTargetAdjustment = onCall<{
   rosterIndex?: unknown;
   delta?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set([
     'sessionId', 'requestId', 'attackId', 'expectedTurn', 'expectedRevision', 'range', 'rosterIndex', 'delta',
@@ -29537,7 +29512,7 @@ export const applyWolfCommanderRangeTargetAdjustment = onCall<{
 
 /** Read a narrow, private view of the active attack's selected-group target dial. */
 export const getWolfCommanderRangeTargetDial = onCall<{ sessionId?: unknown }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (isRecord(raw) && Object.keys(raw).some((key) => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'The Commander target-dial query accepts only sessionId.');
@@ -29587,7 +29562,7 @@ export const getWolfCommanderRangeTargetDial = onCall<{ sessionId?: unknown }>(a
 
 /** Return only eligible Wolf ship identities to the bound AEGIS Executive Officer. */
 export const getAegisCommandAndControl = onCall<{ sessionId?: unknown }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (isRecord(raw) && Object.keys(raw).some((key) => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'The Command and Control query accepts only sessionId.');
@@ -29714,7 +29689,7 @@ export const applyAegisCommandAndControl = onCall<{
   expectedRevision?: unknown;
   rosterIndex?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some((key) =>
     !['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'rosterIndex'].includes(key))) {
@@ -29896,7 +29871,7 @@ export const passAegisCommandAndControl = onCall<{
   expectedTurn?: unknown;
   expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some((key) =>
     !['sessionId', 'requestId', 'expectedTurn', 'expectedRevision'].includes(key))) {
@@ -30129,7 +30104,7 @@ function aegisEnrichedWarheadView(sessionId: string, session: DocumentSnapshot, 
 
 /** Return only this EO's purchase status, without targeting or other players' decisions. */
 export const getAegisEnrichedWarheadChoice = onCall<{ sessionId?: unknown }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some(key => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'The enriched warhead query accepts only sessionId.');
@@ -30154,7 +30129,7 @@ export const getAegisEnrichedWarheadChoice = onCall<{ sessionId?: unknown }>(asy
 export const commitAegisEnrichedWarheadChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown; choice?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some(key =>
       !['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'choice'].includes(key)) ||
@@ -30448,7 +30423,7 @@ function aegisFighterWingId(value: unknown): FighterWingId | null {
 
 /** Read the current Wing Commander's independent Alpha/Bravo launch gates. */
 export const getAegisFighterWingLaunch = onCall<{ sessionId?: unknown; wingId?: unknown }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some((key) => key !== 'sessionId' && key !== 'wingId')) {
     throw new HttpsError('invalid-argument', 'A valid sessionId and fighter wing are required.');
@@ -30477,7 +30452,7 @@ export const launchAegisFighterWing = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
   expectedWingRevision?: unknown; wingId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'expectedWingRevision', 'wingId']);
   const wingId = isRecord(raw) ? aegisFighterWingId(raw.wingId) : null;
@@ -31004,7 +30979,7 @@ function isWolfRangeTargetAssignmentResult(value: unknown): value is WolfRangeTa
 
 /** Read source-derived AEGIS action availability without returning composition, dice, or facilitator notes. */
 export const getWolfRangeActionChoice = onCall<{ sessionId?: unknown }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (isRecord(raw) && Object.keys(raw).some((key) => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'The Wolf range action query accepts only sessionId.');
@@ -31061,7 +31036,7 @@ export const commitWolfRangeActionChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
   range?: unknown; actionIds?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'range', 'actionIds']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) || !isWolfCombatRange(raw.range) ||
@@ -31252,7 +31227,7 @@ export const assignWolfRangeTargets = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
   range?: unknown; assignments?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'range', 'assignments']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) || !isWolfCombatRange(raw.range) ||
@@ -31554,7 +31529,7 @@ function isWolfFighterRangeActionResult(value: unknown): value is WolfFighterRan
 export const getWolfFighterRangeActionChoice = onCall<{
   sessionId?: unknown; range?: unknown; sourceId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some((key) => !['sessionId', 'range', 'sourceId'].includes(key)) ||
       (raw.range !== 'medium-range' && raw.range !== 'short-range')) {
@@ -31587,7 +31562,7 @@ export const commitWolfFighterRangeActionChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
   range?: unknown; sourceId?: unknown; fighterIndexes?: unknown; actions?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'range', 'sourceId',
     'fighterIndexes', 'actions']);
@@ -31831,7 +31806,7 @@ function wolfEscortChoice(attack: DocumentSnapshot, range: WolfEscortRange, sour
 
 /** Read current source choices using opaque contacts; resolved dice remain private. */
 export const getWolfEscortRangeActionChoice = onCall<{ sessionId?: unknown; sourceId?: unknown; range?: unknown }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   const sourceId = isRecord(raw) ? wolfEscortSourceId(raw.sourceId) : null;
   if (!isRecord(raw) || !sourceId || Object.keys(raw).some((key) => !['sessionId', 'sourceId', 'range'].includes(key)) ||
@@ -31875,7 +31850,7 @@ export const commitWolfEscortRangeActionChoice = onCall<{
   sessionId?: unknown; sourceId?: unknown; range?: unknown; requestId?: unknown;
   expectedTurn?: unknown; expectedRevision?: unknown; actions?: unknown; fighterIndexes?: unknown; targetContactIds?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const sourceId = isRecord(raw) ? wolfEscortSourceId(raw.sourceId) : null;
   if (!isRecord(raw) || !sourceId || (raw.range !== 'medium-range' && raw.range !== 'short-range') ||
@@ -32071,7 +32046,7 @@ function requireWolfRangeSupportActor(
     requireCurrentWolfForceFieldCaptain(player, uid, { docs: players });
     return;
   }
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player') {
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player') {
     throw new HttpsError('permission-denied', 'The connected current shuttle holder is required.');
   }
   requirePlayerShipActionAuthority(player);
@@ -32118,7 +32093,7 @@ function wolfRangeSupportView(
 export const getWolfRangeSupportActionChoice = onCall<{
   sessionId?: unknown; sourceId?: unknown; range?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   const sourceId = isRecord(raw) ? wolfRangeSupportSourceId(raw.sourceId) : null;
   if (!isRecord(raw) || Object.keys(raw).some((key) => !['sessionId', 'sourceId', 'range'].includes(key)) ||
@@ -32174,7 +32149,7 @@ export const commitWolfRangeSupportActionChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
   range?: unknown; sourceId?: unknown; use?: unknown; targetContactId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const sourceId = isRecord(raw) ? wolfRangeSupportSourceId(raw.sourceId) : null;
   if (!isRecord(raw) || !sourceId || !isWolfCombatRange(raw.range) ||
@@ -32500,7 +32475,7 @@ function requireCurrentWolfForceFieldCaptain(
   uid: string,
   players: { readonly docs: readonly DocumentSnapshot[] },
 ): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementRoleId') !== 'gorgoneion-captain' || player.get('replacementStatus') != null ||
       player.get('kickedAt') != null) {
     throw new HttpsError('permission-denied', 'The current Gorgoneion Captain replacement is required.');
@@ -32527,7 +32502,7 @@ function requireWolfForceFieldCaptainContext(
   if (rawChoice.turn !== turn) {
     throw commandError('failed-precondition', 'The saved Force Field choice no longer belongs to this attack.', 'stale-revision');
   }
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementRoleId') !== 'gorgoneion-captain' || player.get('replacementStatus') != null ||
       rawChoice.configuredCaptainUid !== uid) {
     throw new HttpsError('permission-denied', 'The current Gorgoneion Captain owns this choice.');
@@ -32644,7 +32619,7 @@ function isWolfForceFieldChoiceResult(value: unknown): value is WolfForceFieldCh
 
 /** Read the configured Captain's pre-target choice without exposing force composition or private notes. */
 export const getWolfForceFieldChoice = onCall<{ sessionId?: unknown }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (isRecord(raw) && Object.keys(raw).some((key) => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'The Force Field choice query accepts only sessionId.');
@@ -32671,7 +32646,7 @@ export const getWolfForceFieldChoice = onCall<{ sessionId?: unknown }>(async (re
 export const commitWolfForceFieldChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown; targetShipId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'targetShipId']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) ||
@@ -33217,7 +33192,7 @@ function requireWolfBoardingPlayerBerth(
   uid: string,
   groupSnapshot: DocumentSnapshot,
 ): Readonly<{ targetShipId: WolfFleetTargetId; groupId: string }> {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementStatus') != null) {
     throw new HttpsError('permission-denied', 'An active ship crew member is required to choose boarding defence.');
   }
@@ -33248,7 +33223,7 @@ function isWolfBoardingDefenceChoiceResult(value: unknown): value is WolfBoardin
 
 /** Read only the current target ship's boarding choice and its team inventory. */
 export const getWolfBoardingDefenceChoice = onCall<{ sessionId?: unknown }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (isRecord(raw) && Object.keys(raw).some((key) => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'The boarding choice query accepts only sessionId.');
@@ -33313,7 +33288,7 @@ export const commitWolfBoardingDefenceChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
   targetShipId?: unknown; securityTeams?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'targetShipId', 'securityTeams']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) ||
@@ -33519,7 +33494,7 @@ function wolfBoardingStageCanBeActedBy(
 }
 
 function requireWolfBoardingSpecialPlayer(player: DocumentSnapshot, uid: string): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementStatus') != null) {
     throw new HttpsError('permission-denied', 'An active player with current boarding authority is required.');
   }
@@ -33530,7 +33505,7 @@ function requireWolfBoardingSpecialPlayer(player: DocumentSnapshot, uid: string)
 export const getWolfBoardingSpecialChoice = onCall<{
   sessionId?: unknown; instanceId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some((key) => key !== 'sessionId' && key !== 'instanceId') ||
       (raw.instanceId !== undefined && !isCanonicalRequestId(raw.instanceId))) {
@@ -33550,7 +33525,7 @@ export const getWolfBoardingSpecialChoice = onCall<{
     if (!player.exists) throw new HttpsError('permission-denied', 'Join the session first.');
     const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs);
     const stage = snapshot.stage;
-    const committedRelocation = player.get('role') === 'player' && isActivePlayer(player)
+    const committedRelocation = player.get('role') === 'player' && isActiveSessionMember(player)
       ? wolfBoardingCommittedRelocationFor(state, uid, snapshot.inputs.turn, snapshot.supportCraft) : undefined;
     const noChoice = (reason: 'not-your-choice' | 'automatic-progress-pending' | 'no-special-choice') =>
       ({ type: 'wolf-boarding-special-choice-unavailable', sessionId, reason,
@@ -33584,7 +33559,7 @@ export const getWolfBoardingSpecialChoice = onCall<{
           legalHostIds: snapshot.inputs.targetRing.filter((target) => shuttleHostIsAllowed(stage.craftId, target)) } };
     }
     if (stage.kind === 'militia') {
-      if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+      if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
           player.get('replacementStatus') != null || player.get('replacementRoleId') !== 'rosal-militia-leader') {
         throw new HttpsError('permission-denied', 'The active Rosal Militia Leader is required.');
       }
@@ -33650,7 +33625,7 @@ export const commitWolfBoardingSpecialChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
   instanceId?: unknown; choice?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const topKeys = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'instanceId', 'choice']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !topKeys.has(key)) || !isRecord(raw.choice) ||
@@ -34061,7 +34036,7 @@ function isDioneMaliadesLaunchResult(value: unknown): value is DioneMaliadesLaun
 }
 
 function requirePdfColonel(player: DocumentSnapshot): void {
-  if (!player.exists || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('activeConsoleRoleId') !== 'refinery-124-pdf-colonel' ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !==
         'refinery-124-pdf-colonel') {
@@ -34071,7 +34046,7 @@ function requirePdfColonel(player: DocumentSnapshot): void {
 }
 
 function requireDioneEngineer(player: DocumentSnapshot): void {
-  if (!player.exists || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('activeConsoleRoleId') !== 'dione-engineer' ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== 'dione-engineer') {
     throw new HttpsError('permission-denied', 'The active Dione Engineer console is required.');
@@ -34238,7 +34213,7 @@ function dioneMaliadesLaunchView(
 
 /** Return only Dione Engineer launch eligibility; hidden attack composition stays server-side. */
 export const getDioneMaliadesLaunch = onCall<{ sessionId?: unknown }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some((key) => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'A valid sessionId is required.');
@@ -34263,7 +34238,7 @@ export const launchDioneMaliades = onCall<{
   expectedTurn?: unknown;
   expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) ||
@@ -34556,7 +34531,7 @@ function pdfEscortWingLaunchView(
 
 /** Return the current P.D.F. Colonel's server-filtered Fighter Bay launch status. */
 export const getPdfEscortWingLaunch = onCall<{ sessionId?: unknown }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some((key) => key !== 'sessionId')) {
     throw new HttpsError('invalid-argument', 'A valid sessionId is required.');
@@ -34583,7 +34558,7 @@ export const launchPdfEscortWing = onCall<{
   expectedRevision?: unknown;
   expectedWingRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = new Set(['sessionId', 'requestId', 'expectedTurn', 'expectedRevision', 'expectedWingRevision']);
   if (!isRecord(raw) || Object.keys(raw).length !== allowed.size ||
@@ -34779,7 +34754,7 @@ export const passWolfFighterLaunchChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; sourceId?: unknown; expectedTurn?: unknown;
   expectedRevision?: unknown; expectedWingRevision?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const { sourceId, sessionId, requestId, expectedTurn, expectedRevision, expectedWingRevision } =
     parseWolfFighterLaunchPassRequest(request.data);
   const actorRoleId = sourceId === 'fighter-wing-alpha' || sourceId === 'fighter-wing-bravo'
@@ -34945,7 +34920,7 @@ function wolfPlayerActionAuthorization(
 ): ReturnType<typeof wolfActionAuthorization> {
   return wolfActionAuthorization({
     actorUid,
-    active: isActivePlayer(player),
+    active: isActiveSessionMember(player),
     connectedRole: player.get('role'),
     assignedRoleId: player.get('assignedRoleId'),
     activeConsoleRoleId: player.get('activeConsoleRoleId'),
@@ -34967,7 +34942,7 @@ export const startWolfConsoleVisit = onCall<{
   targetUid?: unknown;
   targetShipId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const observation = requireStartWolfConsoleVisitRequest(request.data ?? {});
   if (!SHIP_DAMAGE_DECKS[observation.targetShipId]) {
     throw new HttpsError('invalid-argument', 'The target ship has no implemented console damage deck.');
@@ -35146,7 +35121,7 @@ export const resolveWolfConsoleSabotage = onCall<{
   mode?: unknown;
   chosenSystemId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const submission = requireResolveWolfConsoleSabotageRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${submission.sessionId}`);
   const visitRef = db.doc(`sessions/${submission.sessionId}/wolfConsoleVisits/${submission.visitId}`);
@@ -35548,7 +35523,7 @@ export const submitWolfSupplySabotage = onCall<{
   shuttleId?: unknown;
   resourceId?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const submission = requireWolfSupplySabotageRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${submission.sessionId}`);
   const playerRef = db.doc(`sessions/${submission.sessionId}/players/${uid}`);
@@ -36105,7 +36080,7 @@ export const acknowledgeWolfHackingAlert = onCall<{
   alertId?: unknown;
   expectedRevision?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const submission = requireAcknowledgeWolfHackingAlertRequest(request.data ?? {});
   const alertRef = db.doc(
     `sessions/${submission.sessionId}/wolfHackingAlerts/${submission.alertId}`,
@@ -36290,7 +36265,7 @@ export const submitWolfHomingBeacon = onCall<{
   requestId?: unknown;
   expectedCycle?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const submission = requireWolfHomingBeaconRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${submission.sessionId}`);
   const playerRef = db.doc(`sessions/${submission.sessionId}/players/${uid}`);
@@ -36588,7 +36563,7 @@ export const submitWolfIntelligence = onCall<{
   expectedCycle?: unknown;
   message?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const submission = requireWolfIntelligenceRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${submission.sessionId}`);
   const playerRef = db.doc(`sessions/${submission.sessionId}/players/${uid}`);
@@ -36836,7 +36811,7 @@ export const investigateAsIntelligenceAgent = onCall<{
   expectedCycle?: unknown;
   targetUid?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const submission = requireIntelligenceInvestigationRequest(request.data ?? {});
   if (submission.targetUid === uid) {
     throw new HttpsError('invalid-argument', 'Choose another player to investigate.');
@@ -37003,14 +36978,14 @@ export const investigateAsIntelligenceAgent = onCall<{
 
 /** AEGIS may grant the SNN Press shuttle a limited exception during restricted airspace. */
 export const unlockPressAirspace = onCall<{ sessionId?: unknown; instanceId?: unknown }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const requestData = requireAirspaceRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${requestData.sessionId}`);
   const attackStateRef = db.doc(`sessions/${requestData.sessionId}/wolfAttackState/current`);
   const transitionServerTime = new Date().toISOString();
   return db.runTransaction(async tx => {
     const player = await tx.get(db.doc(`sessions/${requestData.sessionId}/players/${uid}`));
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
+    if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
     await requireConsoleAuthority(tx, requestData.sessionId, player, 'admiral', requestData.instanceId);
     const [session, attackState] = await Promise.all([
       tx.get(sessionRef), tx.get(attackStateRef),
@@ -37084,7 +37059,7 @@ export const setActiveRoleEnabled = onCall<{
   roleId?: string;
   enabled?: boolean;
 }>(async (request) => {
-  requireUid(request.auth);
+  requireSignedInUid(request.auth);
   return rejectLegacySetupMutation();
 });
 
@@ -37094,7 +37069,7 @@ export const setActiveRoleConfiguration = onCall<{
   instanceId?: unknown;
   activeRoleIds?: unknown;
 }>(async (request) => {
-  requireUid(request.auth);
+  requireSignedInUid(request.auth);
   return rejectLegacySetupMutation();
 });
 
@@ -37104,7 +37079,7 @@ export const applyRolePreset = onCall<{
   instanceId?: string;
   playerCount?: number;
 }>(async (request) => {
-  requireUid(request.auth);
+  requireSignedInUid(request.auth);
   return rejectLegacySetupMutation();
 });
 
@@ -37113,7 +37088,7 @@ function confettiConnectedOfficerRoles(
   connectedPlayers: QuerySnapshot, activeRoleIds: readonly string[], shipId: string,
 ): Array<{ uid: string; roleId: string }> {
   return connectedPlayers.docs
-    .filter((connectedPlayer) => isActivePlayer(connectedPlayer) &&
+    .filter((connectedPlayer) => isActiveSessionMember(connectedPlayer) &&
       ['player', 'gm'].includes(String(connectedPlayer.get('role'))) &&
       activeRoleIds.includes(String(connectedPlayer.get('activeConsoleRoleId'))) &&
       isOfficerRoleForShip(connectedPlayer.get('activeConsoleRoleId'), shipId))
@@ -37126,7 +37101,7 @@ function confettiConnectedOfficerRoles(
 /** The active console roles the connected crew holds, for the short-crew console rule. */
 function confettiCrewRoleIds(connectedPlayers: QuerySnapshot, activeRoleIds: readonly string[]): string[] {
   return connectedPlayers.docs
-    .filter(member => isActivePlayer(member) && ['player', 'gm'].includes(String(member.get('role'))))
+    .filter(member => isActiveSessionMember(member) && ['player', 'gm'].includes(String(member.get('role'))))
     .map(member => member.get('activeConsoleRoleId'))
     .filter((roleId): roleId is string => typeof roleId === 'string' && activeRoleIds.includes(roleId));
 }
@@ -37135,7 +37110,7 @@ function confettiCrewRoleIds(connectedPlayers: QuerySnapshot, activeRoleIds: rea
 export const popShipConfetti = onCall<{
   sessionId?: string; shipId?: string; roleId?: string; requestId?: string; instanceId?: string;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const activation = requireShipConfettiRequest(request.data ?? {});
   const shipId = activation.shipId;
   if (!isFleetShipId(shipId)) {
@@ -37337,10 +37312,10 @@ export const popShipConfetti = onCall<{
 
 /** Connected-player count used for the last-player disconnect warning. */
 export const getSessionPresence = onCall<{ sessionId?: string }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const { sessionId } = requireSessionRequest(request.data ?? {});
   const member = await db.doc(`sessions/${sessionId}/players/${uid}`).get();
-  if (!isActivePlayer(member)) throw new HttpsError('permission-denied', 'Join the session first.');
+  if (!isActiveSessionMember(member)) throw new HttpsError('permission-denied', 'Join the session first.');
   await enforceExpensiveCallableRateLimit(db, { callableName: 'getSessionPresence', sessionId, uid });
   const connected = await db.collection(`sessions/${sessionId}/players`)
     .where('connected', '==', true)
@@ -37373,7 +37348,7 @@ export const fleeDestroyedShip = onCall<{
   requestId?: unknown;
   expectedSetupRevision?: unknown;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const decision = requireEscapeRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${decision.sessionId}`);
   const playerRef = db.doc(`sessions/${decision.sessionId}/players/${uid}`);
@@ -37472,7 +37447,7 @@ export const fleeDestroyedShip = onCall<{
 export const refreshPresence = onCall<{
   sessionId?: string; activeConsoleRoleId?: string | null; instanceId?: string;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const { sessionId, instanceId, activeConsoleRoleId } = requirePresenceRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
@@ -37499,7 +37474,7 @@ export const refreshPresence = onCall<{
       instanceRef ? tx.get(instanceRef) : null,
       tx.get(reconciliationRef),
     ]);
-    if (!isActivePlayer(player)) {
+    if (!isActiveSessionMember(player)) {
       throw new HttpsError('permission-denied', 'Reconnect to the session first.');
     }
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
@@ -37671,7 +37646,7 @@ export const refreshPresence = onCall<{
       }
       const heldByAnotherPlayer = holders?.docs.some(
         (holder) => holder.id !== uid && (
-          isPressRequest ? isAuthoritativePressHolder(holder) : isActivePlayer(holder)
+          isPressRequest ? isAuthoritativePressHolder(holder) : isActiveSessionMember(holder)
         ),
       ) ?? false;
       if (!canSelectConsoleRole(
@@ -37755,7 +37730,7 @@ export const disconnectFromSession = onCall<{
   instanceId?: string;
   connectionGeneration?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const { sessionId, instanceId, connectionGeneration } = requireDisconnectRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
@@ -37991,7 +37966,7 @@ export const expireStalePlayers = onSchedule('* * * * *', async () => {
       ) return;
       const expiredMember = isConnectedPlayer(player) && presenceLeaseExpired(player.get('lastSeenAt'));
       const naturalGmMember = isConnectedPlayer(player) && player.get('role') === 'gm' &&
-        (isActivePlayer(player) || expiredMember);
+        (isActiveSessionMember(player) || expiredMember);
       // Classify all vanished siblings against the same original member role
       // before demoting it. A role=player claim is explicit loss, never expiry.
       for (const sibling of ownedInstances.docs) {
@@ -38008,7 +37983,7 @@ export const expireStalePlayers = onSchedule('* * * * *', async () => {
         tx.delete(gmShipConsoleWriteGrantRef(sessionId, sibling.id));
       }
       const liveSibling = ownedInstances.docs.some((sibling) => isLiveGmInstance(sibling, player, uid));
-      if (!liveSibling && isActivePlayer(player) && player.get('role') === 'gm') {
+      if (!liveSibling && isActiveSessionMember(player) && player.get('role') === 'gm') {
         tx.update(playerRef, { role: 'player' });
       }
     });
@@ -38241,7 +38216,7 @@ export const claimSeat = onCall<{
   expectedSetupRevision: number;
 }>(
   async (request) => {
-    const uid = requireUid(request.auth);
+    const uid = commandCallerUid(request.auth);
     const parsed = requireSessionSeatRequest(request.data ?? {});
     const { sessionId, seatId, requestId } = parsed;
 
@@ -38362,7 +38337,7 @@ export const releaseSeat = onCall<{
   reason?: string;
 }>(
   async (request) => {
-    const uid = requireUid(request.auth);
+    const uid = commandCallerUid(request.auth);
     const parsed = requireSessionSeatRequest(request.data ?? {});
     const { sessionId, seatId, requestId, instanceId, reason } = parsed;
 
@@ -38489,7 +38464,7 @@ export const releaseSeat = onCall<{
 /** Elevate a player to GM. Only an existing GM (or the session owner) may. */
 export const elevateToGm = onCall<{ sessionId: string; targetUid: string; instanceId?: string }>(
   async (request) => {
-    const uid = requireUid(request.auth);
+    const uid = requireSignedInUid(request.auth);
     const { sessionId, targetUid, instanceId } = requireElevationRequest(request.data ?? {});
     const sessionRef = db.doc('sessions/' + sessionId);
     const callerRef = db.doc('sessions/' + sessionId + '/players/' + uid);
@@ -38505,7 +38480,7 @@ export const elevateToGm = onCall<{ sessionId: string; targetUid: string; instan
         tx.get(targetRef),
       ]);
       if (!sessionSnap.exists) throw new HttpsError('not-found', 'No such session.');
-      if (!isActivePlayer(caller)) {
+      if (!isActiveSessionMember(caller)) {
         throw new HttpsError('permission-denied', 'Join the session first.');
       }
       const owner = sessionSnap.get('ownerUid') === uid;
@@ -38516,7 +38491,7 @@ export const elevateToGm = onCall<{ sessionId: string; targetUid: string; instan
         !isLiveGmInstance(await tx.get(callerInstanceRef), caller, uid))) {
         throw new HttpsError('permission-denied', 'Active GM instance required.');
       }
-      if (!isActivePlayer(target)) {
+      if (!isActiveSessionMember(target)) {
         throw commandError('failed-precondition', 'That player is not connected.', 'conflict');
       }
       if (
@@ -38647,7 +38622,7 @@ async function activeCaptainForShip(
   }
   const players = await tx.get(db.collection(`sessions/${sessionId}/players`));
   const captain = players.docs.find((candidate) =>
-    isActivePlayer(candidate) && candidate.get('role') === 'player' &&
+    isActiveSessionMember(candidate) && candidate.get('role') === 'player' &&
     candidate.get('activeConsoleRoleId') === captainRoleId &&
     replacementAuthorityAllowsRole(
       candidate.get('replacementRoleId'), captainRoleId, candidate.get('replacementStatus'),
@@ -38672,7 +38647,7 @@ function commissarPurgeAuthorityProjection(
   state: StoredCommissarPurgeState,
   revisions?: Readonly<Record<string, number>>,
 ): Record<string, unknown> | null {
-  if (!isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementStatus') != null) return null;
   const revision = commissarPurgeProjectionRevision(session, revisions);
   if (player.get('replacementRoleId') === 'commissar' && player.get('activeConsoleRoleId') === null) {
@@ -38749,7 +38724,7 @@ async function requireShipCounterAuthority(
     tx.get(db.doc(`sessions/${sessionId}`)),
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
+  if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
   requirePlayerShipActionAuthority(player);
   if (!activeVesselIdsForSession(session).includes(shipId)) {
     throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
@@ -38849,7 +38824,7 @@ async function requireConsoleAuthority(
     throw new HttpsError('permission-denied', 'A role aboard this ship is required.');
   }
   const players = await tx.get(db.collection(`sessions/${sessionId}/players`));
-  const roles = players.docs.filter(member => isActivePlayer(member) &&
+  const roles = players.docs.filter(member => isActiveSessionMember(member) &&
     ['player', 'gm'].includes(String(member.get('role'))) &&
     activeRoleIds.includes(String(member.get('activeConsoleRoleId'))))
     .map(member => member.get('activeConsoleRoleId'));
@@ -38963,7 +38938,7 @@ export const scavengeDestroyedShipStores = onCall<{
   expectedRevision: number;
   allocations: Record<string, Record<string, number>>;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireShipStoreScavengeRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
   const playerRef = db.doc(`sessions/${change.sessionId}/players/${uid}`);
@@ -39281,7 +39256,7 @@ export const adjustShipResource = onCall<{
   sessionId: string; shipId: string; resourceId: string; delta: number; instanceId?: string;
   requestId?: string; expectedRevision?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireShipCounterRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
@@ -39352,7 +39327,7 @@ export const adjustShipUnrest = onCall<{
   sessionId: string; shipId: string; delta: number; instanceId?: string;
   requestId?: string; expectedRevision?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireShipUnrestRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
@@ -39444,7 +39419,7 @@ export const adjustShipUnrest = onCall<{
 export const consentCommissarPurge = onCall<{
   sessionId: string; shipId: string; requestId: string; expectedRevision: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const consent = requireCommissarPurgeRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${consent.sessionId}`);
   const fingerprint = vesselActionFingerprint(
@@ -39534,7 +39509,7 @@ export const consentCommissarPurge = onCall<{
 export const applyCommissarPurge = onCall<{
   sessionId: string; shipId: string; requestId: string; expectedRevision: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const purge = requireCommissarPurgeRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${purge.sessionId}`);
   const fingerprint = vesselActionFingerprint(
@@ -39695,7 +39670,7 @@ export const applyCommissarPurge = onCall<{
 export const getCommissarPurgeAuthority = onCall<{
   sessionId: string;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = requireSignedInUid(request.auth);
   const authorityRequest = requireSessionRequest(request.data ?? {});
   return db.runTransaction(async (tx) => {
     const [session, player, purgeStateSnapshot] = await Promise.all([
@@ -39704,7 +39679,7 @@ export const getCommissarPurgeAuthority = onCall<{
       tx.get(commissarPurgeStateRef(authorityRequest.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player) || player.get('replacementStatus') != null) {
+    if (!isActiveSessionMember(player) || player.get('replacementStatus') != null) {
       throw new HttpsError('permission-denied', 'Join the session first.');
     }
     const state = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
@@ -39718,7 +39693,7 @@ export const getCommissarPurgeAuthority = onCall<{
 export const dismissUnrestAlert = onCall<{
   sessionId: string; shipId: string; instanceId: string; requestId?: string; expectedRevision?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const dismissal = requireUnrestDismissalRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${dismissal.sessionId}`);
@@ -39841,7 +39816,7 @@ export const resolveShipMutiny = onCall<{
   shipId?: unknown; newCaptainUid?: unknown; reduction?: unknown; expectedRevision?: unknown;
   recoveryMode?: unknown; expectedEligibilityRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = [
     'sessionId', 'instanceId', 'requestId', 'shipId', 'newCaptainUid',
@@ -39940,7 +39915,7 @@ export const resolveShipMutiny = onCall<{
           'conflict',
         );
       }
-      if (!newCaptain || newCaptain.id === oldCaptain.id || !isActivePlayer(newCaptain) ||
+      if (!newCaptain || newCaptain.id === oldCaptain.id || !isActiveSessionMember(newCaptain) ||
           newCaptain.get('role') !== 'player' || newCaptain.get('replacementRoleId') != null ||
           newCaptain.get('replacementStatus') != null ||
           playerEscapeState(newCaptain)) {
@@ -40177,7 +40152,7 @@ export const resolveShipMutiny = onCall<{
       const oldCaptain = players.docs.find((member) =>
         member.get('assignedRoleId') === captainRoleId);
       const newCaptain = players.docs.find((member) => member.id === data.newCaptainUid);
-      if (!newCaptain || !isActivePlayer(newCaptain) || newCaptain.get('role') !== 'player' ||
+      if (!newCaptain || !isActiveSessionMember(newCaptain) || newCaptain.get('role') !== 'player' ||
           typeof newCaptain.get('assignedRoleId') !== 'string' ||
           newCaptain.get('assignedRoleId') !== newCaptain.get('seatId') ||
           shipForRole(newCaptain.get('assignedRoleId')) !== data.shipId ||
@@ -40245,7 +40220,7 @@ export const resolveShipMutiny = onCall<{
         }));
         return reply;
       }
-      if (oldCaptain.id === newCaptain.id || !isActivePlayer(oldCaptain) ||
+      if (oldCaptain.id === newCaptain.id || !isActiveSessionMember(oldCaptain) ||
           oldCaptain.get('role') !== 'player' || oldCaptain.get('seatId') !== captainRoleId ||
           oldCaptain.get('replacementRoleId') != null || oldCaptain.get('replacementStatus') != null ||
           playerEscapeState(oldCaptain)) {
@@ -40497,7 +40472,7 @@ export const addShipDamage = onCall<{
   sessionId: string; shipId: string; instanceId: string;
   requestId?: string; expectedRevision?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireShipDamageRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   if (!SHIP_DAMAGE_DECKS[change.shipId]) {
@@ -40727,7 +40702,7 @@ function isDiceRollResult(value: unknown): value is DiceRollResult {
  */
 export const rollDice = onCall<{ sessionId: string; requestId: string; sides: number; count: number }>(
   async (request) => {
-    const uid = requireUid(request.auth);
+    const uid = commandCallerUid(request.auth);
     const { sessionId, requestId, sides, count } = requireDiceRequest(request.data ?? {});
     const fingerprint: CommandFingerprint = {
       action: 'roll-dice', sessionId, requestId, actorUid: uid, instanceId: null,
@@ -40805,7 +40780,7 @@ export const adjustShipPopulation = onCall<{
   sessionId: string; shipId: string; delta: number; instanceId?: string;
   requestId?: string; expectedRevision?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireShipUnrestRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   if (!populationTrackForShip(change.shipId)) {
@@ -40935,7 +40910,7 @@ export const applyShipCounterSteps = onCall<{
   requestId?: string;
   expectedRevision: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireShipCounterBatchRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   if (change.counter === 'population' && !populationTrackForShip(change.shipId)) {
@@ -41188,7 +41163,7 @@ export const setFighterWingCount = onCall<{
   count?: unknown;
   expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'instanceId', 'requestId', 'wingId', 'count', 'expectedRevision'];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => !allowed.includes(key))) {
@@ -41317,7 +41292,7 @@ export const buildFighter = onCall<{
   wingId?: unknown;
   expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'instanceId', 'requestId', 'wingId', 'expectedRevision'];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => !allowed.includes(key))) {
@@ -41489,7 +41464,7 @@ export const buildFighter = onCall<{
  * in the server-only command receipt so a retry replays it exactly.
  */
 export const exchangeAegisFighterWings = onCall<unknown>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireFighterWingExchangeRequest(request.data);
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
   const fingerprint = vesselActionFingerprint(
@@ -41611,7 +41586,7 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
 export const dismissPopulationAlert = onCall<{
   sessionId: string; shipId: string; instanceId: string; requestId?: string; expectedRevision?: number;
 }>(async (request) => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const dismissal = requireUnrestDismissalRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${dismissal.sessionId}`);
@@ -41847,7 +41822,7 @@ export const runHighwallMining = onCall<{
   sessionId?: unknown; requestId?: unknown; resource?: unknown;
   expectedRevision?: unknown; expectedControlRevision?: unknown; expectedCycle?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (!isRecord(raw) || Object.keys(raw).some((key) => ![
     'sessionId', 'requestId', 'resource', 'expectedRevision', 'expectedControlRevision', 'expectedCycle',
@@ -42156,7 +42131,7 @@ export const requestScout = onCall<{
   entitlementId?: unknown;
   targetCoordinate?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data as unknown;
   const allowedFields = new Set(['sessionId', 'requestId', 'entitlementId', 'targetCoordinate']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowedFields.has(key))) {
@@ -42722,7 +42697,7 @@ function hummingbirdHarvestStaleReply(
 export const rollHummingbirdHarvest = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
       Object.keys(raw).some(key => !['sessionId', 'requestId', 'expectedRevision'].includes(key))) {
@@ -42819,7 +42794,7 @@ export const rollHummingbirdHarvest = onCall<{
 export const allocateHummingbirdHarvest = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedRevision?: unknown; foodDieIndex?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
       Object.keys(raw).some(key => !['sessionId', 'requestId', 'expectedRevision', 'foodDieIndex'].includes(key))) {
@@ -43034,7 +43009,7 @@ async function requireSmallShipCaptainAuthority(
     tx.get(db.doc(`sessions/${sessionId}`)),
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isActivePlayer(player)) {
+  if (!isActiveSessionMember(player)) {
     throw new HttpsError('permission-denied', 'An active small-craft Captain or GM is required.');
   }
   requirePlayerShipActionAuthority(player);
@@ -43206,7 +43181,7 @@ export const setSmallShipDocking = onCall<{
   sessionId?: unknown; smallShipId?: unknown; hostShipId?: unknown; docked?: unknown;
   instanceId?: unknown; requestId?: unknown; expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
       Object.keys(raw).some(key => !['sessionId', 'smallShipId', 'hostShipId', 'docked', 'instanceId', 'requestId', 'expectedRevision'].includes(key))) {
@@ -43366,7 +43341,7 @@ export const runSmallShipMaintenance = onCall<{
   expectedRevision?: unknown; instanceId?: unknown; foodLevel?: unknown; waterLevel?: unknown; consoles?: unknown;
   productionConsoleId?: unknown; productionOreAmount?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
       Object.keys(raw).some(key => !['sessionId', 'smallShipId', 'shipId', 'requestId', 'action', 'expectedRevision', 'instanceId', 'foodLevel', 'waterLevel', 'consoles', 'productionConsoleId', 'productionOreAmount'].includes(key))) {
@@ -43682,7 +43657,7 @@ export const runVoyage33Maintenance = onCall<{
   expectedRevision?: unknown; expectedDockingRevision?: unknown; expectedCycle?: unknown; instanceId?: unknown; reconcileOnly?: unknown;
   foodLevel?: unknown; waterLevel?: unknown; consoles?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
       Object.keys(raw).some(key => !['sessionId', 'shipId', 'requestId', 'action', 'expectedRevision', 'expectedDockingRevision', 'expectedCycle', 'reconcileOnly', 'instanceId', 'foodLevel', 'waterLevel', 'consoles'].includes(key))) {
@@ -43977,7 +43952,7 @@ export const runVulcanAdditionalLabour = onCall<{
   targetExpectedRevision?: unknown; sourceConsoleId?: unknown; targetShipId?: unknown;
   targetConsoleId?: unknown; productionScrap?: unknown; productionOreAmount?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = [
     'sessionId', 'requestId', 'instanceId', 'expectedRevision', 'targetExpectedRevision',
@@ -44408,7 +44383,7 @@ export const runMaintenance = onCall<{
   instanceId?: unknown; foodLevel?: unknown; waterLevel?: unknown;
   consoles?: unknown; refuels?: unknown; productionConsoleId?: unknown; productionMode?: unknown; productionScrap?: unknown; productionOreAmount?: unknown; consoleRoleId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'shipId', 'requestId', 'action', 'expectedRevision', 'instanceId', 'foodLevel', 'waterLevel', 'consoles', 'refuels', 'productionConsoleId', 'productionMode', 'productionScrap', 'productionOreAmount', 'consoleRoleId'];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => !allowed.includes(key))) {
@@ -44923,7 +44898,7 @@ export const drawVipCard = onCall<{
   sessionId?: unknown; shipId?: unknown; requestId?: unknown; expectedRevision?: unknown;
   instanceId?: unknown; consoleRoleId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'shipId', 'requestId', 'expectedRevision', 'instanceId', 'consoleRoleId'];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
@@ -45057,7 +45032,7 @@ export const transferVipCard = onCall<{
   sessionId?: unknown; requestId?: unknown; cardId?: unknown; targetUid?: unknown;
   expectedRevision?: unknown; instanceId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'requestId', 'cardId', 'targetUid', 'expectedRevision', 'instanceId'];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
@@ -45227,7 +45202,7 @@ export const rerollVipUnrest = onCall<{
   sessionId?: unknown; shipId?: unknown; requestId?: unknown; expectedRevision?: unknown;
   cardId?: unknown; dieIndex?: unknown; instanceId?: unknown; consoleRoleId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = [
     'sessionId', 'shipId', 'requestId', 'expectedRevision', 'cardId', 'dieIndex',
@@ -45387,7 +45362,7 @@ export const publishAdmiralDirectiveCommand = onCall<{
   expectedRevision?: unknown;
   instanceId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'requestId', 'kind', 'text', 'expectedRevision', 'instanceId'];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
@@ -45410,9 +45385,9 @@ export const publishAdmiralDirectiveCommand = onCall<{
     instanceId: raw.instanceId as string | undefined,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const eventRef = db.doc(
-    `sessions/${data.sessionId}/events/admiral-directive-${data.expectedRevision + 1}`,
-  );
+  // Keyed by the revision this directive commits, not the request id.
+  const eventPath = `sessions/${data.sessionId}/events/admiral-directive-${data.expectedRevision + 1}`;
+  const eventRef = db.doc(eventPath);
   const fingerprint: CommandFingerprint = {
     action: 'publish-admiral-directive', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId ?? null,
@@ -45421,11 +45396,10 @@ export const publishAdmiralDirectiveCommand = onCall<{
   };
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [player, facilitatorInstance, session, event] = await Promise.all([
+    const [player, facilitatorInstance, session] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       readPresentedGmInstance(tx, data.sessionId, data.instanceId),
       tx.get(sessionRef),
-      tx.get(eventRef),
     ]);
     let stored: ReturnType<typeof admiralDirectiveState> | undefined;
     try {
@@ -45485,9 +45459,9 @@ export const publishAdmiralDirectiveCommand = onCall<{
       label: 'Admiral directive',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isAdmiralDirectiveStateResult,
+      revisionKeyedUnboundRecords: [eventPath],
       step: (): CommandStepResult<ReturnType<typeof admiralDirectiveState>> => {
         const writes = recordCommandWrites();
-        if (event.exists) rejectLegacyEventReplay('Admiral directive');
         if (!stored) throw new Error('Admiral directive state passed its precondition without a value.');
         const current = stored;
         const next = publishAdmiralDirective({
@@ -45532,7 +45506,7 @@ export const recordPresidentActionCommand = onCall<{
   expectedRevision?: unknown;
   instanceId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'requestId', 'kind', 'text', 'expectedRevision', 'instanceId'];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
@@ -45556,9 +45530,9 @@ export const recordPresidentActionCommand = onCall<{
     instanceId: raw.instanceId as string | undefined,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const eventRef = db.doc(
-    `sessions/${data.sessionId}/events/president-action-${data.expectedRevision + 1}`,
-  );
+  // Keyed by the revision this action commits, not the request id.
+  const eventPath = `sessions/${data.sessionId}/events/president-action-${data.expectedRevision + 1}`;
+  const eventRef = db.doc(eventPath);
   const fingerprint: CommandFingerprint = {
     action: 'record-president-action', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId ?? null,
@@ -45568,7 +45542,7 @@ export const recordPresidentActionCommand = onCall<{
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
     const actor = await readPresidentOfficeActor(tx, data.sessionId, uid, data.instanceId);
-    const [session, event] = await Promise.all([tx.get(sessionRef), tx.get(eventRef)]);
+    const session = await tx.get(sessionRef);
     let current: ReturnType<typeof presidentWorkspaceState> | undefined;
     // Parsed once here; a malformed workspace is refused in order, after the phase checks.
     try {
@@ -45629,13 +45603,13 @@ export const recordPresidentActionCommand = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isPresidentWorkspaceStateResult,
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
+      revisionKeyedUnboundRecords: [eventPath],
       step: (): CommandStepResult<ReturnType<typeof presidentWorkspaceState>> => {
     const writes = recordCommandWrites();
     if (!current) throw new Error('A President action passed its preconditions without its workspace.');
     if (data.kind === 'address' && current.entries.some(entry => entry.kind === 'address' && entry.cycle === sessionTurn(session.get('currentTurn')))) {
       throw commandError('failed-precondition', 'The President has already given this cycle’s fleet address.', 'conflict');
     }
-    if (event.exists) rejectLegacyEventReplay('President action');
     const next = recordPresidentAction({
       current,
       expectedRevision: data.expectedRevision,
@@ -45719,7 +45693,7 @@ export const recordPresidentialVisit = onCall<{
   expectedVesselRevision?: unknown;
   instanceId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'requestId', 'shipId', 'expectedCapitalRevision', 'expectedVesselRevision', 'instanceId'];
   if (!isRecord(raw) || Object.keys(raw).some(key => !allowed.includes(key)) ||
@@ -45985,7 +45959,7 @@ function isElectionCommandReply(value: unknown): value is Record<string, unknown
 export const configurePresidentialElection = onCall<{
   sessionId?: unknown; instanceId?: unknown; requestId?: unknown; expectedRevision?: unknown; policy?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth), raw = request.data;
+  const uid = commandCallerUid(request.auth), raw = request.data;
   const base = electionRequestBase(raw, 'election policy');
   if (!isRecord(raw) || Object.keys(raw).some(key => !['sessionId','instanceId','requestId','expectedRevision','policy'].includes(key)) ||
       typeof raw.instanceId !== 'string' || !/^[\w-]{1,128}$/.test(raw.instanceId) || !isRecord(raw.policy)) {
@@ -46075,7 +46049,7 @@ export const castPresidentialBallot = onCall<{
   presidentCandidateId?: unknown; vicePresidentCandidateId?: unknown;
   presidentUid?: unknown; vicePresidentUid?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth), raw: unknown = request.data;
+  const uid = commandCallerUid(request.auth), raw: unknown = request.data;
   const base = electionRequestBase(raw, 'secret ballot');
   if (!isRecord(raw) || Object.keys(raw).some(key => !['sessionId','requestId','expectedRevision',
     'presidentCandidateId','vicePresidentCandidateId','presidentUid','vicePresidentUid'].includes(key))) {
@@ -46172,7 +46146,7 @@ export const resolvePresidentialElection = onCall<{
   presidentCandidateId?: unknown; vicePresidentCandidateId?: unknown;
   confirmVicePresidentVacancy?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth), raw: unknown = request.data;
+  const uid = commandCallerUid(request.auth), raw: unknown = request.data;
   const base = electionRequestBase(raw, 'election resolution');
   if (!isRecord(raw) || Object.keys(raw).some(key => !['sessionId','instanceId','requestId','expectedRevision',
     'presidentCandidateId','vicePresidentCandidateId','confirmVicePresidentVacancy'].includes(key)) || typeof raw.instanceId !== 'string' ||
@@ -46403,7 +46377,7 @@ export const updatePoliticalCapital = onCall<{
   expectedRevision?: unknown;
   instanceId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'requestId', 'action', 'crisisId', 'crisisRevision', 'expectedRevision', 'instanceId'];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
@@ -46427,7 +46401,9 @@ export const updatePoliticalCapital = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const outcomeRef = db.doc(`sessions/${data.sessionId}/crisisOutcomes/${data.crisisId}`);
-  const eventRef = db.doc(`sessions/${data.sessionId}/events/political-capital-${data.expectedRevision + 1}`);
+  // Keyed by the revision this change commits, not the request id.
+  const eventPath = `sessions/${data.sessionId}/events/political-capital-${data.expectedRevision + 1}`;
+  const eventRef = db.doc(eventPath);
   const fingerprint: CommandFingerprint = {
     action: 'update-political-capital', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId ?? null,
@@ -46437,9 +46413,7 @@ export const updatePoliticalCapital = onCall<{
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
     const actor = await readPresidentOfficeActor(tx, data.sessionId, uid, data.instanceId);
-    const [session, crisis, event] = await Promise.all([
-      tx.get(sessionRef), tx.get(outcomeRef), tx.get(eventRef),
-    ]);
+    const [session, crisis] = await Promise.all([tx.get(sessionRef), tx.get(outcomeRef)]);
     let current: PoliticalCapitalState | undefined;
     // Parsed once here; malformed capital is refused in order, after the crisis outcome check.
     try {
@@ -46502,10 +46476,10 @@ export const updatePoliticalCapital = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isPoliticalCapitalStateResult,
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
+      revisionKeyedUnboundRecords: [eventPath],
       step: (): CommandStepResult<PoliticalCapitalState> => {
     const writes = recordCommandWrites();
     if (!current) throw new Error('A political capital command passed its preconditions without its capital.');
-    if (event.exists) rejectLegacyEventReplay('political capital');
     if (data.action === 'gain' && crisis.get('capitalGranted') === true) {
       throw commandError(
         'failed-precondition',
@@ -46555,7 +46529,7 @@ export const updatePoliticalCapital = onCall<{
 export const setFleetRedAlert = onCall<{
   sessionId: string; active: boolean; expectedRevision: number; instanceId?: string; text?: unknown; requestId?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = request.data;
   if (!data || Object.keys(data).some(key => !['sessionId', 'active', 'expectedRevision', 'instanceId', 'text', 'requestId'].includes(key)) ||
       typeof data.sessionId !== 'string' || !/^[\w-]{1,128}$/.test(data.sessionId) ||
@@ -46685,7 +46659,7 @@ export const setFleetRedAlert = onCall<{
 export const publishPressDispatch = onCall<{
   sessionId?: unknown; requestId?: unknown; text?: unknown; expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = requirePressDispatchRequest(request.data ?? {});
   const dispatchId = randomUUID();
   const ref = db.doc(`sessions/${data.sessionId}`);
@@ -46749,7 +46723,7 @@ export const publishPressDispatch = onCall<{
 export const dismissPressDispatch = onCall<{
   sessionId?: unknown; requestId?: unknown; dispatchId?: unknown; expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const data = requirePressDispatchDismissalRequest(request.data ?? {});
   const ref = db.doc(`sessions/${data.sessionId}`);
   const requestId = data.requestId;
@@ -46817,7 +46791,7 @@ export const repairAllShipDamage = onCall<{
   sessionId: string; shipId: string; instanceId: string;
   requestId?: string; expectedRevision?: number;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const change = requireShipDamageRequest(request.data ?? {});
   if (!SHIP_DAMAGE_DECKS[change.shipId]) throw new HttpsError('invalid-argument', 'Unknown damage deck.');
   const identity = requireVesselActionRequest(request.data ?? {});
@@ -46964,7 +46938,7 @@ function maintenanceRollbackReceipt(
 export const rollbackMaintenance = onCall<{
   sessionId?: unknown; shipId?: unknown; instanceId?: unknown; requestId?: unknown; expectedRevision?: unknown;
 }>(async request => {
-  const uid = requireUid(request.auth);
+  const uid = commandCallerUid(request.auth);
   const raw = request.data;
   const allowed = ['sessionId', 'shipId', 'instanceId', 'requestId', 'expectedRevision'];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => !allowed.includes(key))) {
@@ -47078,13 +47052,13 @@ function requireMissionMovementAvailable(session: DocumentSnapshot, craftIds: re
 
 /** One active member clears the exact server-held cycle briefing for every console. */
 export const clearTurnAdvanceInterstitial = onCall(createTurnInterstitialHandler({
-  db, requireUid, requireActiveGameplayPhase,
+  db, requireActiveGameplayPhase,
   serverTimestamp: () => FieldValue.serverTimestamp(),
 }));
 
 /** Choose the unspecified initial host for an enabled printed Union craft. */
 export const setUnionCraftStartingHost = onCall(createUnionCraftStartingHostHandler({
-  db, requireUid, requireCastingWindow,
+  db, requireCastingWindow,
   setupForSession: session => {
     const setup = canonicalSetupForSession(session, sessionActiveRoleIds(session));
     return { activeRoleIds: setup.activeRoleIds, activeVesselIds: setup.activeVesselIds, vesselMode: vesselModeForConfiguration(setup) };

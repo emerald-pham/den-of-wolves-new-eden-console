@@ -10,13 +10,10 @@ import { describe, expect, it } from 'vitest';
  */
 const REMAINING_COPIES: Readonly<Record<string, string>> = {
   'actor.ts': 'the actor module itself',
-  'index.ts': 'main callables file keeps its checks until the migration tickets',
-  'requestGuards.ts': 'the main callables file\'s shared requireUid',
+  'index.ts': 'main callables file keeps presence and GM-instance lease checks for membership and housekeeping',
   'sessionLifecycle.ts': 'defines the presence lease the actor module uses',
   'securityDenialTelemetry.ts': 'hashes the uid for denial telemetry; admits nobody',
   'castingCallableTransport.ts': 'hashes the uid for transport telemetry; admits nobody',
-  'smallShipJump.ts': 'passes the uid to the requireUid injected from index.ts',
-  'voyage33MovementCallable.ts': 'passes the uid to the requireUid injected from index.ts',
   'scoutResultCallable.ts': 'read projection whose presence check also refuses future timestamps',
   'memberSessionCallable.ts': 'read projection with no presence-freshness check',
   'castingCompanionCallable.ts': 'facilitator casting tool that refuses legacy records without presence',
@@ -42,6 +39,13 @@ describe('actor module adoption', () => {
     const offenders = modules.filter((file) => !Object.hasOwn(REMAINING_COPIES, file) &&
       OWN_ACTOR_CHECK.some((pattern) => pattern.test(readFileSync(join(sourceDirectory, file), 'utf8'))));
     expect(offenders).toEqual([]);
+  });
+
+  it('leaves the main callables file and its request guards no uid or active-player predicate of their own', () => {
+    // #469: the actor module holds the one uid helper and the active-member predicate.
+    const own = ['index.ts', 'requestGuards.ts'].filter((file) =>
+      /\bfunction\s+(?:requireUid|isActivePlayer)\s*\(/.test(readFileSync(join(sourceDirectory, file), 'utf8')));
+    expect(own).toEqual([]);
   });
 
   it('keeps the list of remaining copies current', () => {

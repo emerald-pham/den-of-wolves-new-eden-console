@@ -3,6 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { commandError } from './commandErrors';
 import type { CommandFingerprint } from './commandIdempotency';
 import {
+  commandCallerUid,
   runCommandReceipt, type AdmissionDenial, type CommandReceiptTransaction, type CommandStepResult,
 } from './commandReceipt';
 import { craftStartingManifestForSetup, craftStartingManifestMatches, roleOwnedCraftForRoles,
@@ -20,7 +21,6 @@ export interface UnionCraftStartingHostReply {
 }
 interface Dependencies {
   db: Pick<Firestore, 'doc' | 'runTransaction'>;
-  requireUid: (auth: { uid: string } | undefined) => string;
   requireCastingWindow: (session: DocumentSnapshot) => void;
   setupForSession: (session: DocumentSnapshot) => { activeRoleIds: readonly string[]; activeVesselIds: readonly string[]; vesselMode: string };
   serverTimestamp: () => unknown;
@@ -49,7 +49,7 @@ function isStartingHostReply(
 /** A facilitator supplies only the unspecified initial host; start derives printed role ownership. */
 export function createUnionCraftStartingHostHandler(deps: Dependencies) {
   return async (request: { auth?: { uid: string }; data?: unknown }): Promise<UnionCraftStartingHostReply> => {
-    const uid = deps.requireUid(request.auth), data = request.data;
+    const uid = commandCallerUid(request.auth), data = request.data;
     if (!record(data) || Object.keys(data).some(key => !['sessionId', 'instanceId', 'requestId', 'expectedSetupRevision', 'craftId', 'hostShipId'].includes(key)) ||
         !identifier(data.sessionId) || !identifier(data.instanceId) || !identifier(data.requestId) || !identifier(data.hostShipId) ||
         (data.craftId !== 'wobbly' && data.craftId !== 'ally') || !Number.isSafeInteger(data.expectedSetupRevision) ||

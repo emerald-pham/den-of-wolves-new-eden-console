@@ -160,10 +160,6 @@ function seed(overrides: Stored = {}, captainUid = 'u1') {
   });
   const callables = createSmallShipJumpCallables({
     db: db as never,
-    requireUid: (auth) => {
-      if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in first.');
-      return auth.uid;
-    },
     requireSmallShipCaptainAuthority: requireSmallShipCaptainAuthority as never,
     requireSmallShipMode: () => undefined,
     serverTimestamp: () => 'server-time',

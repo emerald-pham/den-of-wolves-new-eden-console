@@ -17,7 +17,6 @@ const db = { doc: (path: string) => path, runTransaction: async (fn: (tx: unknow
   set: (path: string, data: Record<string, unknown>) => { writes.push({ path, data }); docs[path] = data; },
 }) } as unknown as Firestore;
 const handler = createUnionCraftStartingHostHandler({ db,
-  requireUid: auth => { if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in'); return auth.uid; },
   requireCastingWindow: session => { if (!['lobby', 'casting'].includes(String(session.get('phase'))) || session.get('configurationLocked'))
     throw new HttpsError('failed-precondition', 'Casting closed'); },
   setupForSession: () => setup, serverTimestamp: () => 'server-time',

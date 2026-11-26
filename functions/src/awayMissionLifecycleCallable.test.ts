@@ -245,8 +245,6 @@ function dependencies(store: FakeStore, options: { readonly d6?: number; readonl
       },
     },
     serverTimestamp: () => 'server-time',
-    isActivePlayer: (player) => player.exists && player.get('role') === 'player' &&
-      player.get('connected') === true && player.get('kickedAt') == null,
     requireActiveGm: async (tx: unknown, sessionId: string, actorUid: string, instanceId: string) => {
       const transaction = tx as Transaction;
       const player = await transaction.get(db.doc(`sessions/${sessionId}/players/${actorUid}`));

@@ -58,7 +58,6 @@ const request = (data: Fields, uid = ACTOR) => ({ data, auth: { uid } });
 const callableDatabase = mock.db as unknown as BoaMissionReclamationCallableDatabase;
 const callables = createBoaMissionReclamationCallables({
   db: callableDatabase,
-  isActivePlayer: (player) => player.get('connected') === true && player.get('role') === 'player',
   serverTimestamp: () => 'server-time',
 });
 

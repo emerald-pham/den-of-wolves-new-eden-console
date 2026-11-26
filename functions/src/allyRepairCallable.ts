@@ -3,9 +3,9 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { actionAuditActorRoleId } from './actionAudit';
 import { decideActionAuthorization } from './actionMetadata';
-import { playerRecordMeets, requireSignedInUid } from './actor';
+import { playerRecordMeets } from './actor';
 import type { CommandFingerprint } from './commandIdempotency';
-import { REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import {
   readOnce, receiptBoundReplayAudit, unstoredStaleRevision, type UnstoredStaleAssessment,
 } from './commandReceiptAdapters';
@@ -170,7 +170,7 @@ export const repairConsolesFromAlly = onCall<{
   expectedHostShipId?: unknown;
   systemIds?: unknown;
 }>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = requireSignedInUid(request.auth, 'Sign in before repairing consoles.');
+  const uid = commandCallerUid(request.auth, 'Sign in before repairing consoles.');
   const command = validateRequest(request.data);
   const fingerprint = fingerprintFor(uid, command);
   const db = getFirestore();

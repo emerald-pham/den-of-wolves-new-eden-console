@@ -1,7 +1,7 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import type { CommandFingerprint } from './commandIdempotency';
 import {
-  runCommandReceipt,
+  commandCallerUid, runCommandReceipt,
   type CommandReceiptTransaction,
   type CommandStepResult,
 } from './commandReceipt';
@@ -15,7 +15,7 @@ import {
   type MissionDeckState,
 } from './missionDeck';
 import { parseSmallShipState } from './smallShip';
-import { requireSignedInUid } from './actor';
+import { isActiveSessionMember, requireSignedInUid } from './actor';
 
 type Data = Record<string, unknown>;
 type TransactionSnapshot = Readonly<{
@@ -66,7 +66,6 @@ export interface GorgoneionMissionSupportCallableDatabase {
 
 export interface GorgoneionMissionSupportCallableDependencies {
   readonly db: GorgoneionMissionSupportCallableDatabase;
-  readonly isActivePlayer: (player: GorgoneionMissionSupportCallableSnapshot) => boolean;
   readonly serverTimestamp: () => unknown;
 }
 
@@ -142,7 +141,7 @@ export function createGorgoneionMissionSupportCallables(
         const actor = requireDocumentSnapshot(actorRead);
         const players = requirePlayerQuery(playersRead);
         const deckSnapshot = requireDocumentSnapshot(deckRead);
-        requireCurrentCaptain(actor, players.docs, actorUid, dependencies.isActivePlayer);
+        requireCurrentCaptain(actor, players.docs, actorUid);
         if (!session.exists) throw new HttpsError('not-found', 'No such session.');
         const context = requireCurrentMissionSupportContext(session, actor, deckSnapshot);
         if (hasSupportAction(context.deckData)) {
@@ -214,9 +213,8 @@ function requireCurrentCaptain(
   actor: GorgoneionMissionSupportCallableSnapshot,
   players: readonly GorgoneionMissionSupportCallableSnapshot[],
   actorUid: string,
-  isActivePlayer: (player: GorgoneionMissionSupportCallableSnapshot) => boolean,
 ): void {
-  if (!isActivePlayer(actor) || actor.get('role') !== 'player' ||
+  if (!isActiveSessionMember(actor) || actor.get('role') !== 'player' ||
       actor.get('replacementRoleId') !== ROLE_ID || actor.get('replacementStatus') != null ||
       actor.get('activeConsoleRoleId') !== null || actor.get('seatId') !== null ||
       actor.get('escapeState') != null) {
@@ -370,7 +368,7 @@ export function createApplyGorgoneionMissionSupportCallable(
   dependencies: GorgoneionMissionSupportCallableDependencies,
 ) {
   return async (request: GorgoneionMissionSupportCallableRequest): Promise<GorgoneionMissionSupportApplyReply> => {
-    const actorUid = requireSignedInUid(request.auth, 'Sign in before using Gorgoneion mission support.');
+    const actorUid = commandCallerUid(request.auth, 'Sign in before using Gorgoneion mission support.');
     const command = parseApplyCommand(request.data);
     if (command.actorUid !== actorUid) {
       throw new HttpsError('permission-denied', 'The inspected Gorgoneion projection belongs to another player.');
@@ -404,7 +402,7 @@ export function createApplyGorgoneionMissionSupportCallable(
             },
             // Before the receipt, as before: the sole current Captain replacement, then the session.
             authorize: () => {
-              requireCurrentCaptain(actor, players.docs, actorUid, dependencies.isActivePlayer);
+              requireCurrentCaptain(actor, players.docs, actorUid);
               if (!session.exists) throw new HttpsError('not-found', 'No such session.');
             },
             preconditions: () => {

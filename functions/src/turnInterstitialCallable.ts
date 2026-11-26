@@ -2,7 +2,7 @@ import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { commandError } from './commandErrors';
 import type { CommandFingerprint } from './commandIdempotency';
-import { NO_DOMAIN_WRITES, runCommandReceipt, type AdmissionDenial, type CommandReceiptTransaction, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, NO_DOMAIN_WRITES, runCommandReceipt, type AdmissionDenial, type CommandReceiptTransaction, type CommandStepResult } from './commandReceipt';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { clearHeldTurnAdvancePhase } from './turnInterstitial';
 import { turnPhaseState, turnStateForPhaseContext, updateTurnStateForPhase, type TurnPhase, type TurnState } from './turnZero';
@@ -10,7 +10,6 @@ import { turnPhaseState, turnStateForPhaseContext, updateTurnStateForPhase, type
 type Result = Readonly<{ status: 'cleared'; cycle: number; pausedAt: string; turnPhase: TurnPhase; turnState?: TurnState }>;
 interface Dependencies {
   db: Pick<Firestore, 'doc' | 'runTransaction'>;
-  requireUid: (auth: {uid: string} | undefined) => string;
   requireActiveGameplayPhase: (session: DocumentSnapshot) => void;
   serverTimestamp: () => unknown;
   now?: () => number;
@@ -40,7 +39,7 @@ function briefingChanged(): never {
  */
 export function createTurnInterstitialHandler(deps: Dependencies) {
   return async (request: {auth?: {uid: string}; data?: unknown}): Promise<Result> => {
-    const uid = deps.requireUid(request.auth);
+    const uid = commandCallerUid(request.auth);
     const data = request.data;
     if (!record(data) || Object.keys(data).some(k => !['sessionId','requestId','expectedCycle','expectedPausedAt'].includes(k)) ||
         !identifier(data.sessionId) || !identifier(data.requestId) || !Number.isSafeInteger(data.expectedCycle) ||

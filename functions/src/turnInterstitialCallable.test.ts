@@ -15,7 +15,6 @@ const db = {doc:(path:string)=>path,runTransaction:async(fn:(tx:unknown)=>unknow
   set:(path:string,data:Record<string,unknown>)=>{writes.push({path,data});docs[path]=data;}
 })} as unknown as Firestore;
 const handler = createTurnInterstitialHandler({db,
-  requireUid:(auth)=>{if(!auth?.uid)throw new HttpsError('unauthenticated','Sign in');return auth.uid;},
   requireActiveGameplayPhase:(s:DocumentSnapshot)=>{if(s.get('phase')!=='active')throw new HttpsError('failed-precondition','Inactive');},
   serverTimestamp:()=> 'server-time',now:()=>Date.parse('2026-10-03T01:10:00.000Z')});
 beforeEach(()=>{docs={'sessions/s1':{phase:'active',currentTurn:2,turnPhase:original},

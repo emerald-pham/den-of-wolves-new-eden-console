@@ -3,7 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { decideActionAuthorization } from './actionMetadata';
 import type { CommandFingerprint } from './commandIdempotency';
-import { REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import {
   ENDEAVOUR_RESEARCH_TRACKS,
   endeavourResearchTrack,
@@ -345,7 +345,7 @@ export const advanceEndeavourResearchTrack = onCall<{
 }>(
   CALLABLE_RUNTIME_OPTIONS,
   async (request) => {
-    const uid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
+    const uid = commandCallerUid(request.auth, UNAUTHENTICATED_MESSAGE);
     const command = validateCommand(request.data);
     const fingerprint = fingerprintFor(uid, command);
     const db = getFirestore();

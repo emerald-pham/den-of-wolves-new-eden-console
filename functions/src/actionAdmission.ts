@@ -311,7 +311,7 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Disabled legacy setup mutation: after requireUid it always throws ' +
+    callSite: 'Disabled legacy setup mutation: after the sign-in check it always throws ' +
       'failed-precondition and changes nothing.',
   },
   applyShipCounterSteps: {
@@ -1760,12 +1760,25 @@ export const ACTION_ADMISSION = {
       'enabled, live Coordination window; expectedCycle also compared.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
   },
+  refreshWolfAttackDecisionSummaryOnPlayerChange: {
+    actor: [],
+    trigger: 'document-write',
+    wolfAttack: { exception: 'It runs the attack\'s own continuation, as advanceWolfAttackLifecycle does: it acts ' +
+      'only while an attack is declared with airspace locked, and does nothing otherwise.' },
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Runs on each write of a player record that changes its connection, kick, replacement, console, ' +
+      'role, seat or fleet group; then, as the lifecycle trigger does, re-reads the session and attack in its ' +
+      'transaction, refreshes the facilitator\'s decision summary and advances a step only while the attack\'s ' +
+      'turn and revision match the live session in its restricted airspace phase with no timer pause, otherwise ' +
+      'it changes nothing.',
+  },
   refreshPresence: {
     actor: [['active-player']],
     wolfAttack: 'allowed',
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Presence must already be fresh (isActivePlayer), so a lapsed lease must reconnect ' +
+    callSite: 'Presence must already be fresh (isActiveSessionMember), so a lapsed lease must reconnect ' +
       'first; an instanceId, if sent, must be a live GM instance owned by the caller; selecting a ' +
       'console refuses pending replacement, escape state (role player) and a replacement role, and ' +
       'needs the assigned role or seat (role player) or the Press rules.',
@@ -2338,7 +2351,7 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Disabled legacy setup mutation: after requireUid it always throws ' +
+    callSite: 'Disabled legacy setup mutation: after the sign-in check it always throws ' +
       'failed-precondition and changes nothing.',
   },
   setActiveRoleEnabled: {
@@ -2346,7 +2359,7 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Disabled legacy setup mutation: after requireUid it always throws ' +
+    callSite: 'Disabled legacy setup mutation: after the sign-in check it always throws ' +
       'failed-precondition and changes nothing.',
   },
   setCandidatePlanCheckpoint: {
