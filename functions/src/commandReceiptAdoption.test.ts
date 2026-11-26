@@ -335,6 +335,33 @@ function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
   return [...moduleCallables(), ...split];
 }
 
+/**
+ * #483: the main-file declarations that still refuse a legacy unbound record
+ * by hand (`rejectLegacyEventReplay`) instead of declaring it to the module
+ * (`unboundRecords`) or its legacy request-id handling. Each is an open gap.
+ * The list may only shrink: a listed declaration that no longer refuses by
+ * hand must leave it.
+ */
+const LEGACY_EVENT_STILL_INLINE: readonly string[] = [
+  'attestVipHostVisit', 'commitPdfFighterAceCombat', 'configurePresidentialElection', 'createWolfAmnestyOffer',
+  'deliverWolfCultIntelligence', 'evacuateShuttleSurvivorsCommand', 'grantPdfFighterAcePermission',
+  'launchAegisFighterWing', 'launchDioneMaliades', 'launchPdfEscortWing', 'publishAdmiralDirectiveCommand',
+  'publishWolfCommanderAddress', 'rechargeHostConsoleFromShuttle', 'recordCivilUnrestResolution',
+  'recordPresidentActionCommand', 'recordPresidentialVisit', 'recordWolfAmnestyConsequence', 'repairConsolesFromBlacksmith',
+  'repairConsolesFromChacau', 'repairConsolesFromMacaw', 'repairConsolesFromPhilia', 'resolveArrestCaseDisposition',
+  'resolvePresidentialElection', 'respondToWolfAmnesty', 'revealAndroidProof', 'runHighwallMining', 'setPressEnabled',
+  'updatePoliticalCapital', 'validateWolfAttackDeclaration',
+];
+
+const HAND_LEGACY_REFUSAL = /\brejectLegacyEventReplay\(/;
+
+/** Main-file declarations, other than the helper itself, that refuse a legacy record by hand. */
+function handLegacyRefusals(): readonly string[] {
+  return namedBlocks('index.ts')
+    .filter(([name, block]) => name !== 'rejectLegacyEventReplay' && HAND_LEGACY_REFUSAL.test(block))
+    .map(([name]) => name);
+}
+
 describe('command-receipt module adoption', () => {
   it('finds the actions that run through the command-receipt module', () => {
     // Guards the scan itself: an empty list would make the next test vacuous.
@@ -404,6 +431,12 @@ describe('command-receipt module adoption', () => {
   it('keeps on the open step-writes list only actions that still write the transaction directly', () => {
     const blocks = new Map(allModuleCallables());
     expect(STEP_WRITES_STILL_DIRECT.filter((name) => !DIRECT_TRANSACTION_WRITE.test(blocks.get(name) ?? ''))).toEqual([]);
+  });
+
+  it('refuses a legacy unbound record by hand only where the open list says so', () => {
+    const found = handLegacyRefusals();
+    expect(found.filter((name) => !LEGACY_EVENT_STILL_INLINE.includes(name))).toEqual([]);
+    expect(LEGACY_EVENT_STILL_INLINE.filter((name) => !found.includes(name))).toEqual([]);
   });
 
   it('answers each listed preflight retry through the module, with no hand-written receipt replay', () => {
