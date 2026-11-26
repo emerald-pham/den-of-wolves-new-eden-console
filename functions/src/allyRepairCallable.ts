@@ -5,7 +5,7 @@ import { actionAuditActorRoleId } from './actionAudit';
 import { decideActionAuthorization } from './actionMetadata';
 import { playerRecordMeets, requireSignedInUid } from './actor';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import {
   readOnce, receiptBoundReplayAudit, unstoredStaleRevision, type UnstoredStaleAssessment,
 } from './commandReceiptAdapters';
@@ -316,7 +316,7 @@ export const repairConsolesFromAlly = onCall<{
         action: 'ally-repair',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as AllyRepairReply).repairRevision),
       },
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: (): CommandStepResult<AllyRepairReply | AllyRepairCallableStaleReply> => {
         const assessment = assessed();
         if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };

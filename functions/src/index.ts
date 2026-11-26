@@ -809,7 +809,7 @@ import {
   type CommandStepResult,
   type CommandWrite,
 } from './commandReceipt';
-import { NO_DOMAIN_WRITES, replayCommandReceipt } from './commandReceipt';
+import { NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, replayCommandReceipt } from './commandReceipt';
 import { admitActor, playerRecordMeets, type ActorSnapshots } from './actor';
 import {
   attackViewRevision, readOnce, receiptBoundReplayAudit, unstoredStaleRevision, type UnstoredStaleAssessment,
@@ -6190,7 +6190,7 @@ export const setFacilitatorResponsibility = onCall<{
       label: 'responsibility',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ResponsibilityReply => typeof value === 'object' && value !== null,
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       legacyReceipt: {
         path: requestRef.path,
@@ -8153,7 +8153,7 @@ export const repairConsolesFromBlacksmith = onCall<{
         action: 'blacksmith-repair',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as BlacksmithRepairReply).repairRevision),
       },
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<BlacksmithRepairReply | CoordinationRepairStaleReply<'blacksmith'>> => {
         const current = read();
@@ -8446,7 +8446,7 @@ export const repairConsolesFromPhilia = onCall<{
         action: 'philia-repair',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as PhiliaRepairReply).repairRevision),
       },
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<PhiliaRepairReply | CoordinationRepairStaleReply<'philia'>> => {
         const current = read();
@@ -8644,7 +8644,7 @@ export const repairConsolesFromMacaw = onCall<{
         action: 'macaw-repair',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as MacawRepairCallableReply).repairRevision),
       },
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<MacawRepairCallableReply | CoordinationRepairStaleReply<'macaw'>> => {
         const assessment = assessed();
@@ -8856,7 +8856,7 @@ export const recycleWithBoa = onCall<{
       label: 'Boa recycling',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is BoaRecyclingCallableReply => isBoaRecyclingCallableReply(value, fingerprint),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<BoaRecyclingCallableReply | BoaRecyclingCallableStaleReply> => {
         const { currentCycle } = read();
@@ -9105,7 +9105,7 @@ export const repairConsolesFromChacau = onCall(async request => {
         action: 'chacau-repair',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as ChacauRepairReply).repairRevision),
       },
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<ChacauRepairReply | ChacauRepairStaleReply> => {
         const { currentCycle } = read();
@@ -9430,7 +9430,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
       label: 'Endeavour upgrade',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is EndeavourFieldUpgradeReply => isEndeavourFieldUpgradeReply(value, fingerprint),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<EndeavourFieldUpgradeReply | EndeavourFieldUpgradeStaleReply> => {
         const { result, currentCycle, targetShipIds, shipUpgradesByShip } = read();
@@ -11292,7 +11292,7 @@ export const openPrivateMissionDiscards = onCall<{
       label: 'away-mission-discard-ready',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is AwayMissionDiscardReadyReply => isAwayMissionDiscardReadyReply(value, command.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: async (): Promise<CommandStepResult<AwayMissionDiscardReadyReply>> => {
         const writes = recordCommandWrites();
@@ -11492,7 +11492,7 @@ export const discardPrivateMissionCard = onCall<{
       label: 'away-mission-discard',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is AwayMissionCardDiscardReply => isAwayMissionCardDiscardReply(value, command.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<AwayMissionCardDiscardReply> => {
         const writes = recordCommandWrites();
@@ -11644,7 +11644,7 @@ export const setShipPreference = onCall<{
       label: 'preference',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, preference.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<CastingMutationResult> => {
         const lockedSetup = canonicalSetupForSession(session, configuredRoleIds(session));
@@ -11731,7 +11731,7 @@ export const assignRole = onCall<{
       label: 'role assignment',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, assignment.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: async (): Promise<CommandStepResult<CastingMutationResult>> => {
         const writes = recordCommandWrites();
@@ -11862,7 +11862,7 @@ export const releaseRole = onCall<{
       label: 'role release',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, release.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: async (): Promise<CommandStepResult<CastingMutationResult>> => {
         const writes = recordCommandWrites();
@@ -12838,7 +12838,7 @@ export const setFacilitatorCensusNote = onCall<{
       label: 'facilitator census note',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is FacilitatorCensusNoteResult => isFacilitatorCensusNoteResult(value, change.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<FacilitatorCensusNoteResult> => {
         const entries = storedLoyaltyCensusEntries(census);
@@ -12999,7 +12999,7 @@ export const calculateArrestPosse = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ArrestPosseCalculationResult =>
         isArrestPosseCalculationResult(value, calculation.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: async (): Promise<CommandStepResult<ArrestPosseCalculationResult>> => {
         if (currentRevision >= Number.MAX_SAFE_INTEGER) {
           throw commandError(
@@ -13185,7 +13185,7 @@ export const resolveArrestPosse = onCall<{
       label: 'arrest-posse resolution',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ArrestPosseOutcomeResult => isArrestPosseOutcomeResult(value, command.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: (): CommandStepResult<ArrestPosseOutcomeResult> => {
         if (!calculated) throw new Error('A current arrest-posse calculation passed the revision rule.');
         const checkedAt = new Date();
@@ -13392,7 +13392,7 @@ export const resolveArrestCaseDisposition = onCall<{
       label: 'arrest-case disposition',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ArrestCaseDispositionResult => isArrestCaseDispositionResult(value, command.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<ArrestCaseDispositionResult> => {
         if (!pendingCase) {
@@ -13535,7 +13535,7 @@ export const attestVipHostVisit = onCall<{
       label: 'VIP Host visit',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is VipHostVisitResult => isVipHostVisitResult(value, sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<VipHostVisitResult> => {
     const checkedAt = new Date();
@@ -14376,7 +14376,7 @@ export const grantPdfFighterAcePermission = onCall<{
       label: 'P.D.F. Fighter Ace permission',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is PdfFighterAcePermissionResult => isPdfFighterAcePermissionResult(value, sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<PdfFighterAcePermissionResult> => {
         const current = openRange();
@@ -14610,7 +14610,7 @@ export const commitPdfFighterAceCombat = onCall<{
         label: 'P.D.F. Fighter Ace combat',
         createdAt: FieldValue.serverTimestamp(),
         isReply: (value): value is PdfFighterAceCommitResult => isPdfFighterAceCommitResult(value, sessionId),
-        legacyRequestIds: { allowedPaths: [] },
+        legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         // The private combat audit is written with the receipt; one without it is a legacy unbound command.
         unboundRecords: [auditRef.path],
         step: (): CommandStepResult<PdfFighterAceCommitResult> => {
@@ -14938,7 +14938,7 @@ export const deliverWolfCultIntelligence = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WolfCultIntelligenceResult =>
         isWolfCultIntelligenceResult(value, intelligence.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       // The private audit is written with the receipt; one without it is a legacy unbound command.
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<WolfCultIntelligenceResult> => {
@@ -15174,7 +15174,7 @@ export const transitionCrisis = onCall<{
       label: 'crisis transition',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is CrisisTransitionResult => isCrisisTransitionResult(value, crisis.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<CrisisTransitionResult> => {
         const writes = recordCommandWrites();
@@ -15820,7 +15820,7 @@ export const admitVoyage33 = onCall<{
       label: 'Voyage 33-0 admission',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is Voyage33AdmissionResult => isVoyage33AdmissionResult(value, admissionRequest.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: async (): Promise<CommandStepResult<Voyage33AdmissionResult>> => {
         const writes = recordCommandWrites();
@@ -16066,7 +16066,7 @@ export const recordApproachingVesselResponse = onCall<{
       label: 'Approaching Vessel response',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ApproachingVesselResponseResult => isApproachingVesselResponseResult(value, decision.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<ApproachingVesselResponseResult> => {
         if (!reportSnapshot.exists || reportSnapshot.get('sessionId') !== decision.sessionId ||
@@ -16182,7 +16182,7 @@ export const recordZealotryResponse = onCall<{
       label: 'Zealotry response',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ZealotryResponseResult => isZealotryResponseResult(value, response.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<ZealotryResponseResult> => {
         if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
@@ -16362,7 +16362,7 @@ export const recordCivilUnrestResolution = onCall<{
       label,
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is CivilUnrestResolutionResult => isCivilUnrestResolutionResult(value, response.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<CivilUnrestResolutionResult> => {
     const priorResolution = currentResolutionSnapshot.exists
@@ -16721,7 +16721,7 @@ export const authorArbourVision = onCall<{
       label: 'Arbour vision',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ArbourVisionResult => isArbourVisionResult(value, vision.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<ArbourVisionResult> => {
         const writes = recordCommandWrites();
@@ -16932,7 +16932,7 @@ export const authorFacilitatorRuleCall = onCall<{
       label: 'facilitator rule call',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is FacilitatorRuleCallResult => isFacilitatorRuleCallResult(value, call.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       // The action writes its own standardized audit, which a replay never
       // re-validates; either audit found without the receipt is unbound.
       unboundRecords: [auditRef.path, actionAuditRef.path],
@@ -17307,7 +17307,7 @@ export const assignLoyalty = onCall<{
       label: 'loyalty assignment',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is LoyaltyAssignmentResult => isBoundLoyaltyAssignmentResult(value, fingerprint),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       legacyReceipt: {
         path: receiptRef.path,
@@ -17606,7 +17606,7 @@ export const revealAndroidProof = onCall<{
       isReply: (value): value is { disclosed: true } =>
         typeof value === 'object' && value !== null &&
         (value as { disclosed?: unknown }).disclosed === true,
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<{ disclosed: true }> => {
     const writes = recordCommandWrites();
@@ -20221,7 +20221,7 @@ export const setPressEnabled = onCall<{
         typeof value === 'object' && value !== null && !Array.isArray(value) &&
         typeof (value as { pressEnabled?: unknown }).pressEnabled === 'boolean' &&
         Number.isSafeInteger((value as { revision?: unknown }).revision),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<{ pressEnabled: boolean; revision: number }> => {
         if (setting.pressEnabled === currentEnabled) return { kind: 'no-op', reply: unchanged };
@@ -22141,7 +22141,7 @@ export const advanceTurn = onCall<{
       label: 'cycle advance',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isTurnAdvanceResult,
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: async (): Promise<CommandStepResult<TurnAdvanceResult>> => {
         if (isDemo) {
           const completion = getSinglePlayerDemoAdvanceBoundary(true, session.get('currentTurn'));
@@ -23218,7 +23218,7 @@ export const setWolfAttackWindow = onCall<{
       isReply: (value): value is WolfAttackWindow => wolfAttackWindowState(value) !== undefined,
       // This request ID is shared with the older M1 command stores. A legacy
       // record cannot be reinterpreted as this new action.
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: async (): Promise<CommandStepResult<WolfAttackWindow>> => {
         const writes = recordCommandWrites();
         const sameState = current?.status === change.status &&
@@ -24314,7 +24314,7 @@ export const stageWolfAttackPreparation = onCall<{
       unboundRecords: [auditRef.path],
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WolfAttackPreparation => wolfAttackPreparationState(value) !== undefined,
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: async (): Promise<CommandStepResult<WolfAttackPreparation>> => {
         const writes = recordCommandWrites();
         const activeVesselIds = authoritativeActiveVesselIdsForWolfPreparation(session);
@@ -34309,7 +34309,7 @@ export const launchDioneMaliades = onCall<{
       label: 'Maliades launch',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isDioneMaliadesLaunchResult,
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path, eventRef.path],
       step: (): CommandStepResult<DioneMaliadesLaunchResult> => {
         const view = launchView();
@@ -34632,7 +34632,7 @@ export const launchPdfEscortWing = onCall<{
       label: 'P.D.F. Escort Wing launch',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isPdfEscortWingLaunchResult,
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<PdfEscortWingLaunchResult> => {
         const view = launchView();
@@ -34855,7 +34855,7 @@ export const passWolfFighterLaunchChoice = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isWolfFighterLaunchChoiceResult,
       // The PDF Escort Wing and Maliades share the older M1 request-id namespace.
-      ...(aegisWing ? {} : { legacyRequestIds: { allowedPaths: [] } }),
+      ...(aegisWing ? {} : { legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS }),
       // A legacy audit without its receipt is an unbound command.
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<WolfFighterLaunchChoiceResult> => {
@@ -35008,7 +35008,7 @@ export const startWolfConsoleVisit = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WolfConsoleVisitResult =>
         isWolfConsoleVisitResult(value, observation.sessionId, observation.requestId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: (): CommandStepResult<WolfConsoleVisitResult> => {
     const authorization = wolfPlayerActionAuthorization(observation.targetUid, targetPlayer, loyalty, assignment);
     if (!authorization.allowed) {
@@ -35188,7 +35188,7 @@ export const resolveWolfConsoleSabotage = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WolfConsoleSabotageResult =>
         isWolfConsoleSabotageResult(value, submission.sessionId, submission.requestId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: async (): Promise<CommandStepResult<WolfConsoleSabotageResult>> => {
     const writes = recordCommandWrites();
     if (existingHackingAlert.exists || existingHistory.exists) {
@@ -35590,7 +35590,7 @@ export const submitWolfSupplySabotage = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WolfSupplySabotageResult =>
         isWolfSupplySabotageResult(value, submission.sessionId, submission.requestId, uid),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: async (): Promise<CommandStepResult<WolfSupplySabotageResult>> => {
     const writes = recordCommandWrites();
     if (existingHackingAlert.exists || existingHistory.exists) {
@@ -36152,7 +36152,7 @@ export const acknowledgeWolfHackingAlert = onCall<{
         isAcknowledgeWolfHackingAlertResult(
           value, submission.sessionId, submission.requestId, submission.alertId,
         ),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: async (): Promise<CommandStepResult<AcknowledgeWolfHackingAlertResult>> => {
     if (!isPendingWolfHackingAlert(record, submission.sessionId, submission.alertId)) {
       throw new Error('A hacking alert acknowledgement passed its preconditions without a pending alert.');
@@ -36330,7 +36330,7 @@ export const submitWolfHomingBeacon = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WolfHomingBeaconResult =>
         isWolfHomingBeaconResult(value, submission.sessionId, submission.requestId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: async (): Promise<CommandStepResult<WolfHomingBeaconResult>> => {
     const writes = recordCommandWrites();
     if (schedule.exists) {
@@ -36619,7 +36619,7 @@ export const submitWolfIntelligence = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WolfIntelligenceResult =>
         isWolfIntelligenceResult(value, submission.sessionId, submission.requestId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: async (): Promise<CommandStepResult<WolfIntelligenceResult>> => {
     const writes = recordCommandWrites();
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
@@ -36883,7 +36883,7 @@ export const investigateAsIntelligenceAgent = onCall<{
       isReply: (value): value is IntelligenceInvestigationResult =>
         isIntelligenceInvestigationResult(value, submission.sessionId, submission.requestId) &&
         value.investigatorUid === uid,
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: (): CommandStepResult<IntelligenceInvestigationResult> => {
     const writes = recordCommandWrites();
     if (actorCard?.kind !== 'intelligence-agent') throw new Error('An investigation passed authorization without its card.');
@@ -37314,7 +37314,7 @@ export const popShipConfetti = onCall<{
       ? await runCommandReceipt(tx, db, {
         admission, fingerprint, label: 'Press dispenser', createdAt: FieldValue.serverTimestamp(),
         isReply: (value): value is ConfettiStatus => value === 'fired',
-        legacyRequestIds: { allowedPaths: [] },
+        legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         step,
       })
       : await runCommandWithoutReceipt(tx, db, {
@@ -37419,7 +37419,7 @@ export const fleeDestroyedShip = onCall<{
       label: 'escape transition',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is EscapeMutationResult => isEscapeMutationResult(value, decision.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: async (): Promise<CommandStepResult<EscapeMutationResult>> => {
         const writes = recordCommandWrites();
         if (!currentState) throw new Error('The escape state is checked before the step.');
@@ -38276,7 +38276,7 @@ export const claimSeat = onCall<{
         label: 'seat claim',
         createdAt: FieldValue.serverTimestamp(),
         isReply: isSeatMutationReceipt,
-        legacyRequestIds: { allowedPaths: [] },
+        legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         unboundRecords: [eventRef.path],
         legacyReceipt: {
           path: requestRef.path,
@@ -38424,7 +38424,7 @@ export const releaseSeat = onCall<{
         label: 'seat release',
         createdAt: FieldValue.serverTimestamp(),
         isReply: isSeatMutationReceipt,
-        legacyRequestIds: { allowedPaths: [] },
+        legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         unboundRecords: [eventRef.path],
         legacyReceipt: {
           path: requestRef.path,
@@ -41952,7 +41952,7 @@ export const runHighwallMining = onCall<{
         action: 'highwall-mining',
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as HighwallMiningReply).revision),
       },
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       receiptFields: {
         record: () => ({ serverRolls: [...rolls!] }),
         replay: () => undefined,
@@ -42246,7 +42246,7 @@ export const requestScout = onCall<{
       label: 'scout request',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isScoutRequestReply,
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       receiptWrite: 'create',
       step: (): CommandStepResult<ScoutRequestReply> => {
         const held = entitlement!;
@@ -45620,7 +45620,7 @@ export const recordPresidentActionCommand = onCall<{
       label: 'President action',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isPresidentWorkspaceStateResult,
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: (): CommandStepResult<ReturnType<typeof presidentWorkspaceState>> => {
     const writes = recordCommandWrites();
     if (!current) throw new Error('A President action passed its preconditions without its workspace.');
@@ -45807,7 +45807,7 @@ export const recordPresidentialVisit = onCall<{
       label: 'presidential visit',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is PresidentialVisitResult => isPresidentialVisitResult(value, data.sessionId),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [eventPath, auditPath],
       step: (): CommandStepResult<PresidentialVisitResult> => {
     const writes = recordCommandWrites();
@@ -46493,7 +46493,7 @@ export const updatePoliticalCapital = onCall<{
       label: 'political capital',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isPoliticalCapitalStateResult,
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       step: (): CommandStepResult<PoliticalCapitalState> => {
     const writes = recordCommandWrites();
     if (!current) throw new Error('A political capital command passed its preconditions without its capital.');

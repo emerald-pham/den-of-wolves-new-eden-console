@@ -324,6 +324,12 @@ export type CommandReceiptOutcome<R> = Readonly<{
 }>;
 
 /**
+ * `legacyRequestIds` for an action with no legacy path of its own: a request
+ * id already bound to any command from before commandReceipts is refused.
+ */
+export const REFUSE_LEGACY_REQUEST_IDS: Readonly<{ allowedPaths: readonly string[] }> = { allowedPaths: [] };
+
+/**
  * Before commandReceipts existed, M1 commands stored replay state in several
  * action-specific collections (or only in a public event). A request id is one
  * namespace across those actions.

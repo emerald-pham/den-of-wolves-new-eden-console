@@ -3,7 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { boundCoreConsoleRole } from './consoleRolePolicy';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import { REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import {
   endeavourControlRevision,
   endeavourScientistAdmissionWording,
@@ -420,7 +420,7 @@ export const activateEndeavourEcmDevice = onCall<{
         label: 'ECM Device',
         createdAt: FieldValue.serverTimestamp(),
         isReply: (value): value is EndeavourEcmDeviceReply => isDeviceReply(value, fingerprint),
-        legacyRequestIds: { allowedPaths: [] },
+        legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         receiptWrite: 'create',
         receiptFields: {
           record: () => ({}),
