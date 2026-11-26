@@ -14816,6 +14816,7 @@ export const deliverWolfCultIntelligence = onCall<{
         isWolfCultIntelligenceResult(value, intelligence.sessionId),
       legacyRequestIds: { allowedPaths: [] },
       step: (): CommandStepResult<WolfCultIntelligenceResult> => {
+    const writes = recordCommandWrites();
     const recipientUid = cultHolders[0]!.uid;
     const agentUid = wolfAgents[0]!.uid;
     const revision = currentRevision + 1;
@@ -14834,7 +14835,7 @@ export const deliverWolfCultIntelligence = onCall<{
       `sessions/${intelligence.sessionId}/wolfCultIntelligence/${recipientUid}`,
     );
     const previousRecipientUid = current.get('recipientUid');
-    tx.set(recipientProjectionRef, {
+    writes.set(recipientProjectionRef, {
       type: 'wolf-cult-intelligence',
       sessionId: intelligence.sessionId,
       recipientUid,
@@ -14847,7 +14848,7 @@ export const deliverWolfCultIntelligence = onCall<{
       label: 'WOLF INTEL',
       updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(currentRef, {
+    writes.set(currentRef, {
       type: 'wolf-cult-intelligences',
       sessionId: intelligence.sessionId,
       recipientUid,
@@ -14862,16 +14863,16 @@ export const deliverWolfCultIntelligence = onCall<{
       instanceId: intelligence.instanceId,
       updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(authorityRef, {
+    writes.set(authorityRef, {
       type: 'wolf-cult-intelligence-authority',
       sessionId: intelligence.sessionId,
       recipientUid,
       revision,
     });
     if (isWireSafeEntityId(previousRecipientUid) && previousRecipientUid !== recipientUid) {
-      tx.delete(db.doc(`sessions/${intelligence.sessionId}/wolfCultIntelligence/${previousRecipientUid}`));
+      writes.delete(db.doc(`sessions/${intelligence.sessionId}/wolfCultIntelligence/${previousRecipientUid}`));
     }
-    tx.set(auditRef, {
+    writes.set(auditRef, {
       type: 'wolf-cult-intelligence',
       action: 'deliver',
       recipientUid,
@@ -14880,7 +14881,7 @@ export const deliverWolfCultIntelligence = onCall<{
       instanceId: intelligence.instanceId,
       createdAt: FieldValue.serverTimestamp(),
     });
-    return { kind: 'commit', reply: result, writes: [] };
+    return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return outcome === 'replayed' ? { ...reply, status: 'replayed' } : reply;
@@ -34990,6 +34991,7 @@ export const resolveWolfConsoleSabotage = onCall<{
         isWolfConsoleSabotageResult(value, submission.sessionId, submission.requestId),
       legacyRequestIds: { allowedPaths: [] },
       step: async (): Promise<CommandStepResult<WolfConsoleSabotageResult>> => {
+    const writes = recordCommandWrites();
     if (existingHackingAlert.exists || existingHistory.exists) {
       throw commandError(
         'failed-precondition', 'Sabotage history or its private alert exists without a replay receipt.',
@@ -35161,15 +35163,15 @@ export const resolveWolfConsoleSabotage = onCall<{
       mode: consequence.mode,
       updatedAt: FieldValue.serverTimestamp(),
     };
-    tx.update(sessionRef, { [`shipDamage.${targetShipId}`]: consequence.state });
-    tx.update(loyaltyRef, { payload: { ...loyaltyPayload, suspicion: clue.newSuspicion } });
-    tx.set(censusRef, {
+    writes.update(sessionRef, { [`shipDamage.${targetShipId}`]: consequence.state });
+    writes.update(loyaltyRef, { payload: { ...loyaltyPayload, suspicion: clue.newSuspicion } });
+    writes.set(censusRef, {
       type: 'loyalty-census',
       revision: (censusRevision as number) + 1,
       entries: censusEntries!.map((entry) => entry.uid === actorUid
         ? { ...entry, suspicion: clue.newSuspicion } : entry),
     });
-    tx.set(clueRef, {
+    writes.set(clueRef, {
       type: 'wolf-clue-disclosure',
       revision: (censusRevision as number) + 1,
       actorUid,
@@ -35179,7 +35181,7 @@ export const resolveWolfConsoleSabotage = onCall<{
       ...clue,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(actionReceiptRef, {
+    writes.set(actionReceiptRef, {
       type: 'wolf-action-receipt',
       status: 'committed',
       action: 'sabotage-console',
@@ -35207,7 +35209,7 @@ export const resolveWolfConsoleSabotage = onCall<{
       facilitatorInstruction: clue.facilitatorInstruction,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(suspicionHistoryRef, {
+    writes.set(suspicionHistoryRef, {
       type: 'wolf-suspicion-history',
       status: 'committed',
       action: 'sabotage-console',
@@ -35232,7 +35234,7 @@ export const resolveWolfConsoleSabotage = onCall<{
       auditId,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(hackingAlertRef, {
+    writes.set(hackingAlertRef, {
       type: 'wolf-hacking-alert',
       state: 'pending',
       alertId: submission.requestId,
@@ -35254,9 +35256,9 @@ export const resolveWolfConsoleSabotage = onCall<{
       clueInstruction: clue.facilitatorInstruction,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(actionRef, record);
-    tx.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
-    tx.update(visitRef, {
+    writes.set(actionRef, record);
+    writes.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
+    writes.update(visitRef, {
       status: 'resolved',
       resolveRequestId: submission.requestId,
       mode: consequence.mode,
@@ -35264,7 +35266,7 @@ export const resolveWolfConsoleSabotage = onCall<{
       resolvedAtMillis,
       resolvedAt: FieldValue.serverTimestamp(),
     });
-    return { kind: 'commit', reply: result, writes: [] };
+    return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     if (outcome === 'replayed') {
@@ -35391,6 +35393,7 @@ export const submitWolfSupplySabotage = onCall<{
         isWolfSupplySabotageResult(value, submission.sessionId, submission.requestId, uid),
       legacyRequestIds: { allowedPaths: [] },
       step: async (): Promise<CommandStepResult<WolfSupplySabotageResult>> => {
+    const writes = recordCommandWrites();
     if (existingHackingAlert.exists || existingHistory.exists) {
       throw commandError(
         'failed-precondition', 'Sabotage history or its private alert exists without a replay receipt.',
@@ -35542,18 +35545,18 @@ export const submitWolfSupplySabotage = onCall<{
       state: 'committed',
       updatedAt: FieldValue.serverTimestamp(),
     };
-    tx.update(sessionRef, { shuttleCargo: consequence.cargo });
-    tx.update(loyaltyRef, {
+    writes.update(sessionRef, { shuttleCargo: consequence.cargo });
+    writes.update(loyaltyRef, {
       payload: { ...loyaltyPayload, suspicion: nextSuspicion },
     });
-    tx.set(censusRef, {
+    writes.set(censusRef, {
       type: 'loyalty-census',
       revision: (censusRevision as number) + 1,
       entries: censusEntries!.map((entry) => entry.uid === uid
         ? { ...entry, suspicion: nextSuspicion }
         : entry),
     });
-    tx.set(clueRef, {
+    writes.set(clueRef, {
       type: 'wolf-clue-disclosure',
       revision: (censusRevision as number) + 1,
       actorUid: uid,
@@ -35563,7 +35566,7 @@ export const submitWolfSupplySabotage = onCall<{
       ...clue,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(actionReceiptRef, {
+    writes.set(actionReceiptRef, {
       type: 'wolf-action-receipt',
       status: 'committed',
       action: 'sabotage-supplies',
@@ -35584,7 +35587,7 @@ export const submitWolfSupplySabotage = onCall<{
       facilitatorInstruction: clue.facilitatorInstruction,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(suspicionHistoryRef, {
+    writes.set(suspicionHistoryRef, {
       type: 'wolf-suspicion-history',
       status: 'committed',
       action: 'sabotage-supplies',
@@ -35608,7 +35611,7 @@ export const submitWolfSupplySabotage = onCall<{
       auditId: envelope.auditId,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(hackingAlertRef, {
+    writes.set(hackingAlertRef, {
       type: 'wolf-hacking-alert',
       state: 'pending',
       alertId: submission.requestId,
@@ -35629,9 +35632,9 @@ export const submitWolfSupplySabotage = onCall<{
       clueInstruction: clue.facilitatorInstruction,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(actionRef, record);
-    tx.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
-    return { kind: 'commit', reply: result, writes: [] };
+    writes.set(actionRef, record);
+    writes.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
+    return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     if (outcome === 'replayed') {
@@ -36130,6 +36133,7 @@ export const submitWolfHomingBeacon = onCall<{
         isWolfHomingBeaconResult(value, submission.sessionId, submission.requestId),
       legacyRequestIds: { allowedPaths: [] },
       step: async (): Promise<CommandStepResult<WolfHomingBeaconResult>> => {
+    const writes = recordCommandWrites();
     if (schedule.exists) {
       throw commandError(
         'failed-precondition',
@@ -36288,7 +36292,7 @@ export const submitWolfHomingBeacon = onCall<{
       type: 'wolf-action-commitment', actorUid: uid, action: 'homing-beacon',
       state: 'committed', updatedAt: FieldValue.serverTimestamp(),
     };
-    tx.set(scheduleRef, {
+    writes.set(scheduleRef, {
       type: 'wolf-homing-beacon-pressure', status: 'scheduled',
       sessionId: submission.sessionId, requestId: submission.requestId,
       actorUid: uid, actorRoleId: authorization.coverRoleId,
@@ -36297,22 +36301,22 @@ export const submitWolfHomingBeacon = onCall<{
       arrivalTiming: target.arrivalTiming,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.update(loyaltyRef, {
+    writes.update(loyaltyRef, {
       payload: { ...loyaltyPayload, suspicion: clue.newSuspicion },
     });
-    tx.set(censusRef, {
+    writes.set(censusRef, {
       type: 'loyalty-census', revision: (censusRevision as number) + 1,
       entries: censusEntries!.map((entry) => entry.uid === uid
         ? { ...entry, suspicion: clue.newSuspicion }
         : entry),
     });
-    tx.set(clueRef, {
+    writes.set(clueRef, {
       type: 'wolf-clue-disclosure', revision: (censusRevision as number) + 1,
       actorUid: uid, action: 'homing-beacon', cycle,
       requestId: submission.requestId, ...clue,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(actionReceiptRef, {
+    writes.set(actionReceiptRef, {
       type: 'wolf-action-receipt', status: 'committed', action: 'homing-beacon',
       projectionRevision: (censusRevision as number) + 1,
       sessionId: submission.sessionId, requestId: submission.requestId, cycle,
@@ -36325,7 +36329,7 @@ export const submitWolfHomingBeacon = onCall<{
       clueTier: clue.clueTier, facilitatorInstruction: clue.facilitatorInstruction,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(suspicionHistoryRef, {
+    writes.set(suspicionHistoryRef, {
       type: 'wolf-suspicion-history', status: 'committed', action: 'homing-beacon',
       source: 'wolf-homing-beacon', sessionId: submission.sessionId,
       requestId: submission.requestId, cycle, actorUid: uid,
@@ -36335,9 +36339,9 @@ export const submitWolfHomingBeacon = onCall<{
       disclosure: clue.facilitatorInstruction, auditId,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(actionRef, record);
-    tx.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
-    return { kind: 'commit', reply: result, writes: [] };
+    writes.set(actionRef, record);
+    writes.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
+    return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -36418,6 +36422,7 @@ export const submitWolfIntelligence = onCall<{
         isWolfIntelligenceResult(value, submission.sessionId, submission.requestId),
       legacyRequestIds: { allowedPaths: [] },
       step: async (): Promise<CommandStepResult<WolfIntelligenceResult>> => {
+    const writes = recordCommandWrites();
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     requireActiveGameplayPhase(session);
     const cycle = sessionTurn(session.get('currentTurn'));
@@ -36528,19 +36533,19 @@ export const submitWolfIntelligence = onCall<{
       type: 'wolf-action-commitment', actorUid: uid, action: 'provide-intel',
       state: 'committed', updatedAt: FieldValue.serverTimestamp(),
     };
-    tx.update(loyaltyRef, { payload: { ...loyaltyPayload, suspicion: clue.newSuspicion } });
-    tx.set(censusRef, {
+    writes.update(loyaltyRef, { payload: { ...loyaltyPayload, suspicion: clue.newSuspicion } });
+    writes.set(censusRef, {
       type: 'loyalty-census', revision: (censusRevision as number) + 1,
       entries: censusEntries!.map((entry) => entry.uid === uid
         ? { ...entry, suspicion: clue.newSuspicion }
         : entry),
     });
-    tx.set(clueRef, {
+    writes.set(clueRef, {
       type: 'wolf-clue-disclosure', revision: (censusRevision as number) + 1,
       actorUid: uid, action: 'provide-intel', cycle,
       requestId: submission.requestId, ...clue, createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(actionReceiptRef, {
+    writes.set(actionReceiptRef, {
       type: 'wolf-action-receipt', status: 'committed', action: 'provide-intel',
       projectionRevision: (censusRevision as number) + 1,
       sessionId: submission.sessionId, requestId: submission.requestId, cycle,
@@ -36552,7 +36557,7 @@ export const submitWolfIntelligence = onCall<{
       facilitatorInstruction: clue.facilitatorInstruction,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(suspicionHistoryRef, {
+    writes.set(suspicionHistoryRef, {
       type: 'wolf-suspicion-history', status: 'committed', action: 'provide-intel',
       source: 'wolf-intelligence', sessionId: submission.sessionId,
       requestId: submission.requestId, cycle, actorUid: uid,
@@ -36562,9 +36567,9 @@ export const submitWolfIntelligence = onCall<{
       disclosure: clue.facilitatorInstruction, auditId,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(actionRef, record);
-    tx.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
-    return { kind: 'commit', reply: result, writes: [] };
+    writes.set(actionRef, record);
+    writes.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
+    return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
