@@ -7136,6 +7136,54 @@ function retainedShuttleTransitionForDestruction(
   };
 }
 
+/** Shuttle control refusals keep the wording its players already see. */
+const SHUTTLE_CONTROL_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = {
+  ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence'] as const)
+    .map((denial) => [denial, 'Join the session before transferring a shuttle.'])),
+  'not-player-role': 'A connected player or facilitator is required.',
+};
+
+type ShuttleControlOwner = Readonly<{
+  ownerRoleId: string;
+  ownerUid: string;
+  owner: DocumentSnapshot;
+  roleHolders: ReadonlyArray<Readonly<{ uid: string; roleId: string }>>;
+}>;
+
+/**
+ * A shuttle's printed owner: the one rostered player holding its owner role,
+ * with the role holders its control is first built from. An unavailable or
+ * ambiguous owner is refused.
+ */
+function shuttleControlOwner(players: readonly DocumentSnapshot[], shuttleId: string): ShuttleControlOwner {
+  const rosterPlayerDocs = players.filter((player) =>
+    player.exists && player.get('role') === 'player' && !isKickedPlayer(player));
+  const roleHolders = rosterPlayerDocs.flatMap((player) => {
+    const roleId = shuttleOwnerRoleForPlayer(player);
+    return roleId ? [{ uid: player.id, roleId }] : [];
+  });
+  const ownerRoleId = ROLE_OWNED_CRAFT_CATALOG.find((craft) =>
+    craft.id === shuttleId && craft.kind === 'shuttle')?.ownerRoleId;
+  const ownerUids = ownerRoleId
+    ? roleHolders.filter((holder) => holder.roleId === ownerRoleId).map((holder) => holder.uid)
+    : [];
+  if (!ownerRoleId || ownerUids.length !== 1) {
+    throw commandError(
+      'failed-precondition',
+      'The shuttle printed owner is unavailable or ambiguous.',
+      'conflict',
+    );
+  }
+  const ownerUid = ownerUids[0]!;
+  return { ownerRoleId, ownerUid, owner: rosterPlayerDocs.find((player) => player.id === ownerUid)!, roleHolders };
+}
+
+/** The shuttle's recipient: an active player record, or undefined. */
+function connectedShuttleRecipient(players: readonly DocumentSnapshot[], targetUid: string): DocumentSnapshot | undefined {
+  const target = players.filter(isActivePlayer).find((player) => player.id === targetUid);
+  return target?.get('role') === 'player' ? target : undefined;
+}
+
 /** Hand a shuttle to another connected player or return it to its printed owner. */
 export const transferShuttleControlCommand = onCall<{
   sessionId?: unknown;
@@ -7193,9 +7241,6 @@ export const transferShuttleControlCommand = onCall<{
   const instanceRef = data.instanceId
     ? db.doc('sessions/' + data.sessionId + '/gmInstances/' + data.instanceId)
     : null;
-  const requestRef = db.doc(
-    'sessions/' + data.sessionId + '/shuttleControlRequests/' + data.requestId,
-  );
   const auditRef = db.doc(
     'sessions/' + data.sessionId + '/shuttleControlAudit/' + data.requestId,
   );
@@ -7203,244 +7248,235 @@ export const transferShuttleControlCommand = onCall<{
     'sessions/' + data.sessionId + '/shuttleDepartures/' + data.shuttleId,
   );
   return db.runTransaction(async tx => {
-    const [session, actor, players, instance, prior] = await Promise.all([
+    const [session, actor, players, instance] = await Promise.all([
       tx.get(sessionRef),
       tx.get(actorRef),
       tx.get(playersRef),
       instanceRef ? tx.get(instanceRef) : Promise.resolve(undefined),
-      tx.get(requestRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor)) {
-      throw new HttpsError('permission-denied', 'Join the session before transferring a shuttle.');
-    }
-    requirePlayerShipActionAuthority(actor);
     const actorIsFacilitator = actor.get('role') === 'gm';
-    if (actorIsFacilitator) {
-      if (!instance || !isLiveGmInstance(instance, actor, uid)) {
-        throw new HttpsError('permission-denied', 'Active GM instance required.');
-      }
-    } else if (actor.get('role') !== 'player' || data.instanceId !== undefined) {
-      throw new HttpsError('permission-denied', 'A connected player or facilitator is required.');
-    }
-    const playerDocs = players.docs.filter(isActivePlayer);
-    const rosterPlayerDocs = players.docs.filter((player) =>
-      player.exists && player.get('role') === 'player' && !isKickedPlayer(player));
-    const roleHolders = rosterPlayerDocs.flatMap((player) => {
-      const roleId = shuttleOwnerRoleForPlayer(player);
-      return roleId ? [{ uid: player.id, roleId }] : [];
-    });
-    const ownerRoleId = ROLE_OWNED_CRAFT_CATALOG.find((craft) =>
-      craft.id === data.shuttleId && craft.kind === 'shuttle')?.ownerRoleId;
-    const ownerUids = ownerRoleId
-      ? roleHolders.filter((holder) => holder.roleId === ownerRoleId).map((holder) => holder.uid)
-      : [];
-    if (!ownerRoleId || ownerUids.length !== 1) {
-      throw commandError(
-        'failed-precondition',
-        'The shuttle printed owner is unavailable or ambiguous.',
-        'conflict',
-      );
-    }
-    const ownerUid = ownerUids[0]!;
-    const owner = rosterPlayerDocs.find((player) => player.id === ownerUid)!;
-    if (!actorIsFacilitator && uid !== ownerUid) {
-      throw new HttpsError(
-        'permission-denied',
-        'Only the shuttle printed owner or facilitator may transfer control.',
-      );
-    }
-    if (prior.exists) {
-      const disposition = commandReceiptDisposition(prior.get('fingerprint'), fingerprint);
-      if (disposition.kind === 'foreign-actor') {
-        throw new HttpsError(
-          'permission-denied',
-          'This shuttle control request belongs to a different actor.',
-        );
-      }
-      if (disposition.kind === 'collision') {
-        throw commandError(
-          'failed-precondition',
-          'This request id was already used for another shuttle control command.',
-          'conflict',
-        );
-      }
-      const reply = prior.get('reply') as ShuttleControlReply | undefined;
-      if (!reply || reply.sessionId !== data.sessionId || reply.shuttleId !== data.shuttleId) {
-        throw commandError(
-          'failed-precondition',
-          'This shuttle control request has no replayable result.',
-          'conflict',
-        );
-      }
-      return { ...reply, status: 'replayed' as const };
-    }
-    // An exact retry remains available to the still-authorized printed owner
-    // or facilitator after the phase or recipient presence changes. The
-    // committed reply contains no hidden state and must remain transport-safe.
-    requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
-    const activeRoleIds = configuredRoleIds(session);
-    const rawDockings = session.get('shuttleDockings');
-    const rawActiveVesselIds = session.get('activeVesselIds');
-    if (!Array.isArray(rawDockings) ||
-        !Array.isArray(rawActiveVesselIds) || rawActiveVesselIds.length === 0 ||
-        rawActiveVesselIds.some((shipId) =>
-          typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        new Set(rawActiveVesselIds).size !== rawActiveVesselIds.length ||
-        !shuttleDockingsAreParked(rawDockings, rawActiveVesselIds) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings)) {
-      throw commandError(
-        'failed-precondition',
-        'The authoritative shuttle manifest is unavailable.',
-        'conflict',
-      );
-    }
-    const stored = session.get('shuttleControl');
-    let control = stored === undefined ? null : parseShuttleControl(stored);
-    if (stored !== undefined && !control) {
-      throw commandError(
-        'failed-precondition',
-        'The shuttle control state is malformed.',
-        'conflict',
-      );
-    }
-    if (!control?.[data.shuttleId]) {
-      const dockedShuttleIds = new Set(rawDockings.map((docking) => docking.shuttleId));
-      const enabledCraft = roleOwnedCraftForRoles(activeRoleIds)
-        .filter((craft) => craft.kind === 'shuttle' && dockedShuttleIds.has(craft.id));
-      control = initialShuttleControl(enabledCraft, roleHolders);
-    }
-    const current = control[data.shuttleId];
-    if (!current) {
-      throw commandError('failed-precondition', 'Shuttle control is unavailable.', 'conflict');
-    }
-    const targetUid = data.action === 'reclaim' ? ownerUid : data.targetUid!;
-    const target = playerDocs.find((player) => player.id === targetUid);
-    if (!target || target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'Choose a connected player.', 'conflict');
-    }
-    if (typeof owner.get('fleetGroupId') !== 'string' ||
-        target.get('fleetGroupId') !== owner.get('fleetGroupId')) {
-      throw new HttpsError('permission-denied', 'Choose a player in your current fleet group.');
-    }
-    let next;
-    try {
-      next = transferShuttleControl(
-        { ...control, [data.shuttleId]: { ...current, ownerRoleId, ownerUid } },
-        {
+    // The printed owner is decided before the receipt; the manifest and control only for a new command.
+    let printed: ShuttleControlOwner | undefined;
+    let control: ReturnType<typeof initialShuttleControl> | null | undefined;
+    type HolderDocking = Parameters<typeof resolveHolderBasedDocking>[0];
+    let rawDockings: HolderDocking['dockings'] = [];
+    let rawActiveVesselIds: HolderDocking['activeVesselIds'] = [];
+    const owner = (): ShuttleControlOwner => {
+      if (!printed) throw new Error('The shuttle printed owner is read only after its authorization.');
+      return printed;
+    };
+    const shuttles = (): NonNullable<typeof control> => {
+      if (!control) throw new Error('Shuttle control is read only after the transfer preconditions.');
+      return control;
+    };
+    const { reply } = await runCommandReceipt<ShuttleControlReply>(tx, db, {
+      admission: {
+        action: 'transferShuttleControlCommand',
+        actor: { uid, player: actor, facilitatorInstance: instance, now: new Date() },
+        denialWording: SHUTTLE_CONTROL_DENIAL_WORDING,
+        // Before the receipt, as before: a pending replacement, a player who
+        // presents a GM instance, then the printed owner.
+        authorize: () => {
+          requirePlayerReplacementSettled(actor);
+          if (!actorIsFacilitator && data.instanceId !== undefined) {
+            throw new HttpsError('permission-denied', 'A connected player or facilitator is required.');
+          }
+          printed = shuttleControlOwner(players.docs, data.shuttleId);
+          if (!actorIsFacilitator && uid !== printed.ownerUid) {
+            throw new HttpsError(
+              'permission-denied',
+              'Only the shuttle printed owner or facilitator may transfer control.',
+            );
+          }
+        },
+        // An exact retry remains available to the still-authorized printed owner
+        // or facilitator after the phase or recipient presence changes. The
+        // committed reply contains no hidden state and must remain transport-safe.
+        preconditions: () => {
+          requireActionPhase(session, 'transfer', actorIsFacilitator ? 'facilitator' : 'player');
+          const activeRoleIds = configuredRoleIds(session);
+          const dockings = session.get('shuttleDockings');
+          const activeVesselIds = session.get('activeVesselIds');
+          if (!Array.isArray(dockings) ||
+              !Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
+              activeVesselIds.some((shipId) =>
+                typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+              new Set(activeVesselIds).size !== activeVesselIds.length ||
+              !shuttleDockingsAreParked(dockings, activeVesselIds) ||
+              !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, dockings)) {
+            throw commandError(
+              'failed-precondition',
+              'The authoritative shuttle manifest is unavailable.',
+              'conflict',
+            );
+          }
+          rawDockings = dockings;
+          rawActiveVesselIds = activeVesselIds;
+          const stored = session.get('shuttleControl');
+          control = stored === undefined ? null : parseShuttleControl(stored);
+          if (stored !== undefined && !control) {
+            throw commandError(
+              'failed-precondition',
+              'The shuttle control state is malformed.',
+              'conflict',
+            );
+          }
+          if (!control?.[data.shuttleId]) {
+            const dockedShuttleIds = new Set(dockings.map((docking) => docking.shuttleId));
+            const enabledCraft = roleOwnedCraftForRoles(activeRoleIds)
+              .filter((craft) => craft.kind === 'shuttle' && dockedShuttleIds.has(craft.id));
+            control = initialShuttleControl(enabledCraft, owner().roleHolders);
+          }
+          if (!control[data.shuttleId]) {
+            throw commandError('failed-precondition', 'Shuttle control is unavailable.', 'conflict');
+          }
+        },
+        // The control revision the transfer expects; a moved one is refused, never stored.
+        revision: {
+          get current() { return shuttles()[data.shuttleId]!.revision; },
+          stale: (): never => {
+            throw commandError('failed-precondition', 'Shuttle control is stale.', 'conflict');
+          },
+        },
+      },
+      fingerprint,
+      label: 'shuttle control',
+      createdAt: FieldValue.serverTimestamp(),
+      receiptPath: 'sessions/' + data.sessionId + '/shuttleControlRequests/' + data.requestId,
+      resultField: 'reply',
+      isReply: (value): value is ShuttleControlReply =>
+        isRecord(value) && value.sessionId === data.sessionId && value.shuttleId === data.shuttleId,
+      replayed: (stored) => ({ ...stored, status: 'replayed' }),
+      step: (): CommandStepResult<ShuttleControlReply> => {
+        const { ownerRoleId, ownerUid, owner: ownerRecord } = owner();
+        const current = shuttles()[data.shuttleId]!;
+        const targetUid = data.action === 'reclaim' ? ownerUid : data.targetUid!;
+        const target = connectedShuttleRecipient(players.docs, targetUid);
+        if (!target) {
+          throw commandError('failed-precondition', 'Choose a connected player.', 'conflict');
+        }
+        if (typeof ownerRecord.get('fleetGroupId') !== 'string' ||
+            target.get('fleetGroupId') !== ownerRecord.get('fleetGroupId')) {
+          throw new HttpsError('permission-denied', 'Choose a player in your current fleet group.');
+        }
+        let next;
+        try {
+          next = transferShuttleControl(
+            { ...shuttles(), [data.shuttleId]: { ...current, ownerRoleId, ownerUid } },
+            {
+              shuttleId: data.shuttleId,
+              action: data.action,
+              actorUid: uid,
+              actorIsFacilitator,
+              targetUid: data.targetUid,
+              expectedRevision: data.expectedRevision,
+            },
+          );
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'Shuttle control transfer failed.',
+            'conflict',
+          );
+        }
+        let docking;
+        try {
+          docking = resolveHolderBasedDocking({
+            shuttleId: data.shuttleId,
+            holder: {
+              uid: target.id,
+              role: 'player',
+              assignedRoleId: target.get('assignedRoleId'),
+              activeConsoleRoleId: target.get('activeConsoleRoleId'),
+              replacementRoleId: target.get('replacementRoleId'),
+              replacementStatus: target.get('replacementStatus'),
+              escapeState: target.get('escapeState'),
+            },
+            dockings: rawDockings,
+            activeVesselIds: rawActiveVesselIds,
+            occurredAt,
+          });
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'Holder-based shuttle docking failed.',
+            'conflict',
+          );
+        }
+        const storedQuarantine = session.get('quarantineDocking');
+        const quarantine = parseQuarantineDockingState(storedQuarantine);
+        if (storedQuarantine !== undefined && !quarantine) {
+          throw commandError(
+            'failed-precondition',
+            'The authoritative quarantine docking state is malformed.',
+            'conflict',
+          );
+        }
+        const currentCycle = session.get('currentTurn');
+        if (quarantine?.status === 'active' &&
+            (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1)) {
+          throw commandError(
+            'failed-precondition',
+            'The authoritative cycle is unavailable for quarantine docking.',
+            'conflict',
+          );
+        }
+        let nextQuarantine: QuarantineDockingState | null;
+        try {
+          nextQuarantine = acceptQuarantineDocking({
+            state: quarantine,
+            previousHostShipId: docking.previousHostShipId,
+            hostShipId: docking.hostShipId,
+            shuttleId: data.shuttleId,
+            cycle: sessionTurn(currentCycle),
+            requestId: data.requestId,
+            acceptedAt: occurredAt,
+          });
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'Quarantine docking was rejected.',
+            'conflict',
+          );
+        }
+        const reply: ShuttleControlReply = {
+          status: 'committed',
+          sessionId: data.sessionId,
+          requestId: data.requestId,
+          action: data.action,
+          shuttleId: data.shuttleId,
+          previousHolderUid: current.holderUid,
+          holderUid: next.holderUid,
+          ownerUid,
+          revision: next.revision,
+        };
+        const writes = recordCommandWrites();
+        writes.update(sessionRef, {
+          ['shuttleControl.' + data.shuttleId]: next,
+          shuttleDockings: docking.dockings,
+          ...(nextQuarantine !== quarantine ? { quarantineDocking: nextQuarantine } : {}),
+        });
+        writes.delete(departureRef);
+        writes.set(auditRef, {
+          type: 'shuttle-control-audit',
+          sessionId: data.sessionId,
+          requestId: data.requestId,
           shuttleId: data.shuttleId,
           action: data.action,
           actorUid: uid,
-          actorIsFacilitator,
-          targetUid: data.targetUid,
-          expectedRevision: data.expectedRevision,
-        },
-      );
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Shuttle control transfer failed.',
-        'conflict',
-      );
-    }
-    let docking;
-    try {
-      docking = resolveHolderBasedDocking({
-        shuttleId: data.shuttleId,
-        holder: {
-          uid: target.id,
-          role: 'player',
-          assignedRoleId: target.get('assignedRoleId'),
-          activeConsoleRoleId: target.get('activeConsoleRoleId'),
-          replacementRoleId: target.get('replacementRoleId'),
-          replacementStatus: target.get('replacementStatus'),
-          escapeState: target.get('escapeState'),
-        },
-        dockings: rawDockings,
-        activeVesselIds: rawActiveVesselIds,
-        occurredAt,
-      });
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Holder-based shuttle docking failed.',
-        'conflict',
-      );
-    }
-    const storedQuarantine = session.get('quarantineDocking');
-    const quarantine = parseQuarantineDockingState(storedQuarantine);
-    if (storedQuarantine !== undefined && !quarantine) {
-      throw commandError(
-        'failed-precondition',
-        'The authoritative quarantine docking state is malformed.',
-        'conflict',
-      );
-    }
-    const currentCycle = session.get('currentTurn');
-    if (quarantine?.status === 'active' &&
-        (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1)) {
-      throw commandError(
-        'failed-precondition',
-        'The authoritative cycle is unavailable for quarantine docking.',
-        'conflict',
-      );
-    }
-    let nextQuarantine: QuarantineDockingState | null;
-    try {
-      nextQuarantine = acceptQuarantineDocking({
-        state: quarantine,
-        previousHostShipId: docking.previousHostShipId,
-        hostShipId: docking.hostShipId,
-        shuttleId: data.shuttleId,
-        cycle: sessionTurn(currentCycle),
-        requestId: data.requestId,
-        acceptedAt: occurredAt,
-      });
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Quarantine docking was rejected.',
-        'conflict',
-      );
-    }
-    const reply: ShuttleControlReply = {
-      status: 'committed',
-      sessionId: data.sessionId,
-      requestId: data.requestId,
-      action: data.action,
-      shuttleId: data.shuttleId,
-      previousHolderUid: current.holderUid,
-      holderUid: next.holderUid,
-      ownerUid,
-      revision: next.revision,
-    };
-    tx.update(sessionRef, {
-      ['shuttleControl.' + data.shuttleId]: next,
-      shuttleDockings: docking.dockings,
-      ...(nextQuarantine !== quarantine ? { quarantineDocking: nextQuarantine } : {}),
-    });
-    tx.delete(departureRef);
-    tx.set(auditRef, {
-      type: 'shuttle-control-audit',
-      sessionId: data.sessionId,
-      requestId: data.requestId,
-      shuttleId: data.shuttleId,
-      action: data.action,
-      actorUid: uid,
-      actorRole: actorIsFacilitator ? 'facilitator' : 'printed-owner',
-      ownerUid,
-      previousHolderUid: current.holderUid,
-      holderUid: next.holderUid,
-      previousHostShipId: docking.previousHostShipId,
-      hostShipId: docking.hostShipId,
-      previousRevision: current.revision,
-      revision: next.revision,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(requestRef, {
-      fingerprint,
-      reply,
-      createdAt: FieldValue.serverTimestamp(),
+          actorRole: actorIsFacilitator ? 'facilitator' : 'printed-owner',
+          ownerUid,
+          previousHolderUid: current.holderUid,
+          holderUid: next.holderUid,
+          previousHostShipId: docking.previousHostShipId,
+          hostShipId: docking.hostShipId,
+          previousRevision: current.revision,
+          revision: next.revision,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply, writes: writes.writes };
+      },
     });
     return reply;
   });

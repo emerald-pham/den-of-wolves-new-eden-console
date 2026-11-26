@@ -2565,8 +2565,11 @@ export const ACTION_ADMISSION = {
       'Coordination phase; pending replacement refused.',
   },
   transferShuttleControlCommand: {
+    // The printed owner, not the current control holder, may act; an unavailable or
+    // ambiguous owner is a failed precondition, so the handler checks the owner
+    // (handlerAuthorization) instead of a console-holder requirement.
     actor: [
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
+      ['active-player', 'player-role', 'not-escaping'],
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'allowed',
@@ -2575,8 +2578,11 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path is the shuttle\'s printed owner (owner role holder), not necessarily ' +
       'the current holder, and must not send instanceId; the target must be an active player in the ' +
       'owner\'s fleet group; Coordination phase.',
-    openQuestion: 'console-holder here means the printed owner role, not the current control ' +
-      'holder.',
+    openQuestion: 'The printed owner role, not the current control holder, is the player who may ' +
+      'transfer control.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement, a player presenting a GM ' +
+      'instance (permission-denied), an unavailable or ambiguous printed owner (failed-precondition), then a ' +
+      'player who is not that printed owner (permission-denied).',
   },
   transferVipCard: {
     actor: [['active-player', 'player-role'], ['active-player', 'verified-facilitator']],
