@@ -2322,12 +2322,14 @@ export const ACTION_ADMISSION = {
       'records a stale reply.',
   },
   setFighterWingCount: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'GM-only correction via requireShipCounterAuthority on aegis gmOnly=true; revision ' +
-      'is the per-wing count revision; no scoped GM ship write grant.',
+    callSite: 'GM-only correction on aegis, which must be active in the session; revision is the ' +
+      'per-wing count revision; no scoped GM ship write grant; a new correction must fit the ' +
+      'Construction Bay capacity.',
   },
   setFleetRedAlert: {
     actor: [

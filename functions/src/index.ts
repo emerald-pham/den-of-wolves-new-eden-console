@@ -614,9 +614,7 @@ import {
 } from './eventEnvelope';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import {
-  ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION, actionAuditActorRoleId,
-  actionAuditRecordMatches, buildActionAuditRecord,
-  type ActionAuditAction,
+  actionAuditActorRoleId, buildActionAuditRecord,
   type ReceiptBoundActionAudit,
 } from './actionAudit';
 import {
@@ -4841,96 +4839,6 @@ function vesselActionAuditRef(sessionId: string, requestId: string): DocumentRef
   return db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
 }
 
-function writeVesselActionAudit(
-  tx: Transaction,
-  auditRef: DocumentReference,
-  sessionId: string,
-  actorUid: string,
-  actorRoleId: string | null,
-  action: ActionAuditAction,
-  phase: LifecyclePhase,
-  requestId: string,
-  revision: number,
-): void {
-  tx.set(auditRef, buildActionAuditRecord({
-    sessionId, actorUid, actorRoleId, action, phase, requestId, revision,
-    outcome: 'committed', resolutionSource: 'facilitator',
-    createdAt: FieldValue.serverTimestamp(),
-  }));
-}
-
-/**
- * Write an automatic procedure's facilitator-only choice and committed result
- * beside its metadata audit, in the same transaction and only when that audit
- * is created. Replays and stale or denied requests never write it.
- */
-function ensureVesselActionAuditForReplay(
-  tx: Transaction,
-  auditSnapshot: DocumentSnapshot,
-  auditRef: DocumentReference,
-  sessionId: string,
-  actorUid: string,
-  action: ActionAuditAction,
-  requestId: string,
-  result: Record<string, unknown>,
-): void {
-  if (result.actorUid !== actorUid || result.idempotencyKey !== requestId ||
-      typeof result.phase !== 'string' ||
-      !LIFECYCLE_PHASES.includes(result.phase as LifecyclePhase) ||
-      (result.status !== undefined && result.status !== 'committed' && result.status !== 'stale')) {
-    throw commandError(
-      'failed-precondition',
-      'This vessel action receipt does not match its standardized audit request.',
-      'conflict',
-    );
-  }
-
-  if (result.status === 'stale') {
-    if (auditSnapshot.exists) {
-      throw commandError(
-        'failed-precondition',
-        'This stale vessel action receipt conflicts with an existing standardized audit.',
-        'conflict',
-      );
-    }
-    return;
-  }
-  if (!Number.isSafeInteger(result.revision) || (result.revision as number) < 1) {
-    throw commandError(
-      'failed-precondition',
-      'This committed vessel action receipt has no valid committed revision for its audit.',
-      'conflict',
-    );
-  }
-
-  const record = buildActionAuditRecord({
-    sessionId,
-    actorUid,
-    actorRoleId: result.actorRoleId,
-    action,
-    phase: result.phase,
-    requestId,
-    revision: result.revision,
-    outcome: 'committed',
-    resolutionSource: ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION[action],
-    createdAt: FieldValue.serverTimestamp(),
-  });
-  if (auditSnapshot.exists) {
-    if (!actionAuditRecordMatches(auditSnapshot.data(), record)) {
-      throw commandError(
-        'failed-precondition',
-        'This vessel action receipt has a mismatched standardized audit record.',
-        'conflict',
-      );
-    }
-    return;
-  }
-
-  // Older receipts predate standardized action audits. Replays may safely add
-  // their original metadata once, using the bound receipt envelope only.
-  tx.set(auditRef, record);
-}
-
 /** A full ship repair replays only for its own ship and revision; otherwise it is a vessel action reply. */
 function repairAllShipDamageReplayAudit(
   result: Record<string, unknown>,
@@ -4982,16 +4890,20 @@ function fighterConstructionReplayAudit(
   return { kind: 'committed', revision: expectedRevision + 1, actorRoleId: result.actorRoleId, phase: result.phase };
 }
 
-function ensureFighterWingCountActionAuditForReplay(
-  tx: Transaction,
-  auditSnapshot: DocumentSnapshot,
-  auditRef: DocumentReference,
+/**
+ * How a stored fighter-wing correction reply relates to its audit. It replays
+ * only for its own request, wing and correction: a committed reply binds the
+ * revision after the expected one and its role and phase; a stale reply, and
+ * a no-mutation reply whose count already matched at a newer revision, were
+ * never audited.
+ */
+function fighterWingCountReplayAudit(
+  result: Record<string, unknown>,
   sessionId: string,
   actorUid: string,
   requestId: string,
   fingerprint: FighterWingCountFingerprint,
-  result: Record<string, unknown>,
-): void {
+): CommandReplayAudit {
   if (result.sessionId !== sessionId || result.requestId !== requestId ||
       result.actorUid !== actorUid || result.idempotencyKey !== requestId ||
       result.vesselId !== 'aegis' || result.auditId !== `fighter-count-${requestId}` ||
@@ -4999,61 +4911,24 @@ function ensureFighterWingCountActionAuditForReplay(
       typeof result.phase !== 'string' ||
       !LIFECYCLE_PHASES.includes(result.phase as LifecyclePhase) ||
       !Number.isSafeInteger(result.revision) || (result.revision as number) < 0) {
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing count receipt does not match its standardized audit request.',
-      'conflict',
-    );
+    return { kind: 'mismatch' };
   }
-
   if (result.status === 'replayed') {
-    if (result.count !== fingerprint.count || result.revision === fingerprint.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'This no-mutation fighter-wing receipt does not match its bound correction.',
-        'conflict',
-      );
-    }
-    if (auditSnapshot.exists) {
-      throw commandError(
-        'failed-precondition',
-        'This no-mutation fighter-wing receipt conflicts with an existing standardized audit.',
-        'conflict',
-      );
-    }
-    return;
-  }
-  if (result.status !== 'committed' && result.status !== 'stale') {
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing count receipt has an unsupported audit outcome.',
-      'conflict',
-    );
+    return result.count !== fingerprint.count || result.revision === fingerprint.expectedRevision
+      ? { kind: 'mismatch' } : { kind: 'unaudited' };
   }
   if (result.status === 'committed') {
     if (result.count !== fingerprint.count || result.revision !== fingerprint.expectedRevision + 1) {
-      throw commandError(
-        'failed-precondition',
-        'This committed fighter-wing receipt does not match its bound correction revision.',
-        'conflict',
-      );
+      return { kind: 'mismatch' };
     }
-  } else if (
-    result.currentRevision !== result.revision ||
-    result.revision === fingerprint.expectedRevision ||
-    (result.count !== undefined &&
-      (!Number.isSafeInteger(result.count) || result.count === fingerprint.count))
-  ) {
-    throw commandError(
-      'failed-precondition',
-      'This stale fighter-wing receipt does not match its observed revision.',
-      'conflict',
-    );
+  } else if (result.status !== 'stale' ||
+      result.currentRevision !== result.revision ||
+      result.revision === fingerprint.expectedRevision ||
+      (result.count !== undefined &&
+        (!Number.isSafeInteger(result.count) || result.count === fingerprint.count))) {
+    return { kind: 'mismatch' };
   }
-
-  ensureVesselActionAuditForReplay(
-    tx, auditSnapshot, auditRef, sessionId, actorUid, 'fighter-wing-count', requestId, result,
-  );
+  return vesselActionReplayAudit(result, actorUid, requestId);
 }
 
 export const createSession = onCall<{
@@ -40947,49 +40822,10 @@ function sameFighterWingCountFingerprint(
   return Object.entries(expected).every(([key, item]) => candidate[key] === item);
 }
 
-function fighterWingCountReceiptReply(
-  prior: DocumentSnapshot,
-  fingerprint: FighterWingCountFingerprint,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  const storedFingerprint = prior.get('fingerprint');
-  if (!sameFighterWingCountFingerprint(storedFingerprint, fingerprint)) {
-    if (
-      typeof storedFingerprint === 'object' && storedFingerprint !== null &&
-      (storedFingerprint as Record<string, unknown>).actorUid !== fingerprint.actorUid
-    ) {
-      throw new HttpsError('permission-denied', 'This fighter-wing request belongs to a different actor.');
-    }
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing request id is bound to a different correction.',
-      'conflict',
-    );
-  }
-  const reply = prior.get('reply');
-  if (typeof reply !== 'object' || reply === null || Array.isArray(reply)) {
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing request has no replayable result.',
-      'conflict',
-    );
-  }
-  const result = reply as Record<string, unknown>;
-  if (!isVesselActionResult(result)) {
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing request has no complete replayable vessel envelope.',
-      'conflict',
-    );
-  }
-  if (result.status !== 'committed' && result.status !== 'stale' && result.status !== 'replayed') {
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing request has an unsupported replay outcome.',
-      'conflict',
-    );
-  }
-  return result.status === 'stale' ? result : { ...result, status: 'replayed' };
+/** A stored fighter-wing correction reply: a vessel action envelope with a known outcome. */
+function isFighterWingCountReply(value: unknown): value is Record<string, unknown> {
+  return isVesselActionResult(value) &&
+    (value.status === 'committed' || value.status === 'stale' || value.status === 'replayed');
 }
 
 /** Correct one AEGIS fighter-wing count through a GM-owned CAS revision. */
@@ -41009,10 +40845,6 @@ export const setFighterWingCount = onCall<{
   }
   const change = requireFighterWingCountRequest(raw);
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const requestRef = db.doc(
-    `sessions/${change.sessionId}/fighterWingCountRequests/${change.requestId}`,
-  );
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, change.requestId);
   const fingerprint: FighterWingCountFingerprint = {
     sessionId: change.sessionId,
     instanceId: change.instanceId,
@@ -41023,114 +40855,104 @@ export const setFighterWingCount = onCall<{
     actorUid: uid,
   };
   return db.runTransaction(async tx => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, 'aegis', change.instanceId, true,
-    );
-    const [session, prior, actionAudit] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(requestRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const player = await tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`));
-    const replay = fighterWingCountReceiptReply(prior, fingerprint);
-    if (replay) {
-      const receiptReply = prior.get('reply') as Record<string, unknown>;
-      ensureFighterWingCountActionAuditForReplay(
-        tx,
-        actionAudit,
-        actionAuditRef,
-        change.sessionId,
-        uid,
-        change.requestId,
-        fingerprint,
-        receiptReply,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) rejectLegacyEventReplay('fighter-wing count action audit');
-    requireActiveGameplayPhase(session);
-
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, 'aegis', change.instanceId);
+    const { session, player } = command;
     const current = fighterWingCounts(session.get('fighterWingCounts'))[change.wingId];
     const currentRevision = current?.revision ?? 0;
     const capacity = fighterWingCapacity(session.get('shipUpgrades'));
-    if (change.count > capacity) {
-      throw commandError(
-        'failed-precondition',
-        `That correction exceeds the current ${capacity}-fighter capacity.`,
-        'conflict',
-      );
-    }
-    if (currentRevision !== change.expectedRevision) {
-      if (current?.count === change.count) {
-        const reply = {
-          status: 'replayed' as const,
-          sessionId: change.sessionId,
-          requestId: change.requestId,
-          wingId: change.wingId,
-          count: current.count,
-          capacity,
-          ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
-            change.requestId, 'fighter-count'),
-        };
-        tx.set(requestRef, {
-          ...fingerprint,
-          fingerprint,
-          reply,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-        return reply;
-      }
-      const reply = {
-        status: 'stale' as const,
-        sessionId: change.sessionId,
-        requestId: change.requestId,
-        wingId: change.wingId,
-        currentRevision,
-        capacity,
-        ...(current ? { count: current.count } : {}),
-        ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
-          change.requestId, 'fighter-count'),
-      };
-      tx.set(requestRef, {
-        ...fingerprint,
-        fingerprint,
-        reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      return reply;
-    }
-    const revision = currentRevision + 1;
-    const reply = {
-      status: 'committed' as const,
-      sessionId: change.sessionId,
-      requestId: change.requestId,
-      wingId: change.wingId,
-      count: change.count,
-      capacity,
-      ...vesselActionEnvelope(session, player, uid, 'aegis', revision,
-        change.requestId, 'fighter-count'),
-    };
-    tx.update(sessionRef, {
-      [`fighterWingCounts.${change.wingId}`]: { count: change.count, revision },
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    writeVesselActionAudit(
-      tx,
-      actionAuditRef,
-      change.sessionId,
-      uid,
-      reply.actorRoleId,
-      'fighter-wing-count',
-      reply.phase,
-      change.requestId,
-      revision,
-    );
-    tx.set(requestRef, {
-      ...fingerprint,
-      fingerprint,
-      reply,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setFighterWingCount',
+        actor: facilitatorAdmissionActor(uid, command),
+        preconditions: () => {
+          requireActiveGameplayPhase(session);
+          if (change.count > capacity) {
+            throw commandError(
+              'failed-precondition',
+              `That correction exceeds the current ${capacity}-fighter capacity.`,
+              'conflict',
+            );
+          }
+        },
+        revision: {
+          current: currentRevision,
+          // A correction that already matches at a newer revision changes
+          // nothing; its reply is stored, as before, with no audit.
+          stale: () => current?.count === change.count
+            ? {
+              status: 'replayed' as const,
+              sessionId: change.sessionId,
+              requestId: change.requestId,
+              wingId: change.wingId,
+              count: current.count,
+              capacity,
+              ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
+                change.requestId, 'fighter-count'),
+            }
+            : {
+              status: 'stale' as const,
+              sessionId: change.sessionId,
+              requestId: change.requestId,
+              wingId: change.wingId,
+              currentRevision,
+              capacity,
+              ...(current ? { count: current.count } : {}),
+              ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
+                change.requestId, 'fighter-count'),
+            },
+        },
+      },
+      fingerprint: vesselActionFingerprint(
+        'fighter-wing-count', change.sessionId, change.requestId, uid, change.instanceId,
+        change.expectedRevision, { wingId: change.wingId, count: change.count },
+      ),
+      label: 'fighter-wing',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: isFighterWingCountReply,
+      // The receipt keeps its own fingerprint, beside its fields, as before.
+      receiptPath: `sessions/${change.sessionId}/fighterWingCountRequests/${change.requestId}`,
+      resultField: 'reply',
+      storedFingerprint: {
+        value: fingerprint,
+        disposition: (stored) => {
+          if (sameFighterWingCountFingerprint(stored, fingerprint)) return { kind: 'replay' };
+          return typeof stored === 'object' && stored !== null && (stored as Record<string, unknown>).actorUid !== uid
+            ? { kind: 'foreign-actor' } : { kind: 'collision' };
+        },
+      },
+      receiptFields: { record: () => ({ ...fingerprint }), replay: () => undefined },
+      replayed: (stored) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+      audit: {
+        action: 'fighter-wing-count',
+        classifyReplay: (result) => fighterWingCountReplayAudit(
+          result, change.sessionId, uid, change.requestId, fingerprint,
+        ),
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const revision = currentRevision + 1;
+        return {
+          kind: 'commit',
+          reply: {
+            status: 'committed' as const,
+            sessionId: change.sessionId,
+            requestId: change.requestId,
+            wingId: change.wingId,
+            count: change.count,
+            capacity,
+            ...vesselActionEnvelope(session, player, uid, 'aegis', revision,
+              change.requestId, 'fighter-count'),
+          },
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              [`fighterWingCounts.${change.wingId}`]: { count: change.count, revision },
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+          audit: { revision, actorRoleId: vesselActorRoleId(player), phase: vesselActionPhase(session) },
+        };
+      },
     });
     return reply;
   });
