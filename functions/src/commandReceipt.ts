@@ -440,6 +440,40 @@ export async function runCommandReceipt<R>(
   db: CommandReceiptDatabase,
   input: CommandReceiptInput<R>,
 ): Promise<CommandReceiptOutcome<R>> {
+  return (await runEnvelope(tx, tx, db, input))!;
+}
+
+/** Plain reads, outside any transaction. */
+export interface CommandReceiptReader {
+  get(reference: unknown): Promise<CommandReceiptSnapshot>;
+}
+
+/**
+ * Answer an exact retry before the action's own pre-transaction work, such as
+ * its expensive-callable rate limit, with plain reads. The caller is admitted
+ * and a reused request id is refused exactly as `runCommandReceipt` would, up
+ * to the replay. It never writes: a new command, or a replay whose audit needs
+ * a backfill, answers undefined, and the action's transaction then runs the
+ * whole envelope, replay included.
+ */
+export async function replayCommandReceipt<R>(
+  reader: CommandReceiptReader,
+  db: CommandReceiptDatabase,
+  input: Omit<CommandReceiptInput<R>, 'step'>,
+): Promise<CommandReceiptOutcome<R> | undefined> {
+  return runEnvelope(reader, undefined, db, {
+    ...input,
+    step: () => { throw new Error('A preflight replay never runs the domain step.'); },
+  });
+}
+
+/** The envelope; without a writer it stops before anything would be written. */
+async function runEnvelope<R>(
+  reader: CommandReceiptReader,
+  writer: CommandReceiptTransaction | undefined,
+  db: CommandReceiptDatabase,
+  input: CommandReceiptInput<R>,
+): Promise<CommandReceiptOutcome<R> | undefined> {
   const { fingerprint, label } = input;
   const { sessionId, requestId } = fingerprint;
   if (sessionId === null) throw new Error('A command receipt needs the session it belongs to.');
@@ -456,15 +490,15 @@ export async function runCommandReceipt<R>(
   // An action with no standardized audit never reads one, as before the module.
   const [[receipt, unbound, legacy, ownLegacyReceipt], audit, attack] = await Promise.all([
     Promise.all([
-      tx.get(receiptRef),
-      Promise.all(unboundPaths.map((path) => tx.get(db.doc(path)))),
-      Promise.all(legacyPaths.map((path) => tx.get(db.doc(path)))),
-      ownLegacy ? tx.get(db.doc(ownLegacy.path)) : Promise.resolve(undefined),
+      reader.get(receiptRef),
+      Promise.all(unboundPaths.map((path) => reader.get(db.doc(path)))),
+      Promise.all(legacyPaths.map((path) => reader.get(db.doc(path)))),
+      ownLegacy ? reader.get(db.doc(ownLegacy.path)) : Promise.resolve(undefined),
     ]),
-    input.audit ? tx.get(auditRef) : Promise.resolve(undefined),
-    row.wolfAttack === 'allowed'
+    input.audit ? reader.get(auditRef) : Promise.resolve(undefined),
+    row.wolfAttack === 'allowed' || !writer
       ? Promise.resolve(undefined)
-      : tx.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
+      : reader.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
   ]);
 
   const allowedLegacy = new Set([
@@ -486,7 +520,9 @@ export async function runCommandReceipt<R>(
     }
     const reply = receipt.get('result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
-    if (audited && audit) replayAudit(tx, auditRef, audit, bound, audited, label, reply, input.createdAt);
+    if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, input.createdAt)) {
+      return undefined;
+    }
     return { outcome: 'replayed', reply: input.replayed ? input.replayed(reply, receipt.get('createdAt')) : reply };
   }
   if (ownLegacy && ownLegacyReceipt?.exists) return { outcome: 'replayed', reply: ownLegacy.replay(ownLegacyReceipt) };
@@ -495,6 +531,8 @@ export async function runCommandReceipt<R>(
   if (unbound.some((snapshot) => snapshot.exists)) {
     throw conflict(`This ${label} request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`);
   }
+  if (!writer) return undefined;
+  const tx = writer;
 
   input.admission.preconditions?.();
   enforceDeclaredHold(row, input.admission, attack, label);
@@ -525,8 +563,9 @@ export async function runCommandReceipt<R>(
   };
 }
 
+/** Confirm or backfill a replay's audit; false when a preflight would have to write. */
 function replayAudit<R>(
-  tx: CommandReceiptTransaction,
+  tx: CommandReceiptTransaction | undefined,
   auditRef: unknown,
   audit: CommandReceiptSnapshot,
   fingerprint: CommandFingerprint & { sessionId: string },
@@ -534,17 +573,17 @@ function replayAudit<R>(
   label: string,
   reply: R,
   createdAt: unknown,
-): void {
+): boolean {
   const classification = audited.classifyReplay(reply);
   if (classification.kind === 'mismatch') {
     throw conflict(`This ${label} receipt does not match its standardized audit request.`);
   }
   if (classification.kind === 'unaudited') {
     if (audit.exists) throw conflict(`This ${label} receipt conflicts with an existing standardized audit.`);
-    return;
+    return true;
   }
   // Nothing to confirm, and this receipt may not invent an audit.
-  if (classification.kind === 'committed-if-audited' && !audit.exists) return;
+  if (classification.kind === 'committed-if-audited' && !audit.exists) return true;
   let expected: ActionAuditRecord;
   try {
     expected = auditRecord(fingerprint, audited.action, classification, createdAt);
@@ -555,9 +594,11 @@ function replayAudit<R>(
     if (!actionAuditRecordMatches(audit.data(), expected)) {
       throw conflict(`This ${label} receipt has a mismatched standardized audit record.`);
     }
-    return;
+    return true;
   }
   // Receipts committed before standardized audits may add their original
   // metadata once, from the bound receipt only. The detail is never backfilled.
+  if (!tx) return false;
   tx.set(auditRef, expected);
+  return true;
 }
