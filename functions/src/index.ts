@@ -1640,11 +1640,6 @@ function preserveWolfAttackAirspaceRestriction(
 const WOLF_ATTACK_MOVEMENT_HOLD_WORDING =
   'The Wolf attack is resolving automatically; normal movement remains blocked until server resolution.';
 
-function requireWolfAttackMovementReleased(attackState: DocumentSnapshot): void {
-  if (!attackState.exists || !wolfAttackBlocksNormalMovement(attackState.data())) return;
-  throw commandError('failed-precondition', WOLF_ATTACK_MOVEMENT_HOLD_WORDING, 'invalid-phase');
-}
-
 /** Presence and clock changes commit together, so rejoin/expiry races retry on
  * the same session version. A reconnect can release only an automatic hold. */
 function reconcilePresenceTimer(
@@ -18302,11 +18297,11 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId,
     expectedRevision: data.expectedNavigationRevision, payload: {} };
   return db.runTransaction(async tx => {
-    const { session } = await requireFacilitatorInstance(tx, data.sessionId, uid, data.instanceId);
-    const [storedNavigation, playerSnapshots, groupSnapshots, receipt, attackState, opportunities, missionStarts] = await Promise.all([
+    const authority = await readFacilitatorActor(tx, data.sessionId, uid, data.instanceId);
+    const { session } = authority;
+    const [storedNavigation, playerSnapshots, groupSnapshots, opportunities, missionStarts] = await Promise.all([
       tx.get(navigationStateRef(data.sessionId)), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
-      tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(commandReceiptRef(data.sessionId, data.requestId)),
-      tx.get(db.doc(`sessions/${data.sessionId}/wolfAttackState/current`)),
+      tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)),
       tx.get(db.collection(`sessions/${data.sessionId}/missionOpportunities`)),
       tx.get(db.collection(`sessions/${data.sessionId}/missionStartSnapshots`)),
     ]);
@@ -18315,147 +18310,163 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
       Promise.all(shuttleIds.map(shuttleId => tx.get(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${shuttleId}`)))),
       Promise.all(shuttleIds.map(shuttleId => tx.get(db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${shuttleId}`)))),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint, isFleetPartitionReply, 'fleet partition');
-    if (replay) return replay;
-    requireWolfAttackMovementReleased(attackState);
-    requireActiveGameplayPhase(session);
-    requireActionPhase(session, 'jump', 'facilitator');
-    if (!storedNavigation.exists || storedNavigation.get('revision') !== data.expectedNavigationRevision) {
-      throw commandError('failed-precondition', 'Navigation changed; refresh before confirming the fleet partition.', 'conflict');
-    }
-    const storedPartitionRevision = session.get('fleetPartitionRevision');
-    const partitionRevision = storedPartitionRevision === undefined ? 0 : storedPartitionRevision;
-    if (!Number.isSafeInteger(partitionRevision) || (partitionRevision as number) < 0 ||
-        (partitionRevision as number) >= Number.MAX_SAFE_INTEGER) {
-      throw commandError('failed-precondition', 'Fleet partition revision authority is malformed or exhausted.', 'conflict');
-    }
-    const activeVesselIds = activeVesselIdsForSession(session);
-    const groups = movementPursuitFleetGroups(activeVesselIds, groupSnapshots, playerSnapshots);
-    requireMovementPursuitAuthority(storedNavigation, session);
-    const navigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
-    const players = playerSnapshots.docs.filter(player => player.exists && !isKickedPlayer(player));
-    const members = players.map(player => {
-      const currentGroup = groups.find(group => group.id === player.get('fleetGroupId'));
-      let shipId = currentGroup?.memberShipIds?.[player.id] ?? playerShipId(player) ?? playerAuthoritativeVesselIds(player)[0] ?? null;
-      if (shipId && !activeVesselIds.includes(shipId)) {
-        const id = smallShipId(shipId);
-        shipId = id ? storedSmallShipState(session, id)?.hostShipId ?? null : null;
-      }
-      return { uid: player.id, groupId: player.get('fleetGroupId') as string, shipId };
+    const storedNavigationRevision = storedNavigation.exists ? storedNavigation.get('revision') : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'confirmFleetPartition',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: { ...FACILITATOR_INSTANCE_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
+        revision: {
+          // A missing or malformed navigation revision never matches.
+          current: typeof storedNavigationRevision === 'number' ? storedNavigationRevision : -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Navigation changed; refresh before confirming the fleet partition.', 'conflict');
+          },
+        },
+      },
+      fingerprint,
+      label: 'fleet partition',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isFleetPartitionReply,
+      step: async (): Promise<CommandStepResult<FleetPartitionReply>> => {
+        // The phase window is checked after the declared hold, as it always was.
+        requireActiveGameplayPhase(session);
+        requireActionPhase(session, 'jump', 'facilitator');
+        const storedPartitionRevision = session.get('fleetPartitionRevision');
+        const partitionRevision = storedPartitionRevision === undefined ? 0 : storedPartitionRevision;
+        if (!Number.isSafeInteger(partitionRevision) || (partitionRevision as number) < 0 ||
+            (partitionRevision as number) >= Number.MAX_SAFE_INTEGER) {
+          throw commandError('failed-precondition', 'Fleet partition revision authority is malformed or exhausted.', 'conflict');
+        }
+        const activeVesselIds = activeVesselIdsForSession(session);
+        const groups = movementPursuitFleetGroups(activeVesselIds, groupSnapshots, playerSnapshots);
+        requireMovementPursuitAuthority(storedNavigation, session);
+        const navigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
+        const players = playerSnapshots.docs.filter(player => player.exists && !isKickedPlayer(player));
+        const members = players.map(player => {
+          const currentGroup = groups.find(group => group.id === player.get('fleetGroupId'));
+          let shipId = currentGroup?.memberShipIds?.[player.id] ?? playerShipId(player) ?? playerAuthoritativeVesselIds(player)[0] ?? null;
+          if (shipId && !activeVesselIds.includes(shipId)) {
+            const id = smallShipId(shipId);
+            shipId = id ? storedSmallShipState(session, id)?.hostShipId ?? null : null;
+          }
+          return { uid: player.id, groupId: player.get('fleetGroupId') as string, shipId };
+        });
+        let plan: ReturnType<typeof planFleetPartition>;
+        try { plan = planFleetPartition(navigation, groups, members, activeVesselIds); }
+        catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Fleet partition authority is malformed.', 'conflict'); }
+        let missionMigrations: ReturnType<typeof partitionPendingMissionOpportunities>;
+        try {
+          missionMigrations = partitionPendingMissionOpportunities(data.sessionId, lockedNavigationChart(session),
+            session.get('currentTurn') as number,
+            opportunities.docs.map(record => ({ id: record.id, value: record.data() })),
+            new Set(missionStarts.docs.map(record => record.id)), plan.groups, plan.navigation.shipGalacticCoordinates);
+        } catch (error) {
+          throw commandError('failed-precondition', error instanceof Error ? error.message : 'Pending mission authority is malformed.', 'conflict');
+        }
+        // A pending Boa choice moves with its partitioned arrival.
+        const boaChoiceMigrations = await boaChoices.readMigrations(tx, data.sessionId, missionMigrations);
+        if (boaChoiceMigrations.status === 'malformed') {
+          throw commandError('failed-precondition', 'A pending Boa mission choice is malformed.', 'conflict');
+        }
+        const shuttleAudienceChanges: { readonly shuttleId: string; readonly fromGroupId: string; readonly toGroupId: string }[] = [];
+        for (let index = 0; index < shuttleIds.length; index += 1) {
+          const shuttleId = shuttleIds[index]!;
+          const departure = shuttleDepartures[index]!;
+          const chain = shuttleChains[index]!;
+          if (!departure.exists) {
+            if (chain.exists) throw commandError('failed-precondition', 'A shuttle has a transit chain without its public route.', 'conflict');
+            continue;
+          }
+          const rawRoute = departure.data();
+          if (!isRecord(rawRoute) || rawRoute.shuttleId !== shuttleId) {
+            throw commandError('failed-precondition', 'A shuttle route does not match its server document.', 'conflict');
+          }
+          let originShipId: string;
+          let destinationShipId: string;
+          let currentGroupId: string;
+          if (rawRoute.status === 'requested') {
+            const pending = parseShuttleDepartures({ [shuttleId]: rawRoute })?.[shuttleId];
+            if (!pending || chain.exists) throw commandError('failed-precondition', 'A pending shuttle route is malformed.', 'conflict');
+            ({ originShipId, destinationShipId, fleetGroupId: currentGroupId } = pending);
+          } else if (rawRoute.status === 'in-transit') {
+            const authority = parseShuttleTransitAuthority(rawRoute, chain.exists ? chain.data() : undefined, shuttleId);
+            if (!authority) throw commandError('failed-precondition', 'An in-flight shuttle route failed its private chain validation.', 'conflict');
+            ({ originShipId, destinationShipId, fleetGroupId: currentGroupId } = authority.transit);
+          } else {
+            throw commandError('failed-precondition', 'A shuttle route has an unknown state.', 'conflict');
+          }
+          const localGroups = plan.groups.filter(group => group.vesselIds.includes(originShipId) && group.vesselIds.includes(destinationShipId));
+          const nextAudience = localGroups.length === 1 ? localGroups[0]!.id : NO_LOCAL_FLEET_ROUTE_AUDIENCE;
+          if (currentGroupId !== nextAudience) shuttleAudienceChanges.push({ shuttleId, fromGroupId: currentGroupId, toGroupId: nextAudience });
+        }
+        const changed = !isDeepStrictEqual(groups, plan.groups) || missionMigrations.length > 0 || shuttleAudienceChanges.length > 0;
+        const revision = data.expectedNavigationRevision + (changed ? 1 : 0);
+        const nextPartitionRevision = (partitionRevision as number) + (changed ? 1 : 0);
+        if (changed) {
+          const boaChoiceSessionFields = boaChoices.applyMigrations(tx, data.sessionId, boaChoiceMigrations, {
+            timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
+          });
+          tx.update(db.doc(`sessions/${data.sessionId}`), {
+            fleetPartitionRevision: nextPartitionRevision,
+            ...boaChoiceSessionFields,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          for (const group of plan.groups) tx.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`), {
+            ...group, updatedAt: FieldValue.serverTimestamp(),
+          });
+          const survivingGroupIds = new Set(plan.groups.map(group => group.id));
+          for (const group of groups) if (!survivingGroupIds.has(group.id)) {
+            tx.delete(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`));
+          }
+          const projectedPlayers = players.map(player => ({ ...player, exists: true, id: player.id,
+            get: (field: string) => field === 'fleetGroupId' ? plan.memberGroups[player.id] : player.get(field),
+          } as DocumentSnapshot));
+          for (const player of players) if (player.get('fleetGroupId') !== plan.memberGroups[player.id]) {
+            tx.update(db.doc(`sessions/${data.sessionId}/players/${player.id}`), { fleetGroupId: plan.memberGroups[player.id] });
+          }
+          tx.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(plan.navigation), revision,
+            updatedAt: FieldValue.serverTimestamp() });
+          publishDiscoveryProjections(tx, data.sessionId, projectedPlayers, plan.navigation, revision,
+            lockedNavigationChart(session), plan.groups, true, {
+              sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs,
+            });
+          for (const migration of missionMigrations) {
+            writeMissionOpportunity(tx, data.sessionId, migration.opportunity);
+            tx.delete(db.doc(missionOpportunityDocumentPath(data.sessionId, migration.fromId)));
+          }
+          for (const change of shuttleAudienceChanges) {
+            tx.update(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${change.shuttleId}`), { fleetGroupId: change.toGroupId });
+          }
+          if (plan.rejoins.length > 0) {
+            tx.create(db.doc(`sessions/${data.sessionId}/fleetGroupRejoinAudits/${data.requestId}`), {
+              type: 'fleet-group-rejoin-audit', sessionId: data.sessionId, requestId: data.requestId,
+              actorUid: uid, policy: 'highest-pursuit-score', navigationRevision: revision,
+              migratedShuttleIds: shuttleAudienceChanges.filter(change => change.toGroupId !== NO_LOCAL_FLEET_ROUTE_AUDIENCE)
+                .map(change => change.shuttleId).sort(),
+              rejoins: plan.rejoins.map(rejoin => ({
+                coordinate: rejoin.coordinate,
+                survivingGroupId: rejoin.survivingGroupId,
+                absorbedGroupIds: [...rejoin.absorbedGroupIds],
+                pursuitBefore: { ...rejoin.pursuitBefore },
+                pursuitAfter: rejoin.pursuitAfter,
+              })),
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          }
+          if (shuttleAudienceChanges.length > 0) tx.create(
+            db.doc(`sessions/${data.sessionId}/fleetGroupTransitPartitionAudits/${data.requestId}`), {
+              type: 'fleet-group-transit-partition-audit', sessionId: data.sessionId, requestId: data.requestId,
+              actorUid: uid, navigationRevision: revision,
+              changes: shuttleAudienceChanges.map(change => ({ ...change })),
+              createdAt: FieldValue.serverTimestamp(),
+            });
+        }
+        const result: FleetPartitionReply = { status: 'committed', navigationRevision: revision, groupIds: plan.groups.map(group => group.id) };
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    let plan: ReturnType<typeof planFleetPartition>;
-    try { plan = planFleetPartition(navigation, groups, members, activeVesselIds); }
-    catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Fleet partition authority is malformed.', 'conflict'); }
-    let missionMigrations: ReturnType<typeof partitionPendingMissionOpportunities>;
-    try {
-      missionMigrations = partitionPendingMissionOpportunities(data.sessionId, lockedNavigationChart(session),
-        session.get('currentTurn') as number,
-        opportunities.docs.map(record => ({ id: record.id, value: record.data() })),
-        new Set(missionStarts.docs.map(record => record.id)), plan.groups, plan.navigation.shipGalacticCoordinates);
-    } catch (error) {
-      throw commandError('failed-precondition', error instanceof Error ? error.message : 'Pending mission authority is malformed.', 'conflict');
-    }
-    // A pending Boa choice moves with its partitioned arrival.
-    const boaChoiceMigrations = await boaChoices.readMigrations(tx, data.sessionId, missionMigrations);
-    if (boaChoiceMigrations.status === 'malformed') {
-      throw commandError('failed-precondition', 'A pending Boa mission choice is malformed.', 'conflict');
-    }
-    const shuttleAudienceChanges: { readonly shuttleId: string; readonly fromGroupId: string; readonly toGroupId: string }[] = [];
-    for (let index = 0; index < shuttleIds.length; index += 1) {
-      const shuttleId = shuttleIds[index]!;
-      const departure = shuttleDepartures[index]!;
-      const chain = shuttleChains[index]!;
-      if (!departure.exists) {
-        if (chain.exists) throw commandError('failed-precondition', 'A shuttle has a transit chain without its public route.', 'conflict');
-        continue;
-      }
-      const rawRoute = departure.data();
-      if (!isRecord(rawRoute) || rawRoute.shuttleId !== shuttleId) {
-        throw commandError('failed-precondition', 'A shuttle route does not match its server document.', 'conflict');
-      }
-      let originShipId: string;
-      let destinationShipId: string;
-      let currentGroupId: string;
-      if (rawRoute.status === 'requested') {
-        const pending = parseShuttleDepartures({ [shuttleId]: rawRoute })?.[shuttleId];
-        if (!pending || chain.exists) throw commandError('failed-precondition', 'A pending shuttle route is malformed.', 'conflict');
-        ({ originShipId, destinationShipId, fleetGroupId: currentGroupId } = pending);
-      } else if (rawRoute.status === 'in-transit') {
-        const authority = parseShuttleTransitAuthority(rawRoute, chain.exists ? chain.data() : undefined, shuttleId);
-        if (!authority) throw commandError('failed-precondition', 'An in-flight shuttle route failed its private chain validation.', 'conflict');
-        ({ originShipId, destinationShipId, fleetGroupId: currentGroupId } = authority.transit);
-      } else {
-        throw commandError('failed-precondition', 'A shuttle route has an unknown state.', 'conflict');
-      }
-      const localGroups = plan.groups.filter(group => group.vesselIds.includes(originShipId) && group.vesselIds.includes(destinationShipId));
-      const nextAudience = localGroups.length === 1 ? localGroups[0]!.id : NO_LOCAL_FLEET_ROUTE_AUDIENCE;
-      if (currentGroupId !== nextAudience) shuttleAudienceChanges.push({ shuttleId, fromGroupId: currentGroupId, toGroupId: nextAudience });
-    }
-    const changed = !isDeepStrictEqual(groups, plan.groups) || missionMigrations.length > 0 || shuttleAudienceChanges.length > 0;
-    const revision = data.expectedNavigationRevision + (changed ? 1 : 0);
-    const nextPartitionRevision = (partitionRevision as number) + (changed ? 1 : 0);
-    if (changed) {
-      const boaChoiceSessionFields = boaChoices.applyMigrations(tx, data.sessionId, boaChoiceMigrations, {
-        timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
-      });
-      tx.update(db.doc(`sessions/${data.sessionId}`), {
-        fleetPartitionRevision: nextPartitionRevision,
-        ...boaChoiceSessionFields,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      for (const group of plan.groups) tx.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`), {
-        ...group, updatedAt: FieldValue.serverTimestamp(),
-      });
-      const survivingGroupIds = new Set(plan.groups.map(group => group.id));
-      for (const group of groups) if (!survivingGroupIds.has(group.id)) {
-        tx.delete(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`));
-      }
-      const projectedPlayers = players.map(player => ({ ...player, exists: true, id: player.id,
-        get: (field: string) => field === 'fleetGroupId' ? plan.memberGroups[player.id] : player.get(field),
-      } as DocumentSnapshot));
-      for (const player of players) if (player.get('fleetGroupId') !== plan.memberGroups[player.id]) {
-        tx.update(db.doc(`sessions/${data.sessionId}/players/${player.id}`), { fleetGroupId: plan.memberGroups[player.id] });
-      }
-      tx.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(plan.navigation), revision,
-        updatedAt: FieldValue.serverTimestamp() });
-      publishDiscoveryProjections(tx, data.sessionId, projectedPlayers, plan.navigation, revision,
-        lockedNavigationChart(session), plan.groups, true, {
-          sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs,
-        });
-      for (const migration of missionMigrations) {
-        writeMissionOpportunity(tx, data.sessionId, migration.opportunity);
-        tx.delete(db.doc(missionOpportunityDocumentPath(data.sessionId, migration.fromId)));
-      }
-      for (const change of shuttleAudienceChanges) {
-        tx.update(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${change.shuttleId}`), { fleetGroupId: change.toGroupId });
-      }
-      if (plan.rejoins.length > 0) {
-        tx.create(db.doc(`sessions/${data.sessionId}/fleetGroupRejoinAudits/${data.requestId}`), {
-          type: 'fleet-group-rejoin-audit', sessionId: data.sessionId, requestId: data.requestId,
-          actorUid: uid, policy: 'highest-pursuit-score', navigationRevision: revision,
-          migratedShuttleIds: shuttleAudienceChanges.filter(change => change.toGroupId !== NO_LOCAL_FLEET_ROUTE_AUDIENCE)
-            .map(change => change.shuttleId).sort(),
-          rejoins: plan.rejoins.map(rejoin => ({
-            coordinate: rejoin.coordinate,
-            survivingGroupId: rejoin.survivingGroupId,
-            absorbedGroupIds: [...rejoin.absorbedGroupIds],
-            pursuitBefore: { ...rejoin.pursuitBefore },
-            pursuitAfter: rejoin.pursuitAfter,
-          })),
-          createdAt: FieldValue.serverTimestamp(),
-        });
-      }
-      if (shuttleAudienceChanges.length > 0) tx.create(
-        db.doc(`sessions/${data.sessionId}/fleetGroupTransitPartitionAudits/${data.requestId}`), {
-          type: 'fleet-group-transit-partition-audit', sessionId: data.sessionId, requestId: data.requestId,
-          actorUid: uid, navigationRevision: revision,
-          changes: shuttleAudienceChanges.map(change => ({ ...change })),
-          createdAt: FieldValue.serverTimestamp(),
-        });
-    }
-    const result: FleetPartitionReply = { status: 'committed', navigationRevision: revision, groupIds: plan.groups.map(group => group.id) };
-    tx.set(commandReceiptRef(data.sessionId, data.requestId), { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
