@@ -804,9 +804,12 @@ import {
   legacyCommandPaths,
   REQUEST_RECOVERY_GUIDANCE,
   runCommandReceipt,
+  type AdmissionDenial,
   type CommandReplayAudit,
   type CommandStepResult,
+  type CommandWrite,
 } from './commandReceipt';
+import { playerRecordMeets, type ActorSnapshots } from './actor';
 import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
@@ -6468,6 +6471,59 @@ async function requireFacilitatorInstance(
   return { session, player, instance };
 }
 
+/**
+ * Facilitator-only actions on the command-receipt module keep the one refusal
+ * facilitators already see for every way the caller fails admission.
+ */
+const FACILITATOR_INSTANCE_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
+    .map((denial) => [denial, 'An active facilitator instance is required.']),
+);
+
+/** Member actions keep their one "join first" refusal for every inactive caller record. */
+const JOIN_SESSION_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence'] as const)
+    .map((denial) => [denial, 'Join the session first.']),
+);
+
+/**
+ * Read what a facilitator action's declared actor path needs: the session, the
+ * caller's player record and the GM instance the caller presented. The module
+ * decides admission from these snapshots.
+ */
+async function readFacilitatorActor(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  instanceId: string,
+): Promise<{ session: DocumentSnapshot; player: DocumentSnapshot; actor: ActorSnapshots }> {
+  const [session, player, instance] = await Promise.all([
+    tx.get(db.doc(`sessions/${sessionId}`)),
+    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+  ]);
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  return { session, player, actor: { uid, player, facilitatorInstance: instance, now: new Date() } };
+}
+
+/** The writes a domain helper makes, to a transaction or to a command-write recorder. */
+type DomainWriter = {
+  set(reference: DocumentReference, fields: FirebaseFirestore.DocumentData): unknown;
+  update(reference: DocumentReference, fields: FirebaseFirestore.DocumentData): unknown;
+  delete(reference: DocumentReference): unknown;
+};
+
+/** Collect a domain step's writes for the command-receipt module to apply. */
+function recordCommandWrites(): DomainWriter & { readonly writes: readonly CommandWrite[] } {
+  const writes: CommandWrite[] = [];
+  return {
+    writes,
+    set: (reference, fields) => writes.push({ kind: 'set', reference, fields }),
+    update: (reference, fields) => writes.push({ kind: 'update', reference, fields }),
+    delete: (reference) => writes.push({ kind: 'delete', reference }),
+  };
+}
+
 // Additive companion endpoint. Existing shared GM checks remain unchanged.
 const castingCompanionCommands = createCastingCommands({
   db,
@@ -11619,7 +11675,6 @@ export const setShipPreference = onCall<{
   const sessionRef = db.doc(`sessions/${preference.sessionId}`);
   const playerRef = db.doc(`sessions/${preference.sessionId}/players/${uid}`);
   const eventRef = db.doc(`sessions/${preference.sessionId}/events/${preference.requestId}`);
-  const receiptRef = commandReceiptRef(preference.sessionId, preference.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-ship-preference',
     sessionId: preference.sessionId,
@@ -11631,49 +11686,64 @@ export const setShipPreference = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CastingMutationResult> => {
-    const [session, player, receipt, legacyEvent] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(receiptRef), tx.get(eventRef),
-    ]);
+    const [session, player] = await Promise.all([tx.get(sessionRef), tx.get(playerRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
-    await rejectForeignLegacyM1Command(
-      tx, preference.sessionId, preference.requestId, 'preference', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is CastingMutationResult => isCastingMutationResult(value, preference.sessionId),
-      'preference',
-    );
-    if (replay) return replay;
-    if (legacyEvent.exists) rejectLegacyEventReplay('preference');
-    requireCastingWindow(session);
-    const lockedSetup = canonicalSetupForSession(session, configuredRoleIds(session));
-    const activeVessels = lockedSetup.activeVesselIds;
-    if (!activeVessels.includes(preference.shipId)) {
-      throw commandError('failed-precondition', 'That vessel is not active in this roster.', 'conflict');
-    }
-    const result = {
-      sessionId: preference.sessionId,
-      setupRevision: setupRevision(session) + 1,
-    } satisfies CastingMutationResult;
-    tx.update(playerRef, { shipPreferenceId: preference.shipId });
-    tx.update(sessionRef, {
-      phase: 'casting',
-      setupRevision: result.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'casting-preference',
-      payload: {
-        actorUid: uid,
-        shipId: preference.shipId,
-        requestId: preference.requestId,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setShipPreference',
+        actor: { uid, player, now: new Date() },
+        denialWording: JOIN_SESSION_WORDING,
+        preconditions: () => requireCastingWindow(session),
       },
+      fingerprint,
+      label: 'preference',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, preference.sessionId),
+      audit: 'not-audited',
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: (): CommandStepResult<CastingMutationResult> => {
+        const lockedSetup = canonicalSetupForSession(session, configuredRoleIds(session));
+        const activeVessels = lockedSetup.activeVesselIds;
+        if (!activeVessels.includes(preference.shipId)) {
+          throw commandError('failed-precondition', 'That vessel is not active in this roster.', 'conflict');
+        }
+        const result = {
+          sessionId: preference.sessionId,
+          setupRevision: setupRevision(session) + 1,
+        } satisfies CastingMutationResult;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'update', reference: playerRef, fields: { shipPreferenceId: preference.shipId } },
+            {
+              kind: 'update',
+              reference: sessionRef,
+              fields: {
+                phase: 'casting',
+                setupRevision: result.setupRevision,
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+            {
+              kind: 'set',
+              reference: eventRef,
+              fields: buildPrivacySafeEventRecord({
+                type: 'casting-preference',
+                payload: {
+                  actorUid: uid,
+                  shipId: preference.shipId,
+                  requestId: preference.requestId,
+                },
+                createdAt: FieldValue.serverTimestamp(),
+              }),
+            },
+          ],
+        };
+      },
+    });
+    return reply;
   });
 });
 
@@ -11689,7 +11759,6 @@ export const assignRole = onCall<{
   const assignment = requireRoleAssignmentRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${assignment.sessionId}`);
   const eventRef = db.doc(`sessions/${assignment.sessionId}/events/${assignment.requestId}`);
-  const receiptRef = commandReceiptRef(assignment.sessionId, assignment.requestId);
   const playersRef = db.collection(`sessions/${assignment.sessionId}/players`);
   const fingerprint: CommandFingerprint = {
     action: 'assign-role',
@@ -11702,108 +11771,112 @@ export const assignRole = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CastingMutationResult> => {
-    const [receipt, legacyEvent, authority, target, players] = await Promise.all([
-      tx.get(receiptRef),
-      tx.get(eventRef),
-      requireFacilitatorInstance(tx, assignment.sessionId, uid, assignment.instanceId),
+    const [authority, target, players] = await Promise.all([
+      readFacilitatorActor(tx, assignment.sessionId, uid, assignment.instanceId),
       tx.get(db.doc(`sessions/${assignment.sessionId}/players/${assignment.targetUid}`)),
       tx.get(playersRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, assignment.sessionId, assignment.requestId, 'role assignment', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'assignRole',
+        actor: authority.actor,
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireCastingWindow(authority.session),
+      },
       fingerprint,
-      (value): value is CastingMutationResult => isCastingMutationResult(value, assignment.sessionId),
-      'role assignment',
-    );
-    if (replay) return replay;
-    if (legacyEvent.exists) rejectLegacyEventReplay('role assignment');
-    requireCastingWindow(authority.session);
-    if (!isActivePlayer(target) || target.get('role') === 'observer') {
-      throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
-    }
-    if (
-      hasPressState(target) || hasPressSeat(target) ||
-      authority.session.get('pressHolderUid') === assignment.targetUid
-    ) {
-      throw commandError(
-        'failed-precondition',
-        'Release the player\'s Press station before assigning a core role.',
-        'conflict',
-      );
-    }
-    const storedSeatId = target.get('seatId');
-    const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`)
-      : undefined;
-    const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-    if (targetSeatRef) {
-      const canonicalHeldSeat = targetSeat?.exists &&
-        targetSeat.get('roleId') === storedSeatId &&
-        targetSeat.get('status') === 'claimed' &&
-        targetSeat.get('holderUid') === assignment.targetUid;
-      if (!canonicalHeldSeat || storedSeatId !== assignment.roleId) {
-        throw commandError(
-          'failed-precondition',
-          'Release the player\'s current station before assigning a different core role.',
-          'unavailable-service',
-        );
-      }
-    }
-    const activeRoleIds = configuredRoleIds(authority.session);
-    const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
-    const assignments = players.docs.filter((member) => !isKickedPlayer(member)).flatMap((member) => {
-      const roleId = member.get('assignedRoleId');
-      return typeof roleId === 'string' ? [{ uid: member.id, roleId }] : [];
-    });
-    const decision = roleAssignmentDecision(
-      assignments,
-      assignment.targetUid,
-      assignment.roleId,
-      activeRoleIds,
-    );
-    if (!decision.allowed) {
-      throw commandError('failed-precondition', `Role assignment rejected: ${decision.reason}.`, 'conflict');
-    }
-    const result = {
-      sessionId: assignment.sessionId,
-      setupRevision: setupRevision(authority.session) + 1,
-    } satisfies CastingMutationResult;
-    const privateBrief = serializedRoleBrief(
-      assignment.sessionId,
-      assignment.targetUid,
-      assignment.roleId,
-      result.setupRevision,
-      {
-        capybaraExpansion: lockedSetup.expansion === 'capybara',
-        activeRoleIds: lockedSetup.activeRoleIds,
-        voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
-      },
-    );
-    if (!privateBrief) {
-      throw commandError('failed-precondition', 'Role assignment rejected: brief-unavailable.', 'malformed-input');
-    }
-    tx.update(target.ref, { assignedRoleId: assignment.roleId, activeConsoleRoleId: null });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
-    tx.update(sessionRef, {
-      phase: 'casting',
-      setupRevision: result.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'role-assignment',
-      payload: {
-        actorUid: uid,
-        targetUid: assignment.targetUid,
-        roleId: assignment.roleId,
-        requestId: assignment.requestId,
-      },
+      label: 'role assignment',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, assignment.sessionId),
+      audit: 'not-audited',
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: async (): Promise<CommandStepResult<CastingMutationResult>> => {
+        const writes = recordCommandWrites();
+        if (!playerRecordMeets(['active-player'], target, new Date()) || target.get('role') === 'observer') {
+          throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
+        }
+        if (
+          hasPressState(target) || hasPressSeat(target) ||
+          authority.session.get('pressHolderUid') === assignment.targetUid
+        ) {
+          throw commandError(
+            'failed-precondition',
+            'Release the player\'s Press station before assigning a core role.',
+            'conflict',
+          );
+        }
+        const storedSeatId = target.get('seatId');
+        const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+          ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`)
+          : undefined;
+        const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
+        if (targetSeatRef) {
+          const canonicalHeldSeat = targetSeat?.exists &&
+            targetSeat.get('roleId') === storedSeatId &&
+            targetSeat.get('status') === 'claimed' &&
+            targetSeat.get('holderUid') === assignment.targetUid;
+          if (!canonicalHeldSeat || storedSeatId !== assignment.roleId) {
+            throw commandError(
+              'failed-precondition',
+              'Release the player\'s current station before assigning a different core role.',
+              'unavailable-service',
+            );
+          }
+        }
+        const activeRoleIds = configuredRoleIds(authority.session);
+        const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
+        const assignments = players.docs.filter((member) => !isKickedPlayer(member)).flatMap((member) => {
+          const roleId = member.get('assignedRoleId');
+          return typeof roleId === 'string' ? [{ uid: member.id, roleId }] : [];
+        });
+        const decision = roleAssignmentDecision(
+          assignments,
+          assignment.targetUid,
+          assignment.roleId,
+          activeRoleIds,
+        );
+        if (!decision.allowed) {
+          throw commandError('failed-precondition', `Role assignment rejected: ${decision.reason}.`, 'conflict');
+        }
+        const result = {
+          sessionId: assignment.sessionId,
+          setupRevision: setupRevision(authority.session) + 1,
+        } satisfies CastingMutationResult;
+        const privateBrief = serializedRoleBrief(
+          assignment.sessionId,
+          assignment.targetUid,
+          assignment.roleId,
+          result.setupRevision,
+          {
+            capybaraExpansion: lockedSetup.expansion === 'capybara',
+            activeRoleIds: lockedSetup.activeRoleIds,
+            voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
+          },
+        );
+        if (!privateBrief) {
+          throw commandError('failed-precondition', 'Role assignment rejected: brief-unavailable.', 'malformed-input');
+        }
+        writes.update(target.ref, { assignedRoleId: assignment.roleId, activeConsoleRoleId: null });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
+        writes.update(sessionRef, {
+          phase: 'casting',
+          setupRevision: result.setupRevision,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'role-assignment',
+          payload: {
+            actorUid: uid,
+            targetUid: assignment.targetUid,
+            roleId: assignment.roleId,
+            requestId: assignment.requestId,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
+    });
+    return reply;
   });
 });
 
@@ -11818,7 +11891,6 @@ export const releaseRole = onCall<{
   const release = requireRoleReleaseRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${release.sessionId}`);
   const eventRef = db.doc(`sessions/${release.sessionId}/events/${release.requestId}`);
-  const receiptRef = commandReceiptRef(release.sessionId, release.requestId);
   const targetSecretRef = db.doc(`sessions/${release.sessionId}/secrets/loyalty-${release.targetUid}`);
   const targetBriefRef = db.doc(`sessions/${release.sessionId}/roleBriefs/${release.targetUid}`);
   const playersRef = db.collection(`sessions/${release.sessionId}/players`);
@@ -11835,114 +11907,116 @@ export const releaseRole = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CastingMutationResult> => {
-    const [receipt, legacyEvent, authority] = await Promise.all([
-      tx.get(receiptRef),
-      tx.get(eventRef),
-      requireFacilitatorInstance(tx, release.sessionId, uid, release.instanceId),
-    ]);
-    await rejectForeignLegacyM1Command(
-      tx, release.sessionId, release.requestId, 'role release', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is CastingMutationResult => isCastingMutationResult(value, release.sessionId),
-      'role release',
-    );
-    if (replay) return { sessionId: replay.sessionId, setupRevision: replay.setupRevision };
-    if (legacyEvent.exists) rejectLegacyEventReplay('role release');
-    const [target, targetSecret, players, secrets, census] = await Promise.all([
-      tx.get(db.doc(`sessions/${release.sessionId}/players/${release.targetUid}`)),
-      tx.get(targetSecretRef),
-      tx.get(playersRef),
-      tx.get(secretsRef),
-      tx.get(censusRef),
-    ]);
-    const storedSeatId = target.get('seatId');
-    const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${release.sessionId}/seats/${storedSeatId}`)
-      : undefined;
-    const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-    let partnerSecretRef: DocumentReference | undefined;
-    const partnerUid = privateFriendPartnerUid(targetSecret, release.targetUid);
-    if (partnerUid) {
-      partnerSecretRef = db.doc(`sessions/${release.sessionId}/secrets/loyalty-${partnerUid}`);
-    }
-    const partnerSecret = partnerSecretRef ? await tx.get(partnerSecretRef) : undefined;
-    requireCastingWindow(authority.session);
-    canonicalSetupForSession(authority.session, configuredRoleIds(authority.session));
-    if (!isActivePlayer(target)) throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
-    if (
-      !hasCoreAssignment(target) || hasPressState(target) || hasPressSeat(target) ||
-      authority.session.get('pressHolderUid') === release.targetUid
-    ) {
-      throw commandError(
-        'failed-precondition',
-        'Only a player with an assigned core role can be released through casting.',
-        'conflict',
-      );
-    }
-    if (targetSeatRef && targetSeat) {
-      const assignedRoleId = target.get('assignedRoleId');
-      const roleMatchesSeat = assignedRoleId === null || assignedRoleId === undefined ||
-        assignedRoleId === '' || assignedRoleId === storedSeatId;
-      const canonicalSeat = roleMatchesSeat && targetSeat.get('roleId') === storedSeatId;
-      const targetOwnsSeat = targetSeat.get('status') === 'claimed' &&
-        targetSeat.get('holderUid') === release.targetUid;
-      const openSeat = targetSeat.get('status') === 'open' && targetSeat.get('holderUid') === null;
-      if (!canonicalSeat || (!targetOwnsSeat && !openSeat)) {
-        throw commandError(
-          'failed-precondition',
-          'The player role and station records do not agree; refresh before releasing the role.',
-          'unavailable-service',
-        );
-      }
-    }
-    const result = {
-      sessionId: release.sessionId,
-      setupRevision: setupRevision(authority.session) + 1,
-    } satisfies CastingMutationResult;
-    tx.update(target.ref, { assignedRoleId: null, activeConsoleRoleId: null, seatId: null });
-    if (targetSeatRef && targetSeat?.exists && targetSeat.get('status') === 'claimed') {
-      tx.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
-    }
-    tx.delete(targetBriefRef);
-    // Role release and loyalty cleanup commit together. Reading the private
-    // record above also makes a concurrent assignment retry against this
-    // transaction instead of leaving a stale hidden faction behind.
-    if (targetSecret.exists) tx.delete(targetSecretRef);
-    const removedUids = new Map<string, LoyaltyCensusEntry | null>([
-      [release.targetUid, null],
-    ]);
-    if (partnerSecret?.exists && partnerSecretRef && partnerUid) {
-      const reciprocal = privateFriendPartnerUid(partnerSecret, partnerUid) === release.targetUid;
-      if (reciprocal) {
-        tx.delete(partnerSecretRef);
-        removedUids.set(partnerUid, null);
-      }
-    }
-    setLoyaltyCensusFromSecrets(
-      tx,
-      release.sessionId,
-      result.setupRevision,
-      secrets.docs ?? [],
-      players.docs,
-      configuredRoleIds(authority.session),
-      removedUids,
-      census,
-    );
-    tx.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'role-release',
-      payload: {
-        actorUid: uid,
-        targetUid: release.targetUid,
-        requestId: release.requestId,
+    const authority = await readFacilitatorActor(tx, release.sessionId, uid, release.instanceId);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'releaseRole',
+        actor: authority.actor,
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireCastingWindow(authority.session),
       },
+      fingerprint,
+      label: 'role release',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, release.sessionId),
+      audit: 'not-audited',
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: async (): Promise<CommandStepResult<CastingMutationResult>> => {
+        const writes = recordCommandWrites();
+        const [target, targetSecret, players, secrets, census] = await Promise.all([
+          tx.get(db.doc(`sessions/${release.sessionId}/players/${release.targetUid}`)),
+          tx.get(targetSecretRef),
+          tx.get(playersRef),
+          tx.get(secretsRef),
+          tx.get(censusRef),
+        ]);
+        const storedSeatId = target.get('seatId');
+        const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+          ? db.doc(`sessions/${release.sessionId}/seats/${storedSeatId}`)
+          : undefined;
+        const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
+        let partnerSecretRef: DocumentReference | undefined;
+        const partnerUid = privateFriendPartnerUid(targetSecret, release.targetUid);
+        if (partnerUid) {
+          partnerSecretRef = db.doc(`sessions/${release.sessionId}/secrets/loyalty-${partnerUid}`);
+        }
+        const partnerSecret = partnerSecretRef ? await tx.get(partnerSecretRef) : undefined;
+        canonicalSetupForSession(authority.session, configuredRoleIds(authority.session));
+        if (!playerRecordMeets(['active-player'], target, new Date())) throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
+        if (
+          !hasCoreAssignment(target) || hasPressState(target) || hasPressSeat(target) ||
+          authority.session.get('pressHolderUid') === release.targetUid
+        ) {
+          throw commandError(
+            'failed-precondition',
+            'Only a player with an assigned core role can be released through casting.',
+            'conflict',
+          );
+        }
+        if (targetSeatRef && targetSeat) {
+          const assignedRoleId = target.get('assignedRoleId');
+          const roleMatchesSeat = assignedRoleId === null || assignedRoleId === undefined ||
+            assignedRoleId === '' || assignedRoleId === storedSeatId;
+          const canonicalSeat = roleMatchesSeat && targetSeat.get('roleId') === storedSeatId;
+          const targetOwnsSeat = targetSeat.get('status') === 'claimed' &&
+            targetSeat.get('holderUid') === release.targetUid;
+          const openSeat = targetSeat.get('status') === 'open' && targetSeat.get('holderUid') === null;
+          if (!canonicalSeat || (!targetOwnsSeat && !openSeat)) {
+            throw commandError(
+              'failed-precondition',
+              'The player role and station records do not agree; refresh before releasing the role.',
+              'unavailable-service',
+            );
+          }
+        }
+        const result = {
+          sessionId: release.sessionId,
+          setupRevision: setupRevision(authority.session) + 1,
+        } satisfies CastingMutationResult;
+        writes.update(target.ref, { assignedRoleId: null, activeConsoleRoleId: null, seatId: null });
+        if (targetSeatRef && targetSeat?.exists && targetSeat.get('status') === 'claimed') {
+          writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+        }
+        writes.delete(targetBriefRef);
+        // Role release and loyalty cleanup commit together. Reading the private
+        // record above also makes a concurrent assignment retry against this
+        // transaction instead of leaving a stale hidden faction behind.
+        if (targetSecret.exists) writes.delete(targetSecretRef);
+        const removedUids = new Map<string, LoyaltyCensusEntry | null>([
+          [release.targetUid, null],
+        ]);
+        if (partnerSecret?.exists && partnerSecretRef && partnerUid) {
+          const reciprocal = privateFriendPartnerUid(partnerSecret, partnerUid) === release.targetUid;
+          if (reciprocal) {
+            writes.delete(partnerSecretRef);
+            removedUids.set(partnerUid, null);
+          }
+        }
+        setLoyaltyCensusFromSecrets(
+          writes,
+          release.sessionId,
+          result.setupRevision,
+          secrets.docs ?? [],
+          players.docs,
+          configuredRoleIds(authority.session),
+          removedUids,
+          census,
+        );
+        writes.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'role-release',
+          payload: {
+            actorUid: uid,
+            targetUid: release.targetUid,
+            requestId: release.requestId,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
+    });
+    return { sessionId: reply.sessionId, setupRevision: reply.setupRevision };
   });
 });
 
@@ -12538,7 +12612,7 @@ function wolfCultHolderUids(entries: readonly LoyaltyCensusEntry[]): readonly st
 }
 
 function setLoyaltyCensusFromSecrets(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   revision: number,
   secrets: readonly DocumentSnapshot[],
