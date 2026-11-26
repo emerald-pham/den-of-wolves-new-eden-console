@@ -270,3 +270,24 @@ it('replays a Press request without firing twice and rejects another actor', asy
     .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/legacy command/i) });
   expect(mock.set).toHaveBeenCalledTimes(writes);
 });
+
+it.each([
+  ['Press Officer', 'Only the active Press Officer may fire this dispenser.', () => {
+    // A connected, fresh Admiral who does not hold the Press console.
+    mock.full = false; mock.post = 'admiral'; mock.activeRoleIds = ['admiral'];
+    return { sessionId: 's1', shipId: 'snn-press-shuttle', roleId: 'press-officer', requestId: 'non-holder-first' };
+  }],
+  ['read-only crew console', 'This console is read only with the current crew.', () => {
+    // A connected, fresh Dione Engineer naming the Captain console while the full crew is connected.
+    mock.full = true; mock.post = 'dione-engineer';
+    return data;
+  }],
+] as const)('refuses a non-holder\'s first request with the %s refusal it always gave', async (_label, message, arrange) => {
+  // Regression guard (#481, risk review 2 N11): the row dropped console-holder; authorize/the step still refuses a non-holder.
+  const request = arrange();
+
+  await expect(popShipConfetti.run(callableRequest(request, 'u1')))
+    .rejects.toMatchObject({ code: 'permission-denied', message });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});

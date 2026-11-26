@@ -324,6 +324,19 @@ it('rejects a foreign holder and a same-trip command collision without writes', 
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length + mock.create.mock.calls.length).toBe(writes);
 });
 
+it('refuses a non-holder\'s first request with the arrival-authority conflict it always gave', async () => {
+  // Regression guard (#481, risk review 2 N11): the row dropped console-holder; the step still refuses a non-holder.
+  await expect(completeShuttleArrival.run(request(command, 'owner'))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'The shuttle arrival authority changed; refresh before completing arrival.',
+  });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.create).not.toHaveBeenCalled();
+  expect(mock.remove).not.toHaveBeenCalled();
+  expect(mock.documents.has('sessions/s1/shuttleArrivalReceipts/transit-1')).toBe(false);
+  expect(mock.documents.has('sessions/s1/shuttleDepartures/starlight')).toBe(true);
+});
+
 it('fails closed when the public revision has no private integrity chain', async () => {
   mock.documents.get('sessions/s1/shuttleDepartures/starlight')!.revision = 2;
   mock.documents.delete('sessions/s1/shuttleTransitChains/starlight');
