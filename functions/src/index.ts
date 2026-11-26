@@ -38528,7 +38528,7 @@ function commissarPurgeAuthorityProjection(
 }
 
 function writeCommissarPurgeAuthorityViews(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   session: DocumentSnapshot,
   players: { readonly docs: readonly DocumentSnapshot[] },
@@ -39314,6 +39314,7 @@ export const consentCommissarPurge = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isVesselActionResult,
       step: (): CommandStepResult<Record<string, unknown>> => {
+        const writes = recordCommandWrites();
         const priorState = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
         const ledger = priorState.ledger;
         if (ledger[consent.shipId]?.turn === sessionTurn(session.get('currentTurn'))) {
@@ -39331,14 +39332,14 @@ export const consentCommissarPurge = onCall<{
             captainRoleId,
             vesselRevision: currentRevision,
           };
-          tx.set(commissarPurgeStateRef(consent.sessionId), {
+          writes.set(commissarPurgeStateRef(consent.sessionId), {
             type: 'commissar-purge-state',
             consents,
             ledger,
             updatedAt: FieldValue.serverTimestamp(),
           });
         }
-        writeCommissarPurgeAuthorityViews(tx, consent.sessionId, session, players, {
+        writeCommissarPurgeAuthorityViews(writes, consent.sessionId, session, players, {
           consents,
           ledger,
         });
@@ -39349,7 +39350,7 @@ export const consentCommissarPurge = onCall<{
           captainRoleId,
           ...envelope(),
         };
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -39407,6 +39408,7 @@ export const applyCommissarPurge = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isVesselActionResult,
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
         const currentTurn = sessionTurn(session.get('currentTurn'));
         const priorState = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
         const ledger = priorState.ledger;
@@ -39471,7 +39473,7 @@ export const applyCommissarPurge = onCall<{
           }
         }
         const players = await tx.get(db.collection(`sessions/${purge.sessionId}/players`));
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           [`shipSurvivors.${purge.shipId}`]: populationResult.amount,
           [`shipUnrest.${purge.shipId}`]: unrestResult.amount,
           populationAlerts: nextPopulationAlerts,
@@ -39479,12 +39481,12 @@ export const applyCommissarPurge = onCall<{
           updatedAt: FieldValue.serverTimestamp(),
         });
         const nextState = { consents: nextConsents, ledger: nextLedger };
-        tx.set(commissarPurgeStateRef(purge.sessionId), {
+        writes.set(commissarPurgeStateRef(purge.sessionId), {
           type: 'commissar-purge-state',
           ...nextState,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        writeCommissarPurgeAuthorityViews(tx, purge.sessionId, session, players, nextState, {
+        writeCommissarPurgeAuthorityViews(writes, purge.sessionId, session, players, nextState, {
           [purge.shipId]: currentRevision + 1,
         });
         const result = {
@@ -39499,7 +39501,7 @@ export const applyCommissarPurge = onCall<{
             purge.requestId, 'commissar-purge',
           ),
         };
-        writePressLogEvent(tx, purge.sessionId, buildCommissarPurgePressLogEntry({
+        writePressLogEvent(writes, purge.sessionId, buildCommissarPurgePressLogEntry({
           sourceId: `commissar-purge:${purge.requestId}`,
           shipId: purge.shipId,
           cycle: currentTurn,
@@ -39509,7 +39511,7 @@ export const applyCommissarPurge = onCall<{
           unrestBefore: unrest,
           unrestAfter: unrestResult.amount,
         }));
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
