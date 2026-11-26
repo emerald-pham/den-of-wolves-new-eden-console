@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ACTION_ADMISSION } from './actionAdmission';
@@ -159,6 +159,8 @@ const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
   acceptSameTableTradeOffer: 'sameTableTradeCallable.ts',
   applyPermissionedDismantling: 'permissionedDismantlingCallable.ts',
   attestPlayerHeldTokenBaseline: 'sameTableTradeCallable.ts',
+  // #483: the casting companion keeps its receipts inside its casting workspace.
+  castingCompanionCommand: 'castingCompanionCallable.ts',
   commitAwayMissionLifecycleCommand: 'awayMissionLifecycleCallable.ts',
   consentToPermissionedDismantling: 'permissionedDismantlingCallable.ts',
   createSameTableTradeOffer: 'sameTableTradeCallable.ts',
@@ -170,6 +172,35 @@ const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
   releaseGmInstance: undefined,
   revokePermissionedDismantlingConsent: 'permissionedDismantlingCallable.ts',
 };
+
+/**
+ * #483: a command receipt read, replayed or written by hand, outside the
+ * module. Only the module, its fingerprint comparator, the declared
+ * own-receipt exceptions and the named readers below may do it.
+ */
+const HAND_WRITTEN_RECEIPT = /\/commandReceipts\/|\bcommandReceiptRef\(|\breplayBoundCommand\(|\bcommandReceiptDisposition\(/;
+
+/** Source files that may touch a command receipt by hand, each with why. */
+const RECEIPT_FILES: Readonly<Record<string, string>> = {
+  'commandReceipt.ts': 'the command-receipt module itself',
+  'commandIdempotency.ts': 'the fingerprint comparator the module uses',
+  'scoutResultCallable.ts': 'the automatic scout resolver only reads the receipt requestScout committed, to ' +
+    'confirm the request it resolves; it writes no receipt',
+};
+
+/** Main-file declarations that build a declared exception's receipt path for it. */
+const EXCEPTION_SUPPORT: Readonly<Record<string, string>> = {
+  awayMissionLifecycleCallables: 'commitAwayMissionLifecycleCommand',
+};
+
+/** Each top-level declaration of a source file, by the name it declares. */
+function namedBlocks(file: string): ReadonlyArray<readonly [string, string]> {
+  return readFileSync(join(__dirname, file), 'utf8')
+    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    .map((block) => [
+      /^(?:export )?(?:const|let|function|async function|type|interface|class) (\w+)/.exec(block)?.[1] ?? '?', block,
+    ] as const);
+}
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
   ['receipt reference', /\bcommandReceiptRef\(/],
@@ -329,6 +360,20 @@ describe('command-receipt module adoption', () => {
       /\brunCommandReceipt\(/.test(callableBlock(name) ?? '') ||
       (file !== undefined && /\brunCommandReceipt\(/.test(readFileSync(join(__dirname, file), 'utf8'))));
     expect(runsModule.map(([name]) => name)).toEqual([]);
+  });
+
+  it('leaves no hand-written command receipt outside the module and its declared exceptions', () => {
+    const exceptionFiles = new Set(Object.values(OWN_RECEIPT_EXCEPTIONS).filter((file) => file !== undefined));
+    const sources = readdirSync(__dirname)
+      .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts') && !(file in RECEIPT_FILES) &&
+        !exceptionFiles.has(file));
+    // Guards the scan: the main callables file must be read.
+    expect(sources).toContain('index.ts');
+    const offenders = sources.flatMap((file) => namedBlocks(file)
+      .filter(([name, block]) => HAND_WRITTEN_RECEIPT.test(block) &&
+        !(file === 'index.ts' && (name in OWN_RECEIPT_EXCEPTIONS || name in EXCEPTION_SUPPORT)))
+      .map(([name]) => `${file}: ${name}`));
+    expect(offenders).toEqual([]);
   });
 
   it('returns the step writes of each listed action to the module, never writing the transaction directly', () => {
