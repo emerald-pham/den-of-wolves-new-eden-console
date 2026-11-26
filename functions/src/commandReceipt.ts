@@ -100,11 +100,15 @@ export type CommandStepResult<R> =
 /**
  * How a stored reply relates to its audit, decided by the action:
  * - `committed`: an exact bound replay; the audit must match or is backfilled;
+ * - `committed-if-audited`: a committed reply whose missing audit is never
+ *   backfilled, because the receipt cannot prove its original attribution or
+ *   a legacy receipt is ambiguous; an audit present must match, and an absent
+ *   one stays absent;
  * - `unaudited`: a stale or terminal no-op reply; an audit beside it is a conflict;
  * - `mismatch`: the stored reply does not belong to this request.
  */
 export type CommandReplayAudit =
-  | Readonly<{ kind: 'committed' } & CommandAuditBinding>
+  | Readonly<{ kind: 'committed' | 'committed-if-audited' } & CommandAuditBinding>
   | Readonly<{ kind: 'unaudited' }>
   | Readonly<{ kind: 'mismatch' }>;
 
@@ -413,6 +417,8 @@ function replayAudit<R>(
     if (audit.exists) throw conflict(`This ${label} receipt conflicts with an existing standardized audit.`);
     return;
   }
+  // Nothing to confirm, and this receipt may not invent an audit.
+  if (classification.kind === 'committed-if-audited' && !audit.exists) return;
   let expected: ActionAuditRecord;
   try {
     expected = auditRecord(fingerprint, input.audit.action, classification, input.createdAt);
