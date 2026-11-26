@@ -1292,7 +1292,8 @@ export const ACTION_ADMISSION = {
       'caller; demotes to player only when the caller is active and has no other instance.',
   },
   moveShipToLocation: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'holds',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -2179,6 +2180,9 @@ export const ACTION_ADMISSION = {
       'pending replacement refused; active gameplay phase.',
     openQuestion: 'Role is not checked on the non-GM path, so the escape/replacement refusal only ' +
       'applies while role is player.',
+    handlerAuthorization: 'Before the receipt: a non-facilitator needs a configured active role aboard ' +
+      'the named ship that its replacement still allows, with no pending replacement and the ship not ' +
+      'in mutiny; a GM needs the scoped GM ship console write grant for that ship.',
   },
   setShipPreference: {
     actor: [['active-player']],

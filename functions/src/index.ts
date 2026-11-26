@@ -1631,13 +1631,13 @@ function preserveWolfAttackAirspaceRestriction(
   };
 }
 
+/** The movement hold wording players already see, kept by the declared hold. */
+const WOLF_ATTACK_MOVEMENT_HOLD_WORDING =
+  'The Wolf attack is resolving automatically; normal movement remains blocked until server resolution.';
+
 function requireWolfAttackMovementReleased(attackState: DocumentSnapshot): void {
   if (!attackState.exists || !wolfAttackBlocksNormalMovement(attackState.data())) return;
-  throw commandError(
-    'failed-precondition',
-    'The Wolf attack is resolving automatically; normal movement remains blocked until server resolution.',
-    'invalid-phase',
-  );
+  throw commandError('failed-precondition', WOLF_ATTACK_MOVEMENT_HOLD_WORDING, 'invalid-phase');
 }
 
 /** Presence and clock changes commit together, so rejoin/expiry races retry on
@@ -19478,9 +19478,7 @@ export const moveShipToLocation = onCall<{
   const change = requireShipNavigationMoveRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const attackStateRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current`);
   const fleetGroupsRef = db.collection(`sessions/${change.sessionId}/fleetGroups`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'move-ship', change.sessionId, identity.requestId, uid, change.instanceId,
     identity.expectedRevision ?? null, { shipId: change.shipId, destination: change.destination },
@@ -19488,157 +19486,165 @@ export const moveShipToLocation = onCall<{
   const now = new Date();
 
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, true,
-    );
-    const [session, attackState, voyageMovementSnapshot] = await Promise.all([
-      tx.get(sessionRef), tx.get(attackStateRef), tx.get(voyage33MovementRef(change.sessionId)),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const demoDenial = getSinglePlayerDemoJumpDenial(
       session.get('singlePlayerDemo') !== undefined && session.get('singlePlayerDemo') !== null,
     );
     if (demoDenial) {
       throw commandError('failed-precondition', demoDenial.message, 'invalid-phase');
     }
-    const player = await tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`));
-    const storedNavigation = await tx.get(navigationStateRef(change.sessionId));
-    const players = await tx.get(db.collection(`sessions/${change.sessionId}/players`));
-    const fleetGroups = await tx.get(fleetGroupsRef);
-    const prior = await tx.get(receiptRef);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'ship movement');
-    if (replay) return replay;
-    requireWolfAttackMovementReleased(attackState);
-    requireActionPhase(session, 'movement', 'facilitator');
-    requireHostMissionMovementAvailable(session, change.shipId);
-    requireNavigableShip(session, change.shipId);
+    const [voyageMovementSnapshot, storedNavigation, players, fleetGroups] = await Promise.all([
+      tx.get(voyage33MovementRef(change.sessionId)),
+      tx.get(navigationStateRef(change.sessionId)),
+      tx.get(db.collection(`sessions/${change.sessionId}/players`)),
+      tx.get(fleetGroupsRef),
+    ]);
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'move-ship');
-      const stale = { status: 'stale' as const, shipId: change.shipId,
-        currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    // The request ID is the durable audit identity. It also makes navigation
-    // log IDs stable when Firestore retries this transaction callback.
-    const eventIdPrefix = `navigation-${identity.requestId}`;
-    if (change.shipId === 'capybara' && session.get('capybaraEnabled') === false) {
-      throw commandError('failed-precondition', 'Capybara is not in this session.', 'conflict');
-    }
-    if (change.shipId === 'dione' && session.get('dioneEnabled') === false) {
-      throw commandError('failed-precondition', 'Dione is not in this session.', 'conflict');
-    }
-    const chart = lockedNavigationChart(session);
-    const activeVesselIds = activeVesselIdsForSession(session);
-    const currentNavigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
-    const navigationRevision = nextNavigationRevision(storedNavigation);
-    let move;
-    try {
-      move = applyShipNavigationMove({
-        shipId: change.shipId,
-        destination: change.destination,
-        now,
-        eventIdPrefix,
-        coordinates: activeVesselRecord(
-          currentNavigation.shipGalacticCoordinates, activeVesselIds,
-        ),
-        logs: currentNavigation.shipNavigationLogs,
-        shipNames: FLEET_SHIP_NAMES,
-      });
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'The ship could not be moved.',
-        'conflict',
-      );
-    }
-    const voyageMovementState = voyage33HostMovementState(
-      session, voyageMovementSnapshot, change.shipId, move.destination,
-    );
-    requireMovementPursuitAuthority(storedNavigation, session);
-    const pursuitFleetGroups = movementPursuitFleetGroups(activeVesselIds, fleetGroups, players);
-    const cycle = sessionTurn(session.get('currentTurn'));
-    const missionOpportunity = await missionOpportunityForMovement(
-      tx,
-      change.sessionId,
-      pursuitFleetGroups,
-      currentNavigation,
-      change.shipId,
-      move.destination,
-      chart,
-      cycle,
-      eventIdPrefix,
-    );
-    const movedNavigation = navigationState({
-      ...currentNavigation,
-      shipGalacticCoordinates: move.coordinates,
-      shipNavigationLogs: move.logs,
-      scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
-      systemHistory: currentNavigation.systemHistory,
-      pursuitGroups: currentNavigation.pursuitGroups,
-    }, activeVesselIds);
-    const nextNavigation = movementPursuitNavigation(
-      withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, eventIdPrefix),
-      pursuitFleetGroups,
-      change.shipId,
-      move.destination,
-      chart,
-    );
-    const arrivalPressureRead = await readWolfArrivalPressureForMovement(
-      tx, change.sessionId, pursuitFleetGroups, change.shipId,
-    );
-    writeWolfArrivalPressureForMovement(
-      tx,
-      arrivalPressureRead,
-      change.sessionId,
-      pursuitFleetGroups,
-      nextNavigation,
-      change.shipId,
-      move.destination,
-      chart,
-      cycle,
-      eventIdPrefix,
-    );
-    writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
-    tx.set(navigationStateRef(change.sessionId), {
-      ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
-      updatedAt: FieldValue.serverTimestamp(),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'moveShipToLocation',
+        actor: shipCounterActor(uid, command),
+        denialWording: { 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
+        preconditions: () => {
+          requireActionPhase(session, 'movement', 'facilitator');
+          requireHostMissionMovementAvailable(session, change.shipId);
+          requireNavigableShip(session, change.shipId);
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'move-ship'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'ship movement',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        // The request ID is the durable audit identity. It also makes navigation
+        // log IDs stable when Firestore retries this transaction callback.
+        const eventIdPrefix = `navigation-${identity.requestId}`;
+        if (change.shipId === 'capybara' && session.get('capybaraEnabled') === false) {
+          throw commandError('failed-precondition', 'Capybara is not in this session.', 'conflict');
+        }
+        if (change.shipId === 'dione' && session.get('dioneEnabled') === false) {
+          throw commandError('failed-precondition', 'Dione is not in this session.', 'conflict');
+        }
+        const chart = lockedNavigationChart(session);
+        const activeVesselIds = activeVesselIdsForSession(session);
+        const currentNavigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
+        const navigationRevision = nextNavigationRevision(storedNavigation);
+        let move;
+        try {
+          move = applyShipNavigationMove({
+            shipId: change.shipId,
+            destination: change.destination,
+            now,
+            eventIdPrefix,
+            coordinates: activeVesselRecord(
+              currentNavigation.shipGalacticCoordinates, activeVesselIds,
+            ),
+            logs: currentNavigation.shipNavigationLogs,
+            shipNames: FLEET_SHIP_NAMES,
+          });
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'The ship could not be moved.',
+            'conflict',
+          );
+        }
+        const voyageMovementState = voyage33HostMovementState(
+          session, voyageMovementSnapshot, change.shipId, move.destination,
+        );
+        requireMovementPursuitAuthority(storedNavigation, session);
+        const pursuitFleetGroups = movementPursuitFleetGroups(activeVesselIds, fleetGroups, players);
+        const cycle = sessionTurn(session.get('currentTurn'));
+        const missionOpportunity = await missionOpportunityForMovement(
+          tx,
+          change.sessionId,
+          pursuitFleetGroups,
+          currentNavigation,
+          change.shipId,
+          move.destination,
+          chart,
+          cycle,
+          eventIdPrefix,
+        );
+        const movedNavigation = navigationState({
+          ...currentNavigation,
+          shipGalacticCoordinates: move.coordinates,
+          shipNavigationLogs: move.logs,
+          scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
+          systemHistory: currentNavigation.systemHistory,
+          pursuitGroups: currentNavigation.pursuitGroups,
+        }, activeVesselIds);
+        const nextNavigation = movementPursuitNavigation(
+          withCandidateArrival(movedNavigation, change.shipId, move.destination, chart, eventIdPrefix),
+          pursuitFleetGroups,
+          change.shipId,
+          move.destination,
+          chart,
+        );
+        const arrivalPressureRead = await readWolfArrivalPressureForMovement(
+          tx, change.sessionId, pursuitFleetGroups, change.shipId,
+        );
+        writeWolfArrivalPressureForMovement(
+          tx,
+          arrivalPressureRead,
+          change.sessionId,
+          pursuitFleetGroups,
+          nextNavigation,
+          change.shipId,
+          move.destination,
+          chart,
+          cycle,
+          eventIdPrefix,
+        );
+        writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
+        tx.set(navigationStateRef(change.sessionId), {
+          ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        publishDiscoveryProjections(
+          tx,
+          change.sessionId,
+          Array.isArray(players?.docs) ? players.docs : [player],
+          nextNavigation,
+          navigationRevision,
+          chart,
+          pursuitFleetGroups,
+          false,
+          { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
+          { sessionId: change.sessionId, movementState: voyageMovementState },
+          { window: undefined },
+        );
+        writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
+        tx.update(sessionRef, {
+          shipGalacticCoordinates: removeLegacyNavigationField(),
+          shipNavigationLogs: removeLegacyNavigationField(),
+          pursuitGroups: removeLegacyNavigationField(),
+          voyage33Movement: FieldValue.delete(),
+          ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        const result = {
+          shipId: change.shipId,
+          origin: move.origin,
+          destination: move.destination,
+          stardate: move.stardate,
+          ...(missionOpportunity ? { missionOpportunityId: missionOpportunity.id } : {}),
+          ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
+            identity.requestId, 'move-ship'),
+        };
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    publishDiscoveryProjections(
-      tx,
-      change.sessionId,
-      Array.isArray(players?.docs) ? players.docs : [player],
-      nextNavigation,
-      navigationRevision,
-      chart,
-      pursuitFleetGroups,
-      false,
-      { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
-      { sessionId: change.sessionId, movementState: voyageMovementState },
-      { window: undefined },
-    );
-    writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
-    tx.update(sessionRef, {
-      shipGalacticCoordinates: removeLegacyNavigationField(),
-      shipNavigationLogs: removeLegacyNavigationField(),
-      pursuitGroups: removeLegacyNavigationField(),
-      voyage33Movement: FieldValue.delete(),
-      ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    const result = {
-      shipId: change.shipId,
-      origin: move.origin,
-      destination: move.destination,
-      stardate: move.stardate,
-      ...(missionOpportunity ? { missionOpportunityId: missionOpportunity.id } : {}),
-      ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
-        identity.requestId, 'move-ship'),
-    };
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -20659,6 +20665,47 @@ export const listUnresolvedJumpFailures = onCall<{
 });
 
 /** A facilitator may complete one exact failed jump with full d6 common damage draws. */
+/** The named failure record when it is still an unresolved adjudicable failure. */
+function adjudicableJumpFailure(
+  snapshot: DocumentSnapshot,
+  sessionId: string,
+  failureRequestId: string,
+): (Record<string, unknown> & {
+  shipId: string; origin: string; destination: string; failureStatus: string;
+  failureRevision: number; currentTurn: number; fuelAtFailure: number;
+}) | undefined {
+  const failure = snapshot.data();
+  if (!snapshot.exists || snapshot.id !== failureRequestId ||
+      snapshot.ref.path !== shipJumpFailurePath(sessionId, failureRequestId) || !isRecord(failure) ||
+      failure.type !== 'ship-jump-failure' || failure.requestId !== failureRequestId ||
+      failure.status !== 'unresolved' || failure.adjudicable !== true ||
+      typeof failure.shipId !== 'string' || !isResourceShipId(failure.shipId) ||
+      typeof failure.origin !== 'string' ||
+      typeof failure.destination !== 'string' || typeof failure.failureStatus !== 'string' ||
+      !['fuel-shortage', 'drive-failure', 'wrong-destination'].includes(failure.failureStatus) ||
+      typeof failure.failureRevision !== 'number' || !Number.isSafeInteger(failure.failureRevision) ||
+      typeof failure.currentTurn !== 'number' || !Number.isSafeInteger(failure.currentTurn) ||
+      typeof failure.fuelAtFailure !== 'number' || !Number.isSafeInteger(failure.fuelAtFailure)) {
+    return undefined;
+  }
+  return failure as Record<string, unknown> & {
+    shipId: string; origin: string; destination: string; failureStatus: string;
+    failureRevision: number; currentTurn: number; fuelAtFailure: number;
+  };
+}
+
+/**
+ * Facilitator-only actions keep the refusal their callers already hear for
+ * every failed actor requirement.
+ */
+const FACILITATOR_INSTANCE_DENIAL_WORDING = {
+  'missing-player': 'An active facilitator instance is required.',
+  'kicked': 'An active facilitator instance is required.',
+  'disconnected': 'An active facilitator instance is required.',
+  'stale-presence': 'An active facilitator instance is required.',
+  'not-verified-facilitator': 'An active facilitator instance is required.',
+} as const;
+
 export const adjudicateFailedJump = onCall<{
   sessionId?: string;
   instanceId?: string;
@@ -20672,7 +20719,6 @@ export const adjudicateFailedJump = onCall<{
   const change = requireFailedJumpAdjudicationRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
   const failureRef = shipJumpFailureRef(change.sessionId, change.failureRequestId);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const fingerprint = vesselActionFingerprint(
     'adjudicate-failed-jump', change.sessionId, change.requestId, uid, change.instanceId,
     change.expectedRevision,
@@ -20687,303 +20733,298 @@ export const adjudicateFailedJump = onCall<{
   const occurredAt = new Date().toISOString();
 
   return db.runTransaction(async (tx) => {
-    const authority = await requireFacilitatorInstance(tx, change.sessionId, uid, change.instanceId);
-    const session = authority.session;
-    const player = authority.player;
-    const [attackState, storedNavigation, players, fleetGroups, prior, failureSnapshot, voyageMovementSnapshot] = await Promise.all([
-      tx.get(db.doc(`sessions/${change.sessionId}/wolfAttackState/current`)),
+    const [session, player, facilitatorInstance] = await Promise.all([
+      tx.get(sessionRef),
+      tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
+      tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
+    ]);
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const [storedNavigation, players, fleetGroups, failureSnapshot, voyageMovementSnapshot] = await Promise.all([
       tx.get(navigationStateRef(change.sessionId)),
       tx.get(db.collection(`sessions/${change.sessionId}/players`)),
       tx.get(db.collection(`sessions/${change.sessionId}/fleetGroups`)),
-      tx.get(receiptRef),
       tx.get(failureRef),
       tx.get(voyage33MovementRef(change.sessionId)),
     ]);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'failed jump adjudication');
-    if (replay) return replay;
-    requireWolfAttackMovementReleased(attackState);
-    requireActionPhase(session, 'jump', 'facilitator');
-    const failure = failureSnapshot.data();
-    if (!failureSnapshot.exists || failureSnapshot.id !== change.failureRequestId ||
-        failureSnapshot.ref.path !== shipJumpFailurePath(change.sessionId, change.failureRequestId) || !isRecord(failure) ||
-        failure.type !== 'ship-jump-failure' || failure.requestId !== change.failureRequestId ||
-        failure.status !== 'unresolved' || failure.adjudicable !== true ||
-        typeof failure.shipId !== 'string' || !isResourceShipId(failure.shipId) ||
-        typeof failure.origin !== 'string' ||
-        typeof failure.destination !== 'string' || typeof failure.failureStatus !== 'string' ||
-        !['fuel-shortage', 'drive-failure', 'wrong-destination'].includes(failure.failureStatus) ||
-        typeof failure.failureRevision !== 'number' || !Number.isSafeInteger(failure.failureRevision) ||
-        typeof failure.currentTurn !== 'number' || !Number.isSafeInteger(failure.currentTurn) ||
-        typeof failure.fuelAtFailure !== 'number' || !Number.isSafeInteger(failure.fuelAtFailure)) {
-      throw commandError('failed-precondition', 'That failed jump is no longer available for adjudication.', 'conflict');
-    }
-    const shipId = failure.shipId;
-    const currentRevision = vesselActionRevision(session, shipId);
-    if (change.expectedRevision !== currentRevision || failure.failureRevision !== currentRevision) {
-      const stale = {
-        status: 'stale' as const, shipId, currentRevision,
-        ...vesselActionEnvelope(session, player, uid, shipId, currentRevision,
-          change.requestId, 'adjudicate-failed-jump'),
-      };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    requireNavigableShip(session, shipId);
-    const activeVesselIds = activeVesselIdsForSession(session);
-    const currentNavigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
-    const currentTurn = sessionTurn(session.get('currentTurn'));
-    const origin = currentNavigation.shipGalacticCoordinates[shipId] ?? '0000';
-    const inventory = shipResources(session.get('shipResources'))[shipId];
-    if (!inventory) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
-    const currentCycleMap = isRecord(session.get('maintenanceCycles'))
-      ? session.get('maintenanceCycles') as Record<string, unknown> : {};
-    const currentCycle = isRecord(currentCycleMap[shipId]) ? currentCycleMap[shipId] as Record<string, unknown> : {};
-    const charges = Array.isArray(currentCycle.charges)
-      ? currentCycle.charges.filter((charge): charge is string => typeof charge === 'string') : [];
-    const currentJumpState = shipJumpStates(session.get('shipJumpStates'))[shipId] ?? {};
-    const exactFailureStillCurrent = currentJumpState.lastFailureRequestId === change.failureRequestId &&
-      failure.currentTurn === currentTurn && failure.origin === origin &&
-      failure.fuelAtFailure === inventory.fuel;
-    if (!exactFailureStillCurrent) {
-      const stale = {
-        status: 'stale' as const, shipId, currentRevision,
-        ...vesselActionEnvelope(session, player, uid, shipId, currentRevision,
-          change.requestId, 'adjudicate-failed-jump'),
-      };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    if (currentJumpState.lastJumpTurn === currentTurn) {
-      throw commandError('failed-precondition', 'This ship has already jumped this cycle.', 'conflict');
-    }
-    const damage = shipDamage(session.get('shipDamage'))[shipId] ?? { damagedSystemIds: [], destroyed: false };
-    const isDamageConsequence = change.consequence === 'full-d6-damage' ||
-      change.consequence === 'half-d6-damage' ||
-      change.consequence === 'wrong-location-full-d6-damage' ||
-      change.consequence === 'wrong-location-half-d6-damage';
-    const isWrongLocation = change.consequence === 'wrong-location' ||
-      change.consequence === 'wrong-location-full-d6-damage' ||
-      change.consequence === 'wrong-location-half-d6-damage';
-    if (change.consequence === 'nothing-happens' &&
-        !['fuel-shortage', 'drive-failure'].includes(failure.failureStatus)) {
-      throw commandError('failed-precondition', 'The no-jump delay does not match this recorded failure.', 'conflict');
-    }
-    if (change.consequence === 'wrong-location' && (
-      failure.failureStatus !== 'wrong-destination' ||
-      damage.damagedSystemIds.includes('jump-drive') ||
-      !charges.includes('jump-drive')
-    )) {
-      throw commandError('failed-precondition', 'A normal wrong-location jump requires a charged, undamaged drive and a coordinate failure.', 'conflict');
-    }
-    if (change.consequence === 'nothing-happens') {
-      const revision = currentRevision + 1;
-      const retainedJumpState = jumpStateWithoutFields(currentJumpState, ['lastFailureRequestId', 'integrityLockedUntil']);
-      const jumpState = { ...retainedJumpState, lastJumpTurn: currentTurn };
-      tx.update(sessionRef, {
-        [`shipJumpStates.${shipId}`]: jumpState,
-        ...vesselActionRevisionPatch(shipId, revision),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.update(failureRef, {
-        status: 'resolved', resolution: change.consequence,
-        resolvedBy: uid, resolvedAt: FieldValue.serverTimestamp(), adjudicationRequestId: change.requestId,
-      });
-      writeShipJumpEvent(tx, {
-        sessionId: change.sessionId, actorUid: uid, actorRoleId: null,
-        shipId, requestId: change.requestId, turn: currentTurn,
-        phase: vesselActionPhase(session), revision, outcome: 'facilitator-adjudication',
-        occurredAt, payload: { consequence: change.consequence, delayedUntilNextCycle: true, damageCount: 0 },
-      });
-      const delayed = {
-        status: 'delayed' as const, outcome: 'facilitator-adjudication',
-        consequence: change.consequence, shipId, origin, destination: origin,
-        damageDraws: [], damageCount: 0, state: jumpState,
-        ...vesselActionEnvelope(session, player, uid, shipId, revision,
-          change.requestId, 'adjudicate-failed-jump', undefined, null),
-      };
-      tx.set(receiptRef, { fingerprint, result: delayed, createdAt: FieldValue.serverTimestamp() });
-      return delayed;
-    }
-    if (!change.destination) {
-      throw new HttpsError('invalid-argument', 'A printed destination is required for this jump consequence.');
-    }
-    const length = jumpLengthBetween(origin, change.destination);
-    if (!length) {
-      throw commandError('failed-precondition', 'Choose a reachable printed destination for the adjudication.', 'conflict');
-    }
-    const upgrades = isRecord(session.get('shipUpgrades')) ? session.get('shipUpgrades') : {};
-    const upgradeList = upgrades[shipId];
-    const upgraded = Array.isArray(upgradeList) && upgradeList.includes('jump-drive');
-    const requiredFuel = jumpFuelCost(shipId, length, upgraded);
-    const fuelSpent = failure.failureStatus === 'fuel-shortage'
-      ? inventory.fuel
-      : Math.min(inventory.fuel, requiredFuel);
-    if (change.consequence === 'wrong-location' && inventory.fuel < requiredFuel) {
-      throw commandError('failed-precondition', 'A normal wrong-location jump requires enough fuel for the selected printed route.', 'conflict');
-    }
-    const remainingFuel = inventory.fuel - fuelSpent;
-    if (isDamageConsequence) stableDamageRoll ??= randomInt(1, 7);
-    const appliedDamageCount = stableDamageRoll === undefined ? 0
-      : change.consequence === 'half-d6-damage' || change.consequence === 'wrong-location-half-d6-damage'
-        ? Math.floor(stableDamageRoll / 2)
-        : stableDamageRoll;
-    let nextDamage: ShipDamageState = damage;
-    const damageDraws: Array<{ card: string; systemId: string; systemName: string; recycled: boolean }> = [];
-    for (let index = 0; index < appliedDamageCount; index += 1) {
-      const draw = drawShipDamage(shipId, nextDamage, (upperBound) => {
-        const entropy = stableDamageEntropy[index] ??= randomInt(0, 0x1_0000_0000);
-        return Math.floor((entropy / 0x1_0000_0000) * upperBound);
-      });
-      nextDamage = draw.state;
-      if (draw.destroyed) break;
-      damageDraws.push({ ...draw.card, recycled: draw.recycled });
-    }
-    const transitionId = `jump-adjudication-${change.requestId}`;
-    const move = applyShipNavigationMove({
-      shipId, destination: change.destination, now: new Date(occurredAt),
-      eventIdPrefix: transitionId, navigationalError: false,
-      coordinates: currentNavigation.shipGalacticCoordinates,
-      logs: currentNavigation.shipNavigationLogs, shipNames: FLEET_SHIP_NAMES,
+    const failure = adjudicableJumpFailure(failureSnapshot, change.sessionId, change.failureRequestId);
+    // An unavailable failure is refused by the preconditions before the
+    // revision is compared, so its placeholder revision is never used.
+    const currentRevision = failure ? vesselActionRevision(session, failure.shipId) : 0;
+    const staleReply = (shipId: string) => ({
+      status: 'stale' as const, shipId, currentRevision,
+      ...vesselActionEnvelope(session, player, uid, shipId, currentRevision,
+        change.requestId, 'adjudicate-failed-jump'),
     });
-    const voyageMovementState = voyage33HostMovementState(
-      session, voyageMovementSnapshot, shipId, move.destination,
-    );
-    const jumpTransition: JumpTransition = {
-      id: transitionId, shipId, origin, destination: move.destination, occurredAt,
-    };
-    requireMovementPursuitAuthority(storedNavigation, session);
-    const pursuitFleetGroups = movementPursuitFleetGroups(activeVesselIds, fleetGroups, players);
-    const missionOpportunity = await missionOpportunityForMovement(
-      tx, change.sessionId, pursuitFleetGroups, currentNavigation, shipId,
-      move.destination, lockedNavigationChart(session), currentTurn, transitionId,
-    );
-    const arrivalPressureRead = await readWolfArrivalPressureForMovement(
-      tx, change.sessionId, pursuitFleetGroups, shipId,
-    );
-    const chart = lockedNavigationChart(session);
-    const revision = currentRevision + 1;
-    const navigationRevision = nextNavigationRevision(storedNavigation);
-    const damageConsequences = await jumpDamageConsequences({
-      tx, sessionId: change.sessionId, session, shipId,
-      requestId: change.requestId, occurredAt,
-      previousDamage: damage, nextDamage,
-      damagedSystemIds: damageDraws.map((draw) => draw.systemId),
-      affectedPlayers: Array.isArray(players?.docs) ? players.docs : [player], revision,
-    });
-    const movedNavigation = navigationState({
-      ...currentNavigation,
-      shipGalacticCoordinates: move.coordinates, shipNavigationLogs: move.logs,
-      scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
-      systemHistory: currentNavigation.systemHistory, pursuitGroups: currentNavigation.pursuitGroups,
-    }, activeVesselIds);
-    const nextNavigation = movementPursuitNavigation(
-      withCandidateArrival(movedNavigation, shipId, move.destination, chart, transitionId),
-      pursuitFleetGroups, shipId, move.destination, chart,
-    );
-    const movementDecision = pursuitEmergencyDecisionAfterMovement(
-      session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
-      occurredAt, shipId,
-    );
-    const damageTerminal = damageConsequences.phase === 'failure';
-    const pursuitFailure = movementDecision.terminal && !damageTerminal ? {
-      type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
-      cycle: currentTurn, navigationRevision, occurredAt,
-    } : undefined;
-    const terminalWindowPatch = pursuitFailure ? {
-      phase: 'failure', gameOutcome: pursuitFailure,
-      survivorOutcome: survivorOutcomeForSession(
-        change.sessionId, session,
-        { ...shipDamage(session.get('shipDamage')), [shipId]: nextDamage },
-        currentTurn, occurredAt,
-      ),
-      turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
-      turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
-    } : {};
-    writeWolfArrivalPressureForMovement(
-      tx, arrivalPressureRead, change.sessionId, pursuitFleetGroups, nextNavigation, shipId,
-      move.destination, chart, currentTurn, transitionId,
-    );
-    writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
-    tx.set(navigationStateRef(change.sessionId), {
-      ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
-      ...(!damageTerminal && movementDecision.window
-        ? { pursuitEmergencyWindow: movementDecision.window } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    publishDiscoveryProjections(
-      tx, change.sessionId, Array.isArray(players?.docs) ? players.docs : [player],
-      nextNavigation, navigationRevision, chart, pursuitFleetGroups, false,
-      { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
-      { sessionId: change.sessionId, movementState: voyageMovementState },
-      { window: damageTerminal ? undefined : movementDecision.window },
-    );
-    writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
-    const nextCycle = {
-      ...currentCycle,
-      ...(currentCycle.turn === currentTurn ? { charges: charges.filter((charge) => charge !== 'jump-drive') } : {}),
-      results: {
-        ...(isRecord(currentCycle.results) ? currentCycle.results : {}),
-        ftl: `GM failed-jump adjudication (${change.consequence}) // ${origin} → ${move.destination} // ${length.toUpperCase()} // ${fuelSpent} fuel and ${damageDraws.length} damage draws.`,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'adjudicateFailedJump',
+        actor: { uid, player, facilitatorInstance, now: new Date() },
+        denialWording: { ...FACILITATOR_INSTANCE_DENIAL_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
+        preconditions: () => {
+          requireActionPhase(session, 'jump', 'facilitator');
+          if (!failure) {
+            throw commandError('failed-precondition', 'That failed jump is no longer available for adjudication.', 'conflict');
+          }
+        },
+        revision: { current: currentRevision, stale: () => staleReply(failure!.shipId) },
       },
-    };
-    const retainedJumpState = jumpStateWithoutFields(
-      currentJumpState, ['lastFailureRequestId', 'integrityLockedUntil'],
-    );
-    const jumpState = { ...retainedJumpState, lastJumpTurn: currentTurn };
-    tx.update(sessionRef, {
-      shipGalacticCoordinates: removeLegacyNavigationField(),
-      [`shipResources.${shipId}.fuel`]: remainingFuel,
-      [`maintenanceCycles.${shipId}`]: nextCycle,
-      [`shipJumpStates.${shipId}`]: jumpState,
-      [`shipJumpTransitions.${shipId}`]: jumpTransition,
-      shipNavigationLogs: removeLegacyNavigationField(), pursuitGroups: removeLegacyNavigationField(),
-      voyage33Movement: FieldValue.delete(),
-      ...damageConsequences,
-      ...(movementDecision.window && !damageTerminal ? {
-        phase: 'active',
-        pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
-      } : movementDecision.cleared || damageTerminal ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
-      ...terminalWindowPatch,
-      ...vesselActionRevisionPatch(shipId, revision),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    damageDraws.forEach((draw, index) => tx.set(
-      db.doc(`sessions/${change.sessionId}/damageDraws/jump-adjudication-${change.requestId}-${index + 1}`),
-      { type: 'ship-damage', shipId, ...draw, source: 'failed-jump-adjudication', createdAt: FieldValue.serverTimestamp() },
-    ));
-    tx.update(failureRef, {
-      status: 'resolved', resolution: change.consequence,
-      ...(stableDamageRoll === undefined ? {} : { damageRoll: stableDamageRoll, appliedDamageCount }),
-      resolvedBy: uid, resolvedAt: FieldValue.serverTimestamp(), adjudicationRequestId: change.requestId,
-    });
-    writeShipJumpEvent(tx, {
-      sessionId: change.sessionId, actorUid: uid, actorRoleId: null,
-      shipId, requestId: change.requestId, turn: currentTurn,
-      phase: vesselActionPhase(session), revision, outcome: 'facilitator-adjudication',
-      occurredAt, payload: {
-        length, consequence: change.consequence,
-        ...(isWrongLocation ? { wrongLocation: true } : {}),
-        ...(stableDamageRoll === undefined ? {} : { failureRoll: stableDamageRoll }),
-        fuelSpent, damageCount: damageDraws.length,
+      fingerprint,
+      label: 'failed jump adjudication',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        if (!failure) throw new Error('An adjudicable failure is checked before the step.');
+        const shipId = failure.shipId;
+        if (failure.failureRevision !== currentRevision) return { kind: 'stale', reply: staleReply(shipId) };
+        requireNavigableShip(session, shipId);
+        const activeVesselIds = activeVesselIdsForSession(session);
+        const currentNavigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
+        const currentTurn = sessionTurn(session.get('currentTurn'));
+        const origin = currentNavigation.shipGalacticCoordinates[shipId] ?? '0000';
+        const inventory = shipResources(session.get('shipResources'))[shipId];
+        if (!inventory) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
+        const currentCycleMap = isRecord(session.get('maintenanceCycles'))
+          ? session.get('maintenanceCycles') as Record<string, unknown> : {};
+        const currentCycle = isRecord(currentCycleMap[shipId]) ? currentCycleMap[shipId] as Record<string, unknown> : {};
+        const charges = Array.isArray(currentCycle.charges)
+          ? currentCycle.charges.filter((charge): charge is string => typeof charge === 'string') : [];
+        const currentJumpState = shipJumpStates(session.get('shipJumpStates'))[shipId] ?? {};
+        const exactFailureStillCurrent = currentJumpState.lastFailureRequestId === change.failureRequestId &&
+          failure.currentTurn === currentTurn && failure.origin === origin &&
+          failure.fuelAtFailure === inventory.fuel;
+        if (!exactFailureStillCurrent) return { kind: 'stale', reply: staleReply(shipId) };
+        if (currentJumpState.lastJumpTurn === currentTurn) {
+          throw commandError('failed-precondition', 'This ship has already jumped this cycle.', 'conflict');
+        }
+        const damage = shipDamage(session.get('shipDamage'))[shipId] ?? { damagedSystemIds: [], destroyed: false };
+        const isDamageConsequence = change.consequence === 'full-d6-damage' ||
+          change.consequence === 'half-d6-damage' ||
+          change.consequence === 'wrong-location-full-d6-damage' ||
+          change.consequence === 'wrong-location-half-d6-damage';
+        const isWrongLocation = change.consequence === 'wrong-location' ||
+          change.consequence === 'wrong-location-full-d6-damage' ||
+          change.consequence === 'wrong-location-half-d6-damage';
+        if (change.consequence === 'nothing-happens' &&
+            !['fuel-shortage', 'drive-failure'].includes(failure.failureStatus)) {
+          throw commandError('failed-precondition', 'The no-jump delay does not match this recorded failure.', 'conflict');
+        }
+        if (change.consequence === 'wrong-location' && (
+          failure.failureStatus !== 'wrong-destination' ||
+          damage.damagedSystemIds.includes('jump-drive') ||
+          !charges.includes('jump-drive')
+        )) {
+          throw commandError('failed-precondition', 'A normal wrong-location jump requires a charged, undamaged drive and a coordinate failure.', 'conflict');
+        }
+        if (change.consequence === 'nothing-happens') {
+          const revision = currentRevision + 1;
+          const retainedJumpState = jumpStateWithoutFields(currentJumpState, ['lastFailureRequestId', 'integrityLockedUntil']);
+          const jumpState = { ...retainedJumpState, lastJumpTurn: currentTurn };
+          tx.update(sessionRef, {
+            [`shipJumpStates.${shipId}`]: jumpState,
+            ...vesselActionRevisionPatch(shipId, revision),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          tx.update(failureRef, {
+            status: 'resolved', resolution: change.consequence,
+            resolvedBy: uid, resolvedAt: FieldValue.serverTimestamp(), adjudicationRequestId: change.requestId,
+          });
+          writeShipJumpEvent(tx, {
+            sessionId: change.sessionId, actorUid: uid, actorRoleId: null,
+            shipId, requestId: change.requestId, turn: currentTurn,
+            phase: vesselActionPhase(session), revision, outcome: 'facilitator-adjudication',
+            occurredAt, payload: { consequence: change.consequence, delayedUntilNextCycle: true, damageCount: 0 },
+          });
+          const delayed = {
+            status: 'delayed' as const, outcome: 'facilitator-adjudication',
+            consequence: change.consequence, shipId, origin, destination: origin,
+            damageDraws: [], damageCount: 0, state: jumpState,
+            ...vesselActionEnvelope(session, player, uid, shipId, revision,
+              change.requestId, 'adjudicate-failed-jump', undefined, null),
+          };
+          return { kind: 'commit', reply: delayed, writes: [] };
+        }
+        if (!change.destination) {
+          throw new HttpsError('invalid-argument', 'A printed destination is required for this jump consequence.');
+        }
+        const length = jumpLengthBetween(origin, change.destination);
+        if (!length) {
+          throw commandError('failed-precondition', 'Choose a reachable printed destination for the adjudication.', 'conflict');
+        }
+        const upgrades = isRecord(session.get('shipUpgrades')) ? session.get('shipUpgrades') : {};
+        const upgradeList = upgrades[shipId];
+        const upgraded = Array.isArray(upgradeList) && upgradeList.includes('jump-drive');
+        const requiredFuel = jumpFuelCost(shipId, length, upgraded);
+        const fuelSpent = failure.failureStatus === 'fuel-shortage'
+          ? inventory.fuel
+          : Math.min(inventory.fuel, requiredFuel);
+        if (change.consequence === 'wrong-location' && inventory.fuel < requiredFuel) {
+          throw commandError('failed-precondition', 'A normal wrong-location jump requires enough fuel for the selected printed route.', 'conflict');
+        }
+        const remainingFuel = inventory.fuel - fuelSpent;
+        if (isDamageConsequence) stableDamageRoll ??= randomInt(1, 7);
+        const appliedDamageCount = stableDamageRoll === undefined ? 0
+          : change.consequence === 'half-d6-damage' || change.consequence === 'wrong-location-half-d6-damage'
+            ? Math.floor(stableDamageRoll / 2)
+            : stableDamageRoll;
+        let nextDamage: ShipDamageState = damage;
+        const damageDraws: Array<{ card: string; systemId: string; systemName: string; recycled: boolean }> = [];
+        for (let index = 0; index < appliedDamageCount; index += 1) {
+          const draw = drawShipDamage(shipId, nextDamage, (upperBound) => {
+            const entropy = stableDamageEntropy[index] ??= randomInt(0, 0x1_0000_0000);
+            return Math.floor((entropy / 0x1_0000_0000) * upperBound);
+          });
+          nextDamage = draw.state;
+          if (draw.destroyed) break;
+          damageDraws.push({ ...draw.card, recycled: draw.recycled });
+        }
+        const transitionId = `jump-adjudication-${change.requestId}`;
+        const move = applyShipNavigationMove({
+          shipId, destination: change.destination, now: new Date(occurredAt),
+          eventIdPrefix: transitionId, navigationalError: false,
+          coordinates: currentNavigation.shipGalacticCoordinates,
+          logs: currentNavigation.shipNavigationLogs, shipNames: FLEET_SHIP_NAMES,
+        });
+        const voyageMovementState = voyage33HostMovementState(
+          session, voyageMovementSnapshot, shipId, move.destination,
+        );
+        const jumpTransition: JumpTransition = {
+          id: transitionId, shipId, origin, destination: move.destination, occurredAt,
+        };
+        requireMovementPursuitAuthority(storedNavigation, session);
+        const pursuitFleetGroups = movementPursuitFleetGroups(activeVesselIds, fleetGroups, players);
+        const missionOpportunity = await missionOpportunityForMovement(
+          tx, change.sessionId, pursuitFleetGroups, currentNavigation, shipId,
+          move.destination, lockedNavigationChart(session), currentTurn, transitionId,
+        );
+        const arrivalPressureRead = await readWolfArrivalPressureForMovement(
+          tx, change.sessionId, pursuitFleetGroups, shipId,
+        );
+        const chart = lockedNavigationChart(session);
+        const revision = currentRevision + 1;
+        const navigationRevision = nextNavigationRevision(storedNavigation);
+        const damageConsequences = await jumpDamageConsequences({
+          tx, sessionId: change.sessionId, session, shipId,
+          requestId: change.requestId, occurredAt,
+          previousDamage: damage, nextDamage,
+          damagedSystemIds: damageDraws.map((draw) => draw.systemId),
+          affectedPlayers: Array.isArray(players?.docs) ? players.docs : [player], revision,
+        });
+        const movedNavigation = navigationState({
+          ...currentNavigation,
+          shipGalacticCoordinates: move.coordinates, shipNavigationLogs: move.logs,
+          scoutedCoordinatesByShip: currentNavigation.scoutedCoordinatesByShip,
+          systemHistory: currentNavigation.systemHistory, pursuitGroups: currentNavigation.pursuitGroups,
+        }, activeVesselIds);
+        const nextNavigation = movementPursuitNavigation(
+          withCandidateArrival(movedNavigation, shipId, move.destination, chart, transitionId),
+          pursuitFleetGroups, shipId, move.destination, chart,
+        );
+        const movementDecision = pursuitEmergencyDecisionAfterMovement(
+          session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
+          occurredAt, shipId,
+        );
+        const damageTerminal = damageConsequences.phase === 'failure';
+        const pursuitFailure = movementDecision.terminal && !damageTerminal ? {
+          type: 'game-outcome' as const, result: 'failure' as const, cause: 'pursuit-limit' as const,
+          cycle: currentTurn, navigationRevision, occurredAt,
+        } : undefined;
+        const terminalWindowPatch = pursuitFailure ? {
+          phase: 'failure', gameOutcome: pursuitFailure,
+          survivorOutcome: survivorOutcomeForSession(
+            change.sessionId, session,
+            { ...shipDamage(session.get('shipDamage')), [shipId]: nextDamage },
+            currentTurn, occurredAt,
+          ),
+          turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
+          turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
+        } : {};
+        writeWolfArrivalPressureForMovement(
+          tx, arrivalPressureRead, change.sessionId, pursuitFleetGroups, nextNavigation, shipId,
+          move.destination, chart, currentTurn, transitionId,
+        );
+        writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
+        tx.set(navigationStateRef(change.sessionId), {
+          ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
+          ...(!damageTerminal && movementDecision.window
+            ? { pursuitEmergencyWindow: movementDecision.window } : {}),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        publishDiscoveryProjections(
+          tx, change.sessionId, Array.isArray(players?.docs) ? players.docs : [player],
+          nextNavigation, navigationRevision, chart, pursuitFleetGroups, false,
+          { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
+          { sessionId: change.sessionId, movementState: voyageMovementState },
+          { window: damageTerminal ? undefined : movementDecision.window },
+        );
+        writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
+        const nextCycle = {
+          ...currentCycle,
+          ...(currentCycle.turn === currentTurn ? { charges: charges.filter((charge) => charge !== 'jump-drive') } : {}),
+          results: {
+            ...(isRecord(currentCycle.results) ? currentCycle.results : {}),
+            ftl: `GM failed-jump adjudication (${change.consequence}) // ${origin} → ${move.destination} // ${length.toUpperCase()} // ${fuelSpent} fuel and ${damageDraws.length} damage draws.`,
+          },
+        };
+        const retainedJumpState = jumpStateWithoutFields(
+          currentJumpState, ['lastFailureRequestId', 'integrityLockedUntil'],
+        );
+        const jumpState = { ...retainedJumpState, lastJumpTurn: currentTurn };
+        tx.update(sessionRef, {
+          shipGalacticCoordinates: removeLegacyNavigationField(),
+          [`shipResources.${shipId}.fuel`]: remainingFuel,
+          [`maintenanceCycles.${shipId}`]: nextCycle,
+          [`shipJumpStates.${shipId}`]: jumpState,
+          [`shipJumpTransitions.${shipId}`]: jumpTransition,
+          shipNavigationLogs: removeLegacyNavigationField(), pursuitGroups: removeLegacyNavigationField(),
+          voyage33Movement: FieldValue.delete(),
+          ...damageConsequences,
+          ...(movementDecision.window && !damageTerminal ? {
+            phase: 'active',
+            pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window),
+          } : movementDecision.cleared || damageTerminal ? { pursuitEmergencyWindow: FieldValue.delete() } : {}),
+          ...terminalWindowPatch,
+          ...vesselActionRevisionPatch(shipId, revision),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        damageDraws.forEach((draw, index) => tx.set(
+          db.doc(`sessions/${change.sessionId}/damageDraws/jump-adjudication-${change.requestId}-${index + 1}`),
+          { type: 'ship-damage', shipId, ...draw, source: 'failed-jump-adjudication', createdAt: FieldValue.serverTimestamp() },
+        ));
+        tx.update(failureRef, {
+          status: 'resolved', resolution: change.consequence,
+          ...(stableDamageRoll === undefined ? {} : { damageRoll: stableDamageRoll, appliedDamageCount }),
+          resolvedBy: uid, resolvedAt: FieldValue.serverTimestamp(), adjudicationRequestId: change.requestId,
+        });
+        writeShipJumpEvent(tx, {
+          sessionId: change.sessionId, actorUid: uid, actorRoleId: null,
+          shipId, requestId: change.requestId, turn: currentTurn,
+          phase: vesselActionPhase(session), revision, outcome: 'facilitator-adjudication',
+          occurredAt, payload: {
+            length, consequence: change.consequence,
+            ...(isWrongLocation ? { wrongLocation: true } : {}),
+            ...(stableDamageRoll === undefined ? {} : { failureRoll: stableDamageRoll }),
+            fuelSpent, damageCount: damageDraws.length,
+          },
+        });
+        const reply = {
+          status: 'jumped' as const, outcome: 'facilitator-adjudication', shipId,
+          consequence: change.consequence,
+          origin, destination: move.destination, length, fuelCost: fuelSpent,
+          fuelSpent, remainingFuel, failureRequestId: change.failureRequestId,
+          ...(stableDamageRoll === undefined ? {} : { failureRoll: stableDamageRoll }),
+          damageCount: damageDraws.length, damageDraws, damage: nextDamage,
+          state: jumpState, transition: jumpTransition,
+          ...(missionOpportunity ? { missionOpportunityId: missionOpportunity.id } : {}),
+          ...(!damageTerminal && movementDecision.window
+            ? { pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window) } : {}),
+          ...(movementDecision.cleared || damageTerminal ? { pursuitEmergencyWindowCleared: true } : {}),
+          ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
+          ...vesselActionEnvelope(session, player, uid, shipId, revision,
+            change.requestId, 'adjudicate-failed-jump', undefined, null),
+        };
+        return { kind: 'commit', reply, writes: [] };
       },
     });
-    const reply = {
-      status: 'jumped' as const, outcome: 'facilitator-adjudication', shipId,
-      consequence: change.consequence,
-      origin, destination: move.destination, length, fuelCost: fuelSpent,
-      fuelSpent, remainingFuel, failureRequestId: change.failureRequestId,
-      ...(stableDamageRoll === undefined ? {} : { failureRoll: stableDamageRoll }),
-      damageCount: damageDraws.length, damageDraws, damage: nextDamage,
-      state: jumpState, transition: jumpTransition,
-      ...(missionOpportunity ? { missionOpportunityId: missionOpportunity.id } : {}),
-      ...(!damageTerminal && movementDecision.window
-        ? { pursuitEmergencyWindow: publicPursuitEmergencyWindow(movementDecision.window) } : {}),
-      ...(movementDecision.cleared || damageTerminal ? { pursuitEmergencyWindowCleared: true } : {}),
-      ...(pursuitFailure ? { phase: 'failure', gameOutcome: pursuitFailure } : {}),
-      ...vesselActionEnvelope(session, player, uid, shipId, revision,
-        change.requestId, 'adjudicate-failed-jump', undefined, null),
-    };
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -21001,51 +21042,64 @@ export const setShipConsoleLock = onCall<{
   const change = requireShipConsoleLockRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const playerRef = db.doc(`sessions/${change.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'console-lock', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     identity.expectedRevision ?? null, { shipId: change.shipId, locked: change.locked },
   );
 
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, false, true,
-    );
-    const session = await tx.get(sessionRef);
-    const player = await tx.get(playerRef);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const prior = await tx.get(receiptRef);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'console lock');
-    if (replay) return replay;
-    requireActiveGameplayPhase(session);
-
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'console-lock');
-      const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const revision = currentRevision + 1;
-    const activeVesselIds = activeVesselIdsForSession(session);
-    tx.update(sessionRef, {
-      shipConsoleLocks: {
-        ...activeVesselRecord(shipConsoleLocks(session.get('shipConsoleLocks')), activeVesselIds),
-        [change.shipId]: change.locked,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setShipConsoleLock',
+        actor: shipCrewActor(uid, command, change.shipId),
+        authorize: () => requireShipCrewAuthority(tx, change.sessionId, uid, command, change.shipId, {
+          instanceId: change.instanceId, scopedGmGrant: true,
+        }),
+        denialWording: SHIP_CREW_DENIAL_WORDING,
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'console-lock'),
+          }),
+        },
       },
-      ...vesselActionRevisionPatch(change.shipId, revision),
-      updatedAt: FieldValue.serverTimestamp(),
+      fingerprint,
+      label: 'console lock',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const revision = currentRevision + 1;
+        const activeVesselIds = activeVesselIdsForSession(session);
+        return {
+          kind: 'commit',
+          reply: {
+            shipId: change.shipId,
+            locked: change.locked,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
+              identity.requestId, 'console-lock'),
+          },
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              shipConsoleLocks: {
+                ...activeVesselRecord(shipConsoleLocks(session.get('shipConsoleLocks')), activeVesselIds),
+                [change.shipId]: change.locked,
+              },
+              ...vesselActionRevisionPatch(change.shipId, revision),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+        };
+      },
     });
-    const result = {
-      shipId: change.shipId,
-      locked: change.locked,
-      ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
-        identity.requestId, 'console-lock'),
-    };
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -37266,6 +37320,66 @@ function shipCounterActor(uid: string, command: ShipCounterCommand) {
     facilitatorInstance: command.facilitatorInstance,
     now: new Date(),
   };
+}
+
+/**
+ * The ship-crew actor snapshots for a ship action any crew role aboard the
+ * named ship may take. A non-facilitator record holds that ship's console
+ * when its active console role is aboard the ship; `requireShipCrewAuthority`
+ * then applies the configured-role and replacement rules.
+ */
+function shipCrewActor(uid: string, command: ShipCounterCommand, shipId: string) {
+  const ownRole = command.player.get('activeConsoleRoleId');
+  const aboard = command.player.get('role') !== 'gm' && roleShipId(ownRole) === shipId;
+  return { ...shipCounterActor(uid, command), consoleHolderUid: aboard ? uid : undefined };
+}
+
+/** Ship-crew refusals keep the wording these actions already used. */
+const SHIP_CREW_DENIAL_WORDING = {
+  'kicked': 'Join the session first.',
+  'disconnected': 'Join the session first.',
+  'stale-presence': 'Join the session first.',
+  'not-console-holder': 'An active role aboard this ship is required.',
+} as const;
+
+/**
+ * The ship-crew checks a declared row cannot express, run as the action's
+ * `authorize` after its row admitted the caller (refusing an escaping player
+ * and verifying a GM instance): a GM's scoped ship write grant when the action
+ * needs one; for anyone else a pending replacement, a mutinous ship unless the
+ * action may resolve a mutiny, the replacement rules and an active configured
+ * role aboard the ship.
+ */
+async function requireShipCrewAuthority(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  command: ShipCounterCommand,
+  shipId: string,
+  options: Readonly<{ instanceId?: string; scopedGmGrant: boolean; allowMutinyResolution?: boolean }>,
+): Promise<void> {
+  const { session, player } = command;
+  if (player.get('role') === 'gm') {
+    if (!options.scopedGmGrant) return;
+    if (!options.instanceId) throw new HttpsError('permission-denied', 'Active GM instance required.');
+    const grant = await tx.get(gmShipConsoleWriteGrantRef(sessionId, options.instanceId));
+    if (!hasGmShipConsoleWriteGrant(grant, sessionId, options.instanceId, uid, shipId)) {
+      throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
+    }
+    return;
+  }
+  requirePlayerReplacementSettled(player);
+  if (!options.allowMutinyResolution) requireUsableShip(session, shipId);
+  const ownRole = player.get('activeConsoleRoleId');
+  if (!replacementAuthorityAllowsRole(
+    player.get('replacementRoleId'), String(ownRole ?? ''), player.get('replacementStatus'),
+  )) {
+    throw new HttpsError('permission-denied', 'The historical printed role is no longer active after replacement.');
+  }
+  if (typeof ownRole !== 'string' || !configuredRoleIds(session).includes(ownRole) ||
+      roleShipId(ownRole) !== shipId) {
+    throw new HttpsError('permission-denied', 'An active role aboard this ship is required.');
+  }
 }
 
 /**
