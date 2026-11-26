@@ -1919,7 +1919,9 @@ export const ACTION_ADMISSION = {
       'be an active non-escaping player with no replacement role.',
   },
   resolveWolfAttackAftermath: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // An escaping player is refused by the action's own role or shuttle
+    // operator check, with its permission-denied wording, as before.
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires the named attackId to be the current resolved Wolf attack ' +
       '(same turn for doctor and warrior-salvage) without applying wolfAttackBlocksNormalMovement, ' +
       'while collecting carried Scrap from an earlier attack is refused when the current attack ' +
@@ -1933,6 +1935,9 @@ export const ACTION_ADMISSION = {
       'pending replacementStatus is refused on every path; no GM path.',
     openQuestion: 'The current-attack path checks only status \'resolved\' and attackId/turn, not ' +
       'airspaceLocked or the parking release condition that wolfAttackBlocksNormalMovement checks.',
+    handlerAuthorization: 'Before the receipt, as before: the current Doctor or Warrior Captain ' +
+      'replacement role (no seat or console), or the Macaw holder or Boa Recycler holding that ' +
+      'shuttle control; each refuses an escaping caller or a pending replacement as permission-denied.',
   },
   resolveWolfConsoleSabotage: {
     actor: [['active-player', 'verified-facilitator']],
