@@ -2,7 +2,7 @@ import { findConsoleRole } from '@/data/roles';
 import { findShip, findVessel } from '@/data/ships';
 import { SHUTTLECRAFT } from '@/data/shuttles';
 import { replacementRoleFor } from '@/data/replacementRoles';
-import { phaseForSession } from '@/lib/turnPhase';
+import { phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
 import type { GameSession, GmInstance, Player, RoleBrief } from '@/types/game';
 import type { CommunicationError } from '@/store/useSessionStore';
 
@@ -39,7 +39,7 @@ function pathParts(pathname: string): string[] {
   });
 }
 
-function phaseLabel(context: PrimaryStatusContext): string {
+function phaseLabel(context: PrimaryStatusContext, now: number): string {
   const session = context.session;
   if (!session) return 'SESSION NOT LOADED';
   if (session.debriefMode?.active || session.phase === 'debrief') return 'DEBRIEF ACTIVE';
@@ -48,9 +48,12 @@ function phaseLabel(context: PrimaryStatusContext): string {
   const livePhase = phaseForSession(session);
   if (session.phase !== 'active' || !livePhase) return base;
 
+  // A lifted window past its running deadline is closed, as the fleet ticker announces it.
   const stage = livePhase.airspace.state === 'restricted'
     ? 'TEAM PHASE // AIRSPACE RESTRICTED'
-    : 'COORDINATION PHASE // AIRSPACE OPEN';
+    : turnPhaseReadout(livePhase, now)?.kind === 'complete'
+      ? 'COORDINATION PHASE COMPLETE // AIRSPACE CLOSED'
+      : 'COORDINATION PHASE // AIRSPACE OPEN';
   return `${base} // ${stage}`;
 }
 
@@ -248,14 +251,17 @@ function failureState(context: PrimaryStatusContext): Pick<PrimaryStatusModel, '
   return { failureState: 'NO ACTIVE FAILURE REPORTED', severity: 'normal' };
 }
 
-export function primaryStatusModel(context: PrimaryStatusContext): PrimaryStatusModel {
+export function primaryStatusModel(
+  context: PrimaryStatusContext,
+  now = Date.now(),
+): PrimaryStatusModel {
   const cycle = context.session?.currentTurn;
   const failure = failureState(context);
   return {
     cycle: Number.isSafeInteger(cycle) && (cycle ?? -1) >= 0
       ? `CYCLE ${cycle}`
       : 'CYCLE NOT REPORTED',
-    phase: phaseLabel(context),
+    phase: phaseLabel(context, now),
     location: locationLabel(context),
     authority: authorityLabel(context),
     nextAction: nextActionLabel(context),
