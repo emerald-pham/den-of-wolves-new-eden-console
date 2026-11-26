@@ -37,6 +37,11 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'adjustShipResource', 'adjustShipUnrest', 'adjustShipPopulation', 'applyShipCounterSteps',
   ],
   'ship damage and stores': ['addShipDamage', 'repairAllShipDamage', 'scavengeDestroyedShipStores'],
+  'attack-bound combat': [
+    'launchAegisFighterWing', 'commitAegisEnrichedWarheadChoice', 'applyAegisCommandAndControl',
+    'passAegisCommandAndControl', 'launchPdfEscortWing', 'grantPdfFighterAcePermission',
+    'commitPdfFighterAceCombat', 'launchDioneMaliades',
+  ],
 };
 
 describe('command-receipt module adoption', () => {

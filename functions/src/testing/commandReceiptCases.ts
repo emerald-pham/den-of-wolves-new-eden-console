@@ -196,6 +196,8 @@ type Advance = Readonly<{
   classifyReplay?: (reply: CounterReply) => CommandReplayAudit;
   /** An action that writes no standardized audit. */
   unaudited?: boolean;
+  /** An action that refuses a stale view outright instead of storing a stale reply. */
+  staleThrows?: boolean;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -233,10 +235,13 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           actor: options.actor ?? caller({ uid: command.actorUid }),
           revision: {
             current: current.get('revision') as number,
-            stale: () => ({
-              ...base, status: 'stale', counter: current.get('counter') as number,
-              revision: current.get('revision') as number,
-            }),
+            stale: () => {
+              if (options.staleThrows) throw new Error('The counter view is stale. Refresh it.');
+              return {
+                ...base, status: 'stale', counter: current.get('counter') as number,
+                revision: current.get('revision') as number,
+              };
+            },
           },
           ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
           ...(options.preconditions ? { preconditions: options.preconditions } : {}),
@@ -353,6 +358,18 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
 
       await expect(advance({ expectedRevision: 4 })).resolves.toEqual({ outcome: 'replayed', reply: stale });
       expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    it('a stale view the action refuses outright stores no receipt, and a fresh retry commits', async () => {
+      // Attack-bound actions refuse a stale view instead of storing a stale reply.
+      await expect(advance({ expectedRevision: 4, staleThrows: true }))
+        .rejects.toThrow('The counter view is stale. Refresh it.');
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+
+      await expect(advance({ staleThrows: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
     });
 
     it('an audit without its bound receipt is orphaned and fails closed before the step runs', async () => {
