@@ -456,6 +456,7 @@ import {
   isBoaRecyclingCallableReply,
   parseBoaRecyclingCallableCommand,
   type BoaRecyclingCallableReply,
+  type BoaRecyclingCallableStaleReply,
 } from './boaRecyclingCallable';
 import {
   CHACAU_REPAIR_COST,
@@ -800,7 +801,6 @@ import {
   type CommandPayloadValue,
 } from './commandIdempotency';
 import {
-  legacyCommandPaths,
   runCommandReceipt,
   runCommandWithoutReceipt,
   type AdmissionDenial,
@@ -900,19 +900,6 @@ const sameTableTradeCallables = createSameTableTradeCallables({
 
 const gorgoneionMissionSupportCallables = createGorgoneionMissionSupportCallables({
   db,
-  commandMarkers: {
-    read: (transaction, sessionId, requestId) =>
-      (transaction as Transaction).get(commandReceiptRef(sessionId, requestId)),
-    create: (transaction, fingerprint, result) => {
-      const sessionId = fingerprint.sessionId;
-      if (!sessionId) throw new Error('Gorgoneion mission-support receipts require a session ID.');
-      (transaction as Transaction).create(commandReceiptRef(sessionId, fingerprint.requestId), {
-        fingerprint,
-        result,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    },
-  },
   isActivePlayer: (player) => isActivePlayer(player as DocumentSnapshot),
   serverTimestamp: () => FieldValue.serverTimestamp(),
 });
@@ -920,19 +907,6 @@ const gorgoneionMissionSupportCallables = createGorgoneionMissionSupportCallable
 const boaChoices = createBoaChoiceStore(db);
 const boaMissionReclamationCallables = createBoaMissionReclamationCallables({
   db,
-  commandMarkers: {
-    read: (transaction, sessionId, requestId) =>
-      (transaction as Transaction).get(commandReceiptRef(sessionId, requestId)),
-    create: (transaction, fingerprint, result) => {
-      const sessionId = fingerprint.sessionId;
-      if (!sessionId) throw new Error('Boa mission choices require a session ID.');
-      (transaction as Transaction).create(commandReceiptRef(sessionId, fingerprint.requestId), {
-        fingerprint,
-        result,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    },
-  },
   isActivePlayer: (player) => isActivePlayer(player as DocumentSnapshot),
   serverTimestamp: () => FieldValue.serverTimestamp(),
 });
@@ -5556,34 +5530,6 @@ function vesselActionReceiptReply(
   return replayBoundCommand(receipt, fingerprint, isVesselActionResult, label) ?? undefined;
 }
 
-/**
- * A new callable must fail closed when a foreign legacy M1 record already owns
- * its request id (see `legacyCommandPaths`). The caller may allow its own
- * legacy receipt/event so the retained, fully bound domain replay can run.
- */
-function legacyM1CommandRefs(sessionId: string, requestId: string): readonly DocumentReference[] {
-  return legacyCommandPaths(sessionId, requestId).map((path) => db.doc(path));
-}
-
-async function rejectForeignLegacyM1Command(
-  tx: Transaction,
-  sessionId: string,
-  requestId: string,
-  label: string,
-  allowedPaths: readonly string[],
-): Promise<void> {
-  const allowed = new Set(allowedPaths);
-  const refs = legacyM1CommandRefs(sessionId, requestId);
-  const snapshots = await Promise.all(refs.map((ref) => tx.get(ref)));
-  if (snapshots.some((snapshot, index) => snapshot.exists && !allowed.has(refs[index]!.path))) {
-    throw commandError(
-      'failed-precondition',
-      `This ${label} request id is already bound to a legacy command. ${REQUEST_RECOVERY_GUIDANCE}`,
-      'conflict',
-    );
-  }
-}
-
 function rejectLegacyEventReplay(label: string): never {
   throw commandError(
     'failed-precondition',
@@ -8810,93 +8756,82 @@ export const recycleWithBoa = onCall<{
   const fingerprint = boaRecyclingCommandFingerprint(uid, data);
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/boa-recycling-${data.requestId}`);
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, event] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(eventRef),
-    ]);
+    const [session, actor] = await Promise.all([tx.get(sessionRef), tx.get(actorRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Only a connected Capybara Recycler may use Boa recycling.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'Boa recycling', []);
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is BoaRecyclingCallableReply => isBoaRecyclingCallableReply(value, fingerprint),
-      'Boa recycling',
-    );
-    if (replay) return { ...replay, status: 'replayed' as const };
-    if (event.exists) rejectLegacyEventReplay('Boa recycling');
-    if (session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Boa recycling is available only during active gameplay.', 'invalid-phase');
-    }
-    requireActionPhase(session, 'transfer', 'player');
-    const currentCycle = session.get('currentTurn');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
-        !phase || phase.turn !== currentCycle) {
-      throw commandError('failed-precondition', 'The authoritative Coordination cycle is unavailable.', 'conflict');
-    }
-    const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-    if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-        !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
-      throw commandError(
-        'failed-precondition',
-        'Boa recycling is available only during a live Coordination window.',
-        'invalid-phase',
-      );
-    }
-    const groupId = actor.get('fleetGroupId');
-    const actorRoleId = actor.get('assignedRoleId');
-    if (typeof groupId !== 'string' || groupId.length === 0 || actorRoleId !== 'capybara-recycler') {
-      throw new HttpsError('permission-denied', 'The Capybara Recycler has no Boa recycling authority.');
-    }
-    const groupSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const activeRoleIds = configuredRoleIds(session);
-    const activeVesselIds = session.get('activeVesselIds');
-    const rawDockings = session.get('shuttleDockings');
-    const control = parseShuttleControl(session.get('shuttleControl'));
-    const fuelled = session.get('shuttleFuelled');
-    const ledger = parseBoaRecyclingLedger(session.get('boaRecycling'));
-    const cargoRoot = session.get('shuttleCargo');
-    const cargo = cargoRoot === undefined ? {} : isRecord(cargoRoot) ? cargoRoot.boa : null;
-    const boaCargo = parseBoaScrapCargo(cargo);
-    if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-        !activeRoleIds.includes('capybara-captain') || !activeRoleIds.includes('capybara-recycler') ||
-        session.get('capybaraEnabled') === false ||
-        !Array.isArray(activeVesselIds) ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        !activeVesselIds.includes('capybara') ||
-        !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) || !control ||
-        !control.boa || !isRecord(fuelled) || !ledger || !boaCargo) {
-      throw commandError('failed-precondition', 'The authoritative Boa recycling state is unavailable.', 'conflict');
-    }
-    let result: ReturnType<typeof resolveBoaRecycling>;
-    try {
-      const hostShipId = rawDockings.find((docking) =>
-        isRecord(docking) && docking.shuttleId === 'boa')?.shipId;
-      const resources = typeof hostShipId === 'string'
-        ? serviceRechargeResourceState(session.get('shipResources'), hostShipId) : null;
-      if (!resources || !isRecord(cargoRoot) && cargoRoot !== undefined) {
-        throw new Error('The authoritative docked host or Boa cargo inventory is malformed.');
+    const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    // Everything a new recycling checks, through its compare-and-set, in the order it always ran.
+    const assessed = readOnce((): UnstoredStaleAssessment<BoaRecyclingCallableStaleReply, Readonly<{
+      fresh: ReturnType<typeof resolveBoaRecycling>; currentCycle: number;
+    }>> => {
+      if (session.get('phase') !== 'active') {
+        throw commandError('failed-precondition', 'Boa recycling is available only during active gameplay.', 'invalid-phase');
       }
-      const stale = data.expectedControlRevision !== control.boa.revision ||
-        data.expectedRecyclingRevision !== ledger.revision || data.expectedCycle !== currentCycle;
-      if (stale && data.expectedControlRevision <= control.boa.revision &&
-          data.expectedRecyclingRevision <= ledger.revision && data.expectedCycle <= currentCycle) {
+      requireActionPhase(session, 'transfer', 'player');
+      const currentCycle = session.get('currentTurn');
+      const phase = turnPhaseState(session.get('turnPhase'));
+      if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
+          !phase || phase.turn !== currentCycle) {
+        throw commandError('failed-precondition', 'The authoritative Coordination cycle is unavailable.', 'conflict');
+      }
+      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
+      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
+          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+        throw commandError(
+          'failed-precondition',
+          'Boa recycling is available only during a live Coordination window.',
+          'invalid-phase',
+        );
+      }
+      const groupId = actor.get('fleetGroupId');
+      const actorRoleId = actor.get('assignedRoleId');
+      if (!callerGroup || actorRoleId !== 'capybara-recycler') {
+        throw new HttpsError('permission-denied', 'The Capybara Recycler has no Boa recycling authority.');
+      }
+      const groupSnapshot = callerGroup.snapshot;
+      const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+      const activeRoleIds = configuredRoleIds(session);
+      const activeVesselIds = session.get('activeVesselIds');
+      const rawDockings = session.get('shuttleDockings');
+      const control = parseShuttleControl(session.get('shuttleControl'));
+      const fuelled = session.get('shuttleFuelled');
+      const ledger = parseBoaRecyclingLedger(session.get('boaRecycling'));
+      const cargoRoot = session.get('shuttleCargo');
+      const cargo = cargoRoot === undefined ? {} : isRecord(cargoRoot) ? cargoRoot.boa : null;
+      const boaCargo = parseBoaScrapCargo(cargo);
+      if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
+          !activeRoleIds.includes('capybara-captain') || !activeRoleIds.includes('capybara-recycler') ||
+          session.get('capybaraEnabled') === false ||
+          !Array.isArray(activeVesselIds) ||
+          activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+          !activeVesselIds.includes('capybara') ||
+          !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
+          !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) || !control ||
+          !control.boa || !isRecord(fuelled) || !ledger || !boaCargo) {
+        throw commandError('failed-precondition', 'The authoritative Boa recycling state is unavailable.', 'conflict');
+      }
+      try {
+        const hostShipId = rawDockings.find((docking) =>
+          isRecord(docking) && docking.shuttleId === 'boa')?.shipId;
+        const resources = typeof hostShipId === 'string'
+          ? serviceRechargeResourceState(session.get('shipResources'), hostShipId) : null;
+        if (!resources || !isRecord(cargoRoot) && cargoRoot !== undefined) {
+          throw new Error('The authoritative docked host or Boa cargo inventory is malformed.');
+        }
+        const stale = data.expectedControlRevision !== control.boa.revision ||
+          data.expectedRecyclingRevision !== ledger.revision || data.expectedCycle !== currentCycle;
+        const monotonic = data.expectedControlRevision <= control.boa.revision &&
+          data.expectedRecyclingRevision <= ledger.revision && data.expectedCycle <= currentCycle;
         // Only disclose CAS progress after validating the current actor, host,
         // phase, quota, recipe and balances against the live transaction state.
-        resolveBoaRecycling({
+        const fresh = resolveBoaRecycling({
           actorUid: uid,
           actorRoleId,
           currentCycle: currentCycle as number,
-          expectedCycle: currentCycle as number,
-          expectedControlRevision: control.boa.revision,
-          expectedLedgerRevision: ledger.revision,
+          expectedCycle: stale && monotonic ? currentCycle as number : data.expectedCycle,
+          expectedControlRevision: stale && monotonic ? control.boa.revision : data.expectedControlRevision,
+          expectedLedgerRevision: stale && monotonic ? ledger.revision : data.expectedRecyclingRevision,
           expectedHostShipId: data.expectedHostShipId,
           fleetGroupVesselIds: group.vesselIds,
           control: control.boa,
@@ -8908,76 +8843,85 @@ export const recycleWithBoa = onCall<{
           boaCargo,
           ledger,
         });
-        return {
-          status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-          shuttleId: 'boa', recipeId: data.recipeId,
-          expectedHostShipId: data.expectedHostShipId,
-          expectedControlRevision: data.expectedControlRevision,
-          currentControlRevision: control.boa.revision,
-          expectedRecyclingRevision: data.expectedRecyclingRevision,
-          currentRecyclingRevision: ledger.revision,
-          expectedCycle: data.expectedCycle,
-          currentCycle: currentCycle as number,
-        };
+        if (stale) {
+          return { current: ledger.revision, stale: {
+            status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+            shuttleId: 'boa', recipeId: data.recipeId,
+            expectedHostShipId: data.expectedHostShipId,
+            expectedControlRevision: data.expectedControlRevision,
+            currentControlRevision: control.boa.revision,
+            expectedRecyclingRevision: data.expectedRecyclingRevision,
+            currentRecyclingRevision: ledger.revision,
+            expectedCycle: data.expectedCycle,
+            currentCycle: currentCycle as number,
+          } };
+        }
+        return { current: ledger.revision, fresh, currentCycle: currentCycle as number };
+      } catch (cause) {
+        throw commandError(
+          'failed-precondition',
+          cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
+          'conflict',
+        );
       }
-      result = resolveBoaRecycling({
-        actorUid: uid,
-        actorRoleId,
-        currentCycle: currentCycle as number,
-        expectedCycle: data.expectedCycle,
-        expectedControlRevision: data.expectedControlRevision,
-        expectedLedgerRevision: data.expectedRecyclingRevision,
-        expectedHostShipId: data.expectedHostShipId,
-        fleetGroupVesselIds: group.vesselIds,
-        control: control.boa,
-        dockings: rawDockings as AuthoritativeShuttleDocking[],
-        phase: 'coordination',
-        fuelled: fuelled.boa === true,
-        recipeId: data.recipeId,
-        resources,
-        boaCargo,
-        ledger,
-      });
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
-        'conflict',
-      );
-    }
-    const scrapRemaining = result.boaCargo.scrap ?? 0;
-    const reply: BoaRecyclingCallableReply = {
-      status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-      shuttleId: 'boa', hostShipId: result.hostShipId, recipeId: result.recipeId,
-      resourceId: result.resourceId, resourceCost: result.resourceCost,
-      hostResourceRemaining: result.resources[result.resourceId], scrapRemaining,
-      cycle: currentCycle as number, recyclingRevision: result.ledger.revision,
-      exchangesThisCycle: result.ledger.exchangesThisCycle,
-    };
-    tx.update(sessionRef, {
-      [`shipResources.${result.hostShipId}.${result.resourceId}`]: result.resources[result.resourceId],
-      'shuttleCargo.boa': result.boaCargo,
-      boaRecycling: result.ledger,
-      updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'boa-recycling',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
-        turn: currentCycle as number, phase: vesselActionPhase(session),
-        type: 'boa-recycling', requestId: data.requestId,
-        revision: result.ledger.revision, serverTime: new Date(),
-        visibility: EventVisibility.Member,
-      }),
-      payload: {
-        shuttleId: 'boa', hostShipId: result.hostShipId, recipeId: result.recipeId,
-        resourceId: result.resourceId, resourceCost: result.resourceCost,
-        scrapAwarded: result.scrapAwarded, exchangesThisCycle: result.ledger.exchangesThisCycle,
+    const outcome = await runCommandReceipt<BoaRecyclingCallableReply | BoaRecyclingCallableStaleReply>(tx, db, {
+      admission: {
+        action: 'recycleWithBoa',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: playerDenials('Only a connected Capybara Recycler may use Boa recycling.'),
+        authorize: () => requirePlayerReplacementSettled(actor),
+        revision: unstoredStaleRevision(assessed),
       },
+      fingerprint,
+      label: 'Boa recycling',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    return reply;
+      isReply: (value): value is BoaRecyclingCallableReply => isBoaRecyclingCallableReply(value, fingerprint),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: (): CommandStepResult<BoaRecyclingCallableReply | BoaRecyclingCallableStaleReply> => {
+        const assessment = assessed();
+        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { fresh: result, currentCycle } = assessment;
+        const reply: BoaRecyclingCallableReply = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: 'boa', hostShipId: result.hostShipId, recipeId: result.recipeId,
+          resourceId: result.resourceId, resourceCost: result.resourceCost,
+          hostResourceRemaining: result.resources[result.resourceId], scrapRemaining: result.boaCargo.scrap ?? 0,
+          cycle: currentCycle, recyclingRevision: result.ledger.revision,
+          exchangesThisCycle: result.ledger.exchangesThisCycle,
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: {
+              [`shipResources.${result.hostShipId}.${result.resourceId}`]: result.resources[result.resourceId],
+              'shuttleCargo.boa': result.boaCargo,
+              boaRecycling: result.ledger,
+              updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+              type: 'boa-recycling',
+              envelope: buildAuthoritativeEventEnvelope({
+                sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
+                turn: currentCycle, phase: vesselActionPhase(session),
+                type: 'boa-recycling', requestId: data.requestId,
+                revision: result.ledger.revision, serverTime: new Date(),
+                visibility: EventVisibility.Member,
+              }),
+              payload: {
+                shuttleId: 'boa', hostShipId: result.hostShipId, recipeId: result.recipeId,
+                resourceId: result.resourceId, resourceCost: result.resourceCost,
+                scrapAwarded: result.scrapAwarded, exchangesThisCycle: result.ledger.exchangesThisCycle,
+              },
+              createdAt: FieldValue.serverTimestamp(),
+            }) },
+          ],
+        };
+      },
+    });
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
 
@@ -9233,6 +9177,21 @@ type EndeavourFieldUpgradeReply = Readonly<{
   appliedTargets: readonly Readonly<{ shipId: string; systemId: string }>[];
 }>;
 
+/** The unstored stale reply an Endeavour upgrade returns when its compare-and-set moved on. */
+type EndeavourFieldUpgradeStaleReply = Readonly<{
+  status: 'stale';
+  sessionId: string;
+  requestId: string;
+  shuttleId: 'endeavour';
+  targets: readonly Readonly<{ shipId: string; systemId: string }>[];
+  expectedControlRevision: number;
+  currentControlRevision: number;
+  expectedUpgradeRevision: number;
+  currentUpgradeRevision: number;
+  expectedCycle: number;
+  currentCycle: number;
+}>;
+
 function isEndeavourFieldUpgradeReply(
   value: unknown,
   fingerprint: CommandFingerprint,
@@ -9321,183 +9280,206 @@ export const upgradeEndeavourFieldTargets = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/endeavour-field-upgrade-${data.requestId}`);
   const researchRef = db.doc(`sessions/${data.sessionId}/serverState/endeavourResearch`);
   const upgradeStateRef = db.doc(`sessions/${data.sessionId}/serverState/endeavourFieldUpgrades`);
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, event, research, upgradeState] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(eventRef),
-      tx.get(researchRef), tx.get(upgradeStateRef),
+    const [session, actor, research, upgradeState] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(researchRef), tx.get(upgradeStateRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Only a connected Endeavour holder may upgrade consoles.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'Endeavour upgrade', []);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is EndeavourFieldUpgradeReply => isEndeavourFieldUpgradeReply(value, fingerprint),
-      'Endeavour upgrade',
-    );
-    if (replay) return { ...replay, status: 'replayed' as const };
-    if (event.exists) rejectLegacyEventReplay('Endeavour upgrade');
-    if (session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Endeavour upgrades are available only during active gameplay.', 'invalid-phase');
-    }
-    requireActionPhase(session, 'transfer', 'player');
-    const currentCycle = session.get('currentTurn');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
-        !phase || phase.turn !== currentCycle) {
-      throw commandError('failed-precondition', 'The authoritative Endeavour cycle is unavailable.', 'conflict');
-    }
-    const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-    if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-        !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
-      throw commandError(
-        'failed-precondition',
-        'Endeavour upgrades are available only during a live Coordination window.',
-        'invalid-phase',
-      );
-    }
-    const groupId = actor.get('fleetGroupId');
-    if (typeof groupId !== 'string' || groupId.length === 0) {
-      throw new HttpsError('permission-denied', 'The Endeavour holder has no fleet-group authority.');
-    }
-    const groupSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const activeRoleIds = configuredRoleIds(session);
-    const activeVesselIds = session.get('activeVesselIds');
-    const rawDockings = session.get('shuttleDockings');
-    const control = parseShuttleControl(session.get('shuttleControl'));
-    const fuelled = session.get('shuttleFuelled');
-    if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-        actor.get('replacementRoleId') != null ||
-        boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist' ||
-        !activeRoleIds.includes('shepherd-scientist') ||
-        !Array.isArray(activeVesselIds) ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        new Set(activeVesselIds).size !== activeVesselIds.length ||
-        !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) ||
-        !control?.endeavour || control.endeavour.ownerRoleId !== 'shepherd-scientist' ||
-        !isRecord(fuelled) || typeof fuelled.endeavour !== 'boolean') {
-      throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
-    }
-    if (control.endeavour.holderUid !== uid) {
-      throw new HttpsError('permission-denied', 'Only the current Endeavour holder may upgrade consoles.');
-    }
-    const dockingRows = rawDockings.filter((entry) =>
-      isRecord(entry) && entry.shuttleId === 'endeavour');
-    const docking = dockingRows[0];
-    if (dockingRows.length !== 1 || !isRecord(docking) ||
-        docking.shipId !== data.expectedHostShipId ||
-        !activeVesselIds.includes(data.expectedHostShipId) ||
-        !group.vesselIds.includes(data.expectedHostShipId)) {
-      throw commandError('failed-precondition', 'Endeavour must be docked within the holder’s current fleet group.', 'conflict');
-    }
-    if (canonicalTargets.some(({ shipId }) =>
-      !activeVesselIds.includes(shipId) || !group.vesselIds.includes(shipId))) {
-      throw new HttpsError('permission-denied', 'Choose upgrade consoles on ships in the holder’s current fleet group.');
-    }
+    const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    // Everything a new upgrade checks, through its compare-and-set, in the order it always ran.
+    const assessed = readOnce((): UnstoredStaleAssessment<EndeavourFieldUpgradeStaleReply, Readonly<{
+      result: ReturnType<typeof resolveEndeavourFieldUpgrades>;
+      currentCycle: number;
+      targetShipIds: readonly string[];
+      shipUpgradesByShip: Readonly<Record<string, readonly string[]>>;
+    }>> => {
+      if (session.get('phase') !== 'active') {
+        throw commandError('failed-precondition', 'Endeavour upgrades are available only during active gameplay.', 'invalid-phase');
+      }
+      requireActionPhase(session, 'transfer', 'player');
+      const currentCycle = session.get('currentTurn');
+      const phase = turnPhaseState(session.get('turnPhase'));
+      if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
+          !phase || phase.turn !== currentCycle) {
+        throw commandError('failed-precondition', 'The authoritative Endeavour cycle is unavailable.', 'conflict');
+      }
+      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
+      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
+          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+        throw commandError(
+          'failed-precondition',
+          'Endeavour upgrades are available only during a live Coordination window.',
+          'invalid-phase',
+        );
+      }
+      const groupId = actor.get('fleetGroupId');
+      if (!callerGroup) {
+        throw new HttpsError('permission-denied', 'The Endeavour holder has no fleet-group authority.');
+      }
+      const groupSnapshot = callerGroup.snapshot;
+      const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+      const activeRoleIds = configuredRoleIds(session);
+      const activeVesselIds = session.get('activeVesselIds');
+      const rawDockings = session.get('shuttleDockings');
+      const control = parseShuttleControl(session.get('shuttleControl'));
+      const fuelled = session.get('shuttleFuelled');
+      if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
+          actor.get('replacementRoleId') != null ||
+          boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist' ||
+          !activeRoleIds.includes('shepherd-scientist') ||
+          !Array.isArray(activeVesselIds) ||
+          activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+          new Set(activeVesselIds).size !== activeVesselIds.length ||
+          !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
+          !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) ||
+          !control?.endeavour || control.endeavour.ownerRoleId !== 'shepherd-scientist' ||
+          !isRecord(fuelled) || typeof fuelled.endeavour !== 'boolean') {
+        throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
+      }
+      if (control.endeavour.holderUid !== uid) {
+        throw new HttpsError('permission-denied', 'Only the current Endeavour holder may upgrade consoles.');
+      }
+      const dockingRows = rawDockings.filter((entry) =>
+        isRecord(entry) && entry.shuttleId === 'endeavour');
+      const docking = dockingRows[0];
+      if (dockingRows.length !== 1 || !isRecord(docking) ||
+          docking.shipId !== data.expectedHostShipId ||
+          !activeVesselIds.includes(data.expectedHostShipId) ||
+          !group.vesselIds.includes(data.expectedHostShipId)) {
+        throw commandError('failed-precondition', 'Endeavour must be docked within the holder’s current fleet group.', 'conflict');
+      }
+      if (canonicalTargets.some(({ shipId }) =>
+        !activeVesselIds.includes(shipId) || !group.vesselIds.includes(shipId))) {
+        throw new HttpsError('permission-denied', 'Choose upgrade consoles on ships in the holder’s current fleet group.');
+      }
 
-    const shipResources = session.get('shipResources');
-    const targetShipIds = [...new Set(canonicalTargets.map(({ shipId }) => shipId))];
-    const materialsByShip: Record<string, number> = {};
-    const shipUpgradesByShip: Record<string, readonly string[]> = {};
-    try {
-      for (const shipId of targetShipIds) {
-        const inventory = serviceRechargeResourceState(shipResources, shipId);
-        if (!inventory) throw new Error('The target ship material authority is unavailable.');
-        materialsByShip[shipId] = inventory.materials;
-        const installed = serviceRechargeUpgradeState(session.get('shipUpgrades'), shipId);
-        if (!installed) throw new Error('The target ship upgrade authority is malformed.');
-        const targetSystemIds = canonicalTargets
-          .filter((target) => target.shipId === shipId)
-          .map((target) => target.systemId);
-        if (targetSystemIds.some((systemId) => installed.includes(systemId))) {
-          throw new Error('A selected console is already upgraded.');
+      const shipResources = session.get('shipResources');
+      const targetShipIds = [...new Set(canonicalTargets.map(({ shipId }) => shipId))];
+      const materialsByShip: Record<string, number> = {};
+      const shipUpgradesByShip: Record<string, readonly string[]> = {};
+      try {
+        for (const shipId of targetShipIds) {
+          const inventory = serviceRechargeResourceState(shipResources, shipId);
+          if (!inventory) throw new Error('The target ship material authority is unavailable.');
+          materialsByShip[shipId] = inventory.materials;
+          const installed = serviceRechargeUpgradeState(session.get('shipUpgrades'), shipId);
+          if (!installed) throw new Error('The target ship upgrade authority is malformed.');
+          const targetSystemIds = canonicalTargets
+            .filter((target) => target.shipId === shipId)
+            .map((target) => target.systemId);
+          if (targetSystemIds.some((systemId) => installed.includes(systemId))) {
+            throw new Error('A selected console is already upgraded.');
+          }
+          shipUpgradesByShip[shipId] = [...installed, ...targetSystemIds];
         }
-        shipUpgradesByShip[shipId] = [...installed, ...targetSystemIds];
-      }
-      const result = resolveEndeavourFieldUpgrades({
-        currentCycle: currentCycle as number,
-        expectedRevision: upgradeState.exists
-          ? (isRecord(upgradeState.data()) && Number.isSafeInteger(upgradeState.data()?.revision) &&
-            (upgradeState.data()?.revision as number) >= 0
-              ? upgradeState.data()?.revision as number
-              : Number.NaN)
-          : 0,
-        fuelled: fuelled.endeavour === true,
-        targets: canonicalTargets,
-        materialsByShip,
-        researchProgress: research.exists ? research.data() : {},
-        state: upgradeState.exists ? upgradeState.data() ?? null : undefined,
-      });
-      const currentUpgradeRevision = result.state.revision - 1;
-      if (data.expectedCycle > (currentCycle as number) ||
-          data.expectedControlRevision > control.endeavour.revision ||
-          data.expectedUpgradeRevision > currentUpgradeRevision) {
-        throw commandError('failed-precondition', 'The requested Endeavour revision is ahead of current authority.', 'conflict');
-      }
-      if (data.expectedCycle !== currentCycle ||
-          data.expectedControlRevision !== control.endeavour.revision ||
-          data.expectedUpgradeRevision !== currentUpgradeRevision) {
-        return {
-          status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-          shuttleId: 'endeavour',
-          targets: canonicalTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
-          expectedControlRevision: data.expectedControlRevision,
-          currentControlRevision: control.endeavour.revision,
-          expectedUpgradeRevision: data.expectedUpgradeRevision,
-          currentUpgradeRevision,
-          expectedCycle: data.expectedCycle,
+        const result = resolveEndeavourFieldUpgrades({
           currentCycle: currentCycle as number,
+          expectedRevision: upgradeState.exists
+            ? (isRecord(upgradeState.data()) && Number.isSafeInteger(upgradeState.data()?.revision) &&
+              (upgradeState.data()?.revision as number) >= 0
+                ? upgradeState.data()?.revision as number
+                : Number.NaN)
+            : 0,
+          fuelled: fuelled.endeavour === true,
+          targets: canonicalTargets,
+          materialsByShip,
+          researchProgress: research.exists ? research.data() : {},
+          state: upgradeState.exists ? upgradeState.data() ?? null : undefined,
+        });
+        const currentUpgradeRevision = result.state.revision - 1;
+        if (data.expectedCycle > (currentCycle as number) ||
+            data.expectedControlRevision > control.endeavour.revision ||
+            data.expectedUpgradeRevision > currentUpgradeRevision) {
+          throw commandError('failed-precondition', 'The requested Endeavour revision is ahead of current authority.', 'conflict');
+        }
+        if (data.expectedCycle !== currentCycle ||
+            data.expectedControlRevision !== control.endeavour.revision ||
+            data.expectedUpgradeRevision !== currentUpgradeRevision) {
+          return { current: currentUpgradeRevision, stale: {
+            status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+            shuttleId: 'endeavour',
+            targets: canonicalTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
+            expectedControlRevision: data.expectedControlRevision,
+            currentControlRevision: control.endeavour.revision,
+            expectedUpgradeRevision: data.expectedUpgradeRevision,
+            currentUpgradeRevision,
+            expectedCycle: data.expectedCycle,
+            currentCycle: currentCycle as number,
+          } };
+        }
+        return {
+          current: currentUpgradeRevision, result, currentCycle: currentCycle as number,
+          targetShipIds, shipUpgradesByShip,
         };
+      } catch (cause) {
+        throw commandError(
+          'failed-precondition',
+          cause instanceof Error ? cause.message : 'Endeavour field upgrades were rejected.',
+          'conflict',
+        );
       }
-      const reply: EndeavourFieldUpgradeReply = {
-        status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-        shuttleId: 'endeavour', cycle: currentCycle as number,
-        upgradeRevision: result.state.revision,
-        appliedTargets: result.appliedTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
-      };
-      const resourceUpdates = Object.fromEntries(targetShipIds.map((shipId) =>
-        [`shipResources.${shipId}.materials`, result.materialsByShip[shipId]!]));
-      const upgradeUpdates = Object.fromEntries(targetShipIds.map((shipId) =>
-        [`shipUpgrades.${shipId}`, shipUpgradesByShip[shipId]!]));
-      tx.update(sessionRef, {
-        ...resourceUpdates,
-        ...upgradeUpdates,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(upgradeStateRef, result.state);
-      tx.set(eventRef, buildPrivacySafeEventRecord({
-        type: 'endeavour-field-upgrade',
-        envelope: buildAuthoritativeEventEnvelope({
-          sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
-          turn: currentCycle as number, phase: vesselActionPhase(session),
-          type: 'endeavour-field-upgrade', requestId: data.requestId,
-          revision: result.state.revision, serverTime: new Date(),
-          visibility: EventVisibility.Member,
-        }),
-        payload: {
-          shuttleId: 'endeavour',
-          targets: reply.appliedTargets,
-        },
-        createdAt: FieldValue.serverTimestamp(),
-      }));
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Endeavour field upgrades were rejected.',
-        'conflict',
-      );
-    }
+    });
+    const outcome = await runCommandReceipt<EndeavourFieldUpgradeReply | EndeavourFieldUpgradeStaleReply>(tx, db, {
+      admission: {
+        action: 'upgradeEndeavourFieldTargets',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: playerDenials('Only a connected Endeavour holder may upgrade consoles.'),
+        authorize: () => requirePlayerReplacementSettled(actor),
+        revision: unstoredStaleRevision(assessed),
+      },
+      fingerprint,
+      label: 'Endeavour upgrade',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is EndeavourFieldUpgradeReply => isEndeavourFieldUpgradeReply(value, fingerprint),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: (): CommandStepResult<EndeavourFieldUpgradeReply | EndeavourFieldUpgradeStaleReply> => {
+        const assessment = assessed();
+        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { result, currentCycle, targetShipIds, shipUpgradesByShip } = assessment;
+        const reply: EndeavourFieldUpgradeReply = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: 'endeavour', cycle: currentCycle,
+          upgradeRevision: result.state.revision,
+          appliedTargets: result.appliedTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
+        };
+        const resourceUpdates = Object.fromEntries(targetShipIds.map((shipId) =>
+          [`shipResources.${shipId}.materials`, result.materialsByShip[shipId]!]));
+        const upgradeUpdates = Object.fromEntries(targetShipIds.map((shipId) =>
+          [`shipUpgrades.${shipId}`, shipUpgradesByShip[shipId]!]));
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: {
+              ...resourceUpdates,
+              ...upgradeUpdates,
+              updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: upgradeStateRef, fields: result.state as unknown as Record<string, unknown> },
+            { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+              type: 'endeavour-field-upgrade',
+              envelope: buildAuthoritativeEventEnvelope({
+                sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
+                turn: currentCycle, phase: vesselActionPhase(session),
+                type: 'endeavour-field-upgrade', requestId: data.requestId,
+                revision: result.state.revision, serverTime: new Date(),
+                visibility: EventVisibility.Member,
+              }),
+              payload: {
+                shuttleId: 'endeavour',
+                targets: reply.appliedTargets,
+              },
+              createdAt: FieldValue.serverTimestamp(),
+            }) },
+          ],
+        };
+      },
+    });
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
 
@@ -13708,62 +13690,99 @@ export const rerollHostedShipMaintenance = onCall<{
   if (preflight.replay) return preflight.replay;
   const rolledDie = randomInt(1, 7);
   return db.runTransaction(async (tx) => {
-    const authority = await validateCurrentActorAndCycle(tx);
-    const prior = await tx.get(receiptRef);
-    const replay = replayBoundCommand(prior, fingerprint,
-      (value): value is HostedShipMaintenanceRerollResult => isHostedShipMaintenanceRerollResult(value, sessionId),
-      'hosted maintenance reroll');
-    if (replay) return { ...replay, status: 'replayed' as const };
-    const current = await validate(tx, authority);
-    if (!current.cycle.unrestRolls) throw commandError('failed-precondition', 'The unrest dice are unavailable.', 'conflict');
-    let result: ReturnType<typeof rerollMaintenanceUnrest>;
-    let grant;
-    try {
-      result = rerollMaintenanceUnrest(current.cycle, current.unrest, dieIndex, rolledDie);
-      grant = consumeHostedMaintenanceGrant(current.grantValue, { sessionId, shipId, cycle: expectedCycle });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The hosted reroll is unavailable.', 'conflict');
-    }
-    const serverTime = new Date().toISOString();
-    const unrestAlerts = { ...(current.authority.snapshot.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
-    if (current.unrest >= 8 && result.unrest < 8) delete unrestAlerts[shipId];
-    if (current.unrest < 8 && result.unrest >= 8) {
-      const instances = await tx.get(db.collection(`sessions/${sessionId}/gmInstances`));
-      const targetGmInstanceIds = (instances.docs ?? []).map((instance) => instance.id);
-      if (targetGmInstanceIds.length) unrestAlerts[shipId] = {
-        shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId,
-        targetGmInstanceIds, createdAt: serverTime,
-      };
-    }
-    const nextBenefitRevision = (grant.revision as number) + 1;
-    const reply: HostedShipMaintenanceRerollResult = {
-      status: 'committed', type: 'vip-host-maintenance-reroll', sessionId, requestId, shipId,
-      cycle: expectedCycle, grantRevision: nextBenefitRevision,
-      maintenanceRevision: result.cycle.revision, unrest: result.unrest,
+    const command = await readMaintenanceCommand(tx, sessionId, uid, instanceId);
+    const authority: MaintenanceAuthority = command;
+    const declared = maintenanceAdmission(tx, 'rerollHostedShipMaintenance', command,
+      { sessionId, shipId, instanceId, consoleRoleId }, uid, false);
+    const currentCycleRecord = () => {
+      const cycles = isRecord(command.snapshot.get('maintenanceCycles')) ? command.snapshot.get('maintenanceCycles') : {};
+      return parseMaintenanceCycle(cycles[shipId]);
     };
-    tx.update(sessionRef, {
-      [`maintenanceCycles.${shipId}`]: result.cycle,
-      [`shipUnrest.${shipId}`]: result.unrest,
-      unrestAlerts,
-      ...shipMutinyTransitionPatch(current.authority.snapshot, shipId, current.unrest, result.unrest, serverTime),
-      updatedAt: FieldValue.serverTimestamp(),
+    const { outcome, reply } = await runCommandReceipt<HostedShipMaintenanceRerollResult>(tx, db, {
+      admission: {
+        ...declared,
+        // Before the receipt, as before: the maintenance authority, then the grant's cycle.
+        authorize: async () => {
+          await declared.authorize();
+          if (command.snapshot.get('phase') !== 'active' ||
+              sessionTurn(command.snapshot.get('currentTurn')) !== expectedCycle) {
+            throw commandError('failed-precondition', 'The hosted maintenance grant belongs to another cycle.', 'stale-revision');
+          }
+        },
+        preconditions: () => requireActionPhase(
+          command.snapshot, 'maintenance', command.player.get('role') === 'gm' ? 'facilitator' : 'player',
+        ),
+        // A moved maintenance cycle closes this reroll window; it is refused, never stored.
+        revision: {
+          get current() { return currentCycleRecord()?.revision ?? -1; },
+          stale: (): never => {
+            throw commandError('failed-precondition', 'The current maintenance unrest reroll window is unavailable.', 'invalid-phase');
+          },
+        },
+      },
+      fingerprint,
+      label: 'hosted maintenance reroll',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is HostedShipMaintenanceRerollResult => isHostedShipMaintenanceRerollResult(value, sessionId),
+      step: async (): Promise<CommandStepResult<HostedShipMaintenanceRerollResult>> => {
+        const current = await validate(tx, authority);
+        if (!current.cycle.unrestRolls) throw commandError('failed-precondition', 'The unrest dice are unavailable.', 'conflict');
+        let result: ReturnType<typeof rerollMaintenanceUnrest>;
+        let grant;
+        try {
+          result = rerollMaintenanceUnrest(current.cycle, current.unrest, dieIndex, rolledDie);
+          grant = consumeHostedMaintenanceGrant(current.grantValue, { sessionId, shipId, cycle: expectedCycle });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The hosted reroll is unavailable.', 'conflict');
+        }
+        const serverTime = new Date().toISOString();
+        const unrestAlerts = { ...(current.authority.snapshot.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
+        if (current.unrest >= 8 && result.unrest < 8) delete unrestAlerts[shipId];
+        if (current.unrest < 8 && result.unrest >= 8) {
+          const instances = await tx.get(db.collection(`sessions/${sessionId}/gmInstances`));
+          const targetGmInstanceIds = (instances.docs ?? []).map((instance) => instance.id);
+          if (targetGmInstanceIds.length) unrestAlerts[shipId] = {
+            shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId,
+            targetGmInstanceIds, createdAt: serverTime,
+          };
+        }
+        const nextBenefitRevision = (grant.revision as number) + 1;
+        return {
+          kind: 'commit',
+          reply: {
+            status: 'committed', type: 'vip-host-maintenance-reroll', sessionId, requestId, shipId,
+            cycle: expectedCycle, grantRevision: nextBenefitRevision,
+            maintenanceRevision: result.cycle.revision, unrest: result.unrest,
+          },
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: {
+              [`maintenanceCycles.${shipId}`]: result.cycle,
+              [`shipUnrest.${shipId}`]: result.unrest,
+              unrestAlerts,
+              ...shipMutinyTransitionPatch(current.authority.snapshot, shipId, current.unrest, result.unrest, serverTime),
+              updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: grantRef, fields: {
+              ...current.grantValue, status: 'consumed', revision: nextBenefitRevision,
+              consumedByUid: uid, consumedByRequestId: requestId, consumedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: benefitRef, fields: {
+              type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: expectedCycle,
+              status: 'consumed', revision: nextBenefitRevision,
+              requestId: current.grantValue.grantRequestId,
+              consumedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'vip-host-maintenance-reroll-audit', sessionId, shipId, cycle: expectedCycle,
+              requestId, actorUid: uid, dieIndex, rolledDie,
+              grantRequestId: current.grantValue.grantRequestId, grantRevision: nextBenefitRevision,
+              maintenanceRevision: result.cycle.revision, unrest: result.unrest, createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(grantRef, { ...current.grantValue, status: 'consumed', revision: nextBenefitRevision,
-      consumedByUid: uid, consumedByRequestId: requestId, consumedAt: FieldValue.serverTimestamp() });
-    tx.set(benefitRef, {
-      type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: expectedCycle,
-      status: 'consumed', revision: nextBenefitRevision,
-      requestId: current.grantValue.grantRequestId,
-      consumedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'vip-host-maintenance-reroll-audit', sessionId, shipId, cycle: expectedCycle,
-      requestId, actorUid: uid, dieIndex, rolledDie,
-      grantRequestId: current.grantValue.grantRequestId, grantRevision: nextBenefitRevision,
-      maintenanceRevision: result.cycle.revision, unrest: result.unrest, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    return reply;
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
   });
 });
 
@@ -18102,113 +18121,191 @@ export const sendScoutTaxiCourier = onCall(async request => {
     requestId: data.requestId, actorUid: uid, instanceId: null, expectedRevision: data.expectedControlRevision,
     payload: { shuttleId: data.shuttleId, targetShipId: data.targetShipId, text: data.text.trim(),
       expectedCycle: data.expectedCycle, expectedNavigationRevision: data.expectedNavigationRevision } };
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/scoutTaxiCourierAudits/${data.requestId}`);
   const cadenceRef = scoutCadenceRef(data.sessionId, data.expectedCycle, data.shuttleId);
+  type CourierReply = { status: 'committed'; requestId: string; shuttleId: string; targetShipId: string; cycle: number };
+  type NotDelivered = Omit<CourierReply, 'status'> & { status: 'not-delivered' };
   return db.runTransaction(async tx => {
-    const [session, actor, navigation, players, groups, receipt, audit, cadenceSnapshot, departure, attack] = await Promise.all([
+    const [session, actor, navigation, players, groups, audit, cadenceSnapshot, departure, attack] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(navigationStateRef(data.sessionId)), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
-      tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(receiptRef), tx.get(auditRef), tx.get(cadenceRef),
+      tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(auditRef), tx.get(cadenceRef),
       tx.get(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`)),
       tx.get(db.doc(`sessions/${data.sessionId}/wolfAttackState/current`)),
     ]);
-    if (!session.exists || !isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'A connected scout owner is required.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
-    const parsedGroups = movementPursuitFleetGroups(activeVesselIds, groups, players);
-    if ((session.get('chartSelectionLocked') !== true && session.get('configurationLocked') !== true) || !navigation.exists) {
-      throw new HttpsError('failed-precondition', 'The locked navigation authority is unavailable.');
-    }
-    const isReply = (value: unknown): value is { status: 'committed'; requestId: string; shuttleId: string; targetShipId: string; cycle: number } =>
+    const ownerRequired = 'A connected scout owner is required.';
+    if (!session.exists) throw new HttpsError('permission-denied', ownerRequired);
+    const reconcileOnly = data.reconcileOnly === true;
+    let rosters: ReturnType<typeof strictScoutRosters> | undefined;
+    let parsedGroups: ReturnType<typeof movementPursuitFleetGroups> | undefined;
+    const isReply = (value: unknown): value is CourierReply =>
       isRecord(value) && Object.keys(value).length === 5 && value.status === 'committed' && value.requestId === data.requestId &&
       value.shuttleId === data.shuttleId && value.targetShipId === data.targetShipId && value.cycle === data.expectedCycle;
-    const replay = replayBoundCommand(receipt, fingerprint, isReply, 'scout taxi courier');
-    let cadence;
-    try { cadence = parseScoutCadence(cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
-      data.sessionId, data.shuttleId, data.expectedCycle); }
-    catch { throw new HttpsError('failed-precondition', 'The current scout capacity is unavailable.'); }
-    const savedIndex = cadence.scans.findIndex(entry => entry.requestId === data.requestId);
-    if (replay && (savedIndex < 0 || !audit.exists)) throw new HttpsError('failed-precondition', 'The courier receipt is incomplete.');
-    if (!replay && (savedIndex >= 0 || audit.exists)) throw new HttpsError('failed-precondition', 'The courier has no matching receipt.');
-    if (data.reconcileOnly === true) {
-      // No delivery is allowed here. Monotonic authority changes make an
-      // uncommitted old request impossible to commit, including a transaction
-      // racing this read (both transactions read the session/navigation).
-      if (replay) {
-        const visit = audit.get('visit');
-        const scan = cadence.scans[savedIndex];
-        if (!isRecord(visit) || !isRecord(visit.origin) || !isRecord(visit.target) ||
-            visit.authorityPath !== 'scout-taxi-authority' || visit.sessionId !== data.sessionId ||
-            visit.requestId !== data.requestId || visit.actorUid !== uid || visit.cycle !== data.expectedCycle ||
-            visit.shuttleId !== data.shuttleId || visit.controlRevision !== data.expectedControlRevision ||
-            visit.navigationRevision !== data.expectedNavigationRevision || visit.text !== data.text.trim() ||
-            visit.target.shipId !== data.targetShipId || visit.origin.groupId !== actor.get('fleetGroupId') ||
-            scan?.actorUid !== uid || scan?.requestId !== data.requestId) {
-          throw new HttpsError('failed-precondition', 'The prior courier cannot be reconciled in this audience.');
-        }
-        return { ...replay, status: 'replayed' as const };
+    const currentCadence = () => {
+      try {
+        return parseScoutCadence(cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
+          data.sessionId, data.shuttleId, data.expectedCycle);
+      } catch { throw new HttpsError('failed-precondition', 'The current scout capacity is unavailable.'); }
+    };
+    const savedIndexIn = (cadence: ReturnType<typeof currentCadence>) =>
+      cadence.scans.findIndex(entry => entry.requestId === data.requestId);
+    // A courier plans against the current state, for a new delivery and to confirm a replay alike.
+    const planCourier = (cadence: unknown) => {
+      try {
+        return planScoutTaxiCommunication({ request: Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'reconcileOnly')), sessionId: data.sessionId, actorUid: uid,
+          actor: { uid, active: true, ...scoutActorFields(actor), fleetGroupId: actor.get('fleetGroupId') },
+          currentCycle: session.get('currentTurn'), sessionPhase: session.get('phase'), turnPhase: session.get('turnPhase'), now: Date.now(),
+          chartId: session.get('chartId'), shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
+          pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
+          activeRoleIds: rosters!.activeRoleIds, activeVesselIds: rosters!.activeVesselIds, fleetGroups: parsedGroups!,
+          shipGalacticCoordinates: navigation.get('shipGalacticCoordinates'),
+          navigationRevision: navigation.get('revision'), cadence,
+          maintenanceCycles: session.get('maintenanceCycles'), shuttleFuelled: session.get('shuttleFuelled') });
+      } catch {
+        throw scoutTaxiCourierPlanUnavailable();
       }
-      const controls = session.get('shuttleControl');
-      const control = isRecord(controls) ? controls[data.shuttleId] : undefined;
+    };
+    const requireLiveScoutingWindow = () => {
+      requireActiveGameplayPhase(session);
+      requireActionPhase(session, 'scouting', 'player');
+      requireMissionMovementAvailable(session, [data.shuttleId]);
+    };
+    const controls = session.get('shuttleControl');
+    const control = isRecord(controls) ? controls[data.shuttleId] : undefined;
+    // An uncommitted request is obsolete once its cycle, navigation or control moved past it.
+    const notDelivered = (): NotDelivered => {
       const advanced = (value: unknown, expected: number) => Number.isSafeInteger(value) && (value as number) > expected;
       const obsolete = advanced(session.get('currentTurn'), data.expectedCycle) ||
         advanced(navigation.get('revision'), data.expectedNavigationRevision) ||
         (isRecord(control) && advanced(control.revision, data.expectedControlRevision));
       if (!obsolete) throw new HttpsError('failed-precondition', 'The original courier may still finish. Retry its exact request.');
-      return { status: 'not-delivered' as const, requestId: data.requestId, shuttleId: data.shuttleId,
+      return { status: 'not-delivered', requestId: data.requestId, shuttleId: data.shuttleId,
         targetShipId: data.targetShipId, cycle: data.expectedCycle };
-    }
-    requireActiveGameplayPhase(session);
-    requireActionPhase(session, 'scouting', 'player');
-    requireMissionMovementAvailable(session, [data.shuttleId]);
-    if (attack.exists && wolfAttackBlocksNormalMovement(attack.data())) {
-      throw new HttpsError('failed-precondition', 'Wait until the Wolf attack is resolved.');
-    }
-    let plan;
-    try {
-      plan = planScoutTaxiCommunication({ request: Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'reconcileOnly')), sessionId: data.sessionId, actorUid: uid,
-        actor: { uid, active: true, playerRole: actor.get('role'), connected: actor.get('connected'),
-          assignedRoleId: actor.get('assignedRoleId'), seatId: actor.get('seatId'), replacementRoleId: actor.get('replacementRoleId'),
-          fleetGroupId: actor.get('fleetGroupId') },
-        currentCycle: session.get('currentTurn'), sessionPhase: session.get('phase'), turnPhase: session.get('turnPhase'), now: Date.now(),
-        chartId: session.get('chartId'), shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
-        pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
-        activeRoleIds, activeVesselIds, fleetGroups: parsedGroups, shipGalacticCoordinates: navigation.get('shipGalacticCoordinates'),
-        navigationRevision: navigation.get('revision'), cadence: replay
-          ? (savedIndex === 0 ? undefined : { ...cadence, scans: cadence.scans.slice(0, savedIndex) }) : cadenceSnapshot.data(),
-        maintenanceCycles: session.get('maintenanceCycles'), shuttleFuelled: session.get('shuttleFuelled') });
-    } catch {
-      throw new HttpsError('failed-precondition', 'The current taxi owner, route, capacity or movement authority is unavailable. Refresh before retrying.');
-    }
-    requireNavigableShip(session, plan.anchorShipId);
-    requireNavigableShip(session, plan.target.shipId);
-    const { nextCadence, ...boundVisit } = plan;
-    const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${plan.target.groupId}`);
-    const notes = await tx.get(notesRef);
-    const currentNotes = storedGroupNotes(notes, plan.target.groupId);
-    if (replay) {
-      const savedAudit = audit.data();
-      if (!isRecord(savedAudit) || !isDeepStrictEqual(savedAudit.visit, boundVisit) ||
-          !isDeepStrictEqual(cadence.scans[savedIndex], nextCadence.scans.at(-1))) {
-        throw new HttpsError('failed-precondition', 'The saved courier visit is incomplete or conflicts with current authority.');
-      }
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (currentNotes.some(note => note.id === data.requestId)) throw new HttpsError('failed-precondition', 'The courier note has no matching receipt.');
-    const message: FleetGroupNote = { id: data.requestId, actorUid: uid,
-      text: `Scout taxi from ${plan.anchorShipId}: ${plan.text}`, sentAt: new Date().toISOString() };
-    const result = { status: 'committed' as const, requestId: data.requestId, shuttleId: data.shuttleId,
-      targetShipId: data.targetShipId, cycle: data.expectedCycle };
-    tx.set(notesRef, { groupId: plan.target.groupId, messages: [...currentNotes.slice(-19), message], updatedAt: FieldValue.serverTimestamp() });
-    tx.set(cadenceRef, nextCadence);
-    tx.create(auditRef, { visit: boundVisit, createdAt: FieldValue.serverTimestamp() });
-    tx.create(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    };
+    const outcome = await runCommandReceipt<CourierReply | NotDelivered>(tx, db, {
+      admission: {
+        action: 'sendScoutTaxiCourier',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: playerDenials(ownerRequired),
+        // Before the receipt, as before: a pending replacement, the scout rosters and
+        // fleet groups, and the locked navigation authority.
+        authorize: () => {
+          requirePlayerReplacementSettled(actor);
+          rosters = strictScoutRosters(session);
+          parsedGroups = movementPursuitFleetGroups(rosters.activeVesselIds, groups, players);
+          if ((session.get('chartSelectionLocked') !== true && session.get('configurationLocked') !== true) || !navigation.exists) {
+            throw new HttpsError('failed-precondition', 'The locked navigation authority is unavailable.');
+          }
+        },
+        preconditions: () => {
+          const cadence = currentCadence();
+          if (savedIndexIn(cadence) >= 0 || audit.exists) {
+            throw new HttpsError('failed-precondition', 'The courier has no matching receipt.');
+          }
+          // Reconciling delivers nothing, so it skips the live window and the attack hold.
+          if (!reconcileOnly) requireLiveScoutingWindow();
+        },
+        wolfAttackException: (state) => { if (!reconcileOnly) requireScoutTaxiCourierAttackReleased(state); },
+        // A changed control revision never delivers: reconciling reports an
+        // obsolete request as not delivered, and a delivery fails its plan.
+        revision: {
+          current: isRecord(control) && Number.isSafeInteger(control.revision) ? control.revision as number : -1,
+          // The courier's plan compares the same revision and refuses it with its own wording.
+          stale: () => {
+            if (reconcileOnly) return notDelivered();
+            throw scoutTaxiCourierPlanUnavailable();
+          },
+          unstored: true,
+        },
+      },
+      fingerprint,
+      label: 'scout taxi courier',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply,
+      receiptWrite: 'create',
+      // A replay is confirmed against the current state and its saved visit, as before.
+      receiptFields: {
+        record: () => ({}),
+        replay: async () => {
+          const cadence = currentCadence();
+          const savedIndex = savedIndexIn(cadence);
+          if (savedIndex < 0 || !audit.exists) throw new HttpsError('failed-precondition', 'The courier receipt is incomplete.');
+          if (reconcileOnly) {
+            const visit = audit.get('visit');
+            const scan = cadence.scans[savedIndex];
+            if (!isRecord(visit) || !isRecord(visit.origin) || !isRecord(visit.target) ||
+                visit.authorityPath !== 'scout-taxi-authority' || visit.sessionId !== data.sessionId ||
+                visit.requestId !== data.requestId || visit.actorUid !== uid || visit.cycle !== data.expectedCycle ||
+                visit.shuttleId !== data.shuttleId || visit.controlRevision !== data.expectedControlRevision ||
+                visit.navigationRevision !== data.expectedNavigationRevision || visit.text !== data.text.trim() ||
+                visit.target.shipId !== data.targetShipId || visit.origin.groupId !== actor.get('fleetGroupId') ||
+                scan?.actorUid !== uid || scan?.requestId !== data.requestId) {
+              throw new HttpsError('failed-precondition', 'The prior courier cannot be reconciled in this audience.');
+            }
+            return;
+          }
+          requireLiveScoutingWindow();
+          requireScoutTaxiCourierAttackReleased(attack.exists ? attack.data() : undefined);
+          const plan = planCourier(savedIndex === 0 ? undefined : { ...cadence, scans: cadence.scans.slice(0, savedIndex) });
+          requireNavigableShipsOf(plan, session);
+          const { nextCadence, ...boundVisit } = plan;
+          storedGroupNotes(await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${plan.target.groupId}`)),
+            plan.target.groupId);
+          const savedAudit = audit.data();
+          if (!isRecord(savedAudit) || !isDeepStrictEqual(savedAudit.visit, boundVisit) ||
+              !isDeepStrictEqual(cadence.scans[savedIndex], nextCadence.scans.at(-1))) {
+            throw new HttpsError('failed-precondition', 'The saved courier visit is incomplete or conflicts with current authority.');
+          }
+        },
+      },
+      step: async (): Promise<CommandStepResult<CourierReply | NotDelivered>> => {
+        if (reconcileOnly) return { kind: 'stale-unstored', reply: notDelivered() };
+        const plan = planCourier(cadenceSnapshot.data());
+        requireNavigableShipsOf(plan, session);
+        const { nextCadence, ...boundVisit } = plan;
+        const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${plan.target.groupId}`);
+        const currentNotes = storedGroupNotes(await tx.get(notesRef), plan.target.groupId);
+        if (currentNotes.some(note => note.id === data.requestId)) throw new HttpsError('failed-precondition', 'The courier note has no matching receipt.');
+        const message: FleetGroupNote = { id: data.requestId, actorUid: uid,
+          text: `Scout taxi from ${plan.anchorShipId}: ${plan.text}`, sentAt: new Date().toISOString() };
+        // The visit audit is created with the receipt and never overwritten, as before.
+        tx.create(auditRef, { visit: boundVisit, createdAt: FieldValue.serverTimestamp() });
+        return {
+          kind: 'commit',
+          reply: { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId,
+            targetShipId: data.targetShipId, cycle: data.expectedCycle },
+          writes: [
+            { kind: 'set', reference: notesRef, fields: {
+              groupId: plan.target.groupId, messages: [...currentNotes.slice(-19), message], updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: cadenceRef, fields: nextCadence as unknown as Record<string, unknown> },
+          ],
+        };
+      },
+    });
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
+
+function scoutTaxiCourierPlanUnavailable(): HttpsError {
+  return new HttpsError('failed-precondition',
+    'The current taxi owner, route, capacity or movement authority is unavailable. Refresh before retrying.');
+}
+
+/** A courier refuses to deliver, or to confirm a delivery, while a Wolf attack holds the fleet. */
+function requireScoutTaxiCourierAttackReleased(attack: unknown): void {
+  if (attack !== undefined && wolfAttackBlocksNormalMovement(attack)) {
+    throw new HttpsError('failed-precondition', 'Wait until the Wolf attack is resolved.');
+  }
+}
+
+/** Both ends of a planned courier route must still be navigable ships. */
+function requireNavigableShipsOf(
+  plan: Readonly<{ anchorShipId: string; target: Readonly<{ shipId: string }> }>, session: DocumentSnapshot,
+): void {
+  requireNavigableShip(session, plan.anchorShipId);
+  requireNavigableShip(session, plan.target.shipId);
+}
 
 interface FleetTaxiTransferRequest {
   readonly sessionId: string; readonly requestId: string; readonly shuttleId: 'starlight' | 'hummingbird';
@@ -18271,6 +18368,20 @@ function isFleetTaxiTransferReply(value: unknown): value is FleetTaxiTransferRep
     (value.sourceFuelRemaining as number) >= 0 && value.playerUids === undefined;
 }
 
+/** Each player's fleet group, host ship and connection, as the taxi planner reads its passengers. */
+function scoutTaxiPartitionMembers(
+  players: QuerySnapshot,
+  groups: ReturnType<typeof movementPursuitFleetGroups>,
+) {
+  return players.docs.map(player => {
+    const groupId = player.get('fleetGroupId') as string;
+    const group = groups.find(current => current.id === groupId);
+    return { uid: player.id, groupId,
+      hostShipId: group?.memberShipIds?.[player.id] ?? playerShipId(player) ?? '',
+      connected: player.get('connected') === true };
+  });
+}
+
 /** Commit one printed scout-taxi round trip and its selected passenger or fuel payload atomically. */
 export const sendScoutTaxiTransfer = onCall(async request => {
   const uid = requireUid(request.auth);
@@ -18284,178 +18395,212 @@ export const sendScoutTaxiTransfer = onCall(async request => {
       ...(data.payload.kind === 'players'
         ? { playerUids: [...data.payload.playerUids] }
         : { units: data.payload.units }) } };
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/fleetTaxiTransferAudits/${data.requestId}`);
   const cadenceRef = scoutCadenceRef(data.sessionId, data.expectedCycle, data.shuttleId);
   return db.runTransaction(async tx => {
-    const [session, actor, storedNavigation, players, groupSnapshots, receipt, audit, cadenceSnapshot, departure, attack,
+    const [session, actor, storedNavigation, players, groupSnapshots, audit, cadenceSnapshot, departure,
       groupMessageSnapshots] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(navigationStateRef(data.sessionId)), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
-      tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(auditRef),
       tx.get(cadenceRef), tx.get(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`)),
-      tx.get(db.doc(`sessions/${data.sessionId}/wolfAttackState/current`)),
       tx.get(db.collection(`sessions/${data.sessionId}/fleetGroupMessages`)),
     ]);
-    if (!session.exists || !isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'A connected shuttle owner is required for taxi transfer.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    if (!storedNavigation.exists || (session.get('chartSelectionLocked') !== true && session.get('configurationLocked') !== true)) {
-      throw new HttpsError('failed-precondition', 'The locked navigation authority is unavailable.');
-    }
+    const ownerRequired = 'A connected shuttle owner is required for taxi transfer.';
+    if (!session.exists) throw new HttpsError('permission-denied', ownerRequired);
     const isReply = (value: unknown): value is FleetTaxiTransferReply => isFleetTaxiTransferReply(value) &&
       value.requestId === data.requestId && value.shuttleId === data.shuttleId && value.targetShipId === data.targetShipId &&
       value.cycle === data.expectedCycle && value.kind === data.payload.kind && value.sourceGroupId === data.expectedGroupId &&
       (data.payload.kind === 'fuel' ? value.units === data.payload.units :
         Array.isArray(value.playerUids) && isDeepStrictEqual(value.playerUids, data.payload.playerUids));
-    const replay = replayBoundCommand(receipt, fingerprint, isReply, 'scout taxi transfer');
-    if (replay) {
-      const prior = audit.data();
-      if (!audit.exists || !isRecord(prior) || prior.actorUid !== uid || prior.requestId !== data.requestId) {
-        throw new HttpsError('failed-precondition', 'The prior taxi transfer audit is incomplete or outside this actor.');
-      }
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (audit.exists) throw new HttpsError('failed-precondition', 'The taxi audit has no matching receipt.');
-    requireActiveGameplayPhase(session);
-    requireActionPhase(session, 'scouting', 'player');
-    requireMissionMovementAvailable(session, [data.shuttleId]);
-    if (attack.exists && wolfAttackBlocksNormalMovement(attack.data())) {
-      throw new HttpsError('failed-precondition', 'Wait until the Wolf attack is resolved.');
-    }
-    const storedPartitionRevision = session.get('fleetPartitionRevision');
-    const partitionRevision = storedPartitionRevision === undefined ? 0 : storedPartitionRevision;
-    if (!Number.isSafeInteger(partitionRevision) || (partitionRevision as number) < 0 ||
-        (partitionRevision as number) >= Number.MAX_SAFE_INTEGER || partitionRevision !== data.expectedFleetPartitionRevision ||
-        actor.get('fleetGroupId') !== data.expectedGroupId || storedNavigation.get('revision') !== data.expectedNavigationRevision) {
-      throw commandError('failed-precondition', 'Fleet membership or navigation changed; refresh before sending the taxi.', 'conflict');
-    }
-    const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
-    const groups = movementPursuitFleetGroups(activeVesselIds, groupSnapshots, players);
-    let route;
-    try {
-      route = planScoutTaxiCommunication({
-        request: { sessionId: data.sessionId, requestId: data.requestId, shuttleId: data.shuttleId,
-          targetShipId: data.targetShipId, text: 'Taxi transfer', expectedCycle: data.expectedCycle,
-          expectedControlRevision: data.expectedControlRevision, expectedNavigationRevision: data.expectedNavigationRevision },
-        sessionId: data.sessionId, actorUid: uid,
-        actor: { uid, active: true, playerRole: actor.get('role'), connected: actor.get('connected'),
-          assignedRoleId: actor.get('assignedRoleId'), seatId: actor.get('seatId'), replacementRoleId: actor.get('replacementRoleId'),
-          fleetGroupId: actor.get('fleetGroupId') },
-        sessionPhase: session.get('phase'), currentCycle: session.get('currentTurn'), turnPhase: session.get('turnPhase'),
-        now: Date.now(), chartId: session.get('chartId'), activeRoleIds, activeVesselIds,
-        shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
-        pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
-        fleetGroups: groups, shipGalacticCoordinates: storedNavigation.get('shipGalacticCoordinates'),
-        navigationRevision: storedNavigation.get('revision'), cadence: cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
-        maintenanceCycles: session.get('maintenanceCycles'), shuttleFuelled: session.get('shuttleFuelled'),
-      });
-    } catch {
-      throw new HttpsError('failed-precondition', 'The current taxi owner, range, shuttle, or one-round-trip authority is unavailable.');
-    }
-    requireNavigableShip(session, route.anchorShipId);
-    requireNavigableShip(session, route.target.shipId);
-    const partitionMembers = players.docs.map(player => {
-      const groupId = player.get('fleetGroupId') as string;
-      const group = groups.find(current => current.id === groupId);
-      return { uid: player.id, groupId,
-        hostShipId: group?.memberShipIds?.[player.id] ?? playerShipId(player) ?? '',
-        connected: player.get('connected') === true };
+    const navigationRevision = storedNavigation.get('revision');
+    const outcome = await runCommandReceipt<FleetTaxiTransferReply>(tx, db, {
+      admission: {
+        action: 'sendScoutTaxiTransfer',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: {
+          ...playerDenials(ownerRequired),
+          'wolf-attack-hold': 'Wait until the Wolf attack is resolved.',
+        },
+        // Before the receipt, as before: a pending replacement, then the locked navigation authority.
+        authorize: () => {
+          requirePlayerReplacementSettled(actor);
+          if (!storedNavigation.exists ||
+              (session.get('chartSelectionLocked') !== true && session.get('configurationLocked') !== true)) {
+            throw new HttpsError('failed-precondition', 'The locked navigation authority is unavailable.');
+          }
+        },
+        preconditions: () => {
+          if (audit.exists) throw new HttpsError('failed-precondition', 'The taxi audit has no matching receipt.');
+          requireActiveGameplayPhase(session);
+          requireActionPhase(session, 'scouting', 'player');
+          requireMissionMovementAvailable(session, [data.shuttleId]);
+        },
+        // A changed navigation, like a changed partition or group, is refused, never stored.
+        revision: {
+          current: typeof navigationRevision === 'number' ? navigationRevision : -1,
+          stale: (): never => { throw scoutTaxiMembershipChanged(); },
+        },
+      },
+      fingerprint,
+      label: 'scout taxi transfer',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply,
+      receiptWrite: 'create',
+      // The taxi's own audit, written with its receipt, must still bind this actor and request.
+      receiptFields: {
+        record: () => ({}),
+        replay: () => {
+          const prior = audit.data();
+          if (!audit.exists || !isRecord(prior) || prior.actorUid !== uid || prior.requestId !== data.requestId) {
+            throw new HttpsError('failed-precondition', 'The prior taxi transfer audit is incomplete or outside this actor.');
+          }
+        },
+      },
+      step: (): CommandStepResult<FleetTaxiTransferReply> => {
+        const storedPartitionRevision = session.get('fleetPartitionRevision');
+        const partitionRevision = storedPartitionRevision === undefined ? 0 : storedPartitionRevision;
+        if (!Number.isSafeInteger(partitionRevision) || (partitionRevision as number) < 0 ||
+            (partitionRevision as number) >= Number.MAX_SAFE_INTEGER ||
+            partitionRevision !== data.expectedFleetPartitionRevision ||
+            actor.get('fleetGroupId') !== data.expectedGroupId) {
+          throw scoutTaxiMembershipChanged();
+        }
+        const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
+        const groups = movementPursuitFleetGroups(activeVesselIds, groupSnapshots, players);
+        let route;
+        try {
+          route = planScoutTaxiCommunication({
+            request: { sessionId: data.sessionId, requestId: data.requestId, shuttleId: data.shuttleId,
+              targetShipId: data.targetShipId, text: 'Taxi transfer', expectedCycle: data.expectedCycle,
+              expectedControlRevision: data.expectedControlRevision, expectedNavigationRevision: data.expectedNavigationRevision },
+            sessionId: data.sessionId, actorUid: uid,
+            actor: { uid, active: true, ...scoutActorFields(actor), fleetGroupId: actor.get('fleetGroupId') },
+            sessionPhase: session.get('phase'), currentCycle: session.get('currentTurn'), turnPhase: session.get('turnPhase'),
+            now: Date.now(), chartId: session.get('chartId'), activeRoleIds, activeVesselIds,
+            shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
+            pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
+            fleetGroups: groups, shipGalacticCoordinates: storedNavigation.get('shipGalacticCoordinates'),
+            navigationRevision: storedNavigation.get('revision'), cadence: cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
+            maintenanceCycles: session.get('maintenanceCycles'), shuttleFuelled: session.get('shuttleFuelled'),
+          });
+        } catch {
+          throw new HttpsError('failed-precondition', 'The current taxi owner, range, shuttle, or one-round-trip authority is unavailable.');
+        }
+        requireNavigableShip(session, route.anchorShipId);
+        requireNavigableShip(session, route.target.shipId);
+        const partitionMembers = scoutTaxiPartitionMembers(players, groups);
+        const rawInventories = session.get('shipResources');
+        if (rawInventories !== undefined && (!isRecord(rawInventories) ||
+            [route.anchorShipId, route.target.shipId].some(shipId => Object.hasOwn(rawInventories, shipId) &&
+              !isRecord(rawInventories[shipId])))) {
+          throw new HttpsError('failed-precondition', 'The current taxi fuel inventory is malformed.');
+        }
+        const inventories = data.payload.kind === 'fuel' ? shipResources(rawInventories) : undefined;
+        let plan;
+        try {
+          plan = planFleetTaxiTransfer({ actorUid: uid, groups, sourceGroupId: route.origin.groupId, targetGroupId: route.target.groupId,
+            anchorShipId: route.anchorShipId, targetShipId: route.target.shipId, payload: data.payload,
+            passengers: data.payload.kind === 'players' ? partitionMembers : [],
+            ...(inventories ? { sourceFuel: inventories[route.anchorShipId]!.fuel,
+              targetFuel: inventories[route.target.shipId]!.fuel } : {}) });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The selected taxi payload is unavailable.', 'conflict');
+        }
+        const messageSnapshot = (id: string) => groupMessageSnapshots.docs.find(snapshot => snapshot.id === id);
+        const sourceNoteSnapshot = messageSnapshot(route.origin.groupId);
+        const targetNoteSnapshot = messageSnapshot(route.target.groupId);
+        const sourceNoteHistory = sourceNoteSnapshot ? storedGroupNotes(sourceNoteSnapshot as DocumentSnapshot, route.origin.groupId) : [];
+        const targetHistory = targetNoteSnapshot ? storedGroupNotes(targetNoteSnapshot as DocumentSnapshot, route.target.groupId) : [];
+        if (sourceNoteHistory.some(note => note.id === data.requestId) || targetHistory.some(note => note.id === data.requestId)) {
+          throw new HttpsError('failed-precondition', 'The taxi announcement has no matching receipt.');
+        }
+        const partitionNextRevision = (partitionRevision as number) + 1;
+        const serverTime = new Date().toISOString();
+        const result: FleetTaxiTransferReply = plan.kind === 'fuel'
+          ? { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId, kind: 'fuel',
+            sourceGroupId: plan.sourceGroupId, targetShipId: plan.targetShipId, units: plan.units,
+            sourceFuelRemaining: plan.sourceFuel, cycle: data.expectedCycle }
+          : { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId, kind: 'players',
+            sourceGroupId: plan.sourceGroupId, targetShipId: plan.targetShipId, playerUids: plan.playerUids, cycle: data.expectedCycle };
+        const payloadText = plan.kind === 'fuel' ? `Taxi transfer delivered ${plan.units} fuel unit${plan.units === 1 ? '' : 's'}.`
+          : `Scout taxi carried ${plan.playerUids.length} player${plan.playerUids.length === 1 ? '' : 's'} to ${plan.targetShipId}.`;
+        const sourceMessage = { id: data.requestId, actorUid: uid, text: payloadText, sentAt: serverTime };
+        const targetMessage = { id: data.requestId, actorUid: uid,
+          text: plan.kind === 'fuel' ? `Scout taxi received ${plan.units} fuel unit${plan.units === 1 ? '' : 's'}.`
+            : `Scout taxi arrived with ${plan.playerUids.length} player${plan.playerUids.length === 1 ? '' : 's'}.`, sentAt: serverTime };
+        const sourceGroup = plan.groups.find(group => group.id === plan.sourceGroupId)!;
+        const targetGroup = plan.groups.find(group => group.id === plan.targetGroupId)!;
+        const writes: CommandWrite[] = [
+          { kind: 'set', reference: db.doc(`sessions/${data.sessionId}/fleetGroups/${sourceGroup.id}`),
+            fields: { ...sourceGroup, updatedAt: FieldValue.serverTimestamp() } },
+          { kind: 'set', reference: db.doc(`sessions/${data.sessionId}/fleetGroups/${targetGroup.id}`),
+            fields: { ...targetGroup, updatedAt: FieldValue.serverTimestamp() } },
+        ];
+        const nextInventories = plan.kind === 'fuel' ? {
+          ...inventories!,
+          [route.anchorShipId]: { ...inventories![route.anchorShipId]!, fuel: plan.sourceFuel },
+          [route.target.shipId]: { ...inventories![route.target.shipId]!, fuel: plan.targetFuel },
+        } : undefined;
+        writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}`), fields: {
+          fleetPartitionRevision: partitionNextRevision,
+          ...(nextInventories ? { shipResources: nextInventories } : {}), updatedAt: FieldValue.serverTimestamp(),
+        } });
+        if (plan.kind === 'players') {
+          for (const passengerUid of plan.playerUids) {
+            writes.push({ kind: 'update', reference: db.doc(`sessions/${data.sessionId}/players/${passengerUid}`),
+              fields: { fleetGroupId: plan.targetGroupId } });
+          }
+          const navigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
+          const nextNavigationRevision = (storedNavigation.get('revision') as number) + 1;
+          writes.push({ kind: 'set', reference: navigationStateRef(data.sessionId), fields: {
+            ...navigationProjectionFields(navigation),
+            revision: nextNavigationRevision, updatedAt: FieldValue.serverTimestamp() } });
+          const passengerUids = plan.playerUids;
+          const targetGroupId = plan.targetGroupId;
+          const projectedPlayers = players.docs.map(player => ({
+            ...player, exists: true, id: player.id,
+            get: (field: string) => passengerUids.includes(player.id) && field === 'fleetGroupId'
+              ? targetGroupId : player.get(field),
+          } as DocumentSnapshot));
+          const projectedGroups = plan.groups.map(group => transactionDocumentSnapshot(
+            group.id, `sessions/${data.sessionId}/fleetGroups/${group.id}`, { ...group },
+          ));
+          // The discovery projections are their own documents, written in this transaction.
+          publishDiscoveryProjections(tx, data.sessionId, projectedPlayers, navigation, nextNavigationRevision,
+            lockedNavigationChart(session), plan.groups, true, {
+              sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: projectedGroups,
+            });
+        }
+        writes.push(
+          { kind: 'set', reference: cadenceRef, fields: route.nextCadence as unknown as Record<string, unknown> },
+          { kind: 'set', reference: db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${route.origin.groupId}`), fields: {
+            groupId: route.origin.groupId, messages: [...sourceNoteHistory.slice(-19), sourceMessage],
+            updatedAt: FieldValue.serverTimestamp(),
+          } },
+          { kind: 'set', reference: db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${route.target.groupId}`), fields: {
+            groupId: route.target.groupId, messages: [...targetHistory.slice(-19), targetMessage],
+            updatedAt: FieldValue.serverTimestamp(),
+          } },
+        );
+        // Created, as before: never overwrite an audit another writer stored after this read.
+        tx.create(auditRef, { type: 'fleet-group-scout-taxi-transfer', sessionId: data.sessionId, requestId: data.requestId,
+          actorUid: uid, shuttleId: data.shuttleId, cycle: data.expectedCycle,
+          sourceGroupId: plan.sourceGroupId, targetGroupId: plan.targetGroupId, targetShipId: plan.targetShipId,
+          payload: data.payload, routeDistance: route.distance,
+          ...(plan.kind === 'fuel' ? { sourceFuelRemaining: plan.sourceFuel, targetFuelAfter: plan.targetFuel } : {}),
+          fleetPartitionRevision: partitionNextRevision,
+          createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes };
+      },
     });
-    const rawInventories = session.get('shipResources');
-    if (rawInventories !== undefined && (!isRecord(rawInventories) ||
-        [route.anchorShipId, route.target.shipId].some(shipId => Object.hasOwn(rawInventories, shipId) &&
-          !isRecord(rawInventories[shipId])))) {
-      throw new HttpsError('failed-precondition', 'The current taxi fuel inventory is malformed.');
-    }
-    const inventories = data.payload.kind === 'fuel' ? shipResources(rawInventories) : undefined;
-    let plan;
-    try {
-      plan = planFleetTaxiTransfer({ actorUid: uid, groups, sourceGroupId: route.origin.groupId, targetGroupId: route.target.groupId,
-        anchorShipId: route.anchorShipId, targetShipId: route.target.shipId, payload: data.payload,
-        passengers: data.payload.kind === 'players' ? partitionMembers : [],
-        ...(inventories ? { sourceFuel: inventories[route.anchorShipId]!.fuel,
-          targetFuel: inventories[route.target.shipId]!.fuel } : {}) });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The selected taxi payload is unavailable.', 'conflict');
-    }
-    const messageSnapshot = (id: string) => groupMessageSnapshots.docs.find(snapshot => snapshot.id === id);
-    const sourceNoteSnapshot = messageSnapshot(route.origin.groupId);
-    const targetNoteSnapshot = messageSnapshot(route.target.groupId);
-    const sourceNoteHistory = sourceNoteSnapshot ? storedGroupNotes(sourceNoteSnapshot as DocumentSnapshot, route.origin.groupId) : [];
-    const targetHistory = targetNoteSnapshot ? storedGroupNotes(targetNoteSnapshot as DocumentSnapshot, route.target.groupId) : [];
-    if (sourceNoteHistory.some(note => note.id === data.requestId) || targetHistory.some(note => note.id === data.requestId)) {
-      throw new HttpsError('failed-precondition', 'The taxi announcement has no matching receipt.');
-    }
-    const partitionNextRevision = (partitionRevision as number) + 1;
-    const serverTime = new Date().toISOString();
-    const result: FleetTaxiTransferReply = plan.kind === 'fuel'
-      ? { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId, kind: 'fuel',
-        sourceGroupId: plan.sourceGroupId, targetShipId: plan.targetShipId, units: plan.units,
-        sourceFuelRemaining: plan.sourceFuel, cycle: data.expectedCycle }
-      : { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId, kind: 'players',
-        sourceGroupId: plan.sourceGroupId, targetShipId: plan.targetShipId, playerUids: plan.playerUids, cycle: data.expectedCycle };
-    const payloadText = plan.kind === 'fuel' ? `Taxi transfer delivered ${plan.units} fuel unit${plan.units === 1 ? '' : 's'}.`
-      : `Scout taxi carried ${plan.playerUids.length} player${plan.playerUids.length === 1 ? '' : 's'} to ${plan.targetShipId}.`;
-    const sourceMessage = { id: data.requestId, actorUid: uid, text: payloadText, sentAt: serverTime };
-    const targetMessage = { id: data.requestId, actorUid: uid,
-      text: plan.kind === 'fuel' ? `Scout taxi received ${plan.units} fuel unit${plan.units === 1 ? '' : 's'}.`
-        : `Scout taxi arrived with ${plan.playerUids.length} player${plan.playerUids.length === 1 ? '' : 's'}.`, sentAt: serverTime };
-    const sourceGroup = plan.groups.find(group => group.id === plan.sourceGroupId)!;
-    const targetGroup = plan.groups.find(group => group.id === plan.targetGroupId)!;
-    tx.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${sourceGroup.id}`), { ...sourceGroup, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${targetGroup.id}`), { ...targetGroup, updatedAt: FieldValue.serverTimestamp() });
-    const nextInventories = plan.kind === 'fuel' ? {
-      ...inventories!,
-      [route.anchorShipId]: { ...inventories![route.anchorShipId]!, fuel: plan.sourceFuel },
-      [route.target.shipId]: { ...inventories![route.target.shipId]!, fuel: plan.targetFuel },
-    } : undefined;
-    tx.update(db.doc(`sessions/${data.sessionId}`), {
-      fleetPartitionRevision: partitionNextRevision,
-      ...(nextInventories ? { shipResources: nextInventories } : {}), updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (plan.kind === 'players') for (const passengerUid of plan.playerUids) {
-      tx.update(db.doc(`sessions/${data.sessionId}/players/${passengerUid}`), {
-        fleetGroupId: plan.targetGroupId,
-      });
-    }
-    if (plan.kind === 'players') {
-      const navigation = navigationStateForSession(storedNavigation, session, activeVesselIds);
-      const navigationRevision = (storedNavigation.get('revision') as number) + 1;
-      tx.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(navigation),
-        revision: navigationRevision, updatedAt: FieldValue.serverTimestamp() });
-      const projectedPlayers = players.docs.map(player => ({
-        ...player, exists: true, id: player.id,
-        get: (field: string) => plan.playerUids.includes(player.id) && field === 'fleetGroupId'
-          ? plan.targetGroupId : player.get(field),
-      } as DocumentSnapshot));
-      const projectedGroups = plan.groups.map(group => transactionDocumentSnapshot(
-        group.id, `sessions/${data.sessionId}/fleetGroups/${group.id}`, { ...group },
-      ));
-      publishDiscoveryProjections(tx, data.sessionId, projectedPlayers, navigation, navigationRevision,
-        lockedNavigationChart(session), plan.groups, true, {
-          sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: projectedGroups,
-        });
-    }
-    tx.set(cadenceRef, route.nextCadence);
-    tx.set(db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${route.origin.groupId}`), {
-      groupId: route.origin.groupId, messages: [...sourceNoteHistory.slice(-19), sourceMessage], updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${route.target.groupId}`), {
-      groupId: route.target.groupId, messages: [...targetHistory.slice(-19), targetMessage], updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.create(auditRef, { type: 'fleet-group-scout-taxi-transfer', sessionId: data.sessionId, requestId: data.requestId,
-      actorUid: uid, shuttleId: data.shuttleId, cycle: data.expectedCycle,
-      sourceGroupId: plan.sourceGroupId, targetGroupId: plan.targetGroupId, targetShipId: plan.targetShipId,
-      payload: data.payload, routeDistance: route.distance,
-      ...(plan.kind === 'fuel' ? { sourceFuelRemaining: plan.sourceFuel, targetFuelAfter: plan.targetFuel } : {}),
-      fleetPartitionRevision: partitionNextRevision,
-      createdAt: FieldValue.serverTimestamp() });
-    tx.create(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
+
+function scoutTaxiMembershipChanged() {
+  return commandError('failed-precondition', 'Fleet membership or navigation changed; refresh before sending the taxi.', 'conflict');
+}
 
 interface FleetPartitionReply { readonly status: 'committed'; readonly navigationRevision: number; readonly groupIds: readonly string[] }
 function isFleetPartitionReply(value: unknown): value is FleetPartitionReply {
@@ -36698,6 +36843,29 @@ export const applyRolePreset = onCall<{
   return rejectLegacySetupMutation();
 });
 
+/** The connected officers whose active consoles belong to this ship, for its dispenser approvals. */
+function confettiConnectedOfficerRoles(
+  connectedPlayers: QuerySnapshot, activeRoleIds: readonly string[], shipId: string,
+): Array<{ uid: string; roleId: string }> {
+  return connectedPlayers.docs
+    .filter((connectedPlayer) => isActivePlayer(connectedPlayer) &&
+      ['player', 'gm'].includes(String(connectedPlayer.get('role'))) &&
+      activeRoleIds.includes(String(connectedPlayer.get('activeConsoleRoleId'))) &&
+      isOfficerRoleForShip(connectedPlayer.get('activeConsoleRoleId'), shipId))
+    .map((connectedPlayer) => ({
+      uid: connectedPlayer.id,
+      roleId: String(connectedPlayer.get('activeConsoleRoleId')),
+    }));
+}
+
+/** The active console roles the connected crew holds, for the short-crew console rule. */
+function confettiCrewRoleIds(connectedPlayers: QuerySnapshot, activeRoleIds: readonly string[]): string[] {
+  return connectedPlayers.docs
+    .filter(member => isActivePlayer(member) && ['player', 'gm'].includes(String(member.get('role'))))
+    .map(member => member.get('activeConsoleRoleId'))
+    .filter((roleId): roleId is string => typeof roleId === 'string' && activeRoleIds.includes(roleId));
+}
+
 /** Fire a ship's one-use confetti dispenser and atomically add its GM log event. */
 export const popShipConfetti = onCall<{
   sessionId?: string; shipId?: string; roleId?: string; requestId?: string; instanceId?: string;
@@ -36709,7 +36877,6 @@ export const popShipConfetti = onCall<{
     throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
   }
   const identity = shipId === 'snn-press-shuttle' ? requireVesselActionRequest(request.data ?? {}) : null;
-  const receiptRef = identity ? commandReceiptRef(activation.sessionId, identity.requestId) : null;
   const fingerprint = identity ? vesselActionFingerprint('press-confetti', activation.sessionId,
     identity.requestId, uid, null, null, { shipId, roleId: activation.roleId }) : null;
   const sessionRef = db.doc(`sessions/${activation.sessionId}`);
@@ -36725,171 +36892,179 @@ export const popShipConfetti = onCall<{
     ? gmShipConsoleWriteGrantRef(activation.sessionId, activation.instanceId)
     : null;
 
-  const status = await db.runTransaction(async (tx): Promise<'fired' | 'awaiting-officer'> => {
+  type ConfettiStatus = 'fired' | 'awaiting-officer';
+  const status = await db.runTransaction(async (tx): Promise<ConfettiStatus> => {
     const [session, player, approval, connectedPlayers, instance, grant] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(approvalRef),
       tx.get(connectedPlayersQuery),
-      instanceRef ? tx.get(instanceRef) : null,
+      instanceRef ? tx.get(instanceRef) : undefined,
       grantRef ? tx.get(grantRef) : null,
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
-    requirePlayerShipActionAuthority(player);
-    if (player.get('role') === 'gm' && (
-      !activation.instanceId || !instance || !isLiveGmInstance(instance, player, uid) ||
-      !grant || !hasGmShipConsoleWriteGrant(grant, activation.sessionId, activation.instanceId, uid, shipId)
-    )) {
-      throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
-    }
-    requireActiveGameplayPhase(session);
-
-    if (shipId !== 'snn-press-shuttle' && !activeVesselIdsForSession(session).includes(shipId)) {
-      throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
-    }
-    if (shipId === 'snn-press-shuttle' && session.get('pressEnabled') === false) {
-      throw new HttpsError('permission-denied', 'Press is disabled.');
-    }
-    if (
-      shipId === 'snn-press-shuttle' &&
-      (
-        activation.roleId !== 'press-officer' ||
-        !['player', 'gm'].includes(String(player.get('role'))) ||
-        player.get('connected') !== true ||
-        player.get('activeConsoleRoleId') !== 'press-officer' ||
-        hasCoreStation(player) ||
-        (typeof session.get('pressHolderUid') === 'string' &&
-          session.get('pressHolderUid') !== uid) ||
-        connectedPlayers.docs.some((candidate) =>
-          candidate.id !== uid && isAuthoritativePressHolder(candidate))
-      )
-    ) {
-      throw new HttpsError(
-        'permission-denied',
-        'Only the active Press Officer may fire this dispenser.',
-      );
-    }
-    if (shipId === 'capybara' && session.get('capybaraEnabled') === false) {
-      throw commandError('failed-precondition', 'Capybara is not in this convoy.', 'conflict');
-    }
-    if (shipId === 'dione' && session.get('dioneEnabled') === false) {
-      throw commandError('failed-precondition', 'Dione is not in this convoy.', 'conflict');
-    }
     const activeRoleIds = (session.get('activeRoleIds') as string[] | undefined) ??
       DEFAULT_ACTIVE_ROLE_IDS;
-    const connectedOfficerRoles = connectedPlayers.docs
-      .filter((connectedPlayer) => isActivePlayer(connectedPlayer) &&
-        ['player', 'gm'].includes(String(connectedPlayer.get('role'))) &&
-        activeRoleIds.includes(String(connectedPlayer.get('activeConsoleRoleId'))) &&
-        isOfficerRoleForShip(connectedPlayer.get('activeConsoleRoleId'), shipId))
-      .map((connectedPlayer) => ({
-        uid: connectedPlayer.id,
-        roleId: String(connectedPlayer.get('activeConsoleRoleId')),
-      }));
+    const connectedOfficerRoles = confettiConnectedOfficerRoles(connectedPlayers, activeRoleIds, shipId);
     const used = (session.get('confettiUsedShipIds') as string[] | undefined) ?? [];
-    if (shipForRole(activation.roleId) && player.get('role') !== 'gm') {
-      const ownRoleId = player.get('activeConsoleRoleId');
-      if (!replacementAuthorityAllowsRole(
-        player.get('replacementRoleId'), activation.roleId, player.get('replacementStatus'),
-      ) ||
-          !activeRoleIds.includes(activation.roleId) ||
-          player.get('role') !== 'player' ||
-          typeof ownRoleId !== 'string' ||
-          !activeRoleIds.includes(ownRoleId) ||
-          !canOperateRole(
-            ownRoleId,
+    let decision: ReturnType<typeof confettiActivationDecision> | undefined;
+    const admission: CommandAdmission<ConfettiStatus> = {
+      action: 'popShipConfetti',
+      actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+      denialWording: {
+        'missing-player': 'Join the session first.', 'kicked': 'Join the session first.',
+        'disconnected': 'Join the session first.', 'stale-presence': 'Join the session first.',
+        'not-verified-facilitator': 'Select this ship for GM write access first.',
+      },
+      // Everything the dispenser checked before its Press receipt, in its order:
+      // a pending replacement, a GM's ship write grant, the live game, the
+      // ship, the Press holder or the console rule, a spent dispenser and the
+      // role's firing decision.
+      authorize: () => {
+        requirePlayerReplacementSettled(player);
+        if (player.get('role') === 'gm' && (!activation.instanceId ||
+            !grant || !hasGmShipConsoleWriteGrant(grant, activation.sessionId, activation.instanceId, uid, shipId))) {
+          throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
+        }
+        requireActiveGameplayPhase(session);
+        if (shipId !== 'snn-press-shuttle' && !activeVesselIdsForSession(session).includes(shipId)) {
+          throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
+        }
+        if (shipId === 'snn-press-shuttle' && session.get('pressEnabled') === false) {
+          throw new HttpsError('permission-denied', 'Press is disabled.');
+        }
+        // A connected caller is already admitted by the declared actor path.
+        if (
+          shipId === 'snn-press-shuttle' &&
+          (
+            activation.roleId !== 'press-officer' ||
+            !['player', 'gm'].includes(String(player.get('role'))) ||
+            player.get('activeConsoleRoleId') !== 'press-officer' ||
+            hasCoreStation(player) ||
+            (typeof session.get('pressHolderUid') === 'string' &&
+              session.get('pressHolderUid') !== uid) ||
+            connectedPlayers.docs.some((candidate) =>
+              candidate.id !== uid && isAuthoritativePressHolder(candidate))
+          )
+        ) {
+          throw new HttpsError(
+            'permission-denied',
+            'Only the active Press Officer may fire this dispenser.',
+          );
+        }
+        if (shipId === 'capybara' && session.get('capybaraEnabled') === false) {
+          throw commandError('failed-precondition', 'Capybara is not in this convoy.', 'conflict');
+        }
+        if (shipId === 'dione' && session.get('dioneEnabled') === false) {
+          throw commandError('failed-precondition', 'Dione is not in this convoy.', 'conflict');
+        }
+        if (shipForRole(activation.roleId) && player.get('role') !== 'gm') {
+          const ownRoleId = player.get('activeConsoleRoleId');
+          if (!replacementAuthorityAllowsRole(
+            player.get('replacementRoleId'), activation.roleId, player.get('replacementStatus'),
+          ) ||
+              !activeRoleIds.includes(activation.roleId) ||
+              player.get('role') !== 'player' ||
+              typeof ownRoleId !== 'string' ||
+              !activeRoleIds.includes(ownRoleId) ||
+              !canOperateRole(ownRoleId, activation.roleId, confettiCrewRoleIds(connectedPlayers, activeRoleIds),
+                activeRoleIds)) {
+            throw new HttpsError('permission-denied', 'This console is read only with the current crew.');
+          }
+        }
+        if (
+          !shipForRole(activation.roleId) &&
+          activation.roleId !== 'press-officer' &&
+          !activeRoleIds.includes(activation.roleId)
+        ) {
+          throw commandError('failed-precondition', 'That role is not active in this session.', 'conflict');
+        }
+        if (shipId !== 'aegis' && !canPopShipConfetti(used, shipId)) {
+          throw new HttpsError('already-exists', 'That dispenser has already been used.');
+        }
+        try {
+          decision = confettiActivationDecision(
+            shipId,
             activation.roleId,
-            connectedPlayers.docs
-              .filter(member => isActivePlayer(member) && ['player', 'gm'].includes(String(member.get('role'))))
-              .map(member => member.get('activeConsoleRoleId'))
-              .filter((roleId): roleId is string => typeof roleId === 'string' && activeRoleIds.includes(roleId)),
-            activeRoleIds,
-          )) {
-        throw new HttpsError('permission-denied', 'This console is read only with the current crew.');
-      }
-    }
-    if (
-      !shipForRole(activation.roleId) &&
-      activation.roleId !== 'press-officer' &&
-      !activeRoleIds.includes(activation.roleId)
-    ) {
-      throw commandError('failed-precondition', 'That role is not active in this session.', 'conflict');
-    }
-    if (shipId !== 'aegis' && !canPopShipConfetti(used, shipId)) {
-      throw new HttpsError('already-exists', 'That dispenser has already been used.');
-    }
-    let decision;
-    try {
-      decision = confettiActivationDecision(
-        shipId,
-        activation.roleId,
-        uid,
-        liveConfettiApprovals(
-          shipId,
-          (approval.get('approvals') as Array<{ uid: string; roleId: string }> | undefined) ?? [],
-          connectedOfficerRoles,
-        ),
-        [uid, ...connectedOfficerRoles.map((operator) => operator.uid)],
-      );
-    } catch {
-      throw new HttpsError('permission-denied', 'That role cannot fire this ship dispenser.');
-    }
-    if (receiptRef && fingerprint && identity) {
-      await rejectForeignLegacyM1Command(tx, activation.sessionId, identity.requestId, 'Press dispenser', []);
-      const prior = await tx.get(receiptRef);
-      const replay = replayBoundCommand(prior, fingerprint,
-        (value): value is 'fired' => value === 'fired', 'Press dispenser');
-      if (replay) return replay;
-    }
-    if (decision.kind === 'awaiting-officer') {
-      tx.set(approvalRef, { approvals: decision.approvals, updatedAt: FieldValue.serverTimestamp() });
-      return 'awaiting-officer';
-    }
-    const signalRefs = confettiSignalTargets(
-      shipId,
-      (session.get('shuttleDockings') as Array<{ shuttleId: string; shipId: string }> | undefined) ??
-        INITIAL_SHUTTLE_DOCKINGS,
-    ).map((targetShipId) => db.doc(
-      `sessions/${activation.sessionId}/shipConfetti/${targetShipId}`,
-    ));
-    const signals = await Promise.all(signalRefs.map((signalRef) => tx.get(signalRef)));
-    const reusable = isReusableConfettiSource(shipId);
-    const existingSignalIsOwn = Boolean(
-      signals[0]?.exists && isShipDispenserSignal(String(signals[0].get('shipId')), shipId),
-    );
-    if ((!reusable && existingSignalIsOwn) || !canPopShipConfetti(used, shipId)) {
-      throw new HttpsError('already-exists', 'That dispenser has already been used.');
-    }
-    const event = {
-      type: 'ship-confetti',
-      shipId,
-      shipName: FLEET_SHIP_NAMES[shipId],
-      actorUid: uid,
-      actorName: cleanName(player.get('displayName'), 'Player', 40),
-      actorRoleName: decision.actorRoleName,
-      createdAt: FieldValue.serverTimestamp(),
+            uid,
+            liveConfettiApprovals(
+              shipId,
+              (approval.get('approvals') as Array<{ uid: string; roleId: string }> | undefined) ?? [],
+              connectedOfficerRoles,
+            ),
+            [uid, ...connectedOfficerRoles.map((operator) => operator.uid)],
+          );
+        } catch {
+          throw new HttpsError('permission-denied', 'That role cannot fire this ship dispenser.');
+        }
+      },
     };
-    tx.update(sessionRef, reusable ? {
-      updatedAt: FieldValue.serverTimestamp(),
-    } : {
-      confettiUsedShipIds: FieldValue.arrayUnion(shipId),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (reusable) signalRefs.forEach((signalRef) => tx.set(signalRef, event));
-    else tx.create(signalRefs[0]!, event);
-    tx.delete(approvalRef);
-    if (shouldLogShipConfettiEvent(shipId)) {
-      tx.create(eventRef, buildPrivacySafeEventRecord({
+    const step = async (): Promise<CommandStepResult<ConfettiStatus>> => {
+      const decided = decision!;
+      if (decided.kind === 'awaiting-officer') {
+        // An approval keeps no receipt, as before: the retry asks again.
+        return {
+          kind: 'commit', reply: 'awaiting-officer', receipt: 'none',
+          writes: [{ kind: 'set', reference: approvalRef,
+            fields: { approvals: decided.approvals, updatedAt: FieldValue.serverTimestamp() } }],
+        };
+      }
+      const signalRefs = confettiSignalTargets(
+        shipId,
+        (session.get('shuttleDockings') as Array<{ shuttleId: string; shipId: string }> | undefined) ??
+          INITIAL_SHUTTLE_DOCKINGS,
+      ).map((targetShipId) => db.doc(
+        `sessions/${activation.sessionId}/shipConfetti/${targetShipId}`,
+      ));
+      const signals = await Promise.all(signalRefs.map((signalRef) => tx.get(signalRef)));
+      const reusable = isReusableConfettiSource(shipId);
+      const existingSignalIsOwn = Boolean(
+        signals[0]?.exists && isShipDispenserSignal(String(signals[0].get('shipId')), shipId),
+      );
+      if ((!reusable && existingSignalIsOwn) || !canPopShipConfetti(used, shipId)) {
+        throw new HttpsError('already-exists', 'That dispenser has already been used.');
+      }
+      const event = {
         type: 'ship-confetti',
-        payload: event,
-        createdAt: event.createdAt,
-      }));
-    }
-    if (receiptRef && fingerprint) {
-      tx.set(receiptRef, { fingerprint, result: 'fired', createdAt: FieldValue.serverTimestamp() });
-    }
-    return 'fired';
+        shipId,
+        shipName: FLEET_SHIP_NAMES[shipId],
+        actorUid: uid,
+        actorName: cleanName(player.get('displayName'), 'Player', 40),
+        actorRoleName: decided.actorRoleName,
+        createdAt: FieldValue.serverTimestamp(),
+      };
+      const writes: CommandWrite[] = [{ kind: 'update', reference: sessionRef, fields: reusable ? {
+        updatedAt: FieldValue.serverTimestamp(),
+      } : {
+        confettiUsedShipIds: FieldValue.arrayUnion(shipId),
+        updatedAt: FieldValue.serverTimestamp(),
+      } }];
+      // A one-use signal and the GM log event are created, never overwritten, as before.
+      if (reusable) signalRefs.forEach((signalRef) => writes.push({ kind: 'set', reference: signalRef, fields: event }));
+      else tx.create(signalRefs[0]!, event);
+      writes.push({ kind: 'delete', reference: approvalRef });
+      if (shouldLogShipConfettiEvent(shipId)) {
+        tx.create(eventRef, buildPrivacySafeEventRecord({
+          type: 'ship-confetti',
+          payload: event,
+          createdAt: event.createdAt,
+        }));
+      }
+      return { kind: 'commit', reply: 'fired', writes };
+    };
+    // Only the Press dispenser carries a request id; a ship dispenser has nothing to replay.
+    const { reply } = identity && fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'Press dispenser', createdAt: FieldValue.serverTimestamp(),
+        isReply: (value): value is ConfettiStatus => value === 'fired',
+        legacyRequestIds: { allowedPaths: [] },
+        step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission, command: { sessionId: activation.sessionId, actorUid: uid, expectedRevision: null },
+        label: 'ship dispenser', step,
+      });
+    return reply;
   });
 
   return { shipId, status };
@@ -41085,8 +41260,6 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
   const uid = requireUid(request.auth);
   const change = requireFighterWingExchangeRequest(request.data);
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const attackStateRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current`);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const fingerprint = vesselActionFingerprint(
     'fighter-wing-exchange', change.sessionId, change.requestId, uid, change.instanceId ?? null, null, {
       sourceWingId: change.sourceWingId,
@@ -41096,53 +41269,32 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
     },
   );
   return db.runTransaction(async (tx): Promise<FighterWingExchangeResult> => {
-    const [player, session, attackState] = await Promise.all([
+    const [player, session, facilitatorInstance] = await Promise.all([
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
       tx.get(sessionRef),
-      tx.get(attackStateRef),
+      change.instanceId === undefined
+        ? Promise.resolve(undefined)
+        : tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
     ]);
-    await requireConsoleAuthority(tx, change.sessionId, player, 'wing-commander', change.instanceId);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (player.get('role') !== 'gm' &&
-        (!isActivePlayer(player) || player.get('activeConsoleRoleId') !== 'wing-commander')) {
-      throw new HttpsError('permission-denied', 'An active Wing Commander console is required.');
-    }
-    const replay = replayBoundCommand(
-      await tx.get(receiptRef), fingerprint, isFighterWingExchangeResult, 'Fighter Wing exchange',
-    );
-    if (replay) return replay;
-
-    requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
     const currentTurn = sessionTurn(session.get('currentTurn'));
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!phase || phase.turn !== currentTurn || phase.timerPause !== undefined) {
-      throw commandError(
-        'failed-precondition',
-        'Fighter Wing exchange is available only while the current Team Phase is running.',
-        'invalid-phase',
-      );
-    }
-    // The wings are at the combat table until the attack resolves and releases the fleet.
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError(
-        'failed-precondition',
-        'Fighter Wing exchange is unavailable while a Wolf attack is active.',
-        'invalid-phase',
-      );
-    }
     const parsed = fighterWingCounts(session.get('fighterWingCounts'));
     const alpha = parsed['fighter-wing-alpha'];
     const bravo = parsed['fighter-wing-bravo'];
-    if (!alpha || !bravo) {
-      throw commandError(
-        'failed-precondition',
-        'Fighter-wing strength is unavailable; wait for a server snapshot before exchanging fighters.',
-        'conflict',
-      );
-    }
-    const counts = { 'fighter-wing-alpha': alpha, 'fighter-wing-bravo': bravo };
+    const counts = () => {
+      if (!alpha || !bravo) {
+        throw commandError(
+          'failed-precondition',
+          'Fighter-wing strength is unavailable; wait for a server snapshot before exchanging fighters.',
+          'conflict',
+        );
+      }
+      return { 'fighter-wing-alpha': alpha, 'fighter-wing-bravo': bravo };
+    };
     const capacity = fighterWingCapacity(session.get('shipUpgrades'));
-    const reply = (status: FighterWingExchangeResult['status'], resultCounts: typeof counts) => ({
+    const reply = (
+      status: FighterWingExchangeResult['status'], resultCounts: ReturnType<typeof counts>,
+    ): FighterWingExchangeResult => ({
       status,
       sessionId: change.sessionId,
       requestId: change.requestId,
@@ -41153,29 +41305,76 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
       turn: currentTurn,
       counts: resultCounts,
     });
-    if (alpha.revision !== change.expectedAlphaRevision || bravo.revision !== change.expectedBravoRevision) {
-      const stale = reply('stale', counts);
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const plan = planFighterWingExchange(counts, change.sourceWingId, change.amount, capacity);
-    if (!plan.ok) {
-      throw commandError(
-        'failed-precondition',
-        plan.reason === 'source-short'
-          ? 'That wing does not have that many fighters to exchange.'
-          : `That exchange would put more than ${capacity} fighters in the receiving wing.`,
-        'conflict',
-      );
-    }
-    const committed = reply('committed', plan.counts);
-    tx.update(sessionRef, {
-      'fighterWingCounts.fighter-wing-alpha': plan.counts['fighter-wing-alpha'],
-      'fighterWingCounts.fighter-wing-bravo': plan.counts['fighter-wing-bravo'],
-      updatedAt: FieldValue.serverTimestamp(),
+    const { reply: result } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'exchangeAegisFighterWings',
+        actor: {
+          uid,
+          player,
+          consoleHolderUid: player.get('activeConsoleRoleId') === 'wing-commander' ? uid : undefined,
+          facilitatorInstance,
+          now: new Date(),
+        },
+        authorize: () => requireConsoleSpecificAuthority(
+          tx, change.sessionId, player, 'wing-commander', change.instanceId,
+        ),
+        denialWording: { 'not-console-holder': 'An active Wing Commander console is required.' },
+        preconditions: () => {
+          requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          const phase = turnPhaseState(session.get('turnPhase'));
+          if (!phase || phase.turn !== currentTurn || phase.timerPause !== undefined) {
+            throw commandError(
+              'failed-precondition',
+              'Fighter Wing exchange is available only while the current Team Phase is running.',
+              'invalid-phase',
+            );
+          }
+        },
+        // Alpha is the declared revision; Bravo is compared by the step, and
+        // either change stores the same stale reply. A missing wing never
+        // matches, so its strength refusal follows the hold, as before.
+        revision: {
+          current: alpha?.revision ?? -1,
+          expected: change.expectedAlphaRevision,
+          stale: () => reply('stale', counts()),
+        },
+      },
+      fingerprint,
+      label: 'Fighter Wing exchange',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isFighterWingExchangeResult,
+      // The declared hold keeps the wings at the combat table until the attack releases the fleet.
+      step: (): CommandStepResult<FighterWingExchangeResult> => {
+        const current = counts();
+        if (current['fighter-wing-bravo'].revision !== change.expectedBravoRevision) {
+          return { kind: 'stale', reply: reply('stale', current) };
+        }
+        const plan = planFighterWingExchange(current, change.sourceWingId, change.amount, capacity);
+        if (!plan.ok) {
+          throw commandError(
+            'failed-precondition',
+            plan.reason === 'source-short'
+              ? 'That wing does not have that many fighters to exchange.'
+              : `That exchange would put more than ${capacity} fighters in the receiving wing.`,
+            'conflict',
+          );
+        }
+        return {
+          kind: 'commit',
+          reply: reply('committed', plan.counts),
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              'fighterWingCounts.fighter-wing-alpha': plan.counts['fighter-wing-alpha'],
+              'fighterWingCounts.fighter-wing-bravo': plan.counts['fighter-wing-bravo'],
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result: committed, createdAt: FieldValue.serverTimestamp() });
-    return committed;
+    return result;
   });
 });
 
@@ -43582,7 +43781,7 @@ async function readMaintenanceCommand(
  */
 function maintenanceAdmission(
   tx: Transaction,
-  action: 'drawVipCard' | 'rerollVipUnrest',
+  action: 'drawVipCard' | 'rerollVipUnrest' | 'rerollHostedShipMaintenance',
   command: MaintenanceActorCommand,
   request: Readonly<{ sessionId: string; shipId: string; instanceId?: string; consoleRoleId?: string }>,
   uid: string,

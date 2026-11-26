@@ -1,5 +1,10 @@
 import { HttpsError } from 'firebase-functions/v2/https';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import type { CommandFingerprint } from './commandIdempotency';
+import {
+  runCommandReceipt,
+  type CommandReceiptTransaction,
+  type CommandStepResult,
+} from './commandReceipt';
 import { missionCardForCode } from './missionCards';
 import { laterCycleMissionOpportunityIds, missionOpportunityDocumentPath, missionStartDocumentPaths,
   parseStoredMissionOpportunity, type MissionOpportunityEligibility } from './missionEligibility';
@@ -46,7 +51,12 @@ export interface BoaMissionReclamationCommandMarkerAdapter {
 
 export interface BoaMissionReclamationCallableDependencies {
   readonly db: BoaMissionReclamationCallableDatabase;
-  readonly commandMarkers: BoaMissionReclamationCommandMarkerAdapter;
+  /**
+   * No longer read: the command-receipt module reads and creates the choice's
+   * receipt at `sessions/{sessionId}/commandReceipts/{requestId}`, where this
+   * adapter kept it.
+   */
+  readonly commandMarkers?: BoaMissionReclamationCommandMarkerAdapter;
   readonly isActivePlayer: (player: BoaMissionReclamationCallableSnapshot) => boolean;
   readonly serverTimestamp: () => unknown;
 }
@@ -158,26 +168,6 @@ function fingerprint(actorUid: string, command: ChoiceCommand): CommandFingerpri
       expectedCycle: command.expectedCycle,
     },
   };
-}
-
-function replayResult(
-  marker: BoaMissionReclamationCallableSnapshot,
-  expected: CommandFingerprint,
-  sessionId: string,
-): BoaMissionReclamationChoiceReply | undefined {
-  if (!marker.exists) return undefined;
-  const disposition = commandReceiptDisposition(marker.get('fingerprint'), expected);
-  if (disposition.kind === 'foreign-actor') {
-    throw new HttpsError('permission-denied', 'This Boa choice request belongs to another player.');
-  }
-  if (disposition.kind === 'collision') {
-    fail('failed-precondition', 'This Boa choice request id is bound to different inputs.');
-  }
-  const result = marker.get('result');
-  if (!isChoiceReply(result, sessionId)) {
-    fail('failed-precondition', 'This Boa choice receipt cannot be recovered. Refresh the Boa workspace.');
-  }
-  return { ...result, status: 'replayed' };
 }
 
 function isChoiceReply(value: unknown, sessionId: string): value is BoaMissionReclamationChoiceReply {
@@ -298,6 +288,7 @@ export interface BoaMissionReclamationCallableRequest {
 
 export function createBoaMissionReclamationCallables(dependencies: BoaMissionReclamationCallableDependencies) {
   const boaChoices = createBoaChoiceStore(dependencies.db);
+  const chooseOpportunity = createChooseBoaMissionReclamationOpportunityCallable(dependencies);
   return {
     readBoaMissionReclamationWorkspace: async (
       request: BoaMissionReclamationCallableRequest,
@@ -393,101 +384,135 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
 
     chooseBoaMissionReclamationOpportunity: async (
       request: BoaMissionReclamationCallableRequest,
-    ): Promise<BoaMissionReclamationChoiceReply> => {
-      const actorUid = requireSignedInUid(request.auth, 'Sign in before using the Boa mission procedure.');
-      const command = parseChoiceCommand(request.data);
-      const expectedFingerprint = fingerprint(actorUid, command);
-      return dependencies.db.runTransaction(async (rawTransaction) => {
-        const transaction = rawTransaction as Transaction;
-        const receipt = await dependencies.commandMarkers.read(
-          rawTransaction, command.sessionId, command.requestId,
-        );
-        const replay = replayResult(receipt, expectedFingerprint, command.sessionId);
-        if (replay) return replay;
+    ): Promise<BoaMissionReclamationChoiceReply> => chooseOpportunity(request),
+  };
+}
 
-        const sessionRef = dependencies.db.doc(`sessions/${command.sessionId}`);
-        const missionOpportunityRef = dependencies.db.doc(
-          missionOpportunityDocumentPath(command.sessionId, command.missionOpportunityId),
-        );
-        const [startPath, missionPath] = missionStartDocumentPaths(command.sessionId, command.missionOpportunityId);
-        const startRef = dependencies.db.doc(startPath);
-        const missionRef = dependencies.db.doc(missionPath);
-        const actorRef = dependencies.db.doc(`sessions/${command.sessionId}/players/${actorUid}`);
-        const session = requireDocument(await transaction.get(sessionRef), 'The live session');
-        const actor = requireDocument(await transaction.get(actorRef), 'The current player');
-        const groupId = actor.get('fleetGroupId');
-        if (typeof groupId !== 'string' || !GROUP_ID.test(groupId)) {
-          throw new HttpsError('permission-denied', 'Choose a current fleet group before using Boa.');
-        }
-        const group = requireDocument(await transaction.get(
-          dependencies.db.doc(`sessions/${command.sessionId}/fleetGroups/${groupId}`),
-        ), 'The current fleet group');
-        const [opportunityRead, choiceRead, startRead, missionRead, navigationRead] = await Promise.all([
-          transaction.get(missionOpportunityRef),
+/** Choose one printed mission-card task for Boa's current fleet group, through the command-receipt module. */
+export function createChooseBoaMissionReclamationOpportunityCallable(
+  dependencies: BoaMissionReclamationCallableDependencies,
+) {
+  const boaChoices = createBoaChoiceStore(dependencies.db);
+  return async (request: BoaMissionReclamationCallableRequest): Promise<BoaMissionReclamationChoiceReply> => {
+    const actorUid = requireSignedInUid(request.auth, 'Sign in before using the Boa mission procedure.');
+    const command = parseChoiceCommand(request.data);
+    const expectedFingerprint = fingerprint(actorUid, command);
+    return dependencies.db.runTransaction(async (rawTransaction) => {
+      const transaction = rawTransaction as Transaction;
+      const sessionRef = dependencies.db.doc(`sessions/${command.sessionId}`);
+      const missionOpportunityRef = dependencies.db.doc(
+        missionOpportunityDocumentPath(command.sessionId, command.missionOpportunityId),
+      );
+      const [startPath, missionPath] = missionStartDocumentPaths(command.sessionId, command.missionOpportunityId);
+      const actorRef = dependencies.db.doc(`sessions/${command.sessionId}/players/${actorUid}`);
+      // Read up front without refusing anything: a retry replays before any check, as before.
+      const [sessionRead, actorRead, opportunityRead, choiceRead, startRead, missionRead, navigationRead] =
+        await Promise.all([
+          transaction.get(sessionRef), transaction.get(actorRef), transaction.get(missionOpportunityRef),
           boaChoices.readChoice(rawTransaction as BoaChoiceTransaction, command.sessionId, command.missionOpportunityId),
-          transaction.get(startRef), transaction.get(missionRef),
+          transaction.get(dependencies.db.doc(startPath)), transaction.get(dependencies.db.doc(missionPath)),
           transaction.get(dependencies.db.doc(`sessions/${command.sessionId}/serverState/navigation`)),
         ]);
-        const context = requireBoaActor(session, actor, group, actorUid, dependencies.isActivePlayer);
-        if (command.expectedControlRevision !== context.controlRevision ||
-            command.expectedCycle !== context.cycle) {
-          fail('failed-precondition', 'Boa control or mission cycle changed. Refresh before choosing again.');
-        }
-        const opportunitySnapshot = requireDocument(opportunityRead, 'The mission opportunity');
-        if (!opportunitySnapshot.exists) fail('not-found', 'That mission opportunity is no longer available.');
-        const opportunity = parseOpportunity(opportunitySnapshot, command.sessionId);
-        if (opportunity.id !== command.missionOpportunityId || opportunity.groupId !== context.groupId ||
-            opportunity.sourceCycle > context.cycle) {
-          fail('failed-precondition', 'That mission opportunity is outside Boa’s current fleet group.');
-        }
-        missionAlreadyStarted(
-          requireDocument(startRead, 'The mission-start receipt'), requireDocument(missionRead, 'The mission lifecycle'),
-        );
-        const later = await Promise.all(laterCycleMissionOpportunityIds(opportunity, context.cycle).map(async (id) =>
-          requireDocument(await transaction.get(
-            dependencies.db.doc(missionOpportunityDocumentPath(command.sessionId, id)),
-          ), 'A later mission opportunity')));
-        if (later.some(({ exists }) => exists)) {
-          fail('failed-precondition', 'A later visit to this location supersedes that opportunity. Refresh the Boa workspace.');
-        }
-        const definition = missionCardForCode(opportunity.siteCode);
-        const task = definition?.opportunities.find(({ id }) => id === command.taskOpportunityId);
-        if (!task) fail('invalid-argument', 'Choose one printed mission-card task from this location.');
-        const currentChoice = choiceRead;
-        const currentChoiceRevision = currentChoice === undefined ? 0 : isRecord(currentChoice) &&
-          currentChoice.status === 'selected' && Number.isSafeInteger(currentChoice.revision) &&
-          (currentChoice.revision as number) > 0 ? currentChoice.revision as number : -1;
-        if (currentChoiceRevision < 0 || currentChoice && isRecord(currentChoice) && currentChoice.status === 'consumed' ||
-            currentChoiceRevision !== command.expectedChoiceRevision) {
-          fail('failed-precondition', 'The current Boa selection changed or has already been used. Refresh before choosing.');
-        }
-        const navigationSnapshot = requireDocument(navigationRead, 'Current navigation');
-        const coordinates = navigationSnapshot.get('shipGalacticCoordinates');
-        if (!navigationSnapshot.exists || !isRecord(coordinates) ||
-            coordinates[context.hostShipId] !== opportunity.coordinate ||
-            !context.groupVesselIds.some((vesselId) => coordinates[vesselId] === opportunity.coordinate)) {
-          fail('failed-precondition', 'Boa’s fleet group is no longer at that mission location.');
-        }
-        if (currentChoice && isRecord(currentChoice) && currentChoice.actorUid !== actorUid &&
-            currentChoice.status !== 'selected') {
-          fail('failed-precondition', 'Refresh the existing Boa mission selection before changing it.');
-        }
-        const choiceRevision = currentChoiceRevision + 1;
-        if (!Number.isSafeInteger(choiceRevision) || choiceRevision >= Number.MAX_SAFE_INTEGER) {
-          fail('failed-precondition', 'The Boa selection revision is exhausted.');
-        }
-        const reply: BoaMissionReclamationChoiceReply = {
-          status: 'committed', sessionId: command.sessionId, requestId: command.requestId,
-          missionOpportunityId: opportunity.id, taskOpportunityId: task.id, choiceRevision,
-        };
-        boaChoices.createChoice(rawTransaction as BoaChoiceTransaction, {
-          sessionId: command.sessionId, opportunity, actorUid, taskOpportunityId: task.id,
-          controlRevision: context.controlRevision, revision: choiceRevision, requestId: command.requestId,
-          timestamp: dependencies.serverTimestamp(),
-        });
-        dependencies.commandMarkers.create(rawTransaction, expectedFingerprint, reply);
-        return reply;
-      });
-    },
+      const rawGroupId = isRecord(actorRead) && typeof actorRead.get === 'function'
+        ? (actorRead as unknown as BoaMissionReclamationCallableSnapshot).get('fleetGroupId') : undefined;
+      const groupRead = typeof rawGroupId === 'string' && GROUP_ID.test(rawGroupId)
+        ? await transaction.get(dependencies.db.doc(`sessions/${command.sessionId}/fleetGroups/${rawGroupId}`))
+        : undefined;
+      let context: ActorContext | undefined;
+      const currentChoice = choiceRead;
+      const currentChoiceRevision = currentChoice === undefined ? 0 : isRecord(currentChoice) &&
+        currentChoice.status === 'selected' && Number.isSafeInteger(currentChoice.revision) &&
+        (currentChoice.revision as number) > 0 ? currentChoice.revision as number : -1;
+      const { outcome, reply } = await runCommandReceipt<BoaMissionReclamationChoiceReply>(
+        rawTransaction as CommandReceiptTransaction, dependencies.db, {
+          admission: {
+            action: 'chooseBoaMissionReclamationOpportunity',
+            // Any signed-in caller reaches the receipt: an exact retry replays after the
+            // Recycler leaves, disconnects or the session closes, as it always has.
+            actor: { uid: actorUid, now: new Date() },
+            // The Recycler, Boa holder, fleet group, cycle and control revision gate a new choice only.
+            preconditions: () => {
+              const session = requireDocument(sessionRead, 'The live session');
+              const actor = requireDocument(actorRead, 'The current player');
+              const groupId = actor.get('fleetGroupId');
+              if (typeof groupId !== 'string' || !GROUP_ID.test(groupId)) {
+                throw new HttpsError('permission-denied', 'Choose a current fleet group before using Boa.');
+              }
+              const group = requireDocument(groupRead, 'The current fleet group');
+              context = requireBoaActor(session, actor, group, actorUid, dependencies.isActivePlayer);
+              if (command.expectedControlRevision !== context.controlRevision ||
+                  command.expectedCycle !== context.cycle) {
+                fail('failed-precondition', 'Boa control or mission cycle changed. Refresh before choosing again.');
+              }
+            },
+            // A changed, consumed or malformed selection (read as -1) is refused, never stored.
+            revision: {
+              current: currentChoiceRevision,
+              stale: (): never => fail(
+                'failed-precondition', 'The current Boa selection changed or has already been used. Refresh before choosing.',
+              ),
+            },
+          },
+          fingerprint: expectedFingerprint,
+          label: 'Boa choice',
+          createdAt: dependencies.serverTimestamp(),
+          isReply: (value): value is BoaMissionReclamationChoiceReply => isChoiceReply(value, command.sessionId),
+          receiptWrite: 'create',
+          step: async (): Promise<CommandStepResult<BoaMissionReclamationChoiceReply>> => {
+            const current = context!;
+            const opportunitySnapshot = requireDocument(opportunityRead, 'The mission opportunity');
+            if (!opportunitySnapshot.exists) fail('not-found', 'That mission opportunity is no longer available.');
+            const opportunity = parseOpportunity(opportunitySnapshot, command.sessionId);
+            if (opportunity.id !== command.missionOpportunityId || opportunity.groupId !== current.groupId ||
+                opportunity.sourceCycle > current.cycle) {
+              fail('failed-precondition', 'That mission opportunity is outside Boa’s current fleet group.');
+            }
+            missionAlreadyStarted(
+              requireDocument(startRead, 'The mission-start receipt'), requireDocument(missionRead, 'The mission lifecycle'),
+            );
+            const later = await Promise.all(laterCycleMissionOpportunityIds(opportunity, current.cycle).map(async (id) =>
+              requireDocument(await transaction.get(
+                dependencies.db.doc(missionOpportunityDocumentPath(command.sessionId, id)),
+              ), 'A later mission opportunity')));
+            if (later.some(({ exists }) => exists)) {
+              fail('failed-precondition', 'A later visit to this location supersedes that opportunity. Refresh the Boa workspace.');
+            }
+            const definition = missionCardForCode(opportunity.siteCode);
+            const task = definition?.opportunities.find(({ id }) => id === command.taskOpportunityId);
+            if (!task) fail('invalid-argument', 'Choose one printed mission-card task from this location.');
+            const navigationSnapshot = requireDocument(navigationRead, 'Current navigation');
+            const coordinates = navigationSnapshot.get('shipGalacticCoordinates');
+            if (!navigationSnapshot.exists || !isRecord(coordinates) ||
+                coordinates[current.hostShipId] !== opportunity.coordinate ||
+                !current.groupVesselIds.some((vesselId) => coordinates[vesselId] === opportunity.coordinate)) {
+              fail('failed-precondition', 'Boa’s fleet group is no longer at that mission location.');
+            }
+            if (currentChoice && isRecord(currentChoice) && currentChoice.actorUid !== actorUid &&
+                currentChoice.status !== 'selected') {
+              fail('failed-precondition', 'Refresh the existing Boa mission selection before changing it.');
+            }
+            const choiceRevision = currentChoiceRevision + 1;
+            if (!Number.isSafeInteger(choiceRevision) || choiceRevision >= Number.MAX_SAFE_INTEGER) {
+              fail('failed-precondition', 'The Boa selection revision is exhausted.');
+            }
+            // The choice store writes its own documents in this transaction.
+            boaChoices.createChoice(rawTransaction as BoaChoiceTransaction, {
+              sessionId: command.sessionId, opportunity, actorUid, taskOpportunityId: task.id,
+              controlRevision: current.controlRevision, revision: choiceRevision, requestId: command.requestId,
+              timestamp: dependencies.serverTimestamp(),
+            });
+            return {
+              kind: 'commit',
+              reply: {
+                status: 'committed', sessionId: command.sessionId, requestId: command.requestId,
+                missionOpportunityId: opportunity.id, taskOpportunityId: task.id, choiceRevision,
+              },
+              writes: [],
+            };
+          },
+        },
+      );
+      return outcome === 'replayed' ? { ...reply, status: 'replayed' } : reply;
+    });
   };
 }

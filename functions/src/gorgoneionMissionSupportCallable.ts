@@ -1,8 +1,10 @@
 import { HttpsError } from 'firebase-functions/v2/https';
+import type { CommandFingerprint } from './commandIdempotency';
 import {
-  commandReceiptDisposition,
-  type CommandFingerprint,
-} from './commandIdempotency';
+  runCommandReceipt,
+  type CommandReceiptTransaction,
+  type CommandStepResult,
+} from './commandReceipt';
 import { missionDeckDealtCount } from './awayMissionCards';
 import { isExtraShipAdmitted } from './extraShipAdmission';
 import { applyGorgoneionMissionSupport } from './gorgoneionMissionSupport';
@@ -79,7 +81,12 @@ export interface GorgoneionMissionSupportCommandMarkerAdapter {
 
 export interface GorgoneionMissionSupportCallableDependencies {
   readonly db: GorgoneionMissionSupportCallableDatabase;
-  readonly commandMarkers: GorgoneionMissionSupportCommandMarkerAdapter;
+  /**
+   * No longer read: the command-receipt module reads and creates the support
+   * receipt at `sessions/{sessionId}/commandReceipts/{requestId}`, where this
+   * adapter kept it.
+   */
+  readonly commandMarkers?: GorgoneionMissionSupportCommandMarkerAdapter;
   readonly isActivePlayer: (player: GorgoneionMissionSupportCallableSnapshot) => boolean;
   readonly serverTimestamp: () => unknown;
 }
@@ -136,6 +143,7 @@ interface CurrentMissionSupportContext {
 export function createGorgoneionMissionSupportCallables(
   dependencies: GorgoneionMissionSupportCallableDependencies,
 ) {
+  const applySupport = createApplyGorgoneionMissionSupportCallable(dependencies);
   return {
     getGorgoneionMissionSupportProjection: async (
       request: GorgoneionMissionSupportCallableRequest,
@@ -186,97 +194,7 @@ export function createGorgoneionMissionSupportCallables(
 
     applyGorgoneionMissionSupport: async (
       request: GorgoneionMissionSupportCallableRequest,
-    ): Promise<GorgoneionMissionSupportApplyReply> => {
-      const actorUid = requireSignedInUid(request.auth, 'Sign in before using Gorgoneion mission support.');
-      const command = parseApplyCommand(request.data);
-      if (command.actorUid !== actorUid) {
-        throw new HttpsError('permission-denied', 'The inspected Gorgoneion projection belongs to another player.');
-      }
-      const fingerprint = fingerprintFor(actorUid, command);
-      const sessionPath = `sessions/${command.sessionId}`;
-      const deckPath = `${sessionPath}/serverState/missionDeck`;
-
-      return dependencies.db.runTransaction(async (rawTransaction) => {
-        const transaction = rawTransaction as Transaction;
-        const [sessionRead, actorRead, playersRead, deckRead, receipt] = await Promise.all([
-          transaction.get(dependencies.db.doc(sessionPath)),
-          transaction.get(dependencies.db.doc(`${sessionPath}/players/${actorUid}`)),
-          transaction.get(dependencies.db.collection(`${sessionPath}/players`)),
-          transaction.get(dependencies.db.doc(deckPath)),
-          dependencies.commandMarkers.read(rawTransaction, command.sessionId, command.requestId),
-        ]);
-        const session = requireDocumentSnapshot(sessionRead);
-        const actor = requireDocumentSnapshot(actorRead);
-        const players = requirePlayerQuery(playersRead);
-        const deckSnapshot = requireDocumentSnapshot(deckRead);
-        requireCurrentCaptain(actor, players.docs, actorUid, dependencies.isActivePlayer);
-        if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-
-        const replay = replayReply(receipt, fingerprint);
-        if (replay) return replay;
-
-        const context = requireCurrentMissionSupportContext(session, actor, deckSnapshot);
-        if (hasSupportAction(context.deckData)) {
-          failClosed('Gorgoneion mission support has already been used.');
-        }
-        if (command.hostShipId !== context.hostShipId ||
-            command.dockingRevision !== context.dockingRevision) {
-          failClosed('The Gorgoneion dock changed. Refresh before using mission support.');
-        }
-
-        const inspectedTopFive = context.deckState.order.slice(0, MISSION_SUPPORT_CARD_COUNT);
-        if (!sameCardIds(command.cardIds, inspectedTopFive)) {
-          failClosed('The inspected mission cards changed. Refresh before applying support.');
-        }
-
-        const reordered = applyGorgoneionMissionSupport({
-          deckState: context.deckState,
-          phase: 'before-first-deal',
-          dealtCount: 0,
-          topCardIds: command.topCardIds,
-          bottomCardIds: command.bottomCardIds,
-        });
-        if (!reordered) {
-          throw new HttpsError('invalid-argument', 'Choose an exact partition of the inspected five cards.');
-        }
-
-        const topSet = new Set(command.topCardIds);
-        const bottomSet = new Set(command.bottomCardIds);
-        const normalizedTopCardIds = inspectedTopFive.filter((cardId) => topSet.has(cardId));
-        const normalizedBottomCardIds = inspectedTopFive.filter((cardId) => bottomSet.has(cardId));
-        const reply: GorgoneionMissionSupportApplyReply = {
-          status: 'committed',
-          sessionId: command.sessionId,
-          requestId: command.requestId,
-          cardCount: MISSION_SUPPORT_CARD_COUNT,
-        };
-        const marker = {
-          schemaVersion: 1,
-          action: ACTION,
-          requestId: command.requestId,
-          actorUid,
-          hostShipId: context.hostShipId,
-          dockingRevision: context.dockingRevision,
-          dealtCountBefore: 0,
-          inspectedCardIds: inspectedTopFive,
-          topCardIds: normalizedTopCardIds,
-          bottomCardIds: normalizedBottomCardIds,
-          createdAt: dependencies.serverTimestamp(),
-        };
-
-        transaction.update(dependencies.db.doc(deckPath), {
-          order: reordered.order,
-          gorgoneionSupportApplied: true,
-          gorgoneionMissionSupport: marker,
-          updatedAt: dependencies.serverTimestamp(),
-        });
-        transaction.delete(dependencies.db.doc(
-          `${sessionPath}/gorgoneionMissionSupportViews/${actorUid}`,
-        ));
-        dependencies.commandMarkers.create(rawTransaction, fingerprint, reply);
-        return reply;
-      });
-    },
+    ): Promise<GorgoneionMissionSupportApplyReply> => applySupport(request),
   };
 }
 
@@ -420,32 +338,6 @@ function fingerprintFor(actorUid: string, command: ApplyCommand): CommandFingerp
   };
 }
 
-function replayReply(
-  receipt: GorgoneionMissionSupportCallableSnapshot,
-  fingerprint: CommandFingerprint,
-): GorgoneionMissionSupportApplyReply | null {
-  if (!receipt.exists) return null;
-  const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
-  if (disposition.kind === 'foreign-actor') {
-    throw new HttpsError('permission-denied', 'This Gorgoneion mission-support request belongs to another Captain.');
-  }
-  if (disposition.kind === 'collision') {
-    failClosed('This Gorgoneion mission-support request id is bound to another command.');
-  }
-  const result = receipt.get('result');
-  if (!isRecord(result) || !hasExactKeys(result, new Set(['status', 'sessionId', 'requestId', 'cardCount'])) ||
-      result.status !== 'committed' || result.sessionId !== fingerprint.sessionId ||
-      result.requestId !== fingerprint.requestId || result.cardCount !== MISSION_SUPPORT_CARD_COUNT) {
-    failClosed('This Gorgoneion mission-support receipt has no safe replay result.');
-  }
-  return {
-    status: 'replayed',
-    sessionId: fingerprint.sessionId!,
-    requestId: fingerprint.requestId,
-    cardCount: MISSION_SUPPORT_CARD_COUNT,
-  };
-}
-
 function requireDocumentSnapshot(value: TransactionSnapshot | PlayerQuerySnapshot): TransactionSnapshot {
   if ('exists' in value && typeof value.exists === 'boolean' &&
       typeof value.get === 'function' && typeof value.data === 'function') {
@@ -492,4 +384,136 @@ function isRecord(value: unknown): value is Data {
 
 function failClosed(message: string): never {
   throw new HttpsError('failed-precondition', message);
+}
+
+/** Reorder the inspected five mission cards once, through the command-receipt module. */
+export function createApplyGorgoneionMissionSupportCallable(
+  dependencies: GorgoneionMissionSupportCallableDependencies,
+) {
+  return async (request: GorgoneionMissionSupportCallableRequest): Promise<GorgoneionMissionSupportApplyReply> => {
+    const actorUid = requireSignedInUid(request.auth, 'Sign in before using Gorgoneion mission support.');
+    const command = parseApplyCommand(request.data);
+    if (command.actorUid !== actorUid) {
+      throw new HttpsError('permission-denied', 'The inspected Gorgoneion projection belongs to another player.');
+    }
+    const fingerprint = fingerprintFor(actorUid, command);
+    const sessionPath = `sessions/${command.sessionId}`;
+    const deckPath = `${sessionPath}/serverState/missionDeck`;
+
+    return dependencies.db.runTransaction(async (rawTransaction) => {
+      const transaction = rawTransaction as Transaction;
+      const [sessionRead, actorRead, playersRead, deckRead] = await Promise.all([
+        transaction.get(dependencies.db.doc(sessionPath)),
+        transaction.get(dependencies.db.doc(`${sessionPath}/players/${actorUid}`)),
+        transaction.get(dependencies.db.collection(`${sessionPath}/players`)),
+        transaction.get(dependencies.db.doc(deckPath)),
+      ]);
+      const session = requireDocumentSnapshot(sessionRead);
+      const actor = requireDocumentSnapshot(actorRead);
+      const players = requirePlayerQuery(playersRead);
+      const deckSnapshot = requireDocumentSnapshot(deckRead);
+      const captainOnly = 'Only the connected current Gorgoneion Captain may use mission support.';
+      let context: CurrentMissionSupportContext | undefined;
+      const { outcome, reply } = await runCommandReceipt<GorgoneionMissionSupportApplyReply>(
+        rawTransaction as CommandReceiptTransaction, dependencies.db, {
+          admission: {
+            action: 'applyGorgoneionMissionSupport',
+            actor: { uid: actorUid, player: actor, now: new Date() },
+            denialWording: {
+              'missing-player': captainOnly, 'kicked': captainOnly, 'disconnected': captainOnly,
+              'stale-presence': captainOnly, 'not-player-role': captainOnly,
+            },
+            // Before the receipt, as before: the sole current Captain replacement, then the session.
+            authorize: () => {
+              requireCurrentCaptain(actor, players.docs, actorUid, dependencies.isActivePlayer);
+              if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+            },
+            preconditions: () => {
+              context = requireCurrentMissionSupportContext(session, actor, deckSnapshot);
+              if (hasSupportAction(context.deckData)) {
+                failClosed('Gorgoneion mission support has already been used.');
+              }
+              if (command.hostShipId !== context.hostShipId) failClosed(GORGONEION_DOCK_CHANGED);
+            },
+            // A moved dock is refused, never stored.
+            revision: {
+              get current() { return context!.dockingRevision; },
+              stale: (): never => failClosed(GORGONEION_DOCK_CHANGED),
+            },
+          },
+          fingerprint,
+          label: 'Gorgoneion mission-support',
+          createdAt: dependencies.serverTimestamp(),
+          isReply: (value): value is GorgoneionMissionSupportApplyReply => isSupportReply(value, fingerprint),
+          receiptWrite: 'create',
+          step: (): CommandStepResult<GorgoneionMissionSupportApplyReply> => {
+            const current = context!;
+            const inspectedTopFive = current.deckState.order.slice(0, MISSION_SUPPORT_CARD_COUNT);
+            if (!sameCardIds(command.cardIds, inspectedTopFive)) {
+              failClosed('The inspected mission cards changed. Refresh before applying support.');
+            }
+
+            const reordered = applyGorgoneionMissionSupport({
+              deckState: current.deckState,
+              phase: 'before-first-deal',
+              dealtCount: 0,
+              topCardIds: command.topCardIds,
+              bottomCardIds: command.bottomCardIds,
+            });
+            if (!reordered) {
+              throw new HttpsError('invalid-argument', 'Choose an exact partition of the inspected five cards.');
+            }
+
+            const topSet = new Set(command.topCardIds);
+            const bottomSet = new Set(command.bottomCardIds);
+            const normalizedTopCardIds = inspectedTopFive.filter((cardId) => topSet.has(cardId));
+            const normalizedBottomCardIds = inspectedTopFive.filter((cardId) => bottomSet.has(cardId));
+            const marker = {
+              schemaVersion: 1,
+              action: ACTION,
+              requestId: command.requestId,
+              actorUid,
+              hostShipId: current.hostShipId,
+              dockingRevision: current.dockingRevision,
+              dealtCountBefore: 0,
+              inspectedCardIds: inspectedTopFive,
+              topCardIds: normalizedTopCardIds,
+              bottomCardIds: normalizedBottomCardIds,
+              createdAt: dependencies.serverTimestamp(),
+            };
+            return {
+              kind: 'commit',
+              reply: {
+                status: 'committed',
+                sessionId: command.sessionId,
+                requestId: command.requestId,
+                cardCount: MISSION_SUPPORT_CARD_COUNT,
+              },
+              writes: [
+                { kind: 'update', reference: dependencies.db.doc(deckPath), fields: {
+                  order: reordered.order,
+                  gorgoneionSupportApplied: true,
+                  gorgoneionMissionSupport: marker,
+                  updatedAt: dependencies.serverTimestamp(),
+                } },
+                { kind: 'delete', reference: dependencies.db.doc(`${sessionPath}/gorgoneionMissionSupportViews/${actorUid}`) },
+              ],
+            };
+          },
+        },
+      );
+      return outcome === 'replayed'
+        ? { status: 'replayed', sessionId: command.sessionId, requestId: command.requestId, cardCount: MISSION_SUPPORT_CARD_COUNT }
+        : reply;
+    });
+  };
+}
+
+const GORGONEION_DOCK_CHANGED = 'The Gorgoneion dock changed. Refresh before using mission support.';
+
+/** The committed support reply a receipt stores for this exact request. */
+function isSupportReply(value: unknown, fingerprint: CommandFingerprint): value is GorgoneionMissionSupportApplyReply {
+  return isRecord(value) && hasExactKeys(value, new Set(['status', 'sessionId', 'requestId', 'cardCount'])) &&
+    value.status === 'committed' && value.sessionId === fingerprint.sessionId &&
+    value.requestId === fingerprint.requestId && value.cardCount === MISSION_SUPPORT_CARD_COUNT;
 }
