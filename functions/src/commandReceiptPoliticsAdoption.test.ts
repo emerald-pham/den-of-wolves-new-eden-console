@@ -26,6 +26,7 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'commitWolfCommanderAttackDial', 'applyWolfCommanderTargetRerolls', 'finishWolfCommanderTargetingRerolls',
     'applyWolfCommanderRangeTargetAdjustment',
   ],
+  'Wolf boarding defence': ['commitWolfBoardingDefenceChoice'],
 };
 
 /**
