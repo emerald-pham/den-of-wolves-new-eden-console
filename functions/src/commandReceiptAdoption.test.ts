@@ -40,6 +40,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'ship console lock and facilitator movement': [
     'setShipConsoleLock', 'moveShipToLocation', 'adjudicateFailedJump',
   ],
+  'crew ship jumps': ['jumpShip'],
 };
 
 describe('command-receipt module adoption', () => {
