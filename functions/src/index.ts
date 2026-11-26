@@ -6504,7 +6504,6 @@ function startLoyaltyRecord(
   };
 }
 
-/** Start a ready casting roster exactly once through an active facilitator. */
 /** The session's GM instances as the start readiness check sees them. */
 function startGmInstances(
   instances: readonly DocumentSnapshot[],
@@ -6523,6 +6522,7 @@ function startGmInstances(
   });
 }
 
+/** Start a ready casting roster exactly once through an active facilitator. */
 export const startGame = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -21398,7 +21398,6 @@ export const listUnresolvedJumpFailures = onCall<{
   });
 });
 
-/** A facilitator may complete one exact failed jump with full d6 common damage draws. */
 /** The named failure record when it is still an unresolved adjudicable failure. */
 function adjudicableJumpFailure(
   snapshot: DocumentSnapshot,
@@ -21440,6 +21439,7 @@ const FACILITATOR_INSTANCE_DENIAL_WORDING = {
   'not-verified-facilitator': 'An active facilitator instance is required.',
 } as const;
 
+/** A facilitator may complete one exact failed jump with full d6 common damage draws. */
 export const adjudicateFailedJump = onCall<{
   sessionId?: string;
   instanceId?: string;
@@ -22488,7 +22488,6 @@ function isWolfAttackTimerInterventionResult(value: unknown): value is WolfAttac
     (value.turnState === undefined || turnStateState(value.turnState) !== undefined);
 }
 
-/** Hold or resume the live turn clock through the GM emergency interlock. */
 /** The emergency timer and cycle advance keep one refusal for every way a caller fails admission. */
 const LIVE_GM_INSTANCE_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
   (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
@@ -22529,6 +22528,7 @@ function emergencyTimerAttackRule(attackIntervention: boolean): (attack: unknown
   };
 }
 
+/** Hold or resume the live turn clock through the GM emergency interlock. */
 export const setEmergencyTimerPaused = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -27763,7 +27763,6 @@ function isWolfAttackStageAdvanceResult(value: unknown): value is WolfAttackStag
     rollback !== undefined && onlyKeys(rollback, ['allowed']) && rollback.allowed === false;
 }
 
-/** Close the server-owned targeting step and enter the printed Long Range step. */
 /** A stored long-range advance reply bound to this exact request and the view it advanced from. */
 function isWolfAttackLongRangeAdvanceReply(
   value: unknown,
@@ -27775,6 +27774,7 @@ function isWolfAttackLongRangeAdvanceReply(
     value.delta.from.revision === change.expectedRevision;
 }
 
+/** Close the server-owned targeting step and enter the printed Long Range step. */
 export const advanceWolfAttackToLongRange = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -29529,7 +29529,6 @@ export const getAegisCommandAndControl = onCall<{ sessionId?: unknown }>(async r
   });
 });
 
-/** Redirect one targeting receipt entry under Executive Officer authority and revision CAS. */
 /**
  * The current Wolf targeting a Command and Control choice is bound to, read
  * once a new command passes its phase checks. The module compares the attack
@@ -29546,6 +29545,7 @@ function aegisCommandAndControlTargeting(session: DocumentSnapshot, state: Docum
   return { inputs, staleView, revision: attackViewRevision(() => inputs().revision, staleView) };
 }
 
+/** Redirect one targeting receipt entry under Executive Officer authority and revision CAS. */
 export const applyAegisCommandAndControl = onCall<{
   sessionId?: unknown;
   requestId?: unknown;
@@ -33452,7 +33452,6 @@ export const getWolfBoardingSpecialChoice = onCall<{
   });
 });
 
-/** Commit one choice made by the current Commander, craft holder, Militia Leader, reroll source, or facilitator. */
 /**
  * The console a boarding special choice names: the AEGIS Executive Officer
  * console for an AEGIS reroll. Every other kind is a replacement role,
@@ -33475,6 +33474,7 @@ function boardingSpecialDenialWording(kind: unknown, source: unknown): Readonly<
   };
 }
 
+/** Commit one choice made by the current Commander, craft holder, Militia Leader, reroll source, or facilitator. */
 export const commitWolfBoardingSpecialChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
   instanceId?: unknown; choice?: unknown;
@@ -39590,7 +39590,6 @@ const SMALL_SHIP_CAPTAIN_ROLE_IDS: Readonly<Record<SmallShipId, string>> = {
 
 type MutinyRecoveryMode = 'captain-swap' | 'replacement-transfer' | 'crew-attestation';
 
-/** Install a different captain and record the facilitator's printed 1–3 reduction. */
 type MutinyRecoveryTarget = Readonly<{ shipId: string; currentRevision: number; hostShipId?: string }> & (
   | Readonly<{ mode: 'replacement-transfer'; id: SmallShipId; replacementRoleId: string; state: SmallShipState }>
   | Readonly<{ mode: 'crew-attestation'; state: Voyage33MaintenanceState }>
@@ -39644,6 +39643,7 @@ function mutinyRecoveryTarget(
   return { mode, captainRoleId, shipId, currentRevision: vesselActionRevision(session, shipId) };
 }
 
+/** Install a different captain and record the facilitator's printed 1–3 reduction. */
 export const resolveShipMutiny = onCall<{
   sessionId?: unknown; instanceId?: unknown; requestId?: unknown;
   shipId?: unknown; newCaptainUid?: unknown; reduction?: unknown; expectedRevision?: unknown;
@@ -44542,13 +44542,13 @@ export const drawVipCard = onCall<{
   });
 });
 
-/** Transfer one unspent VIP card during the printed Coordination window. */
 /** VIP card transfer refusals keep the wording players already see. */
 const VIP_TRANSFER_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
   (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
     .map((denial) => [denial, 'Join the session before transferring a VIP card.']),
 );
 
+/** Transfer one unspent VIP card during the printed Coordination window. */
 export const transferVipCard = onCall<{
   sessionId?: unknown; requestId?: unknown; cardId?: unknown; targetUid?: unknown;
   expectedRevision?: unknown; instanceId?: unknown;
