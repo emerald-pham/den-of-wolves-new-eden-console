@@ -41,6 +41,9 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'setShipConsoleLock', 'moveShipToLocation', 'adjudicateFailedJump',
   ],
   'crew ship jumps': ['jumpShip'],
+  'shuttle departure, transit and evacuation': [
+    'requestShuttleDeparture', 'beginShuttleTransit', 'evacuateShuttleSurvivorsCommand',
+  ],
 };
 
 describe('command-receipt module adoption', () => {
