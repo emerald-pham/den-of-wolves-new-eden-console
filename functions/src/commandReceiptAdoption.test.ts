@@ -31,7 +31,7 @@ const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /** Split-out action modules that import the command-receipt module directly (#467). */
-const SPLIT_MODULE_FILES: readonly string[] = ['allyRepairCallable.ts'];
+const SPLIT_MODULE_FILES: readonly string[] = ['allyRepairCallable.ts', 'warriorRepairDronesCallable.ts'];
 
 /**
  * Each exported callable in the main callables file, or in a split-out action
@@ -109,6 +109,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'known-system sharing': ['shareKnownSystemDetails'],
   'destroyed-ship escape and fleet red alert': ['fleeDestroyedShip', 'setFleetRedAlert'],
   'shuttle retarget': ['retargetShuttleTransit'],
+  'small-ship repair drones': ['repairWarriorWithDrones'],
 };
 
 describe('command-receipt module adoption', () => {
