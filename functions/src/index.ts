@@ -807,7 +807,7 @@ import {
   type CommandStepResult,
 } from './commandReceipt';
 // #480: fleet politics actions on the command-receipt module.
-import type { AdmissionDenial } from './commandReceipt';
+import type { AdmissionDenial, CommandWrite } from './commandReceipt';
 import { playerRecordMeets } from './actor';
 import {
   dismissFleetTickerSource,
@@ -12874,7 +12874,6 @@ export const calculateArrestPosse = onCall<{
   const censusRef = db.doc(`sessions/${calculation.sessionId}/loyaltyCensus/current`);
   const secretRef = db.doc(`sessions/${calculation.sessionId}/secrets/loyalty-${calculation.targetUid}`);
   const playersRef = db.collection(`sessions/${calculation.sessionId}/players`);
-  const receiptRef = commandReceiptRef(calculation.sessionId, calculation.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'calculate-arrest-posse',
     sessionId: calculation.sessionId,
@@ -12890,114 +12889,118 @@ export const calculateArrestPosse = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ArrestPosseCalculationResult> => {
-    const [authority, current, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, calculation.sessionId, uid, calculation.instanceId),
+    const [authority, current] = await Promise.all([
+      readFacilitatorActor(tx, calculation.sessionId, uid, calculation.instanceId),
       tx.get(currentRef),
-      tx.get(receiptRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, calculation.sessionId, calculation.requestId, 'arrest posse calculation', [],
-    );
-    const replay = replayBoundCommand(
-      receipt,
+    const projection = current.exists ? current.data() : undefined;
+    const currentRevision = projection === undefined ? 0
+      : isArrestPosseCalculationResult(projection, calculation.sessionId) ? projection.revision : -1;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'calculateArrestPosse',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (currentRevision < 0) {
+            throw commandError(
+              'failed-precondition',
+              'The current arrest calculation is malformed; refresh the facilitator console.',
+              'malformed-input',
+            );
+          }
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'The arrest calculation changed. Wait for the live facilitator readout and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
       fingerprint,
-      (value): value is ArrestPosseCalculationResult =>
+      label: 'arrest posse calculation',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArrestPosseCalculationResult =>
         isArrestPosseCalculationResult(value, calculation.sessionId),
-      'arrest posse calculation',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<ArrestPosseCalculationResult>> => {
+        if (currentRevision >= Number.MAX_SAFE_INTEGER) {
+          throw commandError(
+            'failed-precondition',
+            'The arrest calculation revision cannot advance safely.',
+            'malformed-input',
+          );
+        }
 
-    let currentRevision = 0;
-    if (current.exists) {
-      const projection = current.data();
-      if (!isArrestPosseCalculationResult(projection, calculation.sessionId)) {
-        throw commandError(
-          'failed-precondition',
-          'The current arrest calculation is malformed; refresh the facilitator console.',
-          'malformed-input',
+        const [census, secret, players] = await Promise.all([
+          tx.get(censusRef), tx.get(secretRef), tx.get(playersRef),
+        ]);
+        const censusRevision = census.get('revision');
+        if (!census.exists || census.get('type') !== 'loyalty-census' ||
+            !Number.isSafeInteger(censusRevision) || (censusRevision as number) < 0) {
+          throw commandError(
+            'failed-precondition',
+            'The facilitator loyalty census is unavailable or malformed; refresh before calculating.',
+            'malformed-input',
+          );
+        }
+        const censusEntries = storedLoyaltyCensusEntries(census);
+        if (!censusEntries) {
+          throw commandError(
+            'failed-precondition',
+            'The facilitator loyalty census is malformed; refresh before calculating.',
+            'malformed-input',
+          );
+        }
+        const censusTarget = censusEntries.find((entry) => entry.uid === calculation.targetUid);
+        const authoritativeTarget = loyaltyCensusEntryFromSecret(
+          secret, players.docs, sessionActiveRoleIds(authority.session),
         );
-      }
-      currentRevision = projection.revision;
-    }
-    if (currentRevision !== calculation.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'The arrest calculation changed. Wait for the live facilitator readout and try again.',
-        'stale-revision',
-      );
-    }
-    if (currentRevision >= Number.MAX_SAFE_INTEGER) {
-      throw commandError(
-        'failed-precondition',
-        'The arrest calculation revision cannot advance safely.',
-        'malformed-input',
-      );
-    }
+        if (!censusTarget || !authoritativeTarget ||
+            censusTarget.kind !== authoritativeTarget.kind ||
+            censusTarget.suspicion !== authoritativeTarget.suspicion ||
+            !Number.isSafeInteger(authoritativeTarget.suspicion) ||
+            (authoritativeTarget.suspicion as number) < 0) {
+          throw commandError(
+            'failed-precondition',
+            'The selected player has no matching current loyalty record; refresh the facilitator census.',
+            'conflict',
+          );
+        }
 
-    const [census, secret, players] = await Promise.all([
-      tx.get(censusRef), tx.get(secretRef), tx.get(playersRef),
-    ]);
-    const censusRevision = census.get('revision');
-    if (!census.exists || census.get('type') !== 'loyalty-census' ||
-        !Number.isSafeInteger(censusRevision) || (censusRevision as number) < 0) {
-      throw commandError(
-        'failed-precondition',
-        'The facilitator loyalty census is unavailable or malformed; refresh before calculating.',
-        'malformed-input',
-      );
-    }
-    const censusEntries = storedLoyaltyCensusEntries(census);
-    if (!censusEntries) {
-      throw commandError(
-        'failed-precondition',
-        'The facilitator loyalty census is malformed; refresh before calculating.',
-        'malformed-input',
-      );
-    }
-    const censusTarget = censusEntries.find((entry) => entry.uid === calculation.targetUid);
-    const authoritativeTarget = loyaltyCensusEntryFromSecret(
-      secret, players.docs, sessionActiveRoleIds(authority.session),
-    );
-    if (!censusTarget || !authoritativeTarget ||
-        censusTarget.kind !== authoritativeTarget.kind ||
-        censusTarget.suspicion !== authoritativeTarget.suspicion ||
-        !Number.isSafeInteger(authoritativeTarget.suspicion) ||
-        (authoritativeTarget.suspicion as number) < 0) {
-      throw commandError(
-        'failed-precondition',
-        'The selected player has no matching current loyalty record; refresh the facilitator census.',
-        'conflict',
-      );
-    }
-
-    const nextRevision = currentRevision + 1;
-    let requiredPlayers: number;
-    try {
-      requiredPlayers = calculateArrestPosseSize(
-        authoritativeTarget.suspicion, calculation.defenders, calculation.adjustment,
-      );
-    } catch {
-      throw commandError(
-        'failed-precondition',
-        'The arrest count exceeds the supported integer range; check the defender count.',
-        'malformed-input',
-      );
-    }
-    const result: ArrestPosseCalculationResult = {
-      type: 'arrest-posse-calculation',
-      sessionId: calculation.sessionId,
-      revision: nextRevision,
-      requestId: calculation.requestId,
-      targetUid: calculation.targetUid,
-      defenders: calculation.defenders,
-      ...(calculation.adjustment === undefined ? {} : { adjustment: calculation.adjustment }),
-      requiredPlayers,
-      censusRevision: censusRevision as number,
-    };
-    tx.set(currentRef, result);
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+        const nextRevision = currentRevision + 1;
+        let requiredPlayers: number;
+        try {
+          requiredPlayers = calculateArrestPosseSize(
+            authoritativeTarget.suspicion, calculation.defenders, calculation.adjustment,
+          );
+        } catch {
+          throw commandError(
+            'failed-precondition',
+            'The arrest count exceeds the supported integer range; check the defender count.',
+            'malformed-input',
+          );
+        }
+        const result: ArrestPosseCalculationResult = {
+          type: 'arrest-posse-calculation',
+          sessionId: calculation.sessionId,
+          revision: nextRevision,
+          requestId: calculation.requestId,
+          targetUid: calculation.targetUid,
+          defenders: calculation.defenders,
+          ...(calculation.adjustment === undefined ? {} : { adjustment: calculation.adjustment }),
+          requiredPlayers,
+          censusRevision: censusRevision as number,
+        };
+        return { kind: 'commit', reply: result, writes: [{ kind: 'set', reference: currentRef, fields: result }] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -13070,7 +13073,6 @@ export const resolveArrestPosse = onCall<{
   const censusRef = db.doc(`sessions/${command.sessionId}/loyaltyCensus/current`);
   const playersRef = db.collection(`sessions/${command.sessionId}/players`);
   const caseRef = db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}`);
-  const receiptRef = commandReceiptRef(command.sessionId, command.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'resolve-arrest-posse', sessionId: command.sessionId, requestId: command.requestId,
     actorUid: uid, instanceId: command.instanceId, expectedRevision: command.expectedRevision,
@@ -13079,88 +13081,107 @@ export const resolveArrestPosse = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ArrestPosseOutcomeResult> => {
-    const [authority, current, target, secret, census, players, currentCase, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, command.sessionId, uid, command.instanceId),
+    const [authority, current, target, secret, census, players, currentCase] = await Promise.all([
+      readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
       tx.get(currentRef), tx.get(targetRef), tx.get(secretRef), tx.get(censusRef),
-      tx.get(playersRef), tx.get(caseRef), tx.get(receiptRef),
+      tx.get(playersRef), tx.get(caseRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is ArrestPosseOutcomeResult => isArrestPosseOutcomeResult(value, command.sessionId),
-      'arrest-posse resolution');
-    if (replay) return replay;
-    await rejectForeignLegacyM1Command(tx, command.sessionId, command.requestId, 'arrest-posse resolution', []);
-    requireActiveGameplayPhase(authority.session);
     const turn = sessionTurn(authority.session.get('currentTurn'));
-    if (turn !== command.expectedCycle) {
-      throw commandError('failed-precondition', 'The cycle changed. Refresh the current posse calculation.', 'stale-revision');
-    }
     const calculation = current.exists ? current.data() : undefined;
-    if (!isArrestPosseCalculationResult(calculation, command.sessionId) ||
-        calculation.revision !== command.expectedRevision || calculation.targetUid !== command.targetUid) {
-      throw commandError('failed-precondition', 'Calculate the current posse for this target before resolving attendance.', 'stale-revision');
-    }
-    const censusRevision = census.get('revision');
-    const entries = census.exists ? storedLoyaltyCensusEntries(census) : undefined;
-    const censusTarget = entries?.find((entry) => entry.uid === command.targetUid);
-    const authoritativeTarget = loyaltyCensusEntryFromSecret(
-      secret, players.docs, sessionActiveRoleIds(authority.session),
-    );
-    if (!Number.isSafeInteger(censusRevision) || censusRevision !== calculation.censusRevision ||
-        !censusTarget || !authoritativeTarget || censusTarget.kind !== authoritativeTarget.kind ||
-        censusTarget.suspicion !== authoritativeTarget.suspicion || !isActivePlayer(target) ||
-        target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'The selected player or facilitator census changed; recalculate the posse.', 'conflict');
-    }
-    if (currentCase.exists) {
-      const rawCase = currentCase.data();
-      if (!isRecord(rawCase) || rawCase.type !== 'arrest-case' ||
-          rawCase.sessionId !== command.sessionId || rawCase.targetUid !== command.targetUid ||
-          !Number.isSafeInteger(rawCase.revision) || (rawCase.revision as number) < 1 ||
-          !['not-arrested', 'released', 'executed', 'facilitator-resolution'].includes(String(rawCase.status))) {
-        throw commandError('failed-precondition', 'The current prisoner case must be resolved before another attempt.', 'conflict');
-      }
-      if ((rawCase.status === 'not-arrested' || rawCase.status === 'released') &&
-          (rawCase.revision as number) >= Number.MAX_SAFE_INTEGER) {
-        throw commandError('failed-precondition', 'The arrest-case revision cannot advance safely.', 'malformed-input');
-      }
-      if (rawCase.status === 'executed' || rawCase.status === 'facilitator-resolution') {
-        throw commandError('failed-precondition', 'This player already has a terminal arrest outcome.', 'conflict');
-      }
-    }
-    const livePlayerUids = new Set(players.docs.filter((player) => player.id !== command.targetUid &&
-      isActivePlayer(player) && player.get('role') === 'player' && player.get('replacementStatus') == null)
-      .map((player) => player.id));
-    if (command.presentPlayerUids.some((presentUid) => !livePlayerUids.has(presentUid))) {
-      throw commandError('failed-precondition', 'Every posse member must be a current connected player.', 'conflict');
-    }
-    const outcome = resolveArrestOutcome(calculation.requiredPlayers, command.presentPlayerUids.length);
-    const oldCaseRevision = currentCase.exists ? currentCase.get('revision') as number : 0;
-    if (oldCaseRevision >= Number.MAX_SAFE_INTEGER || turn >= Number.MAX_SAFE_INTEGER && outcome === 'arrested') {
-      throw commandError('failed-precondition', 'The arrest-cycle record cannot advance safely.', 'malformed-input');
-    }
-    const deadlineCycle = outcome === 'arrested' ? turn + 1 : undefined;
-    const nextRevision = oldCaseRevision + 1;
-    const result: ArrestPosseOutcomeResult = {
-      status: 'committed', type: 'arrest-posse-outcome', sessionId: command.sessionId,
-      requestId: command.requestId, turn, revision: nextRevision, targetUid: command.targetUid,
-      requiredPlayers: calculation.requiredPlayers, presentPlayers: command.presentPlayerUids.length,
-      outcome, ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
-    };
-    tx.set(caseRef, {
-      type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
-      status: outcome === 'arrested' ? 'pending-resolution' : 'not-arrested', outcome,
-      turn, revision: nextRevision, requiredPlayers: calculation.requiredPlayers,
-      presentPlayers: command.presentPlayerUids.length,
-      ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
-      createdBy: uid, requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
+    const calculated = isArrestPosseCalculationResult(calculation, command.sessionId) &&
+      calculation.targetUid === command.targetUid ? calculation : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolveArrestPosse',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (turn !== command.expectedCycle) {
+            throw commandError('failed-precondition', 'The cycle changed. Refresh the current posse calculation.', 'stale-revision');
+          }
+        },
+        revision: {
+          // A missing or other-target calculation is stale for every expected revision.
+          current: calculated?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Calculate the current posse for this target before resolving attendance.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'arrest-posse resolution',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArrestPosseOutcomeResult => isArrestPosseOutcomeResult(value, command.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<ArrestPosseOutcomeResult> => {
+        if (!calculated) throw new Error('A current arrest-posse calculation passed the revision rule.');
+        const checkedAt = new Date();
+        const censusRevision = census.get('revision');
+        const entries = census.exists ? storedLoyaltyCensusEntries(census) : undefined;
+        const censusTarget = entries?.find((entry) => entry.uid === command.targetUid);
+        const authoritativeTarget = loyaltyCensusEntryFromSecret(
+          secret, players.docs, sessionActiveRoleIds(authority.session),
+        );
+        if (!Number.isSafeInteger(censusRevision) || censusRevision !== calculated.censusRevision ||
+            !censusTarget || !authoritativeTarget || censusTarget.kind !== authoritativeTarget.kind ||
+            censusTarget.suspicion !== authoritativeTarget.suspicion ||
+            !playerRecordMeets(['active-player', 'player-role'], target, checkedAt)) {
+          throw commandError('failed-precondition', 'The selected player or facilitator census changed; recalculate the posse.', 'conflict');
+        }
+        if (currentCase.exists) {
+          const rawCase = currentCase.data();
+          if (!isRecord(rawCase) || rawCase.type !== 'arrest-case' ||
+              rawCase.sessionId !== command.sessionId || rawCase.targetUid !== command.targetUid ||
+              !Number.isSafeInteger(rawCase.revision) || (rawCase.revision as number) < 1 ||
+              !['not-arrested', 'released', 'executed', 'facilitator-resolution'].includes(String(rawCase.status))) {
+            throw commandError('failed-precondition', 'The current prisoner case must be resolved before another attempt.', 'conflict');
+          }
+          if ((rawCase.status === 'not-arrested' || rawCase.status === 'released') &&
+              (rawCase.revision as number) >= Number.MAX_SAFE_INTEGER) {
+            throw commandError('failed-precondition', 'The arrest-case revision cannot advance safely.', 'malformed-input');
+          }
+          if (rawCase.status === 'executed' || rawCase.status === 'facilitator-resolution') {
+            throw commandError('failed-precondition', 'This player already has a terminal arrest outcome.', 'conflict');
+          }
+        }
+        const livePlayerUids = new Set(players.docs.filter((player) => player.id !== command.targetUid &&
+          playerRecordMeets(['active-player', 'player-role'], player, checkedAt) && player.get('replacementStatus') == null)
+          .map((player) => player.id));
+        if (command.presentPlayerUids.some((presentUid) => !livePlayerUids.has(presentUid))) {
+          throw commandError('failed-precondition', 'Every posse member must be a current connected player.', 'conflict');
+        }
+        const outcome = resolveArrestOutcome(calculated.requiredPlayers, command.presentPlayerUids.length);
+        const oldCaseRevision = currentCase.exists ? currentCase.get('revision') as number : 0;
+        if (oldCaseRevision >= Number.MAX_SAFE_INTEGER || turn >= Number.MAX_SAFE_INTEGER && outcome === 'arrested') {
+          throw commandError('failed-precondition', 'The arrest-cycle record cannot advance safely.', 'malformed-input');
+        }
+        const deadlineCycle = outcome === 'arrested' ? turn + 1 : undefined;
+        const nextRevision = oldCaseRevision + 1;
+        const result: ArrestPosseOutcomeResult = {
+          status: 'committed', type: 'arrest-posse-outcome', sessionId: command.sessionId,
+          requestId: command.requestId, turn, revision: nextRevision, targetUid: command.targetUid,
+          requiredPlayers: calculated.requiredPlayers, presentPlayers: command.presentPlayerUids.length,
+          outcome, ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
+        };
+        return { kind: 'commit', reply: result, writes: [
+        { kind: 'set', reference: caseRef, fields: {
+          type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
+          status: outcome === 'arrested' ? 'pending-resolution' : 'not-arrested', outcome,
+          turn, revision: nextRevision, requiredPlayers: calculated.requiredPlayers,
+          presentPlayers: command.presentPlayerUids.length,
+          ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
+          createdBy: uid, requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
+        } },
+        { kind: 'set', reference: db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}/audit/${command.requestId}`), fields: {
+          type: 'arrest-posse-attendance-audit', targetUid: command.targetUid, actorUid: uid,
+          requestId: command.requestId, turn, requiredPlayers: calculated.requiredPlayers,
+          presentPlayerUids: [...command.presentPlayerUids], outcome, createdAt: FieldValue.serverTimestamp(),
+        } },
+        ] };
+      },
     });
-    tx.set(db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}/audit/${command.requestId}`), {
-      type: 'arrest-posse-attendance-audit', targetUid: command.targetUid, actorUid: uid,
-      requestId: command.requestId, turn, requiredPlayers: calculation.requiredPlayers,
-      presentPlayerUids: [...command.presentPlayerUids], outcome, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -13241,7 +13262,6 @@ export const resolveArrestCaseDisposition = onCall<{
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
   const caseRef = db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}`);
   const eligibilityRef = db.doc(`sessions/${command.sessionId}/replacementEligibility/${command.targetUid}`);
-  const receiptRef = commandReceiptRef(command.sessionId, command.requestId);
   const auditRef = db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}/audit/${command.requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'resolve-arrest-case-disposition', sessionId: command.sessionId,
@@ -13252,96 +13272,115 @@ export const resolveArrestCaseDisposition = onCall<{
       ruling: command.ruling ?? null },
   };
   return db.runTransaction(async (tx): Promise<ArrestCaseDispositionResult> => {
-    const [authority, currentCase, eligibility, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, command.sessionId, uid, command.instanceId),
-      tx.get(caseRef), tx.get(eligibilityRef), tx.get(receiptRef), tx.get(auditRef),
+    const [authority, currentCase, eligibility, audit] = await Promise.all([
+      readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
+      tx.get(caseRef), tx.get(eligibilityRef), tx.get(auditRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is ArrestCaseDispositionResult => isArrestCaseDispositionResult(value, command.sessionId),
-      'arrest-case disposition');
-    if (replay) return replay;
-    await rejectForeignLegacyM1Command(tx, command.sessionId, command.requestId, 'arrest-case disposition', []);
-    if (audit.exists) rejectLegacyEventReplay('arrest-case disposition');
-    requireActiveGameplayPhase(authority.session);
     const currentTurn = sessionTurn(authority.session.get('currentTurn'));
     const setupRevisionBefore = setupRevision(authority.session);
-    if (currentTurn !== command.expectedCycle || setupRevisionBefore !== command.expectedSetupRevision) {
-      throw commandError('failed-precondition', 'The current cycle or setup changed; refresh the prisoner case.', 'stale-revision');
-    }
     const stored = currentCase.exists ? currentCase.data() : undefined;
     const deadlineCycle = isRecord(stored) ? stored.deadlineCycle : undefined;
     const caseRevision = isRecord(stored) ? stored.revision : undefined;
-    if (!isRecord(stored) || stored.type !== 'arrest-case' || stored.sessionId !== command.sessionId ||
-        stored.targetUid !== command.targetUid || stored.status !== 'pending-resolution' || stored.outcome !== 'arrested' ||
-        !Number.isSafeInteger(deadlineCycle) || (deadlineCycle as number) < 2 ||
-        !Number.isSafeInteger(caseRevision) || caseRevision !== command.expectedRevision ||
-        (caseRevision as number) >= Number.MAX_SAFE_INTEGER) {
-      throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
-    }
-    if (currentTurn < (deadlineCycle as number)) {
-      throw commandError('failed-precondition', 'The prisoner outcome is due in the next Team Phase; keep the case pending.', 'invalid-phase');
-    }
-    const phase = turnPhaseState(authority.session.get('turnPhase'));
-    const deadlineOpen = currentTurn === deadlineCycle && phase?.turn === currentTurn &&
-      phase.airspace.state === 'restricted' && phase.timerPause === undefined &&
-      Date.now() < Date.parse(phase.teamPhaseEndsAt);
-    if (!deadlineOpen && (command.disposition !== 'facilitator-resolution' || !command.ruling)) {
-      throw commandError('failed-precondition',
-        'After the next Team Phase deadline, record a reasoned facilitator resolution.', 'invalid-phase');
-    }
-    let eligibilityRevision: number | undefined;
-    let setupRevisionAfter = setupRevisionBefore;
-    if (command.disposition === 'executed') {
-      if (setupRevisionBefore >= Number.MAX_SAFE_INTEGER) {
-        throw commandError('failed-precondition', 'The session setup revision cannot advance safely.', 'malformed-input');
-      }
-      const priorRevision = eligibility.exists ? eligibility.get('revision') : 0;
-      if (!Number.isSafeInteger(priorRevision) || (priorRevision as number) < 0 ||
-          (priorRevision as number) >= Number.MAX_SAFE_INTEGER ||
-          eligibility.exists && (eligibility.get('sessionId') !== command.sessionId ||
-            eligibility.get('targetUid') !== command.targetUid || typeof eligibility.get('eligible') !== 'boolean' ||
-            !isReplacementEligibilityReason(eligibility.get('reason')))) {
-        throw commandError('failed-precondition', 'The arrested replacement-eligibility record is malformed.', 'malformed-input');
-      }
-      eligibilityRevision = (priorRevision as number) + 1;
-      setupRevisionAfter += 1;
-    }
-    const result: ArrestCaseDispositionResult = {
-      status: 'committed', type: 'arrest-case-disposition', sessionId: command.sessionId,
-      requestId: command.requestId, targetUid: command.targetUid, turn: currentTurn,
-      revision: (caseRevision as number) + 1, deadlineCycle: deadlineCycle as number,
-      deadlineMet: deadlineOpen, disposition: command.disposition, setupRevision: setupRevisionAfter,
-      ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
-      ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
-    };
-    tx.set(caseRef, {
-      type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
-      status: command.disposition, outcome: 'arrested', turn: stored.turn,
-      revision: result.revision, requiredPlayers: stored.requiredPlayers,
-      presentPlayers: stored.presentPlayers, deadlineCycle: deadlineCycle as number,
-      createdBy: stored.createdBy,
-      ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
-      requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (command.disposition === 'executed' && eligibilityRevision !== undefined) {
-      tx.set(eligibilityRef, {
-        sessionId: command.sessionId, targetUid: command.targetUid, reason: 'arrested', eligible: true,
-        revision: eligibilityRevision, actorUid: uid, requestId: command.requestId,
-        recordedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.update(sessionRef, { setupRevision: setupRevisionAfter, updatedAt: FieldValue.serverTimestamp() });
-    }
-    tx.set(auditRef, {
-      type: 'arrest-case-disposition-audit', sessionId: command.sessionId,
-      targetUid: command.targetUid, requestId: command.requestId, actorUid: uid,
-      disposition: command.disposition, turn: currentTurn, deadlineCycle: deadlineCycle as number,
-      deadlineMet: deadlineOpen, expectedRevision: command.expectedRevision,
-      ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
-      ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
+    const pendingCase = isRecord(stored) && stored.type === 'arrest-case' && stored.sessionId === command.sessionId &&
+      stored.targetUid === command.targetUid && stored.status === 'pending-resolution' && stored.outcome === 'arrested' &&
+      Number.isSafeInteger(deadlineCycle) && (deadlineCycle as number) >= 2 &&
+      Number.isSafeInteger(caseRevision) && (caseRevision as number) < Number.MAX_SAFE_INTEGER ? stored : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolveArrestCaseDisposition',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('arrest-case disposition');
+          requireActiveGameplayPhase(authority.session);
+          if (currentTurn !== command.expectedCycle || setupRevisionBefore !== command.expectedSetupRevision) {
+            throw commandError('failed-precondition', 'The current cycle or setup changed; refresh the prisoner case.', 'stale-revision');
+          }
+        },
+        revision: {
+          // A case that is not pending has no revision this disposition can match.
+          current: pendingCase ? caseRevision as number : -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
+          },
+        },
+      },
+      fingerprint,
+      label: 'arrest-case disposition',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArrestCaseDispositionResult => isArrestCaseDispositionResult(value, command.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<ArrestCaseDispositionResult> => {
+        if (!pendingCase) {
+          throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
+        }
+        if (currentTurn < (deadlineCycle as number)) {
+          throw commandError('failed-precondition', 'The prisoner outcome is due in the next Team Phase; keep the case pending.', 'invalid-phase');
+        }
+        const phase = turnPhaseState(authority.session.get('turnPhase'));
+        const deadlineOpen = currentTurn === deadlineCycle && phase?.turn === currentTurn &&
+          phase.airspace.state === 'restricted' && phase.timerPause === undefined &&
+          Date.now() < Date.parse(phase.teamPhaseEndsAt);
+        if (!deadlineOpen && (command.disposition !== 'facilitator-resolution' || !command.ruling)) {
+          throw commandError('failed-precondition',
+            'After the next Team Phase deadline, record a reasoned facilitator resolution.', 'invalid-phase');
+        }
+        let eligibilityRevision: number | undefined;
+        let setupRevisionAfter = setupRevisionBefore;
+        if (command.disposition === 'executed') {
+          if (setupRevisionBefore >= Number.MAX_SAFE_INTEGER) {
+            throw commandError('failed-precondition', 'The session setup revision cannot advance safely.', 'malformed-input');
+          }
+          const priorRevision = eligibility.exists ? eligibility.get('revision') : 0;
+          if (!Number.isSafeInteger(priorRevision) || (priorRevision as number) < 0 ||
+              (priorRevision as number) >= Number.MAX_SAFE_INTEGER ||
+              eligibility.exists && (eligibility.get('sessionId') !== command.sessionId ||
+                eligibility.get('targetUid') !== command.targetUid || typeof eligibility.get('eligible') !== 'boolean' ||
+                !isReplacementEligibilityReason(eligibility.get('reason')))) {
+            throw commandError('failed-precondition', 'The arrested replacement-eligibility record is malformed.', 'malformed-input');
+          }
+          eligibilityRevision = (priorRevision as number) + 1;
+          setupRevisionAfter += 1;
+        }
+        const result: ArrestCaseDispositionResult = {
+          status: 'committed', type: 'arrest-case-disposition', sessionId: command.sessionId,
+          requestId: command.requestId, targetUid: command.targetUid, turn: currentTurn,
+          revision: (caseRevision as number) + 1, deadlineCycle: deadlineCycle as number,
+          deadlineMet: deadlineOpen, disposition: command.disposition, setupRevision: setupRevisionAfter,
+          ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
+          ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
+        };
+        const writes: CommandWrite[] = [{ kind: 'set', reference: caseRef, fields: {
+          type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
+          status: command.disposition, outcome: 'arrested', turn: pendingCase.turn,
+          revision: result.revision, requiredPlayers: pendingCase.requiredPlayers,
+          presentPlayers: pendingCase.presentPlayers, deadlineCycle: deadlineCycle as number,
+          createdBy: pendingCase.createdBy,
+          ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
+          requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
+        } }];
+        if (command.disposition === 'executed' && eligibilityRevision !== undefined) {
+          writes.push({ kind: 'set', reference: eligibilityRef, fields: {
+            sessionId: command.sessionId, targetUid: command.targetUid, reason: 'arrested', eligible: true,
+            revision: eligibilityRevision, actorUid: uid, requestId: command.requestId,
+            recordedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
+          } });
+          writes.push({ kind: 'update', reference: sessionRef,
+            fields: { setupRevision: setupRevisionAfter, updatedAt: FieldValue.serverTimestamp() } });
+        }
+        writes.push({ kind: 'set', reference: auditRef, fields: {
+          type: 'arrest-case-disposition-audit', sessionId: command.sessionId,
+          targetUid: command.targetUid, requestId: command.requestId, actorUid: uid,
+          disposition: command.disposition, turn: currentTurn, deadlineCycle: deadlineCycle as number,
+          deadlineMet: deadlineOpen, expectedRevision: command.expectedRevision,
+          ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
+          ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
+          createdAt: FieldValue.serverTimestamp(),
+        } });
+        return { kind: 'commit', reply: result, writes };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -27385,6 +27424,35 @@ function politicsActorWording(
 ): Readonly<Partial<Record<AdmissionDenial, string>>> {
   return Object.fromEntries(denials.map((denial) => [denial, message]));
 }
+
+/**
+ * Read the session, caller and presented GM instance for a facilitator action
+ * on the command-receipt module, which decides admission from them.
+ */
+async function readFacilitatorActor(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  instanceId: string,
+): Promise<{ session: DocumentSnapshot; player: DocumentSnapshot; instance: DocumentSnapshot }> {
+  const [session, player, instance] = await Promise.all([
+    tx.get(db.doc(`sessions/${sessionId}`)),
+    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+  ]);
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  return { session, player, instance };
+}
+
+/** The admission a facilitator action declares, keeping its existing refusal. */
+function facilitatorAdmissionActor(
+  uid: string,
+  authority: { player: DocumentSnapshot; instance: DocumentSnapshot },
+) {
+  return { uid, player: authority.player, facilitatorInstance: authority.instance, now: new Date() };
+}
+
+const FACILITATOR_INSTANCE_REQUIRED = 'An active facilitator instance is required.';
 
 /**
  * The Wolf Commander authority a declared active player-role path cannot
