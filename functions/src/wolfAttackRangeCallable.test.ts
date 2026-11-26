@@ -1749,6 +1749,43 @@ it('reads casualty alert audiences before any final boarding write under Firesto
   });
 });
 
+async function resolveBoardingWithOpenWindowEndingIn(milliseconds: number): Promise<Fields> {
+  openBoardingFixture();
+  entropy.randomInt.mockReturnValue(0);
+  await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'boarding-window',
+    expectedTurn: 1, expectedRevision: 10, targetShipId: 'aegis', securityTeams: 0 }));
+  // Automatic resolution continues after the crew's last choice, so it can
+  // finish on either side of the open window's deadline.
+  const session = testState.documents.get('sessions/s1')!;
+  const openAirspaceEndsAt = Date.now() + milliseconds;
+  put('sessions/s1', { ...session, turnPhase: { ...session.turnPhase as Fields,
+    teamPhaseEndsAt: new Date(openAirspaceEndsAt - 600000).toISOString(),
+    openAirspaceEndsAt: new Date(openAirspaceEndsAt).toISOString() } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current'))
+    .toMatchObject({ status: 'resolved', airspaceLocked: false });
+  return testState.documents.get('sessions/s1')!;
+}
+
+it('announces AIRSPACE OPEN when a Wolf attack resolves inside the open window', async () => {
+  const session = await resolveBoardingWithOpenWindowEndingIn(300000);
+  expect(session).toMatchObject({
+    turnPhase: { airspace: { state: 'lifted' } },
+    fleetTicker: { current: { sourceId: 'wolf-attack-airspace-reopened:1', text: 'AIRSPACE CONTROL // AIRSPACE OPEN' } },
+  });
+});
+
+it('keeps AIRSPACE CLOSED when a Wolf attack resolves after the open window has ended', async () => {
+  const session = await resolveBoardingWithOpenWindowEndingIn(-60000);
+  expect(session).toMatchObject({
+    turnPhase: { airspace: { state: 'lifted' } },
+    fleetTicker: { current: { sourceId: 'airspace:1:restricted', text: 'AIRSPACE CONTROL // AIRSPACE CLOSED' } },
+  });
+  const { queued } = session.fleetTicker as { queued: Array<{ text: string }> };
+  expect(queued.map(({ text }) => text)).not.toContain('AIRSPACE CONTROL // AIRSPACE OPEN');
+});
+
 it('bounds the boarding choice by current resources and holds it during a session pause', async () => {
   openBoardingFixture();
   await expect(commitWolfBoardingDefenceChoice.run(request({

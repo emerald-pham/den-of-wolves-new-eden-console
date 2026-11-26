@@ -3358,17 +3358,20 @@ it('settles a single-player demo whose Cycle 1 window lapsed while its device sl
       airspace: { state: 'lifted' },
     },
   });
-  // The lift announces like an ordinary session's. Suppressing AIRSPACE OPEN here
-  // could not hold: the next presence heartbeat's ATC baseline publishes the
-  // entry for the authoritative 'lifted' state anyway.
+  // The window closed at 12:30, so the lift never announces AIRSPACE OPEN. The
+  // ticker keeps the closed state, which the presence heartbeat's ATC baseline
+  // also reads for a lifted window past its deadline.
   expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
     turnPhase: expect.objectContaining({
       airspace: expect.objectContaining({ state: 'lifted', tickerActive: true }),
     }),
     fleetTicker: expect.objectContaining({
-      current: expect.objectContaining({ sourceId: 'airspace:1:lifted', text: 'AIRSPACE CONTROL // AIRSPACE OPEN' }),
+      current: expect.objectContaining({ sourceId: 'airspace:1:restricted', text: 'AIRSPACE CONTROL // AIRSPACE CLOSED' }),
     }),
   }));
+  const [, written] = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')!;
+  const { queued } = (written as { fleetTicker: { queued: Array<{ text: string }> } }).fleetTicker;
+  expect(queued.map(({ text }) => text)).not.toContain('AIRSPACE CONTROL // AIRSPACE OPEN');
 });
 
 it('keeps an overrunning Wolf attack locked through Team Phase while automatic resolution continues', async () => {

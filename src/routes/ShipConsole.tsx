@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import ShipSpecifications from '@/components/ShipSpecifications';
 import PopulationTrack from '@/components/PopulationTrack';
+import { vesselTitleStyle } from '@/components/vesselTitleStyle';
 import FleetConsoleWorkspace from '@/components/FleetConsoleWorkspace';
 import FleetAlertControl from '@/components/FleetAlertControl';
 import PursuitTracker from '@/components/PursuitTracker';
@@ -494,7 +495,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
         <p className="ship-console__nation">
           {SHIP_ORIGIN_LABELS[ship.origin]} // {ship.nation} // {ship.nationShort}
         </p>
-        <h1 className="ship-console__name" id="ship-name">{ship.name}</h1>
+        <h1 className="ship-console__name" id="ship-name" style={vesselTitleStyle(ship.name)}>{ship.name}</h1>
         <p className="ship-console__type">{ship.vesselType}</p>
         <p className="ship-console__description">{ship.description}</p>
         {observer && (

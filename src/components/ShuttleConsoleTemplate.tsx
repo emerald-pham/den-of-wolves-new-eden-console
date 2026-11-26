@@ -4,6 +4,7 @@ import PressConfetti from './PressConfetti';
 import PressDispatch from './PressDispatch';
 import RoleAssignment from './RoleAssignment';
 import RoleConsoleTemplate from './RoleConsoleTemplate';
+import { vesselTitleStyle } from './vesselTitleStyle';
 import HummingbirdHarvest from './HummingbirdHarvest';
 import PhiliaRepairPanel from './PhiliaRepairPanel';
 import MacawRepairPanel from './MacawRepairPanel';
@@ -120,7 +121,7 @@ export default function ShuttleConsoleTemplate({
           <Link className="ship-console__back cic-text-button" to="/console" aria-label="Leave shuttle">Leave shuttle</Link>
         )}
         <p className="ship-console__nation">{shuttle.operator} // {shuttle.operatorShort}</p>
-        <h1 className="ship-console__name" id="shuttle-name">{shuttle.consoleName}</h1>
+        <h1 className="ship-console__name" id="shuttle-name" style={vesselTitleStyle(shuttle.consoleName)}>{shuttle.consoleName}</h1>
         <p className="ship-console__type">{shuttle.vesselType}</p>
         <p className="ship-console__description">{shuttle.description}</p>
         <RoleAssignment value={`${captainName} // Captain`} />
