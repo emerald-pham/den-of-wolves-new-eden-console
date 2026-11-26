@@ -1107,8 +1107,19 @@ its own.
 Enlarged text gets the width on phones. Inside console pages, nested gutters
 stop growing past their default-text size (`min(1rem, 16px)`, which equals the
 rem value at the default root) and long words wrap inside the
-`.console-workspace` frame. `npm run test:console-text:browser` checks a
-shuttle and a ship console at 390x844 with a 32px root font.
+`.console-workspace` frame. The engine never hyphenates uppercase words, so
+whole words are kept rather than relying on `hyphens: auto`: on phones, display
+headings and maintenance select text stop growing at a `vw` size that equals
+their rem size at 320px, so they never shrink at default text. The jump drive is
+a `jump-drive` inline-size container measured in rem: when enlarged text no
+longer fits, its stage labels stack in place along the rail, its status readouts
+take one column and its title takes its own line. When a narrow phone cannot
+hold four 44px digit steppers in a row, they wrap two by two. The ration table
+keeps whole header words and scrolls inside its own frame. Select placeholders
+stay short (`Choose ship`, `Choose player`) so a closed select shows the whole
+choice. `npm run test:console-text:browser` checks two shuttle consoles and a
+ship console at 390x844 with a 32px root font, and select choices, whole words
+and the digit bank at default text on 390px and 320px phones.
 
 ### Mobile session ticket occupancy
 
