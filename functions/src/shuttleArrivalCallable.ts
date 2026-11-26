@@ -186,6 +186,15 @@ export function createCompleteShuttleArrivalCallable() {
             throw new HttpsError('permission-denied', CONNECTED_HOLDER_REFUSAL);
           }
         },
+        // The declared holder rule: the shuttle control and the transit, with the
+        // refusal the arrival step always gave.
+        authorizeAfterReceipt: () => {
+          const transit = authorityOf()?.transit;
+          if (controls?.[data.shuttleId]?.holderUid !== uid || (transit && transit.holderUid !== uid)) {
+            throw commandError('failed-precondition',
+              'The shuttle arrival authority changed; refresh before completing arrival.', 'conflict');
+          }
+        },
         preconditions: () => {
           if (proposedEvent.exists) {
             throw commandError('failed-precondition', 'The shuttle arrival event already exists without its receipt.', 'conflict');

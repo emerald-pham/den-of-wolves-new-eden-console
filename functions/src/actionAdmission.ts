@@ -443,9 +443,6 @@ export const ACTION_ADMISSION = {
       'airspace-closed timer ends and while the timer is not paused; idempotent once lifted.',
   },
   beginShuttleTransit: {
-    // The shuttle holder is checked by the domain step of a new command, with
-    // the failed-precondition conflict it always gave; a former holder still
-    // reads back a command they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
     revision: 'required',
@@ -454,6 +451,9 @@ export const ACTION_ADMISSION = {
       'craft not committed to a mission; expectedDepartureRequestId and expectedCycle also ' +
       'compared.',
     handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
+    actorAfterReceipt: 'The holder of both the shuttle control and its pending departure, refused with the ' +
+      'failed-precondition conflict its domain step always gave; a former holder still reads back a command ' +
+      'they committed.',
   },
   buildEndeavourScienceDevice: {
     // An escaping Scientist is refused with permission-denied in the handler's
@@ -726,7 +726,6 @@ export const ACTION_ADMISSION = {
       'source host in its current fleet group.',
   },
   completeShuttleArrival: {
-    // The holder is checked by a new arrival's domain step, as before.
     actor: [['active-player', 'player-role']],
     wolfAttack: 'holds',
     revision: 'required',
@@ -739,6 +738,9 @@ export const ACTION_ADMISSION = {
       'retargetShuttleTransit do through requirePlayerShipActionAuthority.',
     handlerAuthorization: 'Before the receipt, as before: an escaping player hears the ' +
       'connected-holder refusal (permission-denied).',
+    actorAfterReceipt: 'The holder of both the shuttle control and the transit, refused with the ' +
+      'failed-precondition conflict its arrival step always gave; a former holder still reads back an arrival ' +
+      'they committed.',
   },
   configurePresidentialElection: {
     actor: [['active-player', 'verified-facilitator']],
@@ -962,9 +964,6 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: 'The first path admits only the session owner (ownerUid).',
   },
   evacuateShuttleSurvivorsCommand: {
-    // The shuttle holder is checked by the domain step of a new command, with
-    // the failed-precondition conflict it always gave; a former holder still
-    // reads back a command they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
@@ -973,6 +972,8 @@ export const ACTION_ADMISSION = {
       'phase and expectedCycle; refused while a survivor alert is open on the source or destination ' +
       'ship.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
+    actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict its domain step ' +
+      'always gave; a former holder still reads back a command they committed.',
   },
   exchangeAegisFighterWings: {
     actor: [
@@ -1680,14 +1681,17 @@ export const ACTION_ADMISSION = {
     openQuestion: 'The player path does not refuse an escape state.',
   },
   rechargeHostConsoleFromShuttle: {
-    // The shuttle holder is checked by a new recharge and, with a conflict
-    // reply, by a replay after its receipt is read, as before.
+    // A replay still re-checks the holder, with its conflict reply, after its
+    // receipt is read, as before.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedMaintenanceRevision'],
     callSite: 'Current service-shuttle holder in a fleet group containing the docked host; ' +
       'Coordination phase; expectedCycle also compared; a mismatch returns a stale reply.',
+    actorAfterReceipt: 'The current service-shuttle holder, refused with the failed-precondition conflict a new ' +
+      'recharge always gave; a non-holder\'s stale command is refused, not answered, by the recharge procedure ' +
+      'its stale reply re-runs.',
   },
   reconcileAirspaceClosureTasks: {
     actor: [],
@@ -1760,8 +1764,6 @@ export const ACTION_ADMISSION = {
       'revision.',
   },
   recycleWithBoa: {
-    // The Recycler role and the Boa holder are preconditions of a new
-    // recycling only: a former holder still reads back a recycling they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
@@ -1769,6 +1771,10 @@ export const ACTION_ADMISSION = {
     callSite: 'Assigned Capybara Recycler holding Boa control, fleet group membership, Capybara ' +
       'enabled, live Coordination window; expectedCycle also compared.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
+    actorAfterReceipt: 'The assigned Capybara Recycler, refused with permission-denied, then the current Boa ' +
+      'holder, refused with the failed-precondition conflict its recycling procedure always gave; a former holder ' +
+      'still reads back a recycling they committed, and a stale command from either is refused by the procedure ' +
+      'its stale reply re-runs.',
   },
   refreshWolfAttackDecisionSummaryOnPlayerChange: {
     actor: [],
@@ -1865,8 +1871,6 @@ export const ACTION_ADMISSION = {
       '(replacementStatus).',
   },
   repairConsolesFromBlacksmith: {
-    // The Blacksmith holder is a precondition of a new repair only: a former
-    // holder still reads back a repair they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
@@ -1874,6 +1878,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Current Blacksmith control holder (no named role checked), fleet group containing ' +
       'the docked host, live Coordination window (airspace lifted, no timer pause, before ' +
       'deadline); expectedCycle and expectedHostShipId also compared.',
+    actorAfterReceipt: 'The current Blacksmith holder, refused with the failed-precondition conflict its repair ' +
+      'procedure always gave; a former holder still reads back a repair they committed.',
   },
   repairConsolesFromChacau: {
     // The Engineer console and the Chacau holder are preconditions of a new
@@ -2133,8 +2139,7 @@ export const ACTION_ADMISSION = {
       'required); session not closed or retiring; no other active membership; rate limited.',
   },
   retargetShuttleTransit: {
-    // The holder is checked by a new retarget's domain step, as before; escape
-    // is refused only for a player, so it is the handler's.
+    // Escape is refused only for a player, so it is the handler's.
     actor: [['active-player']],
     wolfAttack: 'holds',
     revision: 'required',
@@ -2146,6 +2151,9 @@ export const ACTION_ADMISSION = {
       'requestShuttleDeparture, beginShuttleTransit and completeShuttleArrival do.',
     handlerAuthorization: 'Before the receipt, as before: a pending replacement and, for role ' +
       'player, an escape are refused, then the SNN Press shuttle while Press is disabled.',
+    actorAfterReceipt: 'The holder of both the shuttle control and its stored transit, refused with the ' +
+      'failed-precondition conflict its domain step always gave; a former holder still reads back a command ' +
+      'they committed.',
   },
   revealAndroidProof: {
     actor: [['active-player', 'player-role']],

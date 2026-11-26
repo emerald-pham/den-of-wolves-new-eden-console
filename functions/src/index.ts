@@ -7732,8 +7732,9 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           !control || !isRecord(fuelled) || !isRecord(cycles) || rechargeLedger === null) {
         throw commandError('failed-precondition', 'The authoritative service-shuttle state is unavailable.', 'conflict');
       }
+      // A shuttle nobody holds; the holder itself is the declared after-receipt rule.
       const currentControl = control[data.shuttleId];
-      if (!currentControl || currentControl.holderUid !== uid) {
+      if (!currentControl) {
         throw commandError('failed-precondition', 'Only the current service-shuttle holder may recharge a console.', 'conflict');
       }
       try {
@@ -7817,6 +7818,12 @@ export const rechargeHostConsoleFromShuttle = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected shuttle holder may recharge a console.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared holder rule, with the refusal a new recharge always gave.
+        authorizeAfterReceipt: () => {
+          if (read().control.holderUid !== uid) {
+            throw commandError('failed-precondition', 'Only the current service-shuttle holder may recharge a console.', 'conflict');
+          }
+        },
         // The maintenance revision, then the control revision: either moved on
         // gives the unstored stale reply.
         revision: {
@@ -8137,6 +8144,12 @@ export const repairConsolesFromBlacksmith = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Blacksmith holder may repair consoles.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared holder rule, with the refusal the repair procedure always gave.
+        authorizeAfterReceipt: () => {
+          if (read().control.holderUid !== uid) {
+            throw commandError('failed-precondition', 'Only the current Blacksmith holder may repair consoles.', 'conflict');
+          }
+        },
         // The repair revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
         revision: {
@@ -8748,7 +8761,8 @@ export const recycleWithBoa = onCall<{
       }
       const groupId = actor.get('fleetGroupId');
       const actorRoleId = actor.get('assignedRoleId');
-      if (!callerGroup || actorRoleId !== 'capybara-recycler') {
+      // The Recycler role itself is the declared after-receipt rule.
+      if (!callerGroup) {
         throw new HttpsError('permission-denied', 'The Capybara Recycler has no Boa recycling authority.');
       }
       const groupSnapshot = callerGroup.snapshot;
@@ -8844,6 +8858,19 @@ export const recycleWithBoa = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Capybara Recycler may use Boa recycling.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared Recycler and Boa holder rule, with the refusals a new
+        // recycling always gave.
+        authorizeAfterReceipt: () => {
+          const { actorRoleId, control } = read();
+          if (actorRoleId !== 'capybara-recycler') {
+            throw new HttpsError('permission-denied', 'The Capybara Recycler has no Boa recycling authority.');
+          }
+          if (control.holderUid !== uid) {
+            throw commandError(
+              'failed-precondition', 'Only the current Capybara Recycler holding Boa may recycle resources.', 'conflict',
+            );
+          }
+        },
         // The recycling revision, then the control revision and cycle: any moved
         // on gives the unstored stale reply.
         revision: {
@@ -9577,6 +9604,13 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
           'Only a connected shuttle holder may evacuate survivors.',
           'Only the current shuttle holder may evacuate survivors.',
         ),
+        // The declared holder rule, with the refusal the domain step always gave.
+        authorizeAfterReceipt: () => {
+          const entry = control?.[data.shuttleId];
+          if (!entry || entry.shuttleId !== data.shuttleId || entry.holderUid !== uid) {
+            throw commandError('failed-precondition', 'Only the current shuttle holder may evacuate survivors.', 'conflict');
+          }
+        },
         preconditions: () => {
           requireActionPhase(session, 'transfer', 'player');
           if (!phase || session.get('phase') !== 'active' ||
@@ -10055,6 +10089,18 @@ export const beginShuttleTransit = onCall<{
           ),
           'wolf-attack-hold': 'Normal shuttle movement is blocked until the Wolf attack is resolved.',
         },
+        // The declared holder rule: the shuttle and its pending departure, with
+        // the refusal the domain step always gave.
+        authorizeAfterReceipt: () => {
+          const departure = departures?.[data.shuttleId];
+          if (!departure || departure.holderUid !== uid || control?.[data.shuttleId]?.holderUid !== uid) {
+            throw commandError(
+              'failed-precondition',
+              'Shuttle departure authority changed; refresh before entering transit.',
+              'conflict',
+            );
+          }
+        },
         preconditions: () => {
           requireMissionMovementAvailable(session, [data.shuttleId]);
           requireActiveGameplayPhase(session);
@@ -10261,6 +10307,18 @@ export const retargetShuttleTransit = onCall<{
         denialWording: {
           'missing-player': connected, 'kicked': connected, 'disconnected': connected, 'stale-presence': connected,
           'wolf-attack-hold': 'Normal shuttle movement is blocked until the Wolf attack is resolved.',
+        },
+        // The declared holder rule: the shuttle control and, when one is stored,
+        // the transit, with the refusal the domain step always gave.
+        authorizeAfterReceipt: () => {
+          const transit = authorityOf()?.transit;
+          if (controls?.[data.shuttleId]?.holderUid !== uid || (transit && transit.holderUid !== uid)) {
+            throw commandError(
+              'failed-precondition',
+              'The shuttle transit authority changed; refresh before retargeting.',
+              'conflict',
+            );
+          }
         },
         preconditions: () => {
           if (proposedEvent.exists) {
