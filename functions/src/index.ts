@@ -10556,9 +10556,15 @@ export const dealPrivateInitialCards = onCall<{
         actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => { requireDealTurnState(); },
-        // The phase revision is the declared one; the setup revision and cycle
-        // are compared in the step with the same stale reply.
-        revision: { current: currentTurnState?.phaseRevision ?? -1, stale: staleReply },
+        // The phase revision, then the setup revision and cycle, each with the same stale reply.
+        revision: {
+          current: currentTurnState?.phaseRevision ?? -1,
+          stale: staleReply,
+          fields: {
+            expectedSetupRevision: { expected: command.expectedSetupRevision, current: currentSetupRevision },
+            expectedCycle: { expected: command.expectedCycle, get current() { return requireDealTurnState().cycle; } },
+          },
+        },
       },
       fingerprint: markerFingerprint,
       label: 'away-mission-deal',
@@ -10574,9 +10580,6 @@ export const dealPrivateInitialCards = onCall<{
       },
       step: async (): Promise<CommandStepResult<AwayMissionDealReply>> => {
         const { turnState: dealTurnState, cycle: dealCycle } = requireDealTurnState();
-        if (currentSetupRevision !== command.expectedSetupRevision || dealCycle !== command.expectedCycle) {
-          return { kind: 'stale', reply: staleReply() };
-        }
         if (authority.session.get('phase') !== 'active') {
           throw commandError(
             'failed-precondition',
@@ -18484,6 +18487,13 @@ export const sendScoutTaxiTransfer = onCall(async request => {
         revision: {
           current: typeof navigationRevision === 'number' ? navigationRevision : -1,
           stale: (): never => { throw scoutTaxiMembershipChanged(); },
+          fields: {
+            expectedFleetPartitionRevision: {
+              expected: data.expectedFleetPartitionRevision,
+              // A missing partition revision is the first one.
+              current: session.get('fleetPartitionRevision') === undefined ? 0 : session.get('fleetPartitionRevision'),
+            },
+          },
         },
       },
       fingerprint,
@@ -18506,7 +18516,6 @@ export const sendScoutTaxiTransfer = onCall(async request => {
         const partitionRevision = storedPartitionRevision === undefined ? 0 : storedPartitionRevision;
         if (!Number.isSafeInteger(partitionRevision) || (partitionRevision as number) < 0 ||
             (partitionRevision as number) >= Number.MAX_SAFE_INTEGER ||
-            partitionRevision !== data.expectedFleetPartitionRevision ||
             actor.get('fleetGroupId') !== data.expectedGroupId) {
           throw scoutTaxiMembershipChanged();
         }

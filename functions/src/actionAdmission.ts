@@ -449,7 +449,7 @@ export const ACTION_ADMISSION = {
     actor: [[]],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedChoiceRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedCycle', 'expectedChoiceRevision'],
     callSite: 'Same Boa Recycler and Boa control holder checks as the workspace read (an active, ' +
       'non-escaping player holding Boa), for a new choice only; expectedCycle must also match and ' +
       'the opportunity must belong to the caller\'s fleet group.',
@@ -746,7 +746,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedSetupRevision', 'expectedPhaseRevision'],
+    revisionFields: ['expectedPhaseRevision', 'expectedSetupRevision', 'expectedCycle'],
     callSite: 'expectedCycle also compared; a mismatch records and returns a stale reply.',
   },
   declareWolfAttack: {
