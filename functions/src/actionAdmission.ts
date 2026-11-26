@@ -1725,7 +1725,7 @@ export const ACTION_ADMISSION = {
       'group containing the docked host, live Coordination window; expectedCycle also compared.',
   },
   repairConsolesFromMacaw: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
@@ -1733,15 +1733,19 @@ export const ACTION_ADMISSION = {
       'host, live Coordination window; expectedCycle and expectedHostShipId also compared.',
     openQuestion: 'No explicit pursuit emergency window check, while Macaw permissioned ' +
       'dismantling calls requirePursuitEmergencyWindowAbsent.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   repairConsolesFromPhilia: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
     callSite: 'Active Dione Engineer console (activeConsoleRoleId plus bound assignment) holding ' +
       'Philia control, fleet group containing the docked host, live Coordination window; ' +
       'expectedCycle and expectedHostShipId also compared.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   repairGorgoneionWithDrones: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],

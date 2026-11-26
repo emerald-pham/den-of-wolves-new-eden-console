@@ -8634,7 +8634,7 @@ export const repairConsolesFromPhilia = onCall<{
         action: 'repairConsolesFromPhilia',
         actor: coreConsoleActor(uid, actor, 'dione-engineer'),
         denialWording: consoleHolderDenials('The active Dione Engineer console is required.'),
-        authorize: () => requirePlayerReplacementSettled(actor),
+        authorize: () => requireConsoleCrewSettled(actor),
         preconditions: () => {
           if (event.exists) rejectLegacyEventReplay('Philia repair');
         },
@@ -8820,7 +8820,7 @@ export const repairConsolesFromMacaw = onCall<{
           consoleHolderUid: actor.get('activeConsoleRoleId') === 'capybara-captain' ? uid : undefined,
         },
         denialWording: consoleHolderDenials('Only a connected Macaw holder may repair consoles.'),
-        authorize: () => requirePlayerReplacementSettled(actor),
+        authorize: () => requireConsoleCrewSettled(actor),
         preconditions: () => {
           if (event.exists) rejectLegacyEventReplay('Macaw repair');
         },
