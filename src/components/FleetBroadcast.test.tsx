@@ -1,5 +1,5 @@
 import { act, render } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import FleetBroadcast from './FleetBroadcast';
 
@@ -18,6 +18,10 @@ beforeEach(() => {
     { id: 's1', name: 'Table', joinCode: '1234', phase: 'active', ownerUid: 'u1', createdAt: '', updatedAt: '' },
     { uid: 'u1', sessionId: 's1', displayName: 'Admiral', role: 'player', seatId: null, activeConsoleRoleId: 'admiral', joinedAt: '' },
   );
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 it('does not rebuild the persistent ticker for seat-only snapshots', () => {
@@ -228,4 +232,55 @@ it('never paints a stale queued ATC state from a cached snapshot', () => {
   const props = (renderTicker.mock.calls[0] as unknown[])[0] as { message: { text: string } };
   expect(props.message.text).toBe('AIRSPACE CONTROL // AIRSPACE CLOSED');
   expect(JSON.stringify(props)).not.toMatch(/AIRSPACE OPEN|OLD LOCKDOWN COPY/);
+});
+
+const OPEN_WINDOW_ENDS_AT = '2026-09-13T16:25:00.000Z';
+const AIRSPACE_CLOSED_TEXT = 'AIRSPACE CONTROL // AIRSPACE CLOSED';
+
+function showCycleOneAirspace(options: {
+  readonly now: string;
+  readonly sourceId: 'airspace:1:restricted' | 'airspace:1:lifted';
+  readonly text: string;
+  readonly paused?: boolean;
+}) {
+  vi.useFakeTimers({ now: Date.parse(options.now) });
+  const state = useSessionStore.getState();
+  state.setSession({
+    ...state.session!,
+    currentTurn: 1,
+    turnPhase: {
+      turn: 1,
+      teamPhaseEndsAt: '2026-09-13T16:05:00.000Z',
+      openAirspaceEndsAt: OPEN_WINDOW_ENDS_AT,
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+      ...(options.paused
+        ? { timerPause: { window: 'open' as const, remainingMs: 60_000, pausedAt: '2026-09-13T16:24:00.000Z' } }
+        : {}),
+    },
+    fleetTicker: {
+      revision: 5, nextSequence: 4, replayCursor: 4,
+      current: {
+        id: 's1:fleet-ticker:4', sequence: 4, source: 'automatic' as const,
+        priority: 50, passCount: 1, sourceId: options.sourceId, text: options.text,
+        tone: 'normal' as const, gap: 'long' as const, createdAt: '2026-09-13T16:00:00.000Z',
+      },
+      queued: [], draining: [], dismissed: [],
+    },
+  });
+  render(<FleetBroadcast />);
+}
+
+function lastTickerText(): string | undefined {
+  const props = (renderTicker.mock.calls.at(-1) as unknown[] | undefined)?.[0] as
+    { message?: { text: string } } | undefined;
+  return props?.message?.text;
+}
+
+it('says AIRSPACE CLOSED once a lifted window has passed its deadline and the server closed it', () => {
+  showCycleOneAirspace({
+    now: '2026-09-13T16:26:00.000Z',
+    sourceId: 'airspace:1:restricted',
+    text: AIRSPACE_CLOSED_TEXT,
+  });
+  expect(lastTickerText()).toBe(AIRSPACE_CLOSED_TEXT);
 });
