@@ -12,6 +12,10 @@ import { ACTION_ADMISSION } from './actionAdmission';
 const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   amnesty: ['createWolfAmnestyOffer', 'respondToWolfAmnesty', 'recordWolfAmnestyConsequence'],
   arrest: ['calculateArrestPosse', 'resolveArrestPosse', 'resolveArrestCaseDisposition'],
+  press: [
+    'publishPressDispatch', 'dismissPressDispatch', 'setPressEnabled', 'relayPdfColonelNews',
+    'publishAdmiralDirectiveCommand',
+  ],
 };
 
 /** Each exported callable in the main callables file, with its source block. */
