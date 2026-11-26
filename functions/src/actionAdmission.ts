@@ -1631,12 +1631,15 @@ export const ACTION_ADMISSION = {
       'revision.',
   },
   recycleWithBoa: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The Recycler role and the Boa holder are preconditions of a new
+    // recycling only: a former holder still reads back a recycling they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRecyclingRevision'],
     callSite: 'Assigned Capybara Recycler holding Boa control, fleet group membership, Capybara ' +
       'enabled, live Coordination window; expectedCycle also compared.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused.',
   },
   refreshPresence: {
     actor: [['active-player']],
