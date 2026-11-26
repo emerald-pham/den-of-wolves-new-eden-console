@@ -921,19 +921,6 @@ const gorgoneionMissionSupportCallables = createGorgoneionMissionSupportCallable
 const boaChoices = createBoaChoiceStore(db);
 const boaMissionReclamationCallables = createBoaMissionReclamationCallables({
   db,
-  commandMarkers: {
-    read: (transaction, sessionId, requestId) =>
-      (transaction as Transaction).get(commandReceiptRef(sessionId, requestId)),
-    create: (transaction, fingerprint, result) => {
-      const sessionId = fingerprint.sessionId;
-      if (!sessionId) throw new Error('Boa mission choices require a session ID.');
-      (transaction as Transaction).create(commandReceiptRef(sessionId, fingerprint.requestId), {
-        fingerprint,
-        result,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    },
-  },
   isActivePlayer: (player) => isActivePlayer(player as DocumentSnapshot),
   serverTimestamp: () => FieldValue.serverTimestamp(),
 });
