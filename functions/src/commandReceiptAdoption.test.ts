@@ -33,9 +33,6 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
  *   unstored stale reply;
  * - rerollHostedShipMaintenance compares in its preflight transaction, before
  *   it draws entropy;
- * - resolveShipMutiny compares the eligibility of a Captain the step chooses;
- * - submitCivilUnrestGrievance compares its crisis revision before the receipt,
- *   so a retry is refused too, which no declared revision does;
  * - commitWolfBoardingSpecialChoice compares a relocated shuttle's control
  *   revision for one choice kind only.
  * The list may only shrink: a listed action that no longer compares inline
@@ -44,7 +41,7 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
 const REVISIONS_STILL_INLINE: readonly string[] = [
   'commitWolfBoardingSpecialChoice', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
   'repairConsolesFromBlacksmith', 'repairConsolesFromChacau', 'repairConsolesFromPhilia', 'rerollHostedShipMaintenance',
-  'resolveShipMutiny', 'submitCivilUnrestGrievance', 'upgradeEndeavourFieldTargets',
+  'upgradeEndeavourFieldTargets',
 ];
 
 function pendingRevision(name: string): readonly string[] {
@@ -313,10 +310,10 @@ const STEP_WRITES_STILL_DIRECT: readonly string[] = [
   'commitWolfRangeActionChoice', 'commitWolfRangeSupportActionChoice', 'completeShuttleArrival',
   'declareWolfAttack', 'deliverWolfCultIntelligence',
   'finishWolfCommanderTargetingRerolls',
-  'passWolfFighterLaunchChoice', 'resolveShipMutiny',
+  'passWolfFighterLaunchChoice',
   'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage',
   'setWolfAttackWindow',
-  'stageWolfAttackPreparation', 'submitCivilUnrestGrievance',
+  'stageWolfAttackPreparation',
   'submitWolfHomingBeacon', 'submitWolfIntelligence', 'submitWolfSupplySabotage', 'activateEndeavourEcmDevice',
 ];
 
