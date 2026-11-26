@@ -364,3 +364,17 @@ it('starts the handoff again for a new cycle after the retry budget was spent', 
 
   expect(beginOpenAirspacePhase).toHaveBeenCalledWith(3);
 });
+
+it('starts the handoff again after the console reconnects once the retry budget was spent', async () => {
+  await exhaustHandoffRetries();
+  expect(screen.getByRole('status')).toHaveTextContent(/handoff stopped/i);
+  vi.mocked(beginOpenAirspacePhase).mockReset();
+  vi.mocked(beginOpenAirspacePhase).mockResolvedValue(undefined);
+
+  await act(async () => { useSessionStore.getState().setConnection('offline'); });
+  await act(async () => { useSessionStore.getState().setConnection('live'); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(beginOpenAirspacePhase).toHaveBeenCalledWith(2);
+});
