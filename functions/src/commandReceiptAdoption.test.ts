@@ -45,9 +45,11 @@ const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
   ['facilitator instance check', /\brequireFacilitatorInstance\(/],
 ];
 
+/** One callable's own source, up to the next top-level declaration. */
 function callableBlock(name: string): string | undefined {
   const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
-  return source.split(/\n(?=export const )/).find((block) => block.startsWith(`export const ${name} `));
+  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    .find((block) => block.startsWith(`export const ${name} `));
 }
 
 describe('command-receipt module adoption', () => {
