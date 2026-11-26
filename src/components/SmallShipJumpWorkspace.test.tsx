@@ -183,6 +183,32 @@ describe('Small Ship Jump Drive workspace', () => {
     expect(within(workspace).queryByText(/result is uncertain/i)).not.toBeInTheDocument();
   });
 
+  it('shows safe fallback copy, not the engine text, when an unexpected error without a code fails the charge (#523)', async () => {
+    const user = userEvent.setup();
+    workspaceProjection = {
+      ...projection, phase: 'team', cycleStep: 4, cycleTurn: 4, cycleCharges: ['missile-array'], charged: false,
+    };
+    useSessionStore.getState().setSession({
+      ...session,
+      turnPhase: { ...session.turnPhase!, airspace: { state: 'restricted', tickerActive: false, pressAccess: false } },
+      smallShipStates: { gorgoneion: { ...session.smallShipStates!.gorgoneion!,
+        cycle: { step: 4, revision: 8, results: {}, charges: ['missile-array'], turn: 4 } } },
+    } as GameSession);
+    transport.handle((callable) => {
+      if (callable === 'getSmallShipJumpWorkspace') return workspaceProjection;
+      throw new TypeError("Cannot read properties of undefined (reading 'reactorSlots')");
+    });
+    render(<SmallShipJumpWorkspace smallShipId="gorgoneion" />);
+
+    const workspace = await screen.findByRole('region', { name: 'Small-craft Jump Drive workspace' });
+    await user.click(within(workspace).getByRole('button', { name: 'Charge Jump Drive' }));
+
+    expect(await within(workspace).findByRole('alert'))
+      .toHaveTextContent('The command could not be completed. Refresh the live state and try again.');
+    expect(charges()).toHaveLength(1);
+    expect(within(workspace).queryByText(/reactorSlots/)).not.toBeInTheDocument();
+  });
+
   it('offers no exact retry when the client refuses to build the jump (C2)', async () => {
     const user = userEvent.setup();
     // The projection names a host the live craft state does not, so the builder refuses before sending.

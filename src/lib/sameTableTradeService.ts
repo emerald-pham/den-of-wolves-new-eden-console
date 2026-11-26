@@ -1,5 +1,5 @@
 import { collection, doc, onSnapshot, query, where, type Unsubscribe } from 'firebase/firestore';
-import { transportCallable } from './callableCommandTransport';
+import { callableCommandTransport, type CommandTransport } from './callableCommandTransport';
 import type { SameTableTradeBalances, SameTableTradeAmounts, SameTableTradeResourceId } from '@/components/SameTableTradePanel';
 import { useSessionStore } from '@/store/useSessionStore';
 import { db } from './firestore';
@@ -286,6 +286,7 @@ export async function attestPlayerHeldTokenBaseline(
   targetUid: string,
   balances: SameTableTradeBalances,
   attestationId: string,
+  transport: CommandTransport = callableCommandTransport,
 ): Promise<SameTableTradeCommandReply> {
   const { session, state } = commandContext('gm');
   if (!state.gmInstance || state.gmInstance.uid !== state.me?.uid ||
@@ -293,8 +294,8 @@ export async function attestPlayerHeldTokenBaseline(
     throw new Error('The facilitator token-count attestation is invalid.');
   }
   const payload = { sessionId: session.id, instanceId: state.gmInstance.id, targetUid, balances, attestationId };
-  const call = transportCallable<typeof payload, unknown>('attestPlayerHeldTokenBaseline');
-  const reply = parseCommandReply((await call(payload)).data, session.id, ['attested', 'replayed']);
+  const reply = parseCommandReply(await transport.call('attestPlayerHeldTokenBaseline', payload), session.id,
+    ['attested', 'replayed']);
   if (reply.targetUid !== targetUid || reply.attestationId !== attestationId || !safeInteger(reply.revision)) {
     throw new Error('The server returned a mismatched same-table baseline result.');
   }
@@ -306,14 +307,15 @@ export async function createSameTableTradeOffer(
   offerId: string,
   recipientUid: string,
   quantities: SameTableTradeAmounts,
+  transport: CommandTransport = callableCommandTransport,
 ): Promise<SameTableTradeCommandReply> {
   const { session } = commandContext('player');
   if (!isCanonicalUuid(offerId) || !isIdentity(recipientUid) || !parseQuantities(quantities)) {
     throw new Error('The same-table offer is invalid.');
   }
   const payload = { sessionId: session.id, offerId, recipientUid, quantities };
-  const call = transportCallable<typeof payload, unknown>('createSameTableTradeOffer');
-  const reply = parseCommandReply((await call(payload)).data, session.id, ['created', 'replayed']);
+  const reply = parseCommandReply(await transport.call('createSameTableTradeOffer', payload), session.id,
+    ['created', 'replayed']);
   if (!isRecord(reply.offer) || reply.offer.id !== offerId) {
     throw new Error('The server returned a mismatched same-table offer.');
   }
@@ -321,12 +323,15 @@ export async function createSameTableTradeOffer(
 }
 
 /** Accept the exact immutable offer ID addressed to the current player. */
-export async function acceptSameTableTradeOffer(offerId: string): Promise<SameTableTradeCommandReply> {
+export async function acceptSameTableTradeOffer(
+  offerId: string,
+  transport: CommandTransport = callableCommandTransport,
+): Promise<SameTableTradeCommandReply> {
   const { session, me } = commandContext('player');
   if (!isCanonicalUuid(offerId)) throw new Error('The same-table offer identity is invalid.');
   const payload = { sessionId: session.id, offerId };
-  const call = transportCallable<typeof payload, unknown>('acceptSameTableTradeOffer');
-  const reply = parseCommandReply((await call(payload)).data, session.id, ['committed', 'replayed']);
+  const reply = parseCommandReply(await transport.call('acceptSameTableTradeOffer', payload), session.id,
+    ['committed', 'replayed']);
   const inventoryValue = reply.inventory;
   const inventory = parseInventoryReply(inventoryValue, me.uid);
   const receipt = parseReceipt(reply.receipt, offerId);

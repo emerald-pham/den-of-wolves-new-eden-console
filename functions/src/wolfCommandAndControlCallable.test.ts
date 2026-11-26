@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { firestoreEvent } from './testing/requests';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { CORE_WOLF_TARGET_RING, resolveWolfTargeting } from './wolfCombatMath';
@@ -419,7 +420,7 @@ it('lets the current EO explicitly pass optional C&C and automatically advances 
   expect(replay).toEqual(passed);
   await expect(passAegisCommandAndControl.run(request({ ...data, expectedRevision: 2 })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
     currentStep: 'long-range', revision: 3,
     targetingCompletion: { commandAndControl: 'passed' },

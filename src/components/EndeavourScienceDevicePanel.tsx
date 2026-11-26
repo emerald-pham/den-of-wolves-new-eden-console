@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
-import { commandOutcomeUnknown } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourScienceDeviceAttempt,
@@ -12,11 +12,8 @@ import {
 } from '@/lib/endeavourResearchService';
 import EndeavourScienceDeviceChoices, { ENDEAVOUR_SCIENCE_DEVICE_NAMES } from './EndeavourScienceDeviceChoices';
 
-/** Rejections that prove the server did not commit; any other failure leaves the purchase uncertain. */
-/** Client-authored guard copy from a spec builder that refused to send. */
-function guardMessage(guard: unknown): string {
-  return guard instanceof Error && guard.message ? guard.message : 'The science device purchase could not be confirmed.';
-}
+/** Shown for a failure that is neither client guard copy nor a normalised command failure. */
+const SCIENCE_DEVICE_FALLBACK = 'The science device purchase could not be confirmed.';
 
 export default function EndeavourScienceDevicePanel({ workspace, liveTeamPhase, onRefresh }: Readonly<{
   workspace: EndeavourResearchWorkspace;
@@ -62,14 +59,22 @@ export default function EndeavourScienceDevicePanel({ workspace, liveTeamPhase, 
       command ??= createEndeavourScienceDeviceAttempt({ workspace, deviceId: deviceId! });
       spec = attempt ? endeavourScienceDeviceRetryAction(command) : endeavourScienceDeviceAction(command);
     } catch (guard) {
-      if (current()) setFeedback({ identityKey, notice: '', error: guardMessage(guard) });
+      if (current()) setFeedback({ identityKey, notice: '', error: caughtErrorMessage(guard, SCIENCE_DEVICE_FALLBACK) });
       return;
     }
     setPending({ identityKey, attempt: command });
     setBusy(true);
     setFeedback({ identityKey, notice: '', error: '' });
     try {
-      const outcome = await commands.send(spec);
+      let outcome;
+      try {
+        outcome = await commands.send(spec);
+      } catch (cause) {
+        // The send failed before anything was sent, for example the request id could not be minted.
+        if (!attempt) setPending(null);
+        if (current()) setFeedback({ identityKey, notice: '', error: caughtErrorMessage(cause, SCIENCE_DEVICE_FALLBACK) });
+        return;
+      }
       if (outcome.kind === 'dropped' || !current()) return;
       if (outcome.kind === 'error') {
         const definitive = !commandOutcomeUnknown(outcome.error);

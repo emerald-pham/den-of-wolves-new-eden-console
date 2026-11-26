@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 const mock = vi.hoisted(() => ({
   runTransaction: vi.fn(),
@@ -22,8 +22,7 @@ beforeEach(() => {
 });
 
 it('exports the permissioned dismantling callable and rejects unauthenticated requests before database access', async () => {
-  await expect(proposePermissionedDismantling.run({
-    data: {
+  await expect(proposePermissionedDismantling.run(callableRequest({
       sessionId: 's1',
       proposalId: 'proposal-1',
       craftId: 'philia',
@@ -31,19 +30,14 @@ it('exports the permissioned dismantling callable and rejects unauthenticated re
       targetConsoleId: 'reactor',
       expectedTargetRevision: 0,
       expectedControlRevision: 0,
-    },
-    auth: null,
-  } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({
+    }))).rejects.toMatchObject({
     code: 'unauthenticated',
   });
   expect(mock.runTransaction).not.toHaveBeenCalled();
 });
 
 it('exports the target-player decline callable and rejects unauthenticated requests before database access', async () => {
-  await expect(declinePermissionedDismantling.run({
-    data: { sessionId: 's1', proposalId: 'proposal-1' },
-    auth: null,
-  } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({
+  await expect(declinePermissionedDismantling.run(callableRequest({ sessionId: 's1', proposalId: 'proposal-1' }))).rejects.toMatchObject({
     code: 'unauthenticated',
   });
   expect(mock.runTransaction).not.toHaveBeenCalled();

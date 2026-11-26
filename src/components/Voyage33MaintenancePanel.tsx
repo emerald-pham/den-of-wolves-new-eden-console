@@ -9,6 +9,7 @@ import { isSupportedShipPopulation, shipRationSchedule } from '@/data/shipPopula
 import type { GameSession } from '@/types/game';
 import { commandErrorCode, normalizeCommandError } from '@/lib/commandErrors';
 import { runVoyage33Maintenance } from '@/lib/smallShipService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { useSessionStore } from '@/store/useSessionStore';
 import './Voyage33MaintenancePanel.css';
 
@@ -230,6 +231,7 @@ export default function Voyage33MaintenancePanel({
   authorityReady,
 }: Voyage33MaintenancePanelProps) {
   const id = useId();
+  const commands = useCommandClient();
   const rationSchedule = isSupportedShipPopulation('icebreaker', state.population)
     ? shipRationSchedule('icebreaker', state.population) : null;
   const [foodLevel, setFoodLevel] = useState(0);
@@ -292,6 +294,7 @@ export default function Voyage33MaintenancePanel({
         nextAttempt.requestId,
         nextAttempt.turn,
         reconcileOnly,
+        commands.transport,
       );
       if (reconcileOnly && isRecord(raw) && raw.status === 'absent') {
         const current = useSessionStore.getState();

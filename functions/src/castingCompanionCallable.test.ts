@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createCastingCommands } from './castingCompanionCallable';
-import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import type { Transaction } from 'firebase-admin/firestore';
+import { injectedFirestore } from './testing/requests';
 const now=1800000000000;
 const schema={title:'Synthetic casting',description:'',sections:[{title:'Names',questions:[{id:'name',label:'Name',type:'short',required:true}]}]};
 function fixture() {
@@ -9,8 +10,9 @@ function fixture() {
  ]);let authorityCalls=0,abortNextCommit=false;
  const snapshot=(path:string)=>({exists:docs.has(path),id:path.split('/').at(-1),get:(key:string)=>docs.get(path)?.[key],data:()=>structuredClone(docs.get(path))});
  const db={doc:(path:string)=>({path}),runTransaction:async(run:(tx:unknown)=>Promise<unknown>)=>{const writes: (()=>void)[]=[];const tx={get:async(ref:{path:string})=>snapshot(ref.path),set:(ref:{path:string},data:Record<string,unknown>)=>writes.push(()=>docs.set(ref.path,structuredClone(data))),create:(ref:{path:string},data:Record<string,unknown>)=>writes.push(()=>{if(docs.has(ref.path))throw new Error('exists');docs.set(ref.path,structuredClone(data));})};const result=await run(tx);if(abortNextCommit){abortNextCommit=false;throw Object.assign(new Error('interrupted transaction'),{code:'unavailable'});}for(const write of writes)write();return result;}};
- const requireGm=async(tx:Transaction,sessionId:string,uid:string,instanceId:string)=>{authorityCalls++;const session=await tx.get(db.doc(`sessions/${sessionId}`) as never),player=await tx.get(db.doc(`sessions/${sessionId}/players/${uid}`) as never),instance=await tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`) as never);if(player.get('role')!=='gm'||instance.get('uid')!==uid)throw Object.assign(new Error('denied'),{code:'permission-denied'});return {session,player,instance};};
- const commands=createCastingCommands({db:db as unknown as Firestore,requireGm,verifyIdentity:async(request:{auth?:{uid:string}})=>{if(!request.auth)throw Object.assign(new Error('signed out'),{code:'unauthenticated'});return request.auth.uid;},now:()=>now,emulator:false});
+ const firestore=injectedFirestore(db);
+ const requireGm=async(tx:Transaction,sessionId:string,uid:string,instanceId:string)=>{authorityCalls++;const session=await tx.get(firestore.doc(`sessions/${sessionId}`)),player=await tx.get(firestore.doc(`sessions/${sessionId}/players/${uid}`)),instance=await tx.get(firestore.doc(`sessions/${sessionId}/gmInstances/${instanceId}`));if(player.get('role')!=='gm'||instance.get('uid')!==uid)throw Object.assign(new Error('denied'),{code:'permission-denied'});return {session,player,instance};};
+ const commands=createCastingCommands({db:firestore,requireGm,verifyIdentity:async(request:{auth?:{uid:string}})=>{if(!request.auth)throw Object.assign(new Error('signed out'),{code:'unauthenticated'});return request.auth.uid;},now:()=>now,emulator:false});
  const call=(operation:string,payload:Record<string,unknown>,uid:string|undefined='gm',extra={})=>commands.handle({data:{operation,payload,instanceId:'device'},...(uid?{auth:{uid}}:{}),app:{appId:'verified-fixture'},...extra});
  return {docs,call,authorityCalls:()=>authorityCalls,interruptCommit:()=>{abortNextCommit=true;}};
 }

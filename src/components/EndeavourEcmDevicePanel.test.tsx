@@ -11,9 +11,9 @@ import EndeavourEcmDevicePanel, { EndeavourEcmDeviceView } from './EndeavourEcmD
 const mocks = { read: vi.fn(), activate: vi.fn() };
 let transport: InMemoryCommandTransport;
 
-function renderPanel(props: Parameters<typeof EndeavourEcmDevicePanel>[0]) {
+function renderPanel(props: Parameters<typeof EndeavourEcmDevicePanel>[0], mintRequestId?: () => string) {
   let requestIndex = 0;
-  const client = createCommandClient(transport, () => `ecm-use-${++requestIndex}`);
+  const client = createCommandClient(transport, mintRequestId ?? (() => `ecm-use-${++requestIndex}`));
   return render(<CommandClientContext.Provider value={client}>
     <EndeavourEcmDevicePanel {...props} />
   </CommandClientContext.Provider>);
@@ -234,4 +234,17 @@ it('offers no exact ECM retry after a rate-limited refusal, which proves nothing
 
   expect(await screen.findByRole('alert')).toHaveTextContent(/too many requests/i);
   expect(screen.queryByRole('button', { name: 'Retry same ECM Device request' })).not.toBeInTheDocument();
+});
+
+it('shows safe fallback copy, not the engine text, when an unexpected error without a code fails the activation (#523)', async () => {
+  const user = userEvent.setup();
+  // The command module mints the request id before it sends; without crypto.randomUUID that is an engine TypeError.
+  renderPanel({ control }, () => { throw new TypeError('crypto.randomUUID is not a function'); });
+  expect(await screen.findByText('Status: Ready')).toBeVisible();
+
+  await user.click(screen.getByRole('button', { name: 'Use ECM Device' }));
+
+  expect(await screen.findByText('The command could not be completed. Refresh the live state and try again.')).toBeVisible();
+  expect(screen.queryByText(/randomUUID/)).not.toBeInTheDocument();
+  expect(activations()).toEqual([]);
 });

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { classifyChangedFiles, classifyDeploymentRange, deploymentSelector } from '../scripts/deployment-targets.mjs';
 
@@ -452,4 +452,451 @@ describe('Functions sources no Function reaches', () => {
     const changed = { ...unreached, ...DICE_CHANGE, 'functions/src/clientShared.ts': 'export const CLIENT_LIMIT = 4;\n' };
     expect(select(changed, unreached).deployOnly).toBe('hosting,functions:rollDice');
   });
+});
+
+// Cases moved from scripts/deployment-targets.test.mjs, which no CI job ran
+// (#538). Classification cases need no history; the rest are the real-history
+// regression cases #472 kept, so, like the recorded ranges above, they read
+// fixed revisions from git and each yields a macrotask turn first.
+const HISTORY_TIMEOUT = 120_000;
+const yieldTurn = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function git(args: readonly string[]): string {
+  // eslint-disable-next-line no-restricted-syntax -- the selector's source-at-revision seam is synchronous; every case that reaches this yields a macrotask turn first.
+  return execFileSync('git', [...args], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024,
+  });
+}
+const showAt = (revision: string, path: string) => git(['show', `${revision}:${path}`]);
+const changedFilesBetween = (before: string, after: string) => git(['diff', '--name-only', `${before}..${after}`])
+  .trim().split('\n');
+const selectedFunctions = (selected: string) => selected.split(',')
+  .filter((target) => target.startsWith('functions:')).sort();
+
+describe('deploy classification of files outside the Functions graph', () => {
+  it('classifies every isolated review entry as Hosting', () => {
+    for (const file of ['pc01-review.html', 'pc02-review.html', 'pc03-review.html', 'pc04-review.html',
+      'pc06-review.html', 'pc07-review.html', 'pc08-review.html', 'pc09-review.html', 'pc10-1-review.html']) {
+      const result = classifyChangedFiles([file]);
+      expect(result.targets, file).toEqual(['hosting']);
+      expect(result.unknownFiles, file).toEqual([]);
+    }
+  });
+
+  it('ignores only the three generated PC07 roadmap data artifacts', () => {
+    const files = ['docs/PC07_ROADMAP_GANTT.csv', 'docs/PC07_ROADMAP_GANTT.html', 'docs/PC07_ROADMAP_GANTT.json'];
+    const result = classifyChangedFiles(files);
+    expect(result.targets).toEqual([]);
+    expect(result.unknownFiles).toEqual([]);
+    expect(result.ignoredFiles).toEqual(files);
+    expect(result.riskGates.documentationOnly).toBe(true);
+    expect(result.riskGates.roadmapChanged).toBe(true);
+    for (const gate of ['unit', 'functions', 'firestore', 'webBuild', 'ticker', 'font', 'typography', 'render', 'bundle'] as const) {
+      expect(result.riskGates[gate], `${gate} must not be selected for generated planning exports`).toBe(false);
+    }
+    const adjacent = classifyChangedFiles(['docs/PC07_ROADMAP_GANTT.js']);
+    expect(adjacent.targets).toEqual(['hosting', 'firestore', 'functions']);
+    expect(adjacent.unknownFiles).toEqual(['docs/PC07_ROADMAP_GANTT.js']);
+  });
+
+  it('ignores stored rendered evidence without treating it as a deployable file', () => {
+    const files = [
+      'evidence/prompt-428-gm-control/README.md',
+      'evidence/prompt-428-gm-control/phone-320-full.png',
+    ];
+    const result = classifyChangedFiles(files);
+    expect(result.targets).toEqual([]);
+    expect(result.unknownFiles).toEqual([]);
+    expect(result.ignoredFiles).toEqual(files);
+
+    const unexpectedArtifact = classifyChangedFiles(['evidence/prompt-428-gm-control/unexpected.ts']);
+    expect(unexpectedArtifact.unknownFiles).toEqual(['evidence/prompt-428-gm-control/unexpected.ts']);
+    expect(unexpectedArtifact.targets).toEqual(['hosting', 'firestore', 'functions']);
+  });
+
+  it('casting bundle sources select Functions and Hosting without Firestore deployment', () => {
+    for (const file of ['companion/casting.mjs', 'companion/csv.mjs', 'companion/session-contract.mjs',
+      'scripts/build-casting-companion-core.mjs']) {
+      const result = classifyChangedFiles([file]);
+      expect(result.targets, file).toEqual(['hosting', 'functions']);
+      expect(result.unknownFiles, file).toEqual([]);
+    }
+    expect(classifyChangedFiles(['casting/index.html']).targets).toEqual(['hosting']);
+  });
+
+  it('tracker snapshot exception is exact and unknown paths remain fail closed', () => {
+    const adjacent = classifyChangedFiles(['docs/tracker/another-export.json']);
+    expect(adjacent.targets).toEqual(['hosting', 'firestore', 'functions']);
+    expect(adjacent.unknownFiles).toEqual(['docs/tracker/another-export.json']);
+  });
+});
+
+type PackageDocument = Record<string, unknown> & {
+  dependencies: Record<string, string>;
+  scripts: Record<string, string>;
+};
+const DEPLOYMENT_BASELINE = '3d2aa54140ced8b80add86b460516568ed7c58c7';
+const TRACKER_CANDIDATE = '3e8709755e9d03680c8823b0e273f71ec85462ab';
+const PUBLISHED_MAIN = 'aa2c89f5d369d42b94a91ecadaa4244d0d1c2d08';
+const TRACKER_SNAPSHOT = 'docs/tracker/github-snapshot.json';
+const packageAt = (revision: string) => JSON.parse(showAt(revision, 'package.json')) as PackageDocument;
+
+describe('tracker tooling in a recorded deployment range', () => {
+  it('tracker snapshot and reviewed command aliases do not select application deployment', async () => {
+    await yieldTurn();
+    const snapshot = classifyChangedFiles([TRACKER_SNAPSHOT]);
+    expect(snapshot.targets).toEqual([]);
+    expect(snapshot.unknownFiles).toEqual([]);
+    expect(snapshot.ignoredFiles).toEqual([TRACKER_SNAPSHOT]);
+
+    const packageResult = classifyChangedFiles(['package.json'], {
+      packageJsonChange: {
+        beforePackage: packageAt(DEPLOYMENT_BASELINE),
+        afterPackage: packageAt(TRACKER_CANDIDATE),
+      },
+    });
+    expect(packageResult.targets).toEqual([]);
+    expect(packageResult.unknownFiles).toEqual([]);
+    expect(packageResult.ignoredFiles).toEqual(['package.json']);
+    expect(packageResult.riskGates.lint).toBe(true);
+    expect(packageResult.riskGates.unit).toBe(true);
+    expect(packageResult.riskGates.webBuild).toBe(true);
+  }, HISTORY_TIMEOUT);
+
+  it('the real deployment range keeps tracker tooling out of app targets and retains its gates', async () => {
+    await yieldTurn();
+    const result = classifyDeploymentRange({
+      before: DEPLOYMENT_BASELINE,
+      verificationBefore: PUBLISHED_MAIN,
+      after: TRACKER_CANDIDATE,
+      currentMainTip: TRACKER_CANDIDATE,
+    });
+    expect(result.targets).toEqual([]);
+    expect(result.unknownFiles).toEqual([]);
+    expect(result.ignoredFiles).toContain(TRACKER_SNAPSHOT);
+    expect(result.ignoredFiles).toContain('package.json');
+    expect(result.riskGates.lint).toBe(true);
+    expect(result.riskGates.unit).toBe(true);
+  }, HISTORY_TIMEOUT);
+
+  it('package deploy suppression requires the exact aliases and fails closed for other changes', async () => {
+    await yieldTurn();
+    const beforePackage = packageAt(DEPLOYMENT_BASELINE);
+    const afterPackage = packageAt(TRACKER_CANDIDATE);
+
+    const exactAliasResult = classifyChangedFiles(['package.json'], {
+      packageJsonChange: { beforePackage, afterPackage },
+    });
+    expect(exactAliasResult.targets).toEqual([]);
+    expect(exactAliasResult.ignoredFiles).toEqual(['package.json']);
+
+    const changedDependency = structuredClone(afterPackage);
+    changedDependency.dependencies.firebase = '^12.99.0';
+    const dependencyResult = classifyChangedFiles(['package.json'], {
+      packageJsonChange: { beforePackage, afterPackage: changedDependency },
+    });
+    expect(dependencyResult.targets).toEqual(['hosting']);
+    expect(dependencyResult.ignoredFiles).toEqual([]);
+
+    const changedCommand = structuredClone(afterPackage);
+    changedCommand.scripts['prompt-tracker'] = 'node scripts/other.mjs';
+    const commandResult = classifyChangedFiles(['package.json'], {
+      packageJsonChange: { beforePackage, afterPackage: changedCommand },
+    });
+    expect(commandResult.targets).toEqual(['hosting']);
+
+    const missingComparison = classifyChangedFiles(['package.json']);
+    expect(missingComparison.targets).toEqual(['hosting']);
+  }, HISTORY_TIMEOUT);
+});
+
+type FirebaseConfig = Record<string, Record<string, unknown> | undefined>;
+const FIREBASE_HEADER_BASELINE = '56bc3d0fbac935ceb7a11e05fa44675f9b69ea3f';
+const FIREBASE_HEADER_CANDIDATE = 'e0a6eed9085b0d597e9fbdae23ee81568c8145fc';
+const firebaseAt = (revision: string) => JSON.parse(showAt(revision, 'firebase.json')) as FirebaseConfig;
+
+describe('firebase.json changes in recorded revisions', () => {
+  it('a firebase.json change confined to hosting selects Hosting only', async () => {
+    await yieldTurn();
+    const result = classifyChangedFiles(['firebase.json'], {
+      firebaseJsonChange: {
+        beforeFirebase: firebaseAt(FIREBASE_HEADER_BASELINE),
+        afterFirebase: firebaseAt(FIREBASE_HEADER_CANDIDATE),
+      },
+    });
+    expect(result.targets).toEqual(['hosting']);
+    expect(result.unknownFiles).toEqual([]);
+  }, HISTORY_TIMEOUT);
+
+  it('the site-wide robots header range deploys Hosting without demanding a callable proof', async () => {
+    await yieldTurn();
+    const result = classifyDeploymentRange({
+      before: FIREBASE_HEADER_BASELINE,
+      after: FIREBASE_HEADER_CANDIDATE,
+      currentMainTip: FIREBASE_HEADER_CANDIDATE,
+      changedFiles: ['firebase.json'],
+      verificationChangedFiles: ['firebase.json'],
+    });
+    expect(result.targets).toEqual(['hosting']);
+    expect(result.deployOnly).toBe('hosting');
+  }, HISTORY_TIMEOUT);
+
+  it('firebase.json sections map to their own targets and emulators deploy nothing', async () => {
+    await yieldTurn();
+    const beforeFirebase = firebaseAt(FIREBASE_HEADER_BASELINE);
+    const classify = (mutate: (config: FirebaseConfig) => void) => {
+      const afterFirebase = structuredClone(beforeFirebase);
+      mutate(afterFirebase);
+      return classifyChangedFiles(['firebase.json'], { firebaseJsonChange: { beforeFirebase, afterFirebase } }).targets;
+    };
+    expect(classify((config) => { config.firestore = { ...config.firestore, rules: 'other.rules' }; })).toEqual(['firestore']);
+    expect(classify((config) => { config.functions = { source: 'other-functions' }; })).toEqual(['functions']);
+    expect(classify((config) => { config.emulators = { ui: { enabled: false } }; })).toEqual([]);
+  }, HISTORY_TIMEOUT);
+
+  it('a functions section change in firebase.json still requires a named callable proof', async () => {
+    await yieldTurn();
+    const beforeFirebase = firebaseAt(FIREBASE_HEADER_BASELINE);
+    const afterFirebase = structuredClone(beforeFirebase);
+    afterFirebase.functions = { source: 'other-functions' };
+    const { targets } = classifyChangedFiles(['firebase.json'], { firebaseJsonChange: { beforeFirebase, afterFirebase } });
+    expect(targets).toContain('functions');
+    expect(() => deploymentSelector({
+      before: 'base', after: 'candidate', files: ['firebase.json'], targets,
+      sourceAtRevision: () => '', isAncestor: () => false,
+    })).toThrow(/no named callable deployment could be proven/);
+  }, HISTORY_TIMEOUT);
+
+  it('firebase.json falls back to every target when unreadable, added, removed, or another key changes', async () => {
+    await yieldTurn();
+    const config = firebaseAt(FIREBASE_HEADER_BASELINE);
+    const all = ['hosting', 'firestore', 'functions'];
+    const classify = (firebaseJsonChange?: { beforeFirebase: unknown; afterFirebase: unknown }) =>
+      classifyChangedFiles(['firebase.json'], firebaseJsonChange ? { firebaseJsonChange } : {}).targets;
+    expect(classify(undefined)).toEqual(all);
+    expect(classify({ beforeFirebase: undefined, afterFirebase: config })).toEqual(all);
+    expect(classify({ beforeFirebase: config, afterFirebase: undefined })).toEqual(all);
+    expect(classify({ beforeFirebase: config, afterFirebase: { ...config, storage: { rules: 'storage.rules' } } })).toEqual(all);
+    expect(classify({ beforeFirebase: config, afterFirebase: ['not', 'an', 'object'] })).toEqual(all);
+  }, HISTORY_TIMEOUT);
+});
+
+describe('recorded real-history Functions selections', () => {
+  it('PC01 selects its new callables and existing ship-map writers for deployment', async () => {
+    await yieldTurn();
+    const before = '9fc824f5';
+    const after = '33fb746d';
+    const selected = deploymentSelector({
+      before, after, files: changedFilesBetween(before, after), targets: ['hosting', 'firestore', 'functions'],
+    });
+    for (const name of [
+      'requestScout', 'resolvePendingScoutRequest', 'readPrivateScoutResult',
+      'listPendingScoutRequests', 'listMyScoutReports', 'readMyScoutDiscoveryNote',
+      'activateEndeavourEcmDevice', 'readEndeavourEcmDeviceWorkspace',
+      'advanceTurn', 'jumpShip', 'moveShipToLocation', 'runMaintenance', 'joinSession', 'resumeSession',
+    ]) {
+      expect(selected.includes(`functions:${name}`), `${name} must receive the PC01 ship-map contract`).toBe(true);
+    }
+  }, HISTORY_TIMEOUT);
+
+  // PC10.4 integration tip: every game callable imports the telemetry onCall.
+  const SECURITY_DENIAL_WIRED_REVISION = '35c5366f0cdf74ef36ab74918cb3d7eefd5969fe';
+  it('a security-denial telemetry change redeploys every wrapped callable and nothing else', async () => {
+    await yieldTurn();
+    const file = 'functions/src/securityDenialTelemetry.ts';
+    const atWired = (path: string) => showAt(SECURITY_DENIAL_WIRED_REVISION, path);
+    const selected = selectedFunctions(deploymentSelector({
+      before: 'base', after: 'candidate', files: [file], targets: ['hosting', 'functions'],
+      isAncestor: () => false,
+      sourceAtRevision: (revision, path) => path === file && revision === 'candidate'
+        ? `${atWired(path)}\n// later telemetry change\n` : atWired(path),
+    }));
+    // 207 index onCall exports, 19 module onCall exports and 2 factory-built
+    // callables (TypeScript symbol trace of the wired revision).
+    expect(selected.length).toBe(228);
+    for (const name of ['rollDice', 'joinSession', 'addShipDamage', 'repairConsolesFromAlly',
+      'listGmScoutResolutionLog', 'resolvePendingScoutRequest', 'completeShuttleArrival',
+      'repairMaliades', 'runWolfAgentDetectorTest', 'buildEndeavourScienceDevice']) {
+      expect(selected.includes(`functions:${name}`), `${name} runs through the telemetry wrapper`).toBe(true);
+    }
+    for (const name of ['castingCompanionCommand', 'expireStalePlayers', 'deleteInactiveSessions',
+      'automaticallyResolveScoutRequest', 'parkShuttlesAtAirspaceClosure', 'scheduleAirspaceClosureParking',
+      'advanceWolfAttackLifecycle']) {
+      expect(selected.includes(`functions:${name}`), `${name} does not use the telemetry wrapper`).toBe(false);
+    }
+  }, HISTORY_TIMEOUT);
+
+  // PC10.4 fix branch: casting and the game wrapper share callableDenialReporting.ts.
+  const SHARED_DENIAL_REPORTING_REVISION = '086c545ac';
+  it('a shared denial-reporting change redeploys every wrapped callable and the casting command', async () => {
+    await yieldTurn();
+    const file = 'functions/src/callableDenialReporting.ts';
+    const atRevision = (path: string) => showAt(SHARED_DENIAL_REPORTING_REVISION, path);
+    const selected = selectedFunctions(deploymentSelector({
+      before: 'base', after: 'candidate', files: [file], targets: ['hosting', 'functions'],
+      isAncestor: () => false,
+      sourceAtRevision: (revision, path) => path === file && revision === 'base'
+        ? `${atRevision(path)}\n// earlier shared reporting\n` : atRevision(path),
+    }));
+    expect(selected.length).toBe(229);
+    for (const name of ['castingCompanionCommand', 'rollDice', 'repairConsolesFromAlly', 'completeShuttleArrival']) {
+      expect(selected.includes(`functions:${name}`), `${name} reports denials through the shared helper`).toBe(true);
+    }
+    expect(selected).not.toContain('functions:expireStalePlayers');
+  }, HISTORY_TIMEOUT);
+
+  // PC10.4 fix tip: every wrapped callable is built with the telemetry onCall,
+  // which shares callableDenialReporting.ts with the casting transport.
+  const PC10_4_FIX_TIP = '36d62736f7ea7fa32d8c8dad5ba3c32ffc4f5545';
+  it('the telemetry resolver lists every wrapped callable at the fix tip', async () => {
+    await yieldTurn();
+    const file = 'functions/src/securityDenialTelemetry.ts';
+    const atFixTip = (path: string) => showAt(PC10_4_FIX_TIP, path);
+    const selected = selectedFunctions(deploymentSelector({
+      before: 'base', after: 'candidate', files: [file], targets: ['hosting', 'functions'],
+      isAncestor: () => false,
+      sourceAtRevision: (revision, path) => revision === 'base' && path === file
+        ? `${atFixTip(path)}\n// earlier helper\n` : atFixTip(path),
+    }));
+    expect(selected.length).toBe(228);
+    expect(selected).toContain('functions:runWolfAgentDetectorTest');
+  }, HISTORY_TIMEOUT);
+
+  const PC05_REVIEWED_CANDIDATE = 'c27842ff6d9e240209bbfc5798f7dbeff519110a';
+  it('PC05 setup and maintenance candidate selects runtime consumers before release', async () => {
+    await yieldTurn();
+    const before = '7782840d';
+    const after = PC05_REVIEWED_CANDIDATE;
+    const selected = deploymentSelector({
+      before, after, files: changedFilesBetween(before, after), targets: ['hosting', 'functions'],
+    }).split(',');
+    for (const name of [
+      'startGame', 'confirmSetup', 'joinSession', 'resumeSession', 'assignLoyalty',
+      'runMaintenance', 'rerollVipUnrest', 'resolveShipMutiny',
+      'runSmallShipMaintenance', 'runVoyage33Maintenance', 'jumpShip',
+    ]) {
+      expect(selected.includes(`functions:${name}`), `${name} must receive the PC05 contract`).toBe(true);
+    }
+  }, HISTORY_TIMEOUT);
+
+  it('includes unchanged callable bodies affected by PC05 index-local authority helpers', async () => {
+    await yieldTurn();
+    const selected = deploymentSelector({
+      before: '7782840d', after: PC05_REVIEWED_CANDIDATE, files: ['functions/src/index.ts'], targets: ['functions'],
+    }).split(',');
+    for (const name of ['transferShuttleCargoCommand', 'recycleWithBoa', 'requestShuttleDeparture',
+      'beginShuttleTransit', 'retargetShuttleTransit', 'publishPressDispatch', 'dismissPressDispatch',
+      'getWolfCommanderTargeting', 'applyWolfCommanderTargetRerolls', 'finishWolfCommanderTargetingRerolls',
+      'startGame', 'setReplacementEligibility', 'assignReplacementRole', 'setFacilitatorCensusNote',
+      'calculateArrestPosse', 'deliverWolfCultIntelligence', 'transitionCrisis', 'setDiseaseQuarantine',
+      'recordZealotryResponse', 'recordCivilUnrestResolution', 'submitCivilUnrestGrievance',
+      'authorArbourVision', 'authorFacilitatorRuleCall', 'setCandidatePlanCheckpoint', 'revealAndroidProof',
+      'triggerDradisContact', 'setPressEnabled', 'setGmControlsLocked', 'advanceTurn',
+      'startSinglePlayerDemo', 'replayTurnStartAnnouncement', 'beginOpenAirspacePhase',
+      'extendAirspaceWindow', 'setEmergencyTimerPaused', 'declareWolfAttack',
+      'advanceWolfAttackToLongRange', 'startWolfConsoleVisit', 'resolveWolfConsoleSabotage',
+      'submitWolfSupplySabotage', 'submitWolfHomingBeacon', 'submitWolfIntelligence',
+      'investigateAsIntelligenceAgent', 'fleeDestroyedShip', 'rollDice']) {
+      expect(selected.includes(`functions:${name}`), `${name} consumes a changed shared authority helper`).toBe(true);
+    }
+  }, HISTORY_TIMEOUT);
+
+  // These gates prove a historical PC06 source transition. New checkpoint code is
+  // covered by its own exact current candidate audit; it cannot rewrite history.
+  const PC06_RELEASE_SHA = 'bf222fbaf4661ed31c154528a49e8f47344b1846';
+  const PC06_IMPLEMENTATION_CANDIDATE = '033260dede184135406aba608a3f58093e94df0a';
+  const pc06SourceAtRevision = (revision: string, file: string) => {
+    if (revision === PC06_IMPLEMENTATION_CANDIDATE && file === 'functions/src/missionCraftCommitment.ts') {
+      return showAt(PC06_RELEASE_SHA, file);
+    }
+    try { return showAt(revision, file); } catch {
+      if (revision === PC05_REVIEWED_CANDIDATE) return '';
+      throw new Error(`Missing candidate source ${file}`);
+    }
+  };
+  const selectPc06 = (files: readonly string[]) => deploymentSelector({
+    before: PC05_REVIEWED_CANDIDATE, after: PC06_IMPLEMENTATION_CANDIDATE,
+    files, targets: ['functions'], sourceAtRevision: pc06SourceAtRevision, isAncestor: () => false,
+  });
+  it('selects the PC06 private navigation and shared index helper writers', async () => {
+    await yieldTurn();
+    const navigation = selectedFunctions(selectPc06(['functions/src/navigationProjection.ts']));
+    for (const name of ['commitAwayMissionLifecycleCommand', 'confirmFleetPartition', 'joinSession', 'resumeSession',
+      'jumpShip', 'moveShipToLocation']) {
+      expect(navigation, name).toContain(`functions:${name}`);
+    }
+    const index = selectedFunctions(selectPc06(['functions/src/index.ts']));
+    for (const name of ['recycleWithBoa', 'publishPressDispatch', 'runMaintenance', 'sendFleetGroupMessage', 'jumpSmallShip']) {
+      expect(index, name).toContain(`functions:${name}`);
+    }
+  }, HISTORY_TIMEOUT);
+
+  // Each PC06 repair reads both revisions' real sources and must select exactly
+  // the callables its fix reached.
+  const selectRepair = (baseRevision: string, candidateRevision: string, files: readonly string[],
+    absentAtBase: readonly string[] = []) => selectedFunctions(deploymentSelector({
+    before: 'base', after: 'candidate', files, targets: ['functions'], isAncestor: () => false,
+    sourceAtRevision: (revision, file) => (revision === 'base' && absentAtBase.includes(file)
+      ? '' : showAt(revision === 'base' ? baseRevision : candidateRevision, file)),
+  }));
+
+  it('deploys the fleet partition repair and its exact mission eligibility helper', async () => {
+    await yieldTurn();
+    expect(selectRepair('a43a7acd2037941a05108588515b8c7e12564551', 'db16d3ee615d3c2e78f79e877b01cf261e76485a',
+      ['functions/src/index.ts', 'functions/src/missionEligibility.ts'])).toEqual(['functions:confirmFleetPartition']);
+  }, HISTORY_TIMEOUT);
+
+  it('deploys the separate scout taxi courier and only its exact new contract consumer', async () => {
+    await yieldTurn();
+    expect(selectRepair('de80e029d242f750690fa0460a46dc9ef9c82b00', '137bd64b',
+      ['functions/src/index.ts', 'functions/src/scoutTaxiCommunication.ts'], ['functions/src/scoutTaxiCommunication.ts']))
+      .toEqual(['functions:sendScoutTaxiCourier']);
+  }, HISTORY_TIMEOUT);
+
+  it('deploys both exact current Starlight fuel policy consumers', async () => {
+    await yieldTurn();
+    expect(selectRepair('a1fd66dc5014ff3c9ea8035edecd8ca394e3d76c', 'f274dd44', ['functions/src/starlightScout.ts']))
+      .toEqual(['functions:requestScout', 'functions:sendScoutTaxiCourier']);
+  }, HISTORY_TIMEOUT);
+
+  it('deploys the captured-cycle Voyage command and its sole local receipt helper consumer', async () => {
+    await yieldTurn();
+    expect(selectRepair('a1fd66dc5014ff3c9ea8035edecd8ca394e3d76c', 'ebd0e6fd', ['functions/src/index.ts']))
+      .toEqual(['functions:runVoyage33Maintenance']);
+  }, HISTORY_TIMEOUT);
+
+  // #477: the command-receipt module is a shared dependency of every callable
+  // that runs its envelope, so a change to it redeploys each of them and no
+  // callable that does not import it.
+  it('a command-receipt module change redeploys every callable that runs through it', async () => {
+    await yieldTurn();
+    const file = 'functions/src/commandReceipt.ts';
+    const working = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
+    const selected = selectedFunctions(deploymentSelector({
+      before: 'base', after: 'candidate', files: [file], targets: ['hosting', 'functions'],
+      isAncestor: () => false,
+      sourceAtRevision: (revision, path) => {
+        const source = working(path);
+        return revision === 'base' && path === file && source !== null ? `${source}\n// earlier receipt module\n` : source;
+      },
+    }));
+    expect(selected, 'fighter builds run through the command-receipt module').toContain('functions:buildFighter');
+    for (const name of ['setFighterWingCount', 'exchangeAegisFighterWings', 'expireStalePlayers']) {
+      expect(selected, `${name} keeps its hand-written envelope`).not.toContain(`functions:${name}`);
+    }
+  }, HISTORY_TIMEOUT);
+
+  // The lane A review range changed functions/tsconfig.json, an input every
+  // Function is built from, so it redeploys every Function by name in batches.
+  it('the review range that changed the Functions compiler settings deploys every Function by name', async () => {
+    await yieldTurn();
+    const before = '627852b83';
+    const after = '17e58229e';
+    const result = classifyDeploymentRange({ before, after, currentMainTip: after, isAncestor: () => true });
+    const names = selectedFunctions(result.deployOnly ?? '');
+    expect(names.length, `selected ${names.length} Functions`).toBeGreaterThan(200);
+    for (const name of ['functions:buildFighter', 'functions:parkShuttlesAtAirspaceClosure', 'functions:expireStalePlayers']) {
+      expect(names, name).toContain(name);
+    }
+  }, HISTORY_TIMEOUT);
 });

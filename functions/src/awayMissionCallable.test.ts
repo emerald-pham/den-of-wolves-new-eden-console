@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 import { Timestamp } from 'firebase-admin/firestore';
 
 const mock = vi.hoisted(() => ({
@@ -149,22 +149,19 @@ function snapshot(fields: Record<string, unknown>, path: string, exists = true) 
 }
 
 function request(data: Record<string, unknown>, uid = 'gm1') {
-  return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+  return callableRequest(data, uid);
 }
 
 describe('away-mission lifecycle callable export', () => {
   it('rejects unauthenticated lifecycle commands at the production endpoint', async () => {
-    await expect(commitAwayMissionLifecycleCommand.run({
-      data: {
+    await expect(commitAwayMissionLifecycleCommand.run(callableRequest({
         sessionId: 's1',
         missionId: 'mission-1',
         requestId: 'unauthenticated-lifecycle',
         expectedRevision: 0,
         type: 'requestExtraCards',
         count: 1,
-      },
-      auth: null,
-    } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({ code: 'unauthenticated' });
+      }))).rejects.toMatchObject({ code: 'unauthenticated' });
   });
 });
 
