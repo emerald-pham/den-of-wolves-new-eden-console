@@ -13581,24 +13581,25 @@ export const attestVipHostVisit = onCall<{
           status: 'committed', type: 'vip-host-visit-attestation', sessionId, requestId,
           shipId, cycle: currentTurn, revision: 1, benefitStatus: 'available',
         };
-        tx.set(visitRef, {
+        const writes = recordCommandWrites();
+        writes.set(visitRef, {
           type: 'vip-host-physical-visit', sessionId, cycle: currentTurn, hostUid: hosts[0]!.id,
           hostRoleId: 'vip-host', hostShipId: 'dione', shipId, attestedByUid: uid,
           instanceId, requestId, createdAt: FieldValue.serverTimestamp(),
         });
-        tx.set(grantRef, { ...nextGrant, visitRequestId: requestId,
+        writes.set(grantRef, { ...nextGrant, visitRequestId: requestId,
           grantRequestId: requestId, updatedAt: FieldValue.serverTimestamp() });
         // The member-readable projection intentionally omits Host and GM identities.
-        tx.set(benefitRef, {
+        writes.set(benefitRef, {
           type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: currentTurn,
           status: 'available', revision: 1, requestId, updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           type: 'vip-host-visit-audit', sessionId, cycle: currentTurn, shipId,
           hostUid: hosts[0]!.id, actorUid: uid, instanceId, requestId,
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return outcome === 'replayed' ? { ...reply, status: 'replayed' } : reply;
