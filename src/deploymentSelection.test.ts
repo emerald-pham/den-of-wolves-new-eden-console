@@ -884,7 +884,10 @@ describe('recorded real-history Functions selections', () => {
     // #481 moved the Fighter Wing exchange onto the module.
     expect(selected, 'the Fighter Wing exchange runs through the command-receipt module')
       .toContain('functions:exchangeAegisFighterWings');
-    for (const name of ['setFighterWingCount', 'dismissPopulationAlert', 'expireStalePlayers']) {
+    // #481 part 6 moved the fighter-wing correction onto the module.
+    expect(selected, 'the fighter-wing correction runs through the command-receipt module')
+      .toContain('functions:setFighterWingCount');
+    for (const name of ['releaseGmInstance', 'dismissPopulationAlert', 'expireStalePlayers']) {
       expect(selected, `${name} keeps its hand-written envelope`).not.toContain(`functions:${name}`);
     }
   }, HISTORY_TIMEOUT);
