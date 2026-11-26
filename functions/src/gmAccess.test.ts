@@ -24,6 +24,8 @@ describe('GM access password', () => {
       { passwordSha256: '' },
       { passwordSha256: 'not-a-digest' },
       { passwordSha256: TEST_CONFIG.passwordSha256.slice(1) },
+      { passwordSha256: `${TEST_CONFIG.passwordSha256}00` },
+      { passwordSha256: ` ${TEST_CONFIG.passwordSha256}` },
       { passwordSha256: TEST_CONFIG.passwordSha256.toUpperCase() },
       { passwordSha256: 42 },
     ]) {

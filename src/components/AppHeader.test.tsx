@@ -554,10 +554,10 @@ it('logs in to GM access from settings and shows the active login', async () => 
   render(<MemoryRouter><AppHeader /></MemoryRouter>);
 
   await user.click(screen.getByRole('button', { name: /settings/i }));
-  await user.type(screen.getByLabelText(/gm access password/i), 'bananasplit');
+  await user.type(screen.getByLabelText(/gm access password/i), 'synthetic-gm-password');
   await user.click(screen.getByRole('button', { name: /authorize gm access/i }));
 
-  expect(loginGmAccess).toHaveBeenCalledWith('bananasplit');
+  expect(loginGmAccess).toHaveBeenCalledWith('synthetic-gm-password');
   expect(screen.getByText('🔓')).toBeVisible();
   expect(screen.getByText(/access remains authorized on this device/i)).toBeVisible();
   expect(screen.getByRole('button', { name: /revoke gm access/i })).toBeVisible();

@@ -3370,10 +3370,10 @@ describe('GM access login', () => {
     const callable = callableReturning({ data: { authenticated: true } });
     vi.mocked(httpsCallable).mockReturnValue(callable);
 
-    await loginGmAccess('bananasplit');
+    await loginGmAccess('synthetic-gm-password');
 
     expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'loginGmAccess');
-    expect(callable).toHaveBeenCalledWith({ password: 'bananasplit' });
+    expect(callable).toHaveBeenCalledWith({ password: 'synthetic-gm-password' });
     expect(useSessionStore.getState().gmAccessAuthenticatedAt).toEqual(expect.any(Number));
     expect(localStorage.getItem('gmAccessPassword')).toBeNull();
   });

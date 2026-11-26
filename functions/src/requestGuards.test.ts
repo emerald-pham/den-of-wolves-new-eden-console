@@ -506,8 +506,8 @@ describe('callable request guards', () => {
 
   it('keeps GM access credentials on the login boundary', () => {
     expectHttpsError(() => requireGmAccessLoginRequest({}), 'invalid-argument');
-    expect(requireGmAccessLoginRequest({ password: ' bananasplit ' })).toEqual({
-      password: 'bananasplit',
+    expect(requireGmAccessLoginRequest({ password: ' synthetic-gm-password ' })).toEqual({
+      password: 'synthetic-gm-password',
     });
   });
 
