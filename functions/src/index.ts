@@ -613,8 +613,8 @@ import {
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import {
   ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION, actionAuditActorRoleId,
-  actionAuditRecordMatches, buildActionAuditDetailRecord, buildActionAuditRecord,
-  type ActionAuditAction, type ActionAuditDetail,
+  actionAuditRecordMatches, buildActionAuditRecord,
+  type ActionAuditAction,
   type ReceiptBoundActionAudit,
 } from './actionAudit';
 import {
@@ -4875,17 +4875,6 @@ function writeVesselActionAudit(
  * beside its metadata audit, in the same transaction and only when that audit
  * is created. Replays and stale or denied requests never write it.
  */
-function writeActionAuditDetail(
-  tx: Transaction,
-  binding: ReceiptBoundActionAudit,
-  detail: ActionAuditDetail,
-): void {
-  tx.set(
-    db.doc(`sessions/${binding.sessionId}/actionAuditDetails/${binding.requestId}`),
-    buildActionAuditDetailRecord(binding, detail, FieldValue.serverTimestamp()),
-  );
-}
-
 function ensureVesselActionAuditForReplay(
   tx: Transaction,
   auditSnapshot: DocumentSnapshot,
@@ -9777,6 +9766,18 @@ function requireShuttleHolderSettled(player: DocumentSnapshot, session: Document
   }
 }
 
+/**
+ * Shuttle retarget's checks before the receipt, as before: a pending
+ * replacement and, for a player, an escape; then the SNN Press shuttle while
+ * Press is disabled.
+ */
+function requireShuttleCrewSettled(player: DocumentSnapshot, session: DocumentSnapshot, shuttleId: string): void {
+  requirePlayerShipActionAuthority(player);
+  if (shuttleId === 'snn-press-shuttle' && session.get('pressEnabled') === false) {
+    throw new HttpsError('permission-denied', 'The SNN Press station is disabled.');
+  }
+}
+
 /** A stale shuttle revision keeps its refusal: nothing is stored, as before. */
 function shuttleRevisionChanged(message: string): never {
   throw commandError('failed-precondition', message, 'conflict');
@@ -10213,8 +10214,6 @@ export const retargetShuttleTransit = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
-  const attackStateRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   const transitRef = db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`);
   const transitChainRef = db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${data.shuttleId}`);
   const proposedEventId = `shuttle-retarget-${randomUUID()}`;
@@ -10233,153 +10232,147 @@ export const retargetShuttleTransit = onCall<{
       !Object.hasOwn(value, 'fleetGroupId') && !Object.hasOwn(value, 'holderUid');
   };
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, transitSnapshot, transitChainSnapshot, attackState] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(transitRef),
-      tx.get(transitChainRef), tx.get(attackStateRef),
+    const [session, actor, transitSnapshot, transitChainSnapshot, proposedEvent] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(transitRef), tx.get(transitChainRef),
+      tx.get(db.doc(`sessions/${data.sessionId}/events/${proposedEventId}`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor)) {
-      throw new HttpsError('permission-denied', 'Only a connected shuttle holder may retarget transit.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    if (data.shuttleId === 'snn-press-shuttle' && session.get('pressEnabled') === false) {
-      throw new HttpsError('permission-denied', 'The SNN Press station is disabled.');
-    }
-    const eventId = receipt.exists ? receipt.get('eventId') : proposedEventId;
-    if (typeof eventId !== 'string' || !/^shuttle-retarget-[\w-]{36}$/.test(eventId)) {
-      throw commandError('failed-precondition', 'This shuttle retarget has no replayable event.', 'conflict');
-    }
-    const eventRef = db.doc(`sessions/${data.sessionId}/events/${eventId}`);
-    const eventSnapshot = await tx.get(eventRef);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is ShuttleTransitReply => isShuttleTransitReply(value, data.sessionId),
-      'shuttle retarget',
-    );
-    if (replay) {
-      const replayAuthority = transitSnapshot.exists
-        ? parseShuttleTransitAuthority(
-          transitSnapshot.data(), transitChainSnapshot.exists ? transitChainSnapshot.data() : undefined,
-          data.shuttleId,
-        )
-        : null;
-      if (!replayAuthority || replayAuthority.transit.transitRequestId !== data.transitRequestId ||
-          replayAuthority.transit.revision !== replay.revision) {
-        throw commandError('failed-precondition', 'The shuttle retarget chain is unavailable or stale.', 'conflict');
-      }
-      if (!eventSnapshot.exists || !isSafeRetargetEvent(eventSnapshot.data())) {
-        throw commandError('failed-precondition', 'The shuttle retarget event is unavailable or unsafe.', 'conflict');
-      }
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (eventSnapshot.exists) {
-      throw commandError('failed-precondition', 'The shuttle retarget event already exists without its receipt.', 'conflict');
-    }
-    requireActiveGameplayPhase(session);
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError(
-        'failed-precondition',
-        'Normal shuttle movement is blocked until the Wolf attack is resolved.',
-        'invalid-phase',
-      );
-    }
-    const authority = transitSnapshot.exists
+    const actorGroupId = actor.get('fleetGroupId');
+    const groupSnapshot = typeof actorGroupId === 'string' && actorGroupId.length > 0
+      ? await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${actorGroupId}`))
+      : undefined;
+    const authorityOf = () => (transitSnapshot.exists
       ? parseShuttleTransitAuthority(
         transitSnapshot.data(), transitChainSnapshot.exists ? transitChainSnapshot.data() : undefined,
         data.shuttleId,
       )
-      : null;
-    const transit = authority?.transit;
-    if (!transit || transit.transitRequestId !== data.transitRequestId) {
-      throw shuttleMovementConflictErrorForCurrentState({
-        message: 'The shuttle transit is no longer available.',
-        sessionId: data.sessionId,
-        shuttleId: data.shuttleId,
-        actorFleetGroupId: actor.get('fleetGroupId'),
-        dockings: session.get('shuttleDockings'),
-        movement: transitSnapshot.exists ? transitSnapshot.data() : undefined,
-        transitChain: transitChainSnapshot.exists ? transitChainSnapshot.data() : undefined,
-      });
-    }
-    const groupId = actor.get('fleetGroupId');
-    if (typeof groupId !== 'string' || groupId !== transit.fleetGroupId) {
-      throw new HttpsError('permission-denied', 'The shuttle holder no longer belongs to the transit fleet group.');
-    }
-    const groupSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${transit.fleetGroupId}`));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const activeVesselIds = session.get('activeVesselIds');
-    const activeRoleIds = configuredRoleIds(session);
-    const rawDockings = session.get('shuttleDockings');
+      : null);
     const controls = parseShuttleControl(session.get('shuttleControl'));
-    const phase = turnPhaseState(session.get('turnPhase'));
-    const currentCycle = session.get('currentTurn');
-    if (!group || group.id !== transit.fleetGroupId || !controls?.[data.shuttleId] || !phase ||
-        !Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        new Set(activeVesselIds).size !== activeVesselIds.length ||
-        group.vesselIds.some((shipId) => !activeVesselIds.includes(shipId)) ||
-        !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) ||
-        !Number.isSafeInteger(currentCycle) || currentCycle !== data.expectedCycle ||
-        phase.turn !== currentCycle) {
-      throw commandError('failed-precondition', 'The authoritative shuttle retarget state is unavailable.', 'conflict');
-    }
-    let result: ShuttleTransitState;
-    try {
-      result = retargetTransitState({
-        actorUid: uid,
-        expectedTransitRequestId: data.transitRequestId,
-        expectedControlRevision: data.expectedControlRevision,
-        expectedCycle: data.expectedCycle,
-        destinationShipId: data.destinationShipId,
-        transit,
-        control: controls[data.shuttleId]!,
-        group,
-        activeVesselIds,
-        phase,
-        now: Date.now(),
-      });
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Shuttle retarget was rejected.',
-        'conflict',
-      );
-    }
-    const reply: ShuttleTransitReply = {
-      ...toPublicShuttleTransit(result),
-      sessionId: data.sessionId,
-    };
-    const event = buildPrivacySafeEventRecord({
-      type: 'shuttle-retarget',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId,
-        actorUid: uid,
-        actorRoleId: null,
-        turn: currentCycle as number,
-        phase: 'active',
-        type: 'shuttle-retarget',
-        requestId: data.requestId,
-        revision: result.revision,
-        serverTime: new Date(),
-        visibility: EventVisibility.Member,
-      }),
-      payload: { shuttleId: data.shuttleId },
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    requireMissionMovementAvailable(session, [data.shuttleId]);
-    tx.update(sessionRef, { updatedAt: FieldValue.serverTimestamp() });
-    tx.set(transitRef, toPublicShuttleTransit(result));
-    tx.set(transitChainRef, toShuttleTransitChain(result));
-    tx.create(eventRef, event);
-    tx.create(receiptRef, {
+    const connected = 'Only a connected shuttle holder may retarget transit.';
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'retargetShuttleTransit',
+        actor: { uid, player: actor, now: new Date() },
+        authorize: () => requireShuttleCrewSettled(actor, session, data.shuttleId),
+        denialWording: {
+          'missing-player': connected, 'kicked': connected, 'disconnected': connected, 'stale-presence': connected,
+          'wolf-attack-hold': 'Normal shuttle movement is blocked until the Wolf attack is resolved.',
+        },
+        preconditions: () => {
+          if (proposedEvent.exists) {
+            throw commandError('failed-precondition', 'The shuttle retarget event already exists without its receipt.', 'conflict');
+          }
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: controls?.[data.shuttleId]?.revision ?? -1,
+          stale: () => shuttleRevisionChanged('The shuttle transit authority changed; refresh before retargeting.'),
+        },
+      },
       fingerprint,
-      result: reply,
-      eventId,
+      label: 'shuttle retarget',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ShuttleTransitReply => isShuttleTransitReply(value, data.sessionId),
+      receiptWrite: 'create',
+      receiptFields: {
+        record: () => ({ eventId: proposedEventId }),
+        replay: async (stored, replay) => {
+          const eventId = stored.get('eventId');
+          if (typeof eventId !== 'string' || !/^shuttle-retarget-[\w-]{36}$/.test(eventId)) {
+            throw commandError('failed-precondition', 'This shuttle retarget has no replayable event.', 'conflict');
+          }
+          const eventSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/events/${eventId}`));
+          const replayAuthority = authorityOf();
+          if (!replayAuthority || replayAuthority.transit.transitRequestId !== data.transitRequestId ||
+              replayAuthority.transit.revision !== replay.revision) {
+            throw commandError('failed-precondition', 'The shuttle retarget chain is unavailable or stale.', 'conflict');
+          }
+          if (!eventSnapshot.exists || !isSafeRetargetEvent(eventSnapshot.data())) {
+            throw commandError('failed-precondition', 'The shuttle retarget event is unavailable or unsafe.', 'conflict');
+          }
+        },
+      },
+      step: (): CommandStepResult<ShuttleTransitReply> => {
+        const transit = authorityOf()?.transit;
+        if (!transit || transit.transitRequestId !== data.transitRequestId) {
+          throw shuttleMovementConflictErrorForCurrentState({
+            message: 'The shuttle transit is no longer available.',
+            sessionId: data.sessionId,
+            shuttleId: data.shuttleId,
+            actorFleetGroupId: actorGroupId,
+            dockings: session.get('shuttleDockings'),
+            movement: transitSnapshot.exists ? transitSnapshot.data() : undefined,
+            transitChain: transitChainSnapshot.exists ? transitChainSnapshot.data() : undefined,
+          });
+        }
+        if (typeof actorGroupId !== 'string' || actorGroupId !== transit.fleetGroupId) {
+          throw new HttpsError('permission-denied', 'The shuttle holder no longer belongs to the transit fleet group.');
+        }
+        const group = groupSnapshot?.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+        const activeVesselIds = session.get('activeVesselIds');
+        const activeRoleIds = configuredRoleIds(session);
+        const rawDockings = session.get('shuttleDockings');
+        const phase = turnPhaseState(session.get('turnPhase'));
+        const currentCycle = session.get('currentTurn');
+        if (!group || group.id !== transit.fleetGroupId || !controls?.[data.shuttleId] || !phase ||
+            !Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
+            activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+            new Set(activeVesselIds).size !== activeVesselIds.length ||
+            group.vesselIds.some((shipId) => !activeVesselIds.includes(shipId)) ||
+            !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
+            !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) ||
+            !Number.isSafeInteger(currentCycle) || currentCycle !== data.expectedCycle ||
+            phase.turn !== currentCycle) {
+          throw commandError('failed-precondition', 'The authoritative shuttle retarget state is unavailable.', 'conflict');
+        }
+        let result: ShuttleTransitState;
+        try {
+          result = retargetTransitState({
+            actorUid: uid,
+            expectedTransitRequestId: data.transitRequestId,
+            expectedControlRevision: data.expectedControlRevision,
+            expectedCycle: data.expectedCycle,
+            destinationShipId: data.destinationShipId,
+            transit,
+            control: controls[data.shuttleId]!,
+            group,
+            activeVesselIds,
+            phase,
+            now: Date.now(),
+          });
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'Shuttle retarget was rejected.',
+            'conflict',
+          );
+        }
+        const event = buildPrivacySafeEventRecord({
+          type: 'shuttle-retarget',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId: data.sessionId,
+            actorUid: uid,
+            actorRoleId: null,
+            turn: currentCycle as number,
+            phase: 'active',
+            type: 'shuttle-retarget',
+            requestId: data.requestId,
+            revision: result.revision,
+            serverTime: new Date(),
+            visibility: EventVisibility.Member,
+          }),
+          payload: { shuttleId: data.shuttleId },
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        requireMissionMovementAvailable(session, [data.shuttleId]);
+        tx.update(sessionRef, { updatedAt: FieldValue.serverTimestamp() });
+        tx.set(transitRef, toPublicShuttleTransit(result));
+        tx.set(transitChainRef, toShuttleTransitChain(result));
+        tx.create(db.doc(`sessions/${data.sessionId}/events/${proposedEventId}`), event);
+        return { kind: 'commit', reply: { ...toPublicShuttleTransit(result), sessionId: data.sessionId }, writes: [] };
+      },
     });
-    return reply;
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
   });
 });
 
@@ -41281,21 +41274,6 @@ function isHighwallMiningReply(value: unknown, fingerprint: HighwallMiningFinger
     Number.isSafeInteger(cargo.materials) && (cargo.materials as number) >= 0;
 }
 
-function highwallMiningReplay(
-  prior: DocumentSnapshot,
-  fingerprint: HighwallMiningFingerprint,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  if (!sameHighwallMiningFingerprint(prior.get('fingerprint'), fingerprint)) {
-    throw commandError('failed-precondition', 'This request id was already used for a different Highwall operation.', 'conflict');
-  }
-  const result = prior.get('result');
-  if (!isHighwallMiningReply(result, fingerprint)) {
-    throw commandError('failed-precondition', 'This Highwall request has no replayable result.', 'conflict');
-  }
-  return { ...result, status: 'replayed' };
-}
-
 function requireLiveHighwallMiningWindow(session: DocumentSnapshot): number {
   const currentCycle = session.get('currentTurn');
   const phase = turnPhaseState(session.get('turnPhase'));
@@ -41343,26 +41321,27 @@ function highwallMiningStaleCas(input: Parameters<typeof resolveHighwallMiningSt
   }
 }
 
+type HighwallMiningAuthority = Readonly<{
+  session: DocumentSnapshot;
+  player: DocumentSnapshot;
+  hostShipId: string;
+  fuelled: boolean;
+  state: HighwallMiningState;
+  controlRevision: number;
+}>;
+
+/**
+ * Highwall's authority after its declared actor row admitted a connected
+ * player, as before and before the receipt: a pending replacement, an escape,
+ * the Highwall holder, its dock, fleet group, fuel and mining state.
+ */
 async function requireHighwallMiningAuthority(
   tx: Transaction,
   sessionId: string,
   uid: string,
-): Promise<{
-  readonly session: DocumentSnapshot;
-  readonly player: DocumentSnapshot;
-  readonly hostShipId: string;
-  readonly fuelled: boolean;
-  readonly state: HighwallMiningState;
-  readonly controlRevision: number;
-}> {
-  const [session, player] = await Promise.all([
-    tx.get(db.doc(`sessions/${sessionId}`)),
-    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-  ]);
-  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isActivePlayer(player) || player.get('role') !== 'player') {
-    throw new HttpsError('permission-denied', 'Only the connected Highwall holder may mine.');
-  }
+  session: DocumentSnapshot,
+  player: DocumentSnapshot,
+): Promise<HighwallMiningAuthority> {
   requirePlayerShipActionAuthority(player);
   if (!configuredRoleIds(session).includes('icebreaker-miner') ||
       !activeVesselIdsForSession(session).includes('icebreaker')) {
@@ -41431,166 +41410,184 @@ export const runHighwallMining = onCall<{
     sessionId: string; requestId: string; resource: HighwallMiningResource;
     expectedRevision: number; expectedControlRevision: number; expectedCycle: number;
   };
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
+  const sessionRef = db.doc(`sessions/${data.sessionId}`);
+  const playerRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/highwall-mining-${data.requestId}`);
   const actionAuditRef = db.doc(`sessions/${data.sessionId}/actionAudits/${data.requestId}`);
-  const preflight = await db.runTransaction(async tx => {
-    const authority = await requireHighwallMiningAuthority(
-      tx, data.sessionId, uid,
-    );
-    const fingerprint: HighwallMiningFingerprint = {
-      kind: 'highwall-mining', sessionId: data.sessionId, actorUid: uid,
-      requestId: data.requestId, resource: data.resource,
-      expectedRevision: data.expectedRevision,
-      expectedControlRevision: data.expectedControlRevision,
-      hostShipId: authority.hostShipId,
-      cycle: data.expectedCycle,
-    };
-    const [prior, event, actionAudit] = await Promise.all([
-      tx.get(receiptRef), tx.get(eventRef), tx.get(actionAuditRef),
+  const commandFingerprint: CommandFingerprint = {
+    action: 'highwall-mining', sessionId: data.sessionId, requestId: data.requestId, actorUid: uid,
+    instanceId: null, expectedRevision: data.expectedRevision,
+    payload: {
+      resource: data.resource, expectedControlRevision: data.expectedControlRevision, cycle: data.expectedCycle,
+    },
+  };
+  type HighwallMiningResult = HighwallMiningReply | NonNullable<ReturnType<typeof resolveHighwallMiningStaleCas>>;
+  /**
+   * One pass through the command envelope. The preflight pass (no rolls)
+   * stops once a new command is valid, so a refusal, a replay or a stale view
+   * never draws dice; the dice are then drawn outside any transaction and the
+   * committing pass uses them, as before.
+   */
+  const attempt = (rolls?: readonly number[]) => db.runTransaction(async (tx: Transaction) => {
+    const [session, player, event, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(eventRef), tx.get(actionAuditRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'Highwall mining', []);
-    const replay = highwallMiningReplay(prior, fingerprint);
-    if (replay) return { replay, stale: undefined, fingerprint, authority };
-    requireUsableShip(authority.session, authority.hostShipId);
-    if (event.exists) rejectLegacyEventReplay('Highwall mining');
-    if (actionAudit.exists) rejectLegacyEventReplay('Highwall mining audit');
-    const cycle = requireLiveHighwallMiningWindow(authority.session);
-    const stale = highwallMiningStaleCas({
-      sessionId: data.sessionId, requestId: data.requestId, resource: data.resource,
-      expectedRevision: data.expectedRevision,
-      expectedControlRevision: data.expectedControlRevision,
-      expectedCycle: data.expectedCycle,
-      state: authority.state,
-      currentControlRevision: authority.controlRevision,
-      currentCycle: cycle,
-      hostShipId: authority.hostShipId,
-    });
-    if (stale) return { replay: undefined, stale, fingerprint, authority };
-    try {
-      resolveHighwallMining({
-        state: authority.state, currentCycle: cycle,
-        expectedRevision: data.expectedRevision, fuelled: authority.fuelled,
-        resource: data.resource, requestId: data.requestId,
-        rolls: data.resource === 'materials' ? [1] : [1, 1, 1],
-        cargo: highwallCargo(authority.session),
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    let authority: HighwallMiningAuthority | undefined;
+    let fingerprint: HighwallMiningFingerprint | undefined;
+    const assess = readOnce((): UnstoredStaleAssessment<HighwallMiningResult, { cycle: number }> => {
+      const current = authority!;
+      requireUsableShip(current.session, current.hostShipId);
+      if (event.exists) rejectLegacyEventReplay('Highwall mining');
+      const cycle = requireLiveHighwallMiningWindow(current.session);
+      const stale = highwallMiningStaleCas({
+        sessionId: data.sessionId, requestId: data.requestId, resource: data.resource,
+        expectedRevision: data.expectedRevision,
+        expectedControlRevision: data.expectedControlRevision,
+        expectedCycle: data.expectedCycle,
+        state: current.state,
+        currentControlRevision: current.controlRevision,
+        currentCycle: cycle,
+        hostShipId: current.hostShipId,
       });
-    } catch (cause) {
-      throw commandError('failed-precondition',
-        cause instanceof Error ? cause.message : 'Highwall mining was rejected.', 'conflict');
-    }
-    return { replay: undefined, stale: undefined, fingerprint, authority };
+      if (stale) {
+        // Dice were already drawn; only preflight may report the no-roll stale envelope.
+        if (rolls) {
+          throw commandError('failed-precondition',
+            'Highwall changed while mining; refresh before retrying.', 'stale-revision');
+        }
+        return { current: current.state.revision, stale };
+      }
+      return { current: current.state.revision, cycle };
+    });
+    const resolve = (cycle: number, drawn: readonly number[]) => {
+      try {
+        return resolveHighwallMining({
+          state: authority!.state, currentCycle: cycle,
+          expectedRevision: data.expectedRevision, fuelled: authority!.fuelled,
+          resource: data.resource, requestId: data.requestId, rolls: drawn,
+          cargo: highwallCargo(authority!.session),
+        });
+      } catch (cause) {
+        throw commandError('failed-precondition',
+          cause instanceof Error ? cause.message : 'Highwall mining was rejected.', 'conflict');
+      }
+    };
+    return runCommandReceipt<HighwallMiningResult>(tx, db, {
+      admission: {
+        action: 'runHighwallMining',
+        actor: { uid, player, now: new Date() },
+        denialWording: playerDenials('Only the connected Highwall holder may mine.'),
+        authorize: async () => {
+          authority = await requireHighwallMiningAuthority(tx, data.sessionId, uid, session, player);
+          fingerprint = {
+            kind: 'highwall-mining', sessionId: data.sessionId, actorUid: uid,
+            requestId: data.requestId, resource: data.resource,
+            expectedRevision: data.expectedRevision,
+            expectedControlRevision: data.expectedControlRevision,
+            hostShipId: authority.hostShipId,
+            cycle: data.expectedCycle,
+          };
+        },
+        revision: unstoredStaleRevision(assess),
+      },
+      fingerprint: commandFingerprint,
+      // Highwall receipts keep their own fingerprint, and any reuse that is not
+      // this exact operation is a collision, as before.
+      storedFingerprint: {
+        get value() { return { ...fingerprint! }; },
+        disposition: (stored) => (sameHighwallMiningFingerprint(stored, fingerprint!)
+          ? { kind: 'replay' } : { kind: 'collision' }),
+      },
+      label: 'Highwall mining',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is HighwallMiningReply => isHighwallMiningReply(value, fingerprint!),
+      replayed: (reply) => ({ ...reply, status: 'replayed' }) as HighwallMiningResult,
+      audit: {
+        action: 'highwall-mining',
+        classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as HighwallMiningReply).revision),
+      },
+      legacyRequestIds: { allowedPaths: [] },
+      receiptFields: {
+        record: () => ({ serverRolls: [...rolls!] }),
+        replay: () => undefined,
+      },
+      step: (): CommandStepResult<HighwallMiningResult> => {
+        const assessed = assess();
+        if (assessed.stale) return { kind: 'stale-unstored', reply: assessed.stale };
+        const { cycle } = assessed;
+        if (!rolls) {
+          resolve(cycle, data.resource === 'materials' ? [1] : [1, 1, 1]);
+          throw new HighwallMiningPreflightPassed();
+        }
+        const current = authority!;
+        const result = resolve(cycle, rolls);
+        const reply: HighwallMiningReply = {
+          status: 'committed' as const, sessionId: data.sessionId, requestId: data.requestId,
+          cycle,
+          operation: result.operation, cargo: result.cargo,
+          ...vesselActionEnvelope(current.session, current.player, uid, 'highwall',
+            result.state.revision, data.requestId, 'highwall-mining', current.hostShipId),
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            {
+              kind: 'update', reference: sessionRef, fields: {
+                highwallMining: result.state,
+                'shuttleCargo.highwall': result.cargo,
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+            {
+              kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+                type: 'highwall-mining',
+                envelope: buildAuthoritativeEventEnvelope({
+                  sessionId: data.sessionId, actorUid: uid,
+                  actorRoleId: current.player.get('activeConsoleRoleId'),
+                  turn: cycle, phase: 'active', type: 'highwall-mining',
+                  requestId: data.requestId, revision: result.state.revision,
+                  serverTime: new Date(), visibility: EventVisibility.Member,
+                }),
+                payload: {
+                  shuttleId: 'highwall', resource: result.operation.resource,
+                  rolls: result.operation.rolls, amount: result.operation.amount,
+                  operation: result.state.operations.length,
+                },
+                createdAt: FieldValue.serverTimestamp(),
+              }) as Record<string, unknown>,
+            },
+          ],
+          audit: {
+            revision: result.state.revision,
+            actorRoleId: typeof current.player.get('activeConsoleRoleId') === 'string'
+              ? current.player.get('activeConsoleRoleId')
+              : null,
+            phase: current.session.get('phase'),
+            detail: {
+              choice: { resource: data.resource, hostShipId: current.hostShipId, cycle: data.expectedCycle },
+              result: reply,
+            },
+          },
+        };
+      },
+    });
   });
-  if (preflight.replay) return preflight.replay;
-  if (preflight.stale) return preflight.stale;
+  try {
+    const preflight = await attempt();
+    return preflight.reply;
+  } catch (error) {
+    if (!(error instanceof HighwallMiningPreflightPassed)) throw error;
+  }
   const rolls = data.resource === 'materials'
     ? [randomInt(1, 7)]
     : [randomInt(1, 7), randomInt(1, 7), randomInt(1, 7)];
-  return db.runTransaction(async tx => {
-    const authority = await requireHighwallMiningAuthority(
-      tx, data.sessionId, uid,
-    );
-    const fingerprint: HighwallMiningFingerprint = {
-      kind: 'highwall-mining', sessionId: data.sessionId, actorUid: uid,
-      requestId: data.requestId, resource: data.resource,
-      expectedRevision: data.expectedRevision,
-      expectedControlRevision: data.expectedControlRevision,
-      hostShipId: authority.hostShipId,
-      cycle: data.expectedCycle,
-    };
-    const [prior, event, actionAudit] = await Promise.all([
-      tx.get(receiptRef), tx.get(eventRef), tx.get(actionAuditRef),
-    ]);
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'Highwall mining', []);
-    const replay = highwallMiningReplay(prior, fingerprint);
-    if (replay) return replay;
-    requireUsableShip(authority.session, authority.hostShipId);
-    if (event.exists) rejectLegacyEventReplay('Highwall mining');
-    if (actionAudit.exists) rejectLegacyEventReplay('Highwall mining audit');
-    const cycle = requireLiveHighwallMiningWindow(authority.session);
-    const stale = highwallMiningStaleCas({
-      sessionId: data.sessionId, requestId: data.requestId, resource: data.resource,
-      expectedRevision: data.expectedRevision,
-      expectedControlRevision: data.expectedControlRevision,
-      expectedCycle: data.expectedCycle,
-      state: authority.state,
-      currentControlRevision: authority.controlRevision,
-      currentCycle: cycle,
-      hostShipId: authority.hostShipId,
-    });
-    if (stale) {
-      // Dice were already drawn; only preflight may report the no-roll stale envelope.
-      throw commandError('failed-precondition',
-        'Highwall changed while mining; refresh before retrying.', 'stale-revision');
-    }
-    let result: ReturnType<typeof resolveHighwallMining>;
-    try {
-      result = resolveHighwallMining({
-        state: authority.state, currentCycle: cycle,
-        expectedRevision: data.expectedRevision, fuelled: authority.fuelled,
-        resource: data.resource, requestId: data.requestId, rolls,
-        cargo: highwallCargo(authority.session),
-      });
-    } catch (cause) {
-      throw commandError('failed-precondition',
-        cause instanceof Error ? cause.message : 'Highwall mining was rejected.', 'conflict');
-    }
-    const reply = {
-      status: 'committed' as const, sessionId: data.sessionId, requestId: data.requestId,
-      cycle,
-      operation: result.operation, cargo: result.cargo,
-      ...vesselActionEnvelope(authority.session, authority.player, uid, 'highwall',
-        result.state.revision, data.requestId, 'highwall-mining', authority.hostShipId),
-    };
-    tx.update(db.doc(`sessions/${data.sessionId}`), {
-      highwallMining: result.state,
-      'shuttleCargo.highwall': result.cargo,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef,
-      buildPrivacySafeEventRecord({
-        type: 'highwall-mining',
-        envelope: buildAuthoritativeEventEnvelope({
-          sessionId: data.sessionId, actorUid: uid,
-          actorRoleId: authority.player.get('activeConsoleRoleId'),
-          turn: cycle, phase: 'active', type: 'highwall-mining',
-          requestId: data.requestId, revision: result.state.revision,
-          serverTime: new Date(), visibility: EventVisibility.Member,
-        }),
-        payload: {
-          shuttleId: 'highwall', resource: result.operation.resource,
-          rolls: result.operation.rolls, amount: result.operation.amount,
-          operation: result.state.operations.length,
-        },
-        createdAt: FieldValue.serverTimestamp(),
-      }));
-    tx.set(actionAuditRef, buildActionAuditRecord({
-      sessionId: data.sessionId,
-      actorUid: uid,
-      actorRoleId: typeof authority.player.get('activeConsoleRoleId') === 'string'
-        ? authority.player.get('activeConsoleRoleId')
-        : null,
-      action: 'highwall-mining',
-      phase: authority.session.get('phase'),
-      requestId: data.requestId,
-      revision: result.state.revision,
-      outcome: 'committed',
-      resolutionSource: 'server-random',
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    writeActionAuditDetail(tx, {
-      sessionId: data.sessionId, actorUid: uid, action: 'highwall-mining',
-      requestId: data.requestId, revision: result.state.revision,
-    }, {
-      choice: { resource: data.resource, hostShipId: authority.hostShipId, cycle: data.expectedCycle },
-      result: reply,
-    });
-    tx.set(receiptRef, {
-      fingerprint, result: reply, serverRolls: rolls, createdAt: FieldValue.serverTimestamp(),
-    });
-    return reply;
-  });
+  return (await attempt(rolls)).reply;
 });
+
+/** Thrown by Highwall mining's preflight pass once a new command is valid, so dice are drawn outside it. */
+class HighwallMiningPreflightPassed extends Error {}
 
 function hummingbirdHarvestRef(sessionId: string, uid: string): DocumentReference {
   return db.doc(`sessions/${sessionId}/hummingbirdHarvests/${uid}`);
@@ -41728,18 +41725,14 @@ export const requestScout = onCall<{
   const actorRef = db.doc(`sessions/${sessionId}/players/${uid}`);
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const requestRef = scoutRequestRef(sessionId, requestId);
-  const markerRef = commandReceiptRef(sessionId, requestId);
   const navigationRef = navigationStateRef(sessionId);
 
   return db.runTransaction(async tx => {
-    const [session, actor, marker, priorRequest, navigation] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(markerRef), tx.get(requestRef), tx.get(navigationRef),
+    const [session, actor, priorRequest, navigation] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(requestRef), tx.get(navigationRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Only a connected player may request scouting.');
-    }
-    requirePlayerShipActionAuthority(actor);
+    // Session gates refused a retry too, so they stay before the receipt.
     if (session.get('phase') !== 'active') {
       throw commandError('failed-precondition', 'Scouting requests require active gameplay.', 'invalid-phase');
     }
@@ -41753,7 +41746,7 @@ export const requestScout = onCall<{
     const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
     const cadenceRef = scoutCadenceRef(sessionId, cycle as number, entitlementId);
     const cadenceSnapshot = await tx.get(cadenceRef);
-    let cadence;
+    let cadence: ReturnType<typeof parseScoutCadence>;
     try {
       cadence = parseScoutCadence(
         cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
@@ -41762,101 +41755,121 @@ export const requestScout = onCall<{
     } catch {
       throw commandError('failed-precondition', 'The current scout cadence is unavailable or malformed.', 'malformed-input');
     }
-    let entitlement: ScoutEntitlement;
+    // Holding the printed scout entitlement is this action's console.
+    let entitlement: ScoutEntitlement | undefined;
     try {
       entitlement = requireScoutEntitlement({
-        requestedEntitlementId: entitlementId,
-        playerRole: actor.get('role'),
-        connected: actor.get('connected'),
-        assignedRoleId: actor.get('assignedRoleId'),
-        seatId: actor.get('seatId'),
-        replacementRoleId: actor.get('replacementRoleId'),
-        activeRoleIds,
-        activeVesselIds,
+        requestedEntitlementId: entitlementId, ...scoutActorFields(actor), activeRoleIds, activeVesselIds,
       });
     } catch {
-      throw new HttpsError('permission-denied', 'The current player does not hold that printed scout entitlement.');
+      entitlement = undefined;
     }
-    await rejectForeignLegacyM1Command(tx, sessionId, requestId, 'scout request', []);
     const fingerprint: CommandFingerprint = {
       action: 'request-scout', sessionId, requestId, actorUid: uid,
       instanceId: null, expectedRevision: null,
       payload: { entitlementId, targetCoordinate, cycle: cycle as number },
     };
-    const replay = replayBoundCommand(
-      marker, fingerprint, isScoutRequestReply, 'scout request',
-    );
-    if (replay) {
-      if (replay.sessionId !== sessionId || replay.requestId !== requestId ||
-          replay.cycle !== cycle || replay.entitlementId !== entitlement.id ||
-          replay.source !== entitlement.source || replay.ownerRoleId !== entitlement.ownerRoleId ||
-          replay.anchorShipId !== entitlement.anchorShipId || replay.targetCoordinate !== targetCoordinate ||
-          !cadence.scans.some(({ requestId: id, actorUid, scan }) =>
-            id === requestId && actorUid === uid && isCurrentScoutRequestRecord(priorRequest, replay, uid, scan))) {
-        throw commandError('failed-precondition', 'The stored scout request is incomplete or stale.', 'conflict');
-      }
-      return { ...replay, status: 'replayed' as const };
-    }
-    // A committed, still-entitled receipt remains replayable after station
-    // authority is lost. New craft requests, however, require the owner to
-    // have the matching station selected in the authoritative player record.
-    if (entitlement.source === 'craft' && actor.get('activeConsoleRoleId') !== entitlement.ownerRoleId) {
-      throw commandError(
-        'permission-denied',
-        'That station is no longer available. Return to station select and reselect your role.',
-        'station-selection-required',
-      );
-    }
-    if (priorRequest.exists) {
-      throw commandError('failed-precondition', 'The scout request has no matching command receipt.', 'conflict');
-    }
-    const rawCoordinates = navigation.exists ? navigation.get('shipGalacticCoordinates') : undefined;
-    if (!isRecord(rawCoordinates) || Object.keys(rawCoordinates).length !== activeVesselIds.length ||
-        activeVesselIds.some((shipId) =>
-          typeof rawCoordinates[shipId] !== 'string' || !STAR_CHART_COORDINATES.includes(rawCoordinates[shipId] as string)) ||
-        Object.keys(rawCoordinates).some((shipId) => !activeVesselIds.includes(shipId))) {
-      throw commandError('failed-precondition', 'Current ship positions are unavailable for scouting.', 'malformed-input');
-    }
-    const receivingShipId = scoutReceivingShipId(session, entitlementId, activeRoleIds, activeVesselIds);
-    requireUsableShip(session, entitlement.anchorShipId);
-    if (receivingShipId !== entitlement.anchorShipId) requireUsableShip(session, receivingShipId);
-    let scan: AuthorizedScoutScan;
-    try {
-      scan = authorizeCurrentScoutScan({
-        entitlementId, cycle: cycle as number, targetCoordinate,
-        playerRole: actor.get('role'), connected: actor.get('connected'),
-        assignedRoleId: actor.get('assignedRoleId'), seatId: actor.get('seatId'),
-        replacementRoleId: actor.get('replacementRoleId'), activeRoleIds, activeVesselIds,
-        shipGalacticCoordinates: rawCoordinates, cadence,
-        maintenanceCycles: session.get('maintenanceCycles'),
-        shuttleFuelled: session.get('shuttleFuelled'),
-      });
-    } catch {
-      throw commandError('failed-precondition', 'The selected scout is out of range or has no current-cycle capacity.', 'conflict');
-    }
-    const reply: ScoutRequestReply = {
-      status: 'requested', resolution: 'pending', requestId, sessionId,
-      cycle: cycle as number, entitlementId: entitlement.id, source: entitlement.source,
-      ownerRoleId: entitlement.ownerRoleId, anchorShipId: entitlement.anchorShipId,
-      receivingShipId,
-      targetCoordinate,
-    };
-    tx.create(requestRef, {
-      type: 'scout-request', ...reply, actorUid: uid, scan,
+    const connected = 'Only a connected player may request scouting.';
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'requestScout',
+        actor: { uid, player: actor, consoleHolderUid: entitlement ? uid : undefined, now: new Date() },
+        authorize: () => requirePlayerReplacementSettled(actor),
+        denialWording: {
+          'missing-player': connected, 'kicked': connected, 'disconnected': connected,
+          'stale-presence': connected, 'not-player-role': connected,
+          'not-console-holder': 'The current player does not hold that printed scout entitlement.',
+        },
+        // A committed, still-entitled receipt remains replayable after station
+        // authority is lost. New craft requests, however, require the owner to
+        // have the matching station selected in the authoritative player record.
+        preconditions: () => {
+          if (entitlement!.source === 'craft' && actor.get('activeConsoleRoleId') !== entitlement!.ownerRoleId) {
+            throw commandError(
+              'permission-denied',
+              'That station is no longer available. Return to station select and reselect your role.',
+              'station-selection-required',
+            );
+          }
+          if (priorRequest.exists) {
+            throw commandError('failed-precondition', 'The scout request has no matching command receipt.', 'conflict');
+          }
+        },
+      },
+      fingerprint,
+      label: 'scout request',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: isScoutRequestReply,
+      legacyRequestIds: { allowedPaths: [] },
+      receiptWrite: 'create',
+      step: (): CommandStepResult<ScoutRequestReply> => {
+        const held = entitlement!;
+        const rawCoordinates = navigation.exists ? navigation.get('shipGalacticCoordinates') : undefined;
+        if (!isRecord(rawCoordinates) || Object.keys(rawCoordinates).length !== activeVesselIds.length ||
+            activeVesselIds.some((shipId) =>
+              typeof rawCoordinates[shipId] !== 'string' || !STAR_CHART_COORDINATES.includes(rawCoordinates[shipId] as string)) ||
+            Object.keys(rawCoordinates).some((shipId) => !activeVesselIds.includes(shipId))) {
+          throw commandError('failed-precondition', 'Current ship positions are unavailable for scouting.', 'malformed-input');
+        }
+        const receivingShipId = scoutReceivingShipId(session, entitlementId, activeRoleIds, activeVesselIds);
+        requireUsableShip(session, held.anchorShipId);
+        if (receivingShipId !== held.anchorShipId) requireUsableShip(session, receivingShipId);
+        let scan: AuthorizedScoutScan;
+        try {
+          scan = authorizeCurrentScoutScan({
+            entitlementId, cycle: cycle as number, targetCoordinate, ...scoutActorFields(actor),
+            activeRoleIds, activeVesselIds,
+            shipGalacticCoordinates: rawCoordinates, cadence,
+            maintenanceCycles: session.get('maintenanceCycles'),
+            shuttleFuelled: session.get('shuttleFuelled'),
+          });
+        } catch {
+          throw commandError('failed-precondition', 'The selected scout is out of range or has no current-cycle capacity.', 'conflict');
+        }
+        const committed: ScoutRequestReply = {
+          status: 'requested', resolution: 'pending', requestId, sessionId,
+          cycle: cycle as number, entitlementId: held.id, source: held.source,
+          ownerRoleId: held.ownerRoleId, anchorShipId: held.anchorShipId,
+          receivingShipId,
+          targetCoordinate,
+        };
+        tx.create(requestRef, {
+          type: 'scout-request', ...committed, actorUid: uid, scan,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        const nextCadence = {
+          ...cadence,
+          scans: [...cadence.scans, { requestId, actorUid: uid, scan }],
+        };
+        if (cadenceSnapshot.exists) tx.set(cadenceRef, nextCadence);
+        else tx.create(cadenceRef, nextCadence);
+        return { kind: 'commit', reply: committed, writes: [] };
+      },
     });
-    const nextCadence = {
-      ...cadence,
-      scans: [...cadence.scans, { requestId, actorUid: uid, scan }],
-    };
-    if (cadenceSnapshot.exists) tx.set(cadenceRef, nextCadence);
-    else tx.create(cadenceRef, nextCadence);
-    tx.create(markerRef, {
-      fingerprint, result: reply, createdAt: FieldValue.serverTimestamp(),
-    });
-    return reply;
+    if (outcome !== 'replayed') return reply;
+    const held = entitlement!;
+    if (reply.sessionId !== sessionId || reply.requestId !== requestId ||
+        reply.cycle !== cycle || reply.entitlementId !== held.id ||
+        reply.source !== held.source || reply.ownerRoleId !== held.ownerRoleId ||
+        reply.anchorShipId !== held.anchorShipId || reply.targetCoordinate !== targetCoordinate ||
+        !cadence.scans.some(({ requestId: id, actorUid, scan }) =>
+          id === requestId && actorUid === uid && isCurrentScoutRequestRecord(priorRequest, reply, uid, scan))) {
+      throw commandError('failed-precondition', 'The stored scout request is incomplete or stale.', 'conflict');
+    }
+    return { ...reply, status: 'replayed' as const };
   });
 });
+
+/** The player-record fields the scout entitlement and scan rules read. */
+function scoutActorFields(actor: DocumentSnapshot) {
+  return {
+    playerRole: actor.get('role'),
+    connected: actor.get('connected'),
+    assignedRoleId: actor.get('assignedRoleId'),
+    seatId: actor.get('seatId'),
+    replacementRoleId: actor.get('replacementRoleId'),
+  };
+}
 
 function hummingbirdHarvestRequestRef(sessionId: string, requestId: string): DocumentReference {
   return db.doc(`sessions/${sessionId}/hummingbirdHarvestRequests/${requestId}`);
