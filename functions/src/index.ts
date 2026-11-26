@@ -23029,6 +23029,7 @@ export const setWolfAttackWindow = onCall<{
       // record cannot be reinterpreted as this new action.
       legacyRequestIds: { allowedPaths: [] },
       step: async (): Promise<CommandStepResult<WolfAttackWindow>> => {
+        const writes = recordCommandWrites();
         const sameState = current?.status === change.status &&
           (change.status === 'deferred' ? current.turn === 2 : current.turn === currentTurn) &&
           (change.status !== 'due' || (current?.targetGroupId === change.targetGroupId &&
@@ -23158,13 +23159,13 @@ export const setWolfAttackWindow = onCall<{
           ...(change.status === 'resolved' && current?.threatSiteCode ? { threatSiteCode: current.threatSiteCode } : {}),
           ...(change.status === 'resolved' && current?.threatSourceId ? { threatSourceId: current.threatSourceId } : {}),
         };
-        tx.set(projectionRef, {
+        writes.set(projectionRef, {
           ...next,
           updatedAt: FieldValue.serverTimestamp(),
         });
         // This audit is deliberately in the GM-only projection. Players can read
         // the session event stream, but should not learn private marker timing.
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           type: 'wolf-attack-window',
           action: next.status,
           turn: next.turn,
@@ -23175,7 +23176,7 @@ export const setWolfAttackWindow = onCall<{
           actorUid: uid,
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: next, writes: [] };
+        return { kind: 'commit', reply: next, writes: writes.writes };
       },
     });
     return reply;
@@ -23282,6 +23283,7 @@ export const commitWolfCommanderAttackDial = onCall<{
         value.type === 'wolf-commander-cycle-attack' && value.status === 'committed' &&
         value.sessionId === sessionId && value.requestId === requestId,
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
         let pursuit: WolfAttackPursuitSnapshot;
         try {
           pursuit = wolfAttackPursuitSnapshot(session, navigation, groups, players, targetGroupId);
@@ -23355,18 +23357,18 @@ export const commitWolfCommanderAttackDial = onCall<{
           navigationRevision: pursuit.navigationRevision, marker,
           windowRevision: nextWindow.revision,
         } as const;
-        tx.set(ledgerRef, {
+        writes.set(ledgerRef, {
           type: 'wolf-commander-cycle-dial', status: 'committed', cycle,
           commanderCycleAttack: marker, actorUid: uid,
           createdAt: FieldValue.serverTimestamp(),
         });
-        tx.set(windowRef, { ...nextWindow, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(auditRef, {
+        writes.set(windowRef, { ...nextWindow, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(auditRef, {
           type: 'wolf-commander-cycle-dial', action: 'committed', cycle,
           commanderCycleAttack: marker, actorUid: uid, requestId,
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -24123,6 +24125,7 @@ export const stageWolfAttackPreparation = onCall<{
       isReply: (value): value is WolfAttackPreparation => wolfAttackPreparationState(value) !== undefined,
       legacyRequestIds: { allowedPaths: [] },
       step: async (): Promise<CommandStepResult<WolfAttackPreparation>> => {
+        const writes = recordCommandWrites();
         const activeVesselIds = authoritativeActiveVesselIdsForWolfPreparation(session);
         const window = windowProjection.exists ? wolfAttackWindowState(windowProjection.data()) : undefined;
         let commanderMarker: WolfAttackStageState['commanderCycleAttack'];
@@ -24222,8 +24225,8 @@ export const stageWolfAttackPreparation = onCall<{
         if (current && JSON.stringify({ ...current, revision: undefined }) === JSON.stringify({ ...next, revision: undefined })) {
           return { kind: 'no-op', reply: current };
         }
-        tx.set(projectionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(auditRef, {
+        writes.set(projectionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(auditRef, {
           type: 'wolf-attack-preparation',
           turn: next.turn,
           revision: next.revision,
@@ -24232,7 +24235,7 @@ export const stageWolfAttackPreparation = onCall<{
           ...(ignoredPlayerChoiceMarkers.length ? { ignoredPlayerChoiceMarkers } : {}),
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: next, writes: [] };
+        return { kind: 'commit', reply: next, writes: writes.writes };
       },
     });
     return reply;
@@ -25374,6 +25377,7 @@ export const declareWolfAttack = onCall<{
         },
       },
       step: (): CommandStepResult<WolfAttackDeclarationResult> => {
+        const writes = recordCommandWrites();
         const inputs = declared();
         const pursuit = wolfAttackPursuitSnapshot(session, navigation, fleetGroups, players, inputs.targetGroupId);
         requirePreparationForSelectedAttack(
@@ -25535,7 +25539,7 @@ export const declareWolfAttack = onCall<{
         // The replaced attack's uncollected Scrap pickups have no printed expiry;
         // keep them collectable once from the server-owned session ledger.
         const attackScrapPickups = carriedAttackScrapPickups(session, state);
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           turnPhase: lockedPhase,
           ...(turnState ? { turnState } : {}),
           ...(attackScrapPickups ? { attackScrapPickups } : {}),
@@ -25549,22 +25553,22 @@ export const declareWolfAttack = onCall<{
           updatedAt: FieldValue.serverTimestamp(),
         });
         for (const shuttleId of inputs.clearedTransitIds) {
-          tx.delete(db.doc(`sessions/${declaration.sessionId}/shuttleDepartures/${shuttleId}`));
-          tx.delete(db.doc(`sessions/${declaration.sessionId}/shuttleTransitChains/${shuttleId}`));
+          writes.delete(db.doc(`sessions/${declaration.sessionId}/shuttleDepartures/${shuttleId}`));
+          writes.delete(db.doc(`sessions/${declaration.sessionId}/shuttleTransitChains/${shuttleId}`));
         }
         if (carryoverRefs && state.exists && inputs.previousAttackId) {
-          tx.set(carryoverRefs.archive, state.data()!);
+          writes.set(carryoverRefs.archive, state.data()!);
         }
-        tx.set(stateRef, { ...stageState, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(audienceRef, projectWolfAttackMemberView({
+        writes.set(stateRef, { ...stageState, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(audienceRef, projectWolfAttackMemberView({
           sessionId: declaration.sessionId,
           state: stageState,
           serverTime: declaredAt,
         }));
         if (nextPdfEscortWingState) {
-          tx.set(pdfEscortWingRef, nextPdfEscortWingState);
+          writes.set(pdfEscortWingRef, nextPdfEscortWingState);
         }
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           type: 'wolf-attack-declaration',
           action: 'declared',
           turn: stageState.turn,
@@ -25575,8 +25579,8 @@ export const declareWolfAttack = onCall<{
           actorUid: uid,
           createdAt: FieldValue.serverTimestamp(),
         });
-        tx.set(windowRef, { ...nextWindow, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(windowRef, { ...nextWindow, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'wolf-attack-declared',
           envelope: buildAuthoritativeEventEnvelope({
             sessionId: declaration.sessionId,
@@ -25599,7 +25603,7 @@ export const declareWolfAttack = onCall<{
           },
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
