@@ -1,5 +1,5 @@
 import OperationsReference from './OperationsReference';
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { maintenanceAction, maintenanceRollbackAction, type MaintenanceChoices } from '@/lib/maintenanceService';
 import { useCommandClient } from '@/lib/commandClientContext';
@@ -26,6 +26,45 @@ interface TimedSystem {
 }
 
 const shuttleName = (shuttleId: string) => SHUTTLECRAFT.find(craft => craft.id === shuttleId)?.name ?? shuttleId;
+
+/**
+ * Repeats a chosen name below the select in the same label, only while that
+ * closed select is too narrow to show the name in full. It measures the select
+ * itself, so it follows the viewport, the text size and later text-size changes.
+ * Screen readers already hear the choice from the select.
+ */
+function ChoiceReadout({ choice }: { readonly choice: string }) {
+  const readout = useRef<HTMLSpanElement>(null);
+  const [cutOff, setCutOff] = useState(false);
+  useLayoutEffect(() => {
+    const select = readout.current?.parentElement?.querySelector('select');
+    if (!select) return;
+    let active = true;
+    const measure = () => {
+      if (!active) return;
+      const probe = select.cloneNode(false) as HTMLSelectElement;
+      probe.removeAttribute('aria-label');
+      probe.removeAttribute('aria-describedby');
+      probe.setAttribute('aria-hidden', 'true');
+      probe.tabIndex = -1;
+      probe.append(new Option(choice));
+      Object.assign(probe.style, { position: 'absolute', visibility: 'hidden', width: 'auto', minWidth: '0', maxWidth: 'none' });
+      select.after(probe);
+      const needed = probe.getBoundingClientRect().width;
+      probe.remove();
+      setCutOff(needed > select.getBoundingClientRect().width + 0.5);
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(select);
+    void document.fonts?.ready.then(measure);
+    return () => {
+      active = false;
+      observer?.disconnect();
+    };
+  }, [choice]);
+  return <span ref={readout} className="maintenance-controls__choice" aria-hidden="true" hidden={!cutOff}>{choice}</span>;
+}
 
 /** The printed maintenance path owns system placement for every ship workspace. */
 export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId, systems, renderSystem, rations, damageDraws = [], shipState }: {
@@ -318,7 +357,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
               </div>)}
             </fieldset>}
             {(step === 6 || (step === 7 && shipId === 'aegis' && cycle?.results['7'] === undefined)) && <fieldset
-              disabled={disabled(step) || (shipId === 'aegis' && step === 7 && damage?.destroyed === true)} className="maintenance-controls maintenance-controls--refuel"><legend>Refuel {baysForStep.map(bay => bay.name).join(' / ') || 'docked shuttles'} // 1 fuel each</legend>
+              disabled={disabled(step) || (shipId === 'aegis' && step === 7 && damage?.destroyed === true)} className="maintenance-controls"><legend>Refuel {baysForStep.map(bay => bay.name).join(' / ') || 'docked shuttles'} // 1 fuel each</legend>
               {baysForStep.map(bay => {
                 const bayDamaged = damage?.damagedSystemIds.includes(bay.id) === true;
                 const damagedBayHelpId = `${shipId}-${bay.id}-damaged-refuelling-help`;
@@ -333,9 +372,7 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
                       {shuttleName(dock.shuttleId)}
                     </option>)}
                   </select>
-                  {chosenShuttleId && <span className="maintenance-controls__choice" aria-hidden="true">
-                    {shuttleName(chosenShuttleId)}
-                  </span>}
+                  {chosenShuttleId && <ChoiceReadout choice={shuttleName(chosenShuttleId)} />}
                 </label>
                 {bayDamaged && <p id={damagedBayHelpId} role="status">
                   Refuelling unavailable // {bay.name} is damaged. Continue maintenance without refuelling.
