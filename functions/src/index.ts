@@ -37344,6 +37344,76 @@ export const scavengeDestroyedShipStores = onCall<{
   });
 });
 
+type ShipCounterCommand = Readonly<{
+  session: DocumentSnapshot;
+  player: DocumentSnapshot;
+  facilitatorInstance: DocumentSnapshot | undefined;
+}>;
+
+/**
+ * Read what a facilitator ship-counter command needs inside its transaction,
+ * and refuse a target its declared row cannot express: an unknown ship, a
+ * missing session or a ship that is not active in it. Who may act is the
+ * declared row's to decide, in the command-receipt module.
+ */
+async function readShipCounterCommand(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  shipId: string,
+  instanceId: string | undefined,
+): Promise<ShipCounterCommand> {
+  if (!isResourceShipId(shipId)) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
+  const [session, player, facilitatorInstance] = await Promise.all([
+    tx.get(db.doc(`sessions/${sessionId}`)),
+    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    instanceId === undefined
+      ? Promise.resolve(undefined)
+      : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+  ]);
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  if (!activeVesselIdsForSession(session).includes(shipId)) {
+    throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
+  }
+  return { session, player, facilitatorInstance };
+}
+
+/** The facilitator actor snapshots a ship-counter command presents to its declared row. */
+function shipCounterActor(uid: string, command: ShipCounterCommand) {
+  return {
+    uid,
+    player: command.player,
+    facilitatorInstance: command.facilitatorInstance,
+    now: new Date(),
+  };
+}
+
+/**
+ * How a stored vessel action reply relates to its audit: a stale reply stays
+ * unaudited, and a committed one carries the revision, role and phase it
+ * committed with. Anything else does not belong to this request.
+ */
+function vesselActionReplayAudit(
+  result: Record<string, unknown>,
+  actorUid: string,
+  requestId: string,
+): CommandReplayAudit {
+  if (result.actorUid !== actorUid || result.idempotencyKey !== requestId ||
+      typeof result.phase !== 'string' ||
+      !LIFECYCLE_PHASES.includes(result.phase as LifecyclePhase) ||
+      (result.status !== undefined && result.status !== 'committed' && result.status !== 'stale')) {
+    return { kind: 'mismatch' };
+  }
+  if (result.status === 'stale') return { kind: 'unaudited' };
+  if (!Number.isSafeInteger(result.revision) || (result.revision as number) < 1) return { kind: 'mismatch' };
+  return {
+    kind: 'committed',
+    revision: result.revision as number,
+    actorRoleId: result.actorRoleId,
+    phase: result.phase,
+  };
+}
+
 export const adjustShipResource = onCall<{
   sessionId: string; shipId: string; resourceId: string; delta: number; instanceId?: string;
   requestId?: string; expectedRevision?: number;
@@ -37352,68 +37422,66 @@ export const adjustShipResource = onCall<{
   const change = requireShipCounterRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'adjust-resource', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     identity.expectedRevision ?? null, { shipId: change.shipId, resourceId: change.resourceId, delta: change.delta },
   );
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, true,
-    );
-    const [session, player, prior, actionAudit] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'resource adjustment');
-    if (replay) {
-      ensureVesselActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid,
-        'ship-resource-adjustment', identity.requestId, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError('failed-precondition',
-        'This resource adjustment has a standardized audit without its bound receipt.', 'conflict');
-    }
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'adjust-resource');
-      const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const inventories = shipResources(session.get('shipResources'));
-    const inventory = inventories[change.shipId];
-    const current = inventory?.[change.resourceId];
-    if (current === undefined) {
-      throw commandError('failed-precondition', 'That ship does not hold this resource.', 'malformed-input');
-    }
-    const amount = nextResourceAmount(current, change.delta);
-    tx.update(sessionRef, {
-      [`shipResources.${change.shipId}.${change.resourceId}`]: amount,
-      ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
-      updatedAt: FieldValue.serverTimestamp(),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'adjustShipResource',
+        actor: shipCounterActor(uid, command),
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'adjust-resource'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'resource adjustment',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'ship-resource-adjustment',
+        classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const inventories = shipResources(session.get('shipResources'));
+        const inventory = inventories[change.shipId];
+        const current = inventory?.[change.resourceId];
+        if (current === undefined) {
+          throw commandError('failed-precondition', 'That ship does not hold this resource.', 'malformed-input');
+        }
+        const amount = nextResourceAmount(current, change.delta);
+        const revision = currentRevision + 1;
+        return {
+          kind: 'commit',
+          reply: {
+            amount,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
+              identity.requestId, 'adjust-resource'),
+          },
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              [`shipResources.${change.shipId}.${change.resourceId}`]: amount,
+              ...vesselActionRevisionPatch(change.shipId, revision),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+          audit: { revision, actorRoleId: vesselActorRoleId(player), phase: vesselActionPhase(session) },
+        };
+      },
     });
-    const result = {
-      amount,
-      ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
-        identity.requestId, 'adjust-resource'),
-    };
-    writeVesselActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      'ship-resource-adjustment', vesselActionPhase(session), identity.requestId,
-      currentRevision + 1,
-    );
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -37425,83 +37493,82 @@ export const adjustShipUnrest = onCall<{
   const change = requireShipUnrestRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'adjust-unrest', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     identity.expectedRevision ?? null, { shipId: change.shipId, delta: change.delta },
   );
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, true,
-    );
-    const [session, player, prior, actionAudit] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'unrest adjustment');
-    if (replay) {
-      ensureVesselActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid,
-        'ship-unrest-adjustment', identity.requestId, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError('failed-precondition',
-        'This unrest adjustment has a standardized audit without its bound receipt.', 'conflict');
-    }
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'adjust-unrest');
-      const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-    const amounts = shipUnrest(session.get('shipUnrest'));
-    const result = unrestChange(amounts[change.shipId] ?? 0, change.delta, Boolean(alerts[change.shipId]));
-    if (result.kind === 'blocked') {
-      throw commandError('failed-precondition', 'The GM unrest alert must be dismissed first.', 'invalid-phase');
-    }
-    const nextAlerts = { ...alerts };
-    if (result.kind === 'overflow') {
-      const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
-      const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
-      if (targetGmInstanceIds.length > 0) {
-        nextAlerts[change.shipId] = {
-          shipId: change.shipId,
-          shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
-            ?? change.shipId,
-          targetGmInstanceIds,
-          createdAt: new Date().toISOString(),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'adjustShipUnrest',
+        actor: shipCounterActor(uid, command),
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'adjust-unrest'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'unrest adjustment',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'ship-unrest-adjustment',
+        classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+        const amounts = shipUnrest(session.get('shipUnrest'));
+        const result = unrestChange(amounts[change.shipId] ?? 0, change.delta, Boolean(alerts[change.shipId]));
+        if (result.kind === 'blocked') {
+          throw commandError('failed-precondition', 'The GM unrest alert must be dismissed first.', 'invalid-phase');
+        }
+        const nextAlerts = { ...alerts };
+        if (result.kind === 'overflow') {
+          const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
+          const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
+          if (targetGmInstanceIds.length > 0) {
+            nextAlerts[change.shipId] = {
+              shipId: change.shipId,
+              shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
+                ?? change.shipId,
+              targetGmInstanceIds,
+              createdAt: new Date().toISOString(),
+            };
+          }
+        }
+        const sessionPatch = {
+          [`shipUnrest.${change.shipId}`]: result.amount,
+          unrestAlerts: nextAlerts,
+          ...shipMutinyTransitionPatch(session, change.shipId,
+            amounts[change.shipId] ?? 0, result.amount, new Date().toISOString()),
+          ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
+          updatedAt: FieldValue.serverTimestamp(),
         };
-      }
-    }
-    tx.update(sessionRef, {
-      [`shipUnrest.${change.shipId}`]: result.amount,
-      unrestAlerts: nextAlerts,
-      ...shipMutinyTransitionPatch(session, change.shipId,
-        amounts[change.shipId] ?? 0, result.amount, new Date().toISOString()),
-      ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
-      updatedAt: FieldValue.serverTimestamp(),
+        const reply = {
+          amount: result.amount, alertRaised: result.kind === 'overflow',
+          ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
+            identity.requestId, 'adjust-unrest'),
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [{ kind: 'update', reference: sessionRef, fields: sessionPatch }],
+          audit: {
+            revision: currentRevision + 1,
+            actorRoleId: vesselActorRoleId(player),
+            phase: vesselActionPhase(session),
+          },
+        };
+      },
     });
-    const reply = {
-      amount: result.amount, alertRaised: result.kind === 'overflow',
-      ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
-        identity.requestId, 'adjust-unrest'),
-    };
-    writeVesselActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      'ship-unrest-adjustment', vesselActionPhase(session), identity.requestId,
-      currentRevision + 1,
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -38723,110 +38790,111 @@ export const adjustShipPopulation = onCall<{
     throw new HttpsError('invalid-argument', 'This ship has no survivor track.');
   }
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'adjust-population', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     identity.expectedRevision ?? null, { shipId: change.shipId, delta: change.delta },
   );
   let recordedAt: string | undefined;
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(tx, change.sessionId, uid, change.shipId, change.instanceId, true);
-    const [session, player, prior, actionAudit] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'population adjustment');
-    if (replay) {
-      ensureVesselActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid,
-        'ship-population-adjustment', identity.requestId, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError('failed-precondition',
-        'This population adjustment has a standardized audit without its bound receipt.', 'conflict');
-    }
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'adjust-population');
-      const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
-    const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-    const population = populationForShip(change.shipId, session.get('shipSurvivors'));
-    if (population === undefined) throw new HttpsError('invalid-argument', 'Unknown survivor track.');
-    let result: ReturnType<typeof populationChange>;
-    try {
-      result = populationChange(
-        change.shipId,
-        population,
-        change.delta,
-        Boolean(alerts[change.shipId]),
-      );
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Invalid population change.', 'conflict');
-    }
-    if (result.amount !== population) recordedAt ??= new Date().toISOString();
-    const nextAlerts = { ...alerts };
-    const nextUnrestAlerts = { ...unrestAlerts };
-    const unrest = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
-    const nextUnrest = population > 0 && result.amount === 0
-      ? Math.min(10, unrest + 2)
-      : unrest;
-    if (result.alertRaised) {
-      const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
-      const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
-      if (targetGmInstanceIds.length > 0) {
-        const alert = {
-          shipId: change.shipId,
-          shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId] ?? change.shipId,
-          targetGmInstanceIds, createdAt: recordedAt ?? new Date().toISOString(),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'adjustShipPopulation',
+        actor: shipCounterActor(uid, command),
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'adjust-population'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'population adjustment',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'ship-population-adjustment',
+        classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
+        const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+        const population = populationForShip(change.shipId, session.get('shipSurvivors'));
+        if (population === undefined) throw new HttpsError('invalid-argument', 'Unknown survivor track.');
+        let result: ReturnType<typeof populationChange>;
+        try {
+          result = populationChange(
+            change.shipId,
+            population,
+            change.delta,
+            Boolean(alerts[change.shipId]),
+          );
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Invalid population change.', 'conflict');
+        }
+        if (result.amount !== population) recordedAt ??= new Date().toISOString();
+        const nextAlerts = { ...alerts };
+        const nextUnrestAlerts = { ...unrestAlerts };
+        const unrest = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
+        const nextUnrest = population > 0 && result.amount === 0
+          ? Math.min(10, unrest + 2)
+          : unrest;
+        if (result.alertRaised) {
+          const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
+          const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
+          if (targetGmInstanceIds.length > 0) {
+            const alert = {
+              shipId: change.shipId,
+              shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId] ?? change.shipId,
+              targetGmInstanceIds, createdAt: recordedAt ?? new Date().toISOString(),
+            };
+            nextAlerts[change.shipId] = { ...alert, population: result.amount };
+            if (unrest < 8 && nextUnrest >= 8) nextUnrestAlerts[change.shipId] = alert;
+          }
+        }
+        const sessionPatch = {
+          [`shipSurvivors.${change.shipId}`]: result.amount,
+          [`shipUnrest.${change.shipId}`]: nextUnrest,
+          populationAlerts: nextAlerts,
+          unrestAlerts: nextUnrestAlerts,
+          ...shipMutinyTransitionPatch(session, change.shipId,
+            unrest, nextUnrest, recordedAt ?? new Date().toISOString()),
+          ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
+          updatedAt: FieldValue.serverTimestamp(),
         };
-        nextAlerts[change.shipId] = { ...alert, population: result.amount };
-        if (unrest < 8 && nextUnrest >= 8) nextUnrestAlerts[change.shipId] = alert;
-      }
-    }
-    tx.update(sessionRef, {
-      [`shipSurvivors.${change.shipId}`]: result.amount,
-      [`shipUnrest.${change.shipId}`]: nextUnrest,
-      populationAlerts: nextAlerts,
-      unrestAlerts: nextUnrestAlerts,
-      ...shipMutinyTransitionPatch(session, change.shipId,
-        unrest, nextUnrest, recordedAt ?? new Date().toISOString()),
-      ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
-      updatedAt: FieldValue.serverTimestamp(),
+        if (result.amount !== population) {
+          writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
+            sourceId: `population-adjustment:${identity.requestId}`,
+            cause: 'population-adjustment',
+            vesselId: change.shipId,
+            cycle: sessionTurn(session.get('currentTurn')),
+            recordedAt: recordedAt!,
+            fromPopulation: population,
+            toPopulation: result.amount,
+          }));
+        }
+        const reply = {
+          ...result,
+          ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
+            identity.requestId, 'adjust-population'),
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [{ kind: 'update', reference: sessionRef, fields: sessionPatch }],
+          audit: {
+            revision: currentRevision + 1,
+            actorRoleId: vesselActorRoleId(player),
+            phase: vesselActionPhase(session),
+          },
+        };
+      },
     });
-    if (result.amount !== population) {
-      writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
-        sourceId: `population-adjustment:${identity.requestId}`,
-        cause: 'population-adjustment',
-        vesselId: change.shipId,
-        cycle: sessionTurn(session.get('currentTurn')),
-        recordedAt: recordedAt!,
-        fromPopulation: population,
-        toPopulation: result.amount,
-      }));
-    }
-    const reply = {
-      ...result,
-      ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
-        identity.requestId, 'adjust-population'),
-    };
-    writeVesselActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      'ship-population-adjustment', vesselActionPhase(session), identity.requestId,
-      currentRevision + 1,
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -38848,9 +38916,6 @@ export const applyShipCounterSteps = onCall<{
   const uid = requireUid(request.auth);
   const change = requireShipCounterBatchRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
-  if (identity.expectedRevision === undefined) {
-    throw new HttpsError('invalid-argument', 'expectedRevision is required for a counter batch.');
-  }
   if (change.counter === 'population' && !populationTrackForShip(change.shipId)) {
     throw new HttpsError('invalid-argument', 'This ship has no survivor track.');
   }
@@ -38864,8 +38929,6 @@ export const applyShipCounterSteps = onCall<{
     expectedRevision: identity.expectedRevision,
   };
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'counter-batch', change.sessionId, identity.requestId, uid, change.instanceId,
     identity.expectedRevision ?? null,
@@ -38873,208 +38936,197 @@ export const applyShipCounterSteps = onCall<{
   );
   let recordedAt: string | undefined;
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, true,
-    );
-    const [session, player, prior, actionAudit] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'counter batch');
-    if (replay) {
-      ensureVesselActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid,
-        'ship-counter-batch', identity.requestId, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError('failed-precondition',
-        'This counter batch has a standardized audit without its bound receipt.', 'conflict');
-    }
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const currentAmount = change.counter === 'resource'
-        ? shipResources(session.get('shipResources'))[change.shipId]?.[change.resourceId]
-        : change.counter === 'unrest'
-          ? shipUnrest(session.get('shipUnrest'))[change.shipId]
-          : populationForShip(change.shipId, session.get('shipSurvivors'));
-      const populationTrack = change.counter === 'population'
-        ? populationTrackForShip(change.shipId)
-        : undefined;
-      if (!Number.isSafeInteger(currentAmount) || (currentAmount as number) < 0 ||
-          (change.counter === 'unrest' && (currentAmount as number) > 10) ||
-          (populationTrack && !isSupportedShipPopulation(change.shipId, currentAmount))) {
-        throw commandError(
-          'failed-precondition',
-          'The current ship counter is unavailable; refresh the live session before retrying.',
-          'malformed-input',
-        );
-      }
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'counter-batch');
-      const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-      const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
-      const retryBlockedByAlert = change.counter === 'unrest'
-        ? Boolean(unrestAlerts[change.shipId])
-        : change.counter === 'population'
-          ? Boolean(populationAlerts[change.shipId])
-          : false;
-      const stale = {
-        status: 'stale' as const,
-        ...batchContext,
-        amount: currentAmount as number,
-        alertRaised: false,
-        retryBlockedByAlert,
-        currentRevision,
-        ...envelope,
-      };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const revision = currentRevision + 1;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'applyShipCounterSteps',
+        actor: shipCounterActor(uid, command),
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            const currentAmount = change.counter === 'resource'
+              ? shipResources(session.get('shipResources'))[change.shipId]?.[change.resourceId]
+              : change.counter === 'unrest'
+                ? shipUnrest(session.get('shipUnrest'))[change.shipId]
+                : populationForShip(change.shipId, session.get('shipSurvivors'));
+            const populationTrack = change.counter === 'population'
+              ? populationTrackForShip(change.shipId)
+              : undefined;
+            if (!Number.isSafeInteger(currentAmount) || (currentAmount as number) < 0 ||
+                (change.counter === 'unrest' && (currentAmount as number) > 10) ||
+                (populationTrack && !isSupportedShipPopulation(change.shipId, currentAmount))) {
+              throw commandError(
+                'failed-precondition',
+                'The current ship counter is unavailable; refresh the live session before retrying.',
+                'malformed-input',
+              );
+            }
+            const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'counter-batch');
+            const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+            const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
+            const retryBlockedByAlert = change.counter === 'unrest'
+              ? Boolean(unrestAlerts[change.shipId])
+              : change.counter === 'population'
+                ? Boolean(populationAlerts[change.shipId])
+                : false;
+            return {
+              status: 'stale' as const,
+              ...batchContext,
+              amount: currentAmount as number,
+              alertRaised: false,
+              retryBlockedByAlert,
+              currentRevision,
+              ...envelope,
+            };
+          },
+        },
+      },
+      fingerprint,
+      label: 'counter batch',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'ship-counter-batch',
+        classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const revision = currentRevision + 1;
+        const committed = (result: Record<string, unknown>): CommandStepResult<Record<string, unknown>> => ({
+          kind: 'commit',
+          reply: result,
+          writes: [],
+          audit: { revision, actorRoleId: vesselActorRoleId(player), phase: vesselActionPhase(session) },
+        });
 
-    if (change.counter === 'resource') {
-      const inventories = shipResources(session.get('shipResources'));
-      const inventory = inventories[change.shipId];
-      const current = inventory?.[change.resourceId];
-      if (current === undefined) {
-        throw commandError('failed-precondition', 'That ship does not hold this resource.', 'malformed-input');
-      }
-      const result = applyResourceSteps(current, change.steps);
-      tx.update(sessionRef, {
-        [`shipResources.${change.shipId}.${change.resourceId}`]: result.amount,
-        ...vesselActionRevisionPatch(change.shipId, revision),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
-        revision, identity.requestId, 'counter-batch') };
-      writeVesselActionAudit(
-        tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-        'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
-      );
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-
-    if (change.counter === 'unrest') {
-      const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-      const current = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
-      let result: ReturnType<typeof applyUnrestSteps>;
-      try {
-        result = applyUnrestSteps(current, change.steps, Boolean(alerts[change.shipId]));
-      } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Invalid unrest change.',
-          'conflict',
-        );
-      }
-      const nextAlerts = { ...alerts };
-      if (result.alertRaised) {
-        const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
-        const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
-        if (targetGmInstanceIds.length > 0) {
-          nextAlerts[change.shipId] = {
-            shipId: change.shipId,
-            shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
-              ?? change.shipId,
-            targetGmInstanceIds,
-            createdAt: new Date().toISOString(),
-          };
+        if (change.counter === 'resource') {
+          const inventories = shipResources(session.get('shipResources'));
+          const inventory = inventories[change.shipId];
+          const current = inventory?.[change.resourceId];
+          if (current === undefined) {
+            throw commandError('failed-precondition', 'That ship does not hold this resource.', 'malformed-input');
+          }
+          const result = applyResourceSteps(current, change.steps);
+          tx.update(sessionRef, {
+            [`shipResources.${change.shipId}.${change.resourceId}`]: result.amount,
+            ...vesselActionRevisionPatch(change.shipId, revision),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
+            revision, identity.requestId, 'counter-batch') };
+          return committed(reply);
         }
-      }
-      tx.update(sessionRef, {
-        [`shipUnrest.${change.shipId}`]: result.amount,
-        unrestAlerts: nextAlerts,
-        ...shipMutinyTransitionPatch(session, change.shipId,
-          current, result.amount, new Date().toISOString()),
-        ...vesselActionRevisionPatch(change.shipId, revision),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
-        revision, identity.requestId, 'counter-batch') };
-      writeVesselActionAudit(
-        tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-        'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
-      );
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
 
-    const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
-    const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-    const population = populationForShip(change.shipId, session.get('shipSurvivors'));
-    if (population === undefined) throw new HttpsError('invalid-argument', 'Unknown survivor track.');
-    let result: ReturnType<typeof applyPopulationSteps>;
-    try {
-      result = applyPopulationSteps(
-        change.shipId,
-        population,
-        change.steps,
-        Boolean(alerts[change.shipId]),
-      );
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Invalid population change.',
-        'conflict',
-      );
-    }
-    if (result.amount !== population) recordedAt ??= new Date().toISOString();
-    const nextAlerts = { ...alerts };
-    const nextUnrestAlerts = { ...unrestAlerts };
-    const unrest = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
-    const nextUnrest = population > 0 && result.amount === 0
-      ? Math.min(10, unrest + 2)
-      : unrest;
-    if (result.alertRaised) {
-      const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
-      const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
-      if (targetGmInstanceIds.length > 0) {
-        const alert = {
-          shipId: change.shipId,
-          shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
-            ?? change.shipId,
-          targetGmInstanceIds,
-          createdAt: recordedAt ?? new Date().toISOString(),
-        };
-        nextAlerts[change.shipId] = { ...alert, population: result.amount };
-        if (unrest < 8 && nextUnrest >= 8) nextUnrestAlerts[change.shipId] = alert;
-      }
-    }
-    tx.update(sessionRef, {
-      [`shipSurvivors.${change.shipId}`]: result.amount,
-      [`shipUnrest.${change.shipId}`]: nextUnrest,
-      populationAlerts: nextAlerts,
-      unrestAlerts: nextUnrestAlerts,
-      ...shipMutinyTransitionPatch(session, change.shipId,
-        unrest, nextUnrest, recordedAt ?? new Date().toISOString()),
-      ...vesselActionRevisionPatch(change.shipId, revision),
-      updatedAt: FieldValue.serverTimestamp(),
+        if (change.counter === 'unrest') {
+          const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+          const current = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
+          let result: ReturnType<typeof applyUnrestSteps>;
+          try {
+            result = applyUnrestSteps(current, change.steps, Boolean(alerts[change.shipId]));
+          } catch (cause) {
+            throw commandError(
+              'failed-precondition',
+              cause instanceof Error ? cause.message : 'Invalid unrest change.',
+              'conflict',
+            );
+          }
+          const nextAlerts = { ...alerts };
+          if (result.alertRaised) {
+            const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
+            const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
+            if (targetGmInstanceIds.length > 0) {
+              nextAlerts[change.shipId] = {
+                shipId: change.shipId,
+                shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
+                  ?? change.shipId,
+                targetGmInstanceIds,
+                createdAt: new Date().toISOString(),
+              };
+            }
+          }
+          tx.update(sessionRef, {
+            [`shipUnrest.${change.shipId}`]: result.amount,
+            unrestAlerts: nextAlerts,
+            ...shipMutinyTransitionPatch(session, change.shipId,
+              current, result.amount, new Date().toISOString()),
+            ...vesselActionRevisionPatch(change.shipId, revision),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
+            revision, identity.requestId, 'counter-batch') };
+          return committed(reply);
+        }
+
+        const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
+        const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+        const population = populationForShip(change.shipId, session.get('shipSurvivors'));
+        if (population === undefined) throw new HttpsError('invalid-argument', 'Unknown survivor track.');
+        let result: ReturnType<typeof applyPopulationSteps>;
+        try {
+          result = applyPopulationSteps(
+            change.shipId,
+            population,
+            change.steps,
+            Boolean(alerts[change.shipId]),
+          );
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'Invalid population change.',
+            'conflict',
+          );
+        }
+        if (result.amount !== population) recordedAt ??= new Date().toISOString();
+        const nextAlerts = { ...alerts };
+        const nextUnrestAlerts = { ...unrestAlerts };
+        const unrest = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
+        const nextUnrest = population > 0 && result.amount === 0
+          ? Math.min(10, unrest + 2)
+          : unrest;
+        if (result.alertRaised) {
+          const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
+          const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
+          if (targetGmInstanceIds.length > 0) {
+            const alert = {
+              shipId: change.shipId,
+              shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
+                ?? change.shipId,
+              targetGmInstanceIds,
+              createdAt: recordedAt ?? new Date().toISOString(),
+            };
+            nextAlerts[change.shipId] = { ...alert, population: result.amount };
+            if (unrest < 8 && nextUnrest >= 8) nextUnrestAlerts[change.shipId] = alert;
+          }
+        }
+        tx.update(sessionRef, {
+          [`shipSurvivors.${change.shipId}`]: result.amount,
+          [`shipUnrest.${change.shipId}`]: nextUnrest,
+          populationAlerts: nextAlerts,
+          unrestAlerts: nextUnrestAlerts,
+          ...shipMutinyTransitionPatch(session, change.shipId,
+            unrest, nextUnrest, recordedAt ?? new Date().toISOString()),
+          ...vesselActionRevisionPatch(change.shipId, revision),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (result.amount !== population) {
+          writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
+            sourceId: `population-adjustment:${identity.requestId}`,
+            cause: 'population-adjustment',
+            vesselId: change.shipId,
+            cycle: sessionTurn(session.get('currentTurn')),
+            recordedAt: recordedAt!,
+            fromPopulation: population,
+            toPopulation: result.amount,
+          }));
+        }
+        const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
+          revision, identity.requestId, 'counter-batch') };
+        return committed(reply);
+      },
     });
-    if (result.amount !== population) {
-      writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
-        sourceId: `population-adjustment:${identity.requestId}`,
-        cause: 'population-adjustment',
-        vesselId: change.shipId,
-        cycle: sessionTurn(session.get('currentTurn')),
-        recordedAt: recordedAt!,
-        fromPopulation: population,
-        toPopulation: result.amount,
-      }));
-    }
-    const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
-      revision, identity.requestId, 'counter-batch') };
-    writeVesselActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });

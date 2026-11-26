@@ -113,7 +113,8 @@ export const ACTION_ADMISSION = {
       'unresolved adjudicable failure; mismatch returns a stale envelope without mutating.',
   },
   adjustShipPopulation: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -121,7 +122,8 @@ export const ACTION_ADMISSION = {
       'grant.',
   },
   adjustShipResource: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -130,7 +132,8 @@ export const ACTION_ADMISSION = {
       'session.',
   },
   adjustShipUnrest: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -241,7 +244,8 @@ export const ACTION_ADMISSION = {
       'failed-precondition and changes nothing.',
   },
   applyShipCounterSteps: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
