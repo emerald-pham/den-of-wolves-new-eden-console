@@ -77,6 +77,7 @@ const SPLIT_MODULE_FILES: readonly string[] = [
   'maliadesCallable.ts', 'baseCapybaraCargoTransferCallable.ts', 'shuttleArrivalCallable.ts',
   'wolfAttackAftermathCallable.ts', 'boaMissionReclamationCallable.ts', 'gorgoneionMissionSupportCallable.ts',
   'endeavourResearchWriter.ts', 'endeavourScienceDeviceWriter.ts', 'endeavourEcmDeviceWriter.ts',
+  'wolfAgentDetectorWriter.ts',
 ];
 
 /**
@@ -204,6 +205,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Endeavour research and science devices': [
     'advanceEndeavourResearchTrack', 'buildEndeavourScienceDevice', 'activateEndeavourEcmDevice',
   ],
+  'Wolf Agent Detector test': ['runWolfAgentDetectorTest'],
 };
 
 /**
