@@ -130,6 +130,8 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'GM kicks': ['kickPlayer', 'kickGmInstance'],
   'cycle briefing clear': ['clearTurnAdvanceInterstitial'],
   'Union craft starting host': ['setUnionCraftStartingHost'],
+  // #480's population alert dismissal and fleet group notes.
+  'population alert dismissal': ['dismissPopulationAlert'],
 };
 
 /**
