@@ -38314,7 +38314,6 @@ async function requirePresidentActionAuthority(
   sessionId: string,
   player: DocumentSnapshot,
   instanceId?: string,
-  actorAdmitted = false,
 ): Promise<void> {
   const session = await tx.get(db.doc(`sessions/${sessionId}`));
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
@@ -38332,20 +38331,23 @@ async function requirePresidentActionAuthority(
     );
   }
   if (player.get('role') === 'gm' || isStationPresident) {
-    await requireConsoleAuthority(tx, sessionId, player, 'dione-president', instanceId, false, actorAdmitted);
+    await requireConsoleAuthority(tx, sessionId, player, 'dione-president', instanceId);
   }
 }
 
 /**
  * The President office checks an admission row cannot express, for an action
- * whose declared actor path already refused an inactive or escaping caller:
- * the elected office or bound Dione President station, and the console rules
- * (or a GM's live instance and scoped Dione write grant) behind it.
+ * whose declared actor path already refused an inactive caller: the elected
+ * office or bound Dione President station, and the console rules (or a GM's
+ * live instance and scoped Dione write grant) behind it. The escape stays
+ * here rather than in the row: an escaping elected President is no longer the
+ * current President (permission-denied), while an escaping station President
+ * hears the shared flee refusal.
  */
 function requirePresidentSpecificAuthority(
   tx: Transaction, sessionId: string, player: DocumentSnapshot, instanceId?: string,
 ): Promise<void> {
-  return requirePresidentActionAuthority(tx, sessionId, player, instanceId, true);
+  return requirePresidentActionAuthority(tx, sessionId, player, instanceId);
 }
 
 /** Read the caller and any GM instance it presented, for a President office action's admission. */

@@ -1553,22 +1553,25 @@ export const ACTION_ADMISSION = {
   },
   recordPresidentActionCommand: {
     actor: [
-      ['active-player', 'player-role', 'not-escaping'],
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
+      ['active-player', 'player-role'],
+      ['active-player', 'player-role', 'console-holder'],
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Elected President (presidentialOffices.presidentUid, no pending replacement) needs ' +
+    callSite: 'A destroyed-ship escape is refused by the office authority: an escaping elected ' +
+      'President is no longer the current President (permission-denied), and an escaping station ' +
+      'President hears the shared flee refusal from requireConsoleAuthority. ' +
+      'Elected President (presidentialOffices.presidentUid, no pending replacement) needs ' +
       'no console; without an elected office the bound Dione President station holder must pass ' +
       'requireConsoleAuthority; GM path needs a scoped Dione write grant; addresses only in Team ' +
       'Phase.',
   },
   recordPresidentialVisit: {
     actor: [
-      ['active-player', 'player-role', 'not-escaping'],
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
+      ['active-player', 'player-role'],
+      ['active-player', 'player-role', 'console-holder'],
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'allowed',
@@ -2471,8 +2474,8 @@ export const ACTION_ADMISSION = {
   },
   updatePoliticalCapital: {
     actor: [
-      ['active-player', 'player-role', 'not-escaping'],
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
+      ['active-player', 'player-role'],
+      ['active-player', 'player-role', 'console-holder'],
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'allowed',
