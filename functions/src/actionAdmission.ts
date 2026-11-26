@@ -413,6 +413,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Pending replacement refused; caller must be in the configured electorate ' +
       '(eligibleVoterUids); Team Phase within the configured open and close cycles; one ballot per ' +
       'voter; no GM path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller must ' +
+      'be in the configured electorate during its open Team cycles, so a retry outside them is refused.',
   },
   chooseBoaMissionReclamationOpportunity: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -668,6 +670,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Named role: single currently assigned Wolf Commander who already addressed the ' +
       'fleet this cycle; target ship must have exactly one current captain; no unresolved prior ' +
       'offer.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role as the single assigned Commander.',
   },
   dealPrivateInitialCards: {
     actor: [['active-player', 'verified-facilitator']],
@@ -745,6 +749,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Same Press Officer console check as publishPressDispatch; the dispatch must still ' +
       'be active.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and Press must ' +
+      'be enabled in a session that is open and in its gameplay phase.',
     openQuestion: 'A GM holding the press-officer console passes with no live GM instance check.',
   },
   dismissUnrestAlert: {
@@ -1381,6 +1387,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Player must operate the AEGIS Admiral console via requireConsoleAuthority (another ' +
       'AEGIS role may operate it when the AEGIS crew is not fully connected; AEGIS not in mutiny; ' +
       'pending replacement refused); GM path needs a scoped AEGIS write grant; turn one or later.',
+    handlerAuthorization: 'Before the receipt: the AEGIS console rules (a pending replacement, a ' +
+      'mutinous AEGIS, which crew member may operate the Admiral console) and, for a GM, a scoped ' +
+      'AEGIS write grant.',
   },
   publishPressDispatch: {
     actor: [
@@ -1392,6 +1401,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Caller must have activeConsoleRoleId press-officer, no core station, and match ' +
       'pressHolderUid when set; Press must be enabled; requestId is optional.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and Press must ' +
+      'be enabled in a session that is open and in its gameplay phase.',
     openQuestion: 'A GM holding the press-officer console passes with no live GM instance check, ' +
       'unlike other GM paths.',
   },
@@ -1402,6 +1413,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedCycle'],
     callSite: 'Named role: single currently assigned Wolf Commander; pending replacement refused; ' +
       'live Team Phase only; once per cycle.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role as the single assigned Commander.',
   },
   readBoaMissionReclamationWorkspace: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -1531,6 +1544,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Active gameplay phase; offer must be ready for a facilitator ruling.',
+    handlerAuthorization: 'Before the receipt: a current amnesty offer must exist, so a retry is ' +
+      'refused once it is gone.',
   },
   recordZealotryResponse: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1565,6 +1580,8 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Console is the P.D.F. Colonel; pending replacement refused; caller must be in the ' +
       'expected current fleet group; Press hand-off needs Press enabled.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must still be in the expected fleet group of a session in its gameplay phase.',
   },
   releaseGmInstance: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1794,8 +1811,9 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Facilitator-only via requireElectionFacilitator; the close cycle\'s Team window ' +
-      'must have ended.',
+    callSite: 'Facilitator-only; the close cycle\'s Team window must have ended.',
+    handlerAuthorization: 'Before the receipt: a valid configured election must exist and its close ' +
+      'cycle\'s Team window must have ended, so an early retry is refused.',
   },
   resolveShipMutiny: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1840,6 +1858,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Console: must be the offer\'s target uid and currently Captain (Admiral for aegis) ' +
       'of the offered ship; pending replacement refused.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, a current offer ' +
+      'must exist, and the caller must be its target uid.',
     openQuestion: 'Escape state is not checked for the responding captain.',
   },
   resumeSession: {
@@ -2157,6 +2177,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Inline live-instance check (role gm plus isLiveSetupGm); active gameplay phase; a ' +
       'stale revision that already matches the requested value is accepted as a no-op instead of ' +
       'refused.',
+    handlerAuthorization: 'Before the receipt: the session must be in its gameplay phase.',
   },
   setReplacementEligibility: {
     actor: [['active-player', 'verified-facilitator']],
