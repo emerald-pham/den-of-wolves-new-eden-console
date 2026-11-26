@@ -129,6 +129,7 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'loyalty assignment': ['assignLoyalty'],
   'GM kicks': ['kickPlayer', 'kickGmInstance'],
   'cycle briefing clear': ['clearTurnAdvanceInterstitial'],
+  'Union craft starting host': ['setUnionCraftStartingHost'],
 };
 
 /**
@@ -137,6 +138,7 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
  */
 const SPLIT_HANDLERS: Readonly<Record<string, readonly [file: string, factory: string]>> = {
   clearTurnAdvanceInterstitial: ['turnInterstitialCallable.ts', 'createTurnInterstitialHandler'],
+  setUnionCraftStartingHost: ['unionCraftSetupCallable.ts', 'createUnionCraftStartingHostHandler'],
 };
 
 /**
