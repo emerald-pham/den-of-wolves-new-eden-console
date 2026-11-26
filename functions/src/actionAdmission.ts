@@ -870,6 +870,8 @@ export const ACTION_ADMISSION = {
       'Phase of the current cycle.',
     openQuestion: 'Non-GM path does not require role === \'player\'; ' +
       'requirePlayerShipActionAuthority only refuses escape when role is player.',
+    handlerAuthorization: 'Before the receipt: a pending replacement, a mutinous AEGIS and the ' +
+      'console rules are refused, and a GM needs a scoped GM ship write grant for aegis.',
   },
   extendAirspaceWindow: {
     actor: [['active-player', 'verified-facilitator']],

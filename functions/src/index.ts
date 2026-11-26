@@ -40932,8 +40932,6 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
   const uid = requireUid(request.auth);
   const change = requireFighterWingExchangeRequest(request.data);
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const attackStateRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current`);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const fingerprint = vesselActionFingerprint(
     'fighter-wing-exchange', change.sessionId, change.requestId, uid, change.instanceId ?? null, null, {
       sourceWingId: change.sourceWingId,
@@ -40943,53 +40941,32 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
     },
   );
   return db.runTransaction(async (tx): Promise<FighterWingExchangeResult> => {
-    const [player, session, attackState] = await Promise.all([
+    const [player, session, facilitatorInstance] = await Promise.all([
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
       tx.get(sessionRef),
-      tx.get(attackStateRef),
+      change.instanceId === undefined
+        ? Promise.resolve(undefined)
+        : tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
     ]);
-    await requireConsoleAuthority(tx, change.sessionId, player, 'wing-commander', change.instanceId);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (player.get('role') !== 'gm' &&
-        (!isActivePlayer(player) || player.get('activeConsoleRoleId') !== 'wing-commander')) {
-      throw new HttpsError('permission-denied', 'An active Wing Commander console is required.');
-    }
-    const replay = replayBoundCommand(
-      await tx.get(receiptRef), fingerprint, isFighterWingExchangeResult, 'Fighter Wing exchange',
-    );
-    if (replay) return replay;
-
-    requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
     const currentTurn = sessionTurn(session.get('currentTurn'));
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!phase || phase.turn !== currentTurn || phase.timerPause !== undefined) {
-      throw commandError(
-        'failed-precondition',
-        'Fighter Wing exchange is available only while the current Team Phase is running.',
-        'invalid-phase',
-      );
-    }
-    // The wings are at the combat table until the attack resolves and releases the fleet.
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError(
-        'failed-precondition',
-        'Fighter Wing exchange is unavailable while a Wolf attack is active.',
-        'invalid-phase',
-      );
-    }
     const parsed = fighterWingCounts(session.get('fighterWingCounts'));
     const alpha = parsed['fighter-wing-alpha'];
     const bravo = parsed['fighter-wing-bravo'];
-    if (!alpha || !bravo) {
-      throw commandError(
-        'failed-precondition',
-        'Fighter-wing strength is unavailable; wait for a server snapshot before exchanging fighters.',
-        'conflict',
-      );
-    }
-    const counts = { 'fighter-wing-alpha': alpha, 'fighter-wing-bravo': bravo };
+    const counts = () => {
+      if (!alpha || !bravo) {
+        throw commandError(
+          'failed-precondition',
+          'Fighter-wing strength is unavailable; wait for a server snapshot before exchanging fighters.',
+          'conflict',
+        );
+      }
+      return { 'fighter-wing-alpha': alpha, 'fighter-wing-bravo': bravo };
+    };
     const capacity = fighterWingCapacity(session.get('shipUpgrades'));
-    const reply = (status: FighterWingExchangeResult['status'], resultCounts: typeof counts) => ({
+    const reply = (
+      status: FighterWingExchangeResult['status'], resultCounts: ReturnType<typeof counts>,
+    ): FighterWingExchangeResult => ({
       status,
       sessionId: change.sessionId,
       requestId: change.requestId,
@@ -41000,29 +40977,76 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
       turn: currentTurn,
       counts: resultCounts,
     });
-    if (alpha.revision !== change.expectedAlphaRevision || bravo.revision !== change.expectedBravoRevision) {
-      const stale = reply('stale', counts);
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const plan = planFighterWingExchange(counts, change.sourceWingId, change.amount, capacity);
-    if (!plan.ok) {
-      throw commandError(
-        'failed-precondition',
-        plan.reason === 'source-short'
-          ? 'That wing does not have that many fighters to exchange.'
-          : `That exchange would put more than ${capacity} fighters in the receiving wing.`,
-        'conflict',
-      );
-    }
-    const committed = reply('committed', plan.counts);
-    tx.update(sessionRef, {
-      'fighterWingCounts.fighter-wing-alpha': plan.counts['fighter-wing-alpha'],
-      'fighterWingCounts.fighter-wing-bravo': plan.counts['fighter-wing-bravo'],
-      updatedAt: FieldValue.serverTimestamp(),
+    const { reply: result } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'exchangeAegisFighterWings',
+        actor: {
+          uid,
+          player,
+          consoleHolderUid: player.get('activeConsoleRoleId') === 'wing-commander' ? uid : undefined,
+          facilitatorInstance,
+          now: new Date(),
+        },
+        authorize: () => requireConsoleSpecificAuthority(
+          tx, change.sessionId, player, 'wing-commander', change.instanceId,
+        ),
+        denialWording: { 'not-console-holder': 'An active Wing Commander console is required.' },
+        preconditions: () => {
+          requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          const phase = turnPhaseState(session.get('turnPhase'));
+          if (!phase || phase.turn !== currentTurn || phase.timerPause !== undefined) {
+            throw commandError(
+              'failed-precondition',
+              'Fighter Wing exchange is available only while the current Team Phase is running.',
+              'invalid-phase',
+            );
+          }
+        },
+        // Alpha is the declared revision; Bravo is compared by the step, and
+        // either change stores the same stale reply. A missing wing never
+        // matches, so its strength refusal follows the hold, as before.
+        revision: {
+          current: alpha?.revision ?? -1,
+          expected: change.expectedAlphaRevision,
+          stale: () => reply('stale', counts()),
+        },
+      },
+      fingerprint,
+      label: 'Fighter Wing exchange',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isFighterWingExchangeResult,
+      // The declared hold keeps the wings at the combat table until the attack releases the fleet.
+      step: (): CommandStepResult<FighterWingExchangeResult> => {
+        const current = counts();
+        if (current['fighter-wing-bravo'].revision !== change.expectedBravoRevision) {
+          return { kind: 'stale', reply: reply('stale', current) };
+        }
+        const plan = planFighterWingExchange(current, change.sourceWingId, change.amount, capacity);
+        if (!plan.ok) {
+          throw commandError(
+            'failed-precondition',
+            plan.reason === 'source-short'
+              ? 'That wing does not have that many fighters to exchange.'
+              : `That exchange would put more than ${capacity} fighters in the receiving wing.`,
+            'conflict',
+          );
+        }
+        return {
+          kind: 'commit',
+          reply: reply('committed', plan.counts),
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              'fighterWingCounts.fighter-wing-alpha': plan.counts['fighter-wing-alpha'],
+              'fighterWingCounts.fighter-wing-bravo': plan.counts['fighter-wing-bravo'],
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result: committed, createdAt: FieldValue.serverTimestamp() });
-    return committed;
+    return result;
   });
 });
 
