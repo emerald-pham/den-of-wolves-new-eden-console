@@ -300,22 +300,40 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
   .filter(([check]) => check === 'receipt reference' || check === 'receipt replay');
 
 /**
- * #483: actions whose domain step returns its writes for the command-receipt
+ * #483: every action on the module returns its domain step's writes for the
  * module to apply with the receipt and audit, instead of writing to the
- * transaction itself. The list may only grow.
+ * transaction itself. These still write it directly, or return no writes while
+ * a helper writes for them; each is an open gap. The list may only shrink: a
+ * listed action that no longer does either must leave it.
  */
-const STEP_WRITES_THROUGH_MODULE: readonly string[] = [
-  'setPressEnabled', 'relayPdfColonelNews', 'publishAdmiralDirectiveCommand', 'publishWolfCommanderAddress',
-  'attestVipHostVisit',
-  'configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection',
-  'addShipDamage', 'applyShipCounterSteps', 'scavengeDestroyedShipStores',
-  'drawVipCard', 'transferVipCard', 'rerollVipUnrest',
-  'recordPresidentActionCommand', 'recordPresidentialVisit', 'updatePoliticalCapital',
-  'consentCommissarPurge', 'applyCommissarPurge',
-  'setFleetRedAlert', 'revealAndroidProof', 'investigateAsIntelligenceAgent',
+const STEP_WRITES_STILL_DIRECT: readonly string[] = [
+  'adjudicateFailedJump', 'admitVoyage33', 'advanceTurn', 'advanceWolfAttackToLongRange',
+  'applyWolfCommanderRangeTargetAdjustment', 'applyWolfCommanderTargetRerolls', 'assignWolfRangeTargets',
+  'chooseBoaMissionReclamationOpportunity', 'clearTurnAdvanceInterstitial', 'commitPdfFighterAceCombat',
+  'commitWolfBoardingDefenceChoice', 'commitWolfBoardingSpecialChoice', 'commitWolfCommanderAttackDial',
+  'commitWolfEscortRangeActionChoice', 'commitWolfFighterRangeActionChoice', 'commitWolfForceFieldChoice',
+  'commitWolfRangeActionChoice', 'commitWolfRangeSupportActionChoice', 'completeShuttleArrival', 'confirmFleetPartition',
+  'confirmSetup', 'dealPrivateInitialCards', 'declareWolfAttack', 'deliverWolfCultIntelligence',
+  'evacuateShuttleSurvivorsCommand', 'finishWolfCommanderTargetingRerolls', 'fleeDestroyedShip', 'jumpShip', 'kickPlayer',
+  'moveShipToLocation', 'passWolfFighterLaunchChoice', 'popShipConfetti', 'requestScout', 'resolveShipMutiny',
+  'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage', 'retargetShuttleTransit', 'rollHummingbirdHarvest',
+  'runMaintenance', 'sendScoutTaxiCourier', 'sendScoutTaxiTransfer', 'setEmergencyTimerPaused', 'setWolfAttackWindow',
+  'shareKnownSystemDetails', 'stageWolfAttackPreparation', 'startGame', 'submitCivilUnrestGrievance',
+  'submitWolfHomingBeacon', 'submitWolfIntelligence', 'submitWolfSupplySabotage', 'activateEndeavourEcmDevice',
 ];
 
-const DIRECT_TRANSACTION_WRITE = /\btx\.(set|update|delete)\(/;
+/**
+ * A step that writes the transaction itself (a split-out module may name it
+ * `transaction`), or commits `writes: []` while a helper writes for it. A
+ * commit that genuinely changes nothing returns `NO_DOMAIN_WRITES`.
+ */
+const DIRECT_TRANSACTION_WRITE = /\b(?:tx|transaction)\.(?:set|update|delete|create)\(|\bwrites: \[\]/;
+
+/** Every action on the module: the main file, its split-out modules and its split-out handlers. */
+function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
+  const split = Object.keys(SPLIT_HANDLERS).map((name) => [name, callableBlock(name) ?? ''] as const);
+  return [...moduleCallables(), ...split];
+}
 
 describe('command-receipt module adoption', () => {
   it('finds the actions that run through the command-receipt module', () => {
@@ -376,14 +394,16 @@ describe('command-receipt module adoption', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('returns the step writes of each listed action to the module, never writing the transaction directly', () => {
-    const offenders = STEP_WRITES_THROUGH_MODULE.flatMap((name) => {
-      const block = callableBlock(name);
-      if (!block) return [`${name}: not exported`];
-      if (!/\brunCommandReceipt\s*[<(]/.test(block)) return [`${name}: does not run the module`];
-      return DIRECT_TRANSACTION_WRITE.test(block) ? [`${name}: writes the transaction directly`] : [];
-    });
+  it('returns every action\'s step writes to the module, never writing the transaction directly', () => {
+    const offenders = allModuleCallables()
+      .filter(([name, block]) => DIRECT_TRANSACTION_WRITE.test(block) && !STEP_WRITES_STILL_DIRECT.includes(name))
+      .map(([name]) => `${name}: writes the transaction directly`);
     expect(offenders).toEqual([]);
+  });
+
+  it('keeps on the open step-writes list only actions that still write the transaction directly', () => {
+    const blocks = new Map(allModuleCallables());
+    expect(STEP_WRITES_STILL_DIRECT.filter((name) => !DIRECT_TRANSACTION_WRITE.test(blocks.get(name) ?? ''))).toEqual([]);
   });
 
   it('answers each listed preflight retry through the module, with no hand-written receipt replay', () => {
