@@ -14619,6 +14619,13 @@ export const commitPdfFighterAceCombat = onCall<{
           },
           wolfAttackException: () => { openRange(); },
           revision: attackViewRevision(() => state.get('revision') as number, staleView),
+          // The declared unique-current-Ace rule, escape included, with the refusal its step always gave.
+          authorizeAfterReceipt: () => {
+            const owners = currentPdfFighterAceOwners(players.docs);
+            if (owners.length !== 1 || owners[0]?.id !== uid) {
+              throw new HttpsError('permission-denied', 'Only the unique current P.D.F. Fighter Ace may take this action.');
+            }
+          },
         },
         fingerprint,
         label: 'P.D.F. Fighter Ace combat',
@@ -14638,10 +14645,6 @@ export const commitPdfFighterAceCombat = onCall<{
           const extraTarget = extraTargetIndex === undefined ? undefined : current.roster[extraTargetIndex];
           if (!target || (extraTargetIndex !== undefined && !extraTarget)) {
             throw commandError('failed-precondition', 'Choose current attack contacts.', 'conflict');
-          }
-          const owners = currentPdfFighterAceOwners(players.docs);
-          if (owners.length !== 1 || owners[0]?.id !== uid) {
-            throw new HttpsError('permission-denied', 'Only the unique current P.D.F. Fighter Ace may take this action.');
           }
           const permissions = pdfFighterAcePermissionMap(state);
           const permission = permissions[sourceId];

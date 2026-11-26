@@ -596,8 +596,6 @@ export const ACTION_ADMISSION = {
       'module\'s older-receipt option reads a per-request document and would overwrite the mission.',
   },
   commitPdfFighterAceCombat: {
-    // An escaping Ace still reads back an earlier action; a new one is refused
-    // by the unique-current-Ace check in the step, as before.
     actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires a declared Wolf attack with airspace locked, the matching ' +
       'attackId, the selected open range not yet locked, and an unused Ace action.' },
@@ -610,6 +608,8 @@ export const ACTION_ADMISSION = {
       'not from requirePlayerShipActionAuthority; ' +
       'getPdfFighterAceCombatView has no such refusal. permissionRevision is bound through ' +
       'requirePdfFighterAcePermission and was not traced further.',
+    actorAfterReceipt: 'The unique current P.D.F. Fighter Ace, escape included, refused with the ' +
+      'permission-denied its step always gave; an escaping Ace still reads back an earlier action.',
   },
   commitWolfBoardingDefenceChoice: {
     // Escape is refused only through the stage actor set, so the path does not declare it.
