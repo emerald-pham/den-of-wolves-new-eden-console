@@ -323,6 +323,22 @@ test('at 390x844 with 200% text, stage and status labels keep whole words', asyn
   assert.deepEqual(failures, [], `Labels split mid-word at 390x844, 32px root:\n${failures.join('\n')}`);
 });
 
+test('at 390x844 with 200% text, stage labels keep their start, middle and end places along the power rail', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  await withConsolePage(shepherd, PHONE, async (page) => {
+    await setRootFontSize(page, '32px');
+    const placement = await page.evaluate(() => {
+      const rail = document.querySelector('.console-workspace .jump-drive__power-rail').getBoundingClientRect();
+      const [start, middle, end] = [...document.querySelectorAll('.console-workspace .jump-drive__power-scale span')]
+        .map((label) => label.getBoundingClientRect());
+      return {startOffset: Math.round(start.left - rail.left), endOffset: Math.round(rail.right - end.right),
+        middleOffset: Math.round((middle.left + middle.right) / 2 - (rail.left + rail.right) / 2)};
+    });
+    assert.ok(Math.abs(placement.startOffset) <= 2 && Math.abs(placement.endOffset) <= 2 && Math.abs(placement.middleOffset) <= 2,
+      `CHARGE starts, IGNITION centres and JUMP ends with the rail (offsets in px: ${JSON.stringify(placement)})`);
+  });
+});
+
 test('at 390x844 with 200% text, headings and buttons break words only at hyphenation points', async () => {
   const failures = [];
   for (const target of PAGES) {
