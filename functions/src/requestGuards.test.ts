@@ -55,9 +55,9 @@ import {
   requireFighterWingCountRequest,
   requireUnrestDismissalRequest,
   requireSessionSeatRequest,
-  requireUid,
   requireVesselActionRequest,
 } from './requestGuards';
+import { requireSignedInUid as requireUid } from './actor';
 
 function expectHttpsError(action: () => unknown, code: string): void {
   expect(action).toThrow(

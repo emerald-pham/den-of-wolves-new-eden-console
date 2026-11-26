@@ -69,7 +69,6 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const facilitator = vi.fn(async () => ({ session }));
   const callable = createBoardingSecurityTeamCallable({
     db,
-    requireUid: vi.fn(() => actorUid),
     requireFacilitatorInstance: facilitator,
   });
   return { callable, db, facilitator, transaction, session, manifest };
