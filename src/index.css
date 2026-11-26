@@ -6395,7 +6395,7 @@ body {
 .jump-drive { container: jump-drive / inline-size; }
 @container jump-drive (width < 9.5rem) {
   .jump-drive__header { flex-wrap: wrap; }
-  .jump-drive__power-scale { display: grid; }
+  .jump-drive__power-scale { display: grid; grid-template-columns: minmax(0, 1fr); }
   .jump-drive__power-scale span:nth-child(2) { justify-self: center; }
   .jump-drive__power-scale span:nth-child(3) { justify-self: end; }
   .jump-drive__telemetry { grid-template-columns: minmax(0, 1fr); }
