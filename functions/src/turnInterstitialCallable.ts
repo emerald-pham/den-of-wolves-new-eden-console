@@ -11,8 +11,6 @@ type Result = Readonly<{ status: 'cleared'; cycle: number; pausedAt: string; tur
 interface Dependencies {
   db: Pick<Firestore, 'doc' | 'runTransaction'>;
   requireUid: (auth: {uid: string} | undefined) => string;
-  /** No longer read: the declared admission row admits the caller. */
-  isActivePlayer?: (player: DocumentSnapshot) => boolean;
   requireActiveGameplayPhase: (session: DocumentSnapshot) => void;
   serverTimestamp: () => unknown;
   now?: () => number;
