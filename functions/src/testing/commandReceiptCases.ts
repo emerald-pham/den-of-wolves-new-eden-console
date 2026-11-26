@@ -134,9 +134,14 @@ function holdKind(row: ActionAdmissionDeclaration): HoldKind {
   return typeof row.wolfAttack === 'string' ? row.wolfAttack : 'exception';
 }
 
-/** The first declared action with this hold and revision rule that a seated player can take. */
-function actionWith(hold: HoldKind, revision: RevisionRule): DeclaredActionName {
-  const names = (Object.keys(ACTION_ADMISSION) as DeclaredActionName[]).filter(modelledByGenericCases);
+/**
+ * The first declared action with this hold and revision rule that a seated
+ * player can take. A case that supplies an authorize may also pick a row that
+ * records handler authorization, so every declared combination stays covered.
+ */
+function actionWith(hold: HoldKind, revision: RevisionRule, withAuthorize = false): DeclaredActionName {
+  const names = (Object.keys(ACTION_ADMISSION) as DeclaredActionName[])
+    .filter((name) => withAuthorize || modelledByGenericCases(name));
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
     return holdKind(row) === hold && row.revision === revision &&
@@ -669,7 +674,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       async (hold, rule) => {
         await h.seed(paths().attack, ACTIVE_ATTACK);
         const attempt = advance({
-          action: actionWith(hold, rule), expectedRevision: 4,
+          action: actionWith(hold, rule, true), expectedRevision: 4, authorize: () => undefined,
           ...(hold === 'exception' ? { attackException: () => undefined } : {}),
         });
         if (hold === 'holds') await expect(attempt).rejects.toMatchObject(HOLD_DENIAL);
