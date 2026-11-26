@@ -266,6 +266,8 @@ export const ACTION_ADMISSION = {
       'refused; one adjustment per range.',
     openQuestion: 'Does not check that the caller is the single assigned Commander, unlike ' +
       'commitWolfCommanderAttackDial and publishWolfCommanderAddress.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role.',
   },
   applyWolfCommanderTargetRerolls: {
     actor: [['active-player', 'player-role']],
@@ -277,6 +279,8 @@ export const ACTION_ADMISSION = {
       'refused.',
     openQuestion: 'Does not check that the caller is the single assigned Commander, unlike ' +
       'commitWolfCommanderAttackDial and publishWolfCommanderAddress.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role.',
   },
   assignLoyalty: {
     actor: [['active-player', 'verified-facilitator']],
@@ -533,6 +537,8 @@ export const ACTION_ADMISSION = {
       'per cycle.',
     openQuestion: 'Escape state is not checked for the Wolf Commander (contrast the AEGIS ' +
       'Executive Officer actions, which call requirePlayerShipActionAuthority).',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role as the single assigned Commander.',
   },
   commitWolfEscortRangeActionChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -838,6 +844,8 @@ export const ACTION_ADMISSION = {
       'refused.',
     openQuestion: 'Does not check that the caller is the single assigned Commander, unlike ' +
       'commitWolfCommanderAttackDial and publishWolfCommanderAddress.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role.',
   },
   fleeDestroyedShip: {
     actor: [['active-player', 'player-role']],
