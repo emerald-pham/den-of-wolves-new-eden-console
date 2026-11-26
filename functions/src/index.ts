@@ -14745,12 +14745,11 @@ export const deliverWolfCultIntelligence = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<WolfCultIntelligenceResult> => {
-    const [authority, current, players, secrets, audit] = await Promise.all([
+    const [authority, current, players, secrets] = await Promise.all([
       readFacilitatorActor(tx, intelligence.sessionId, uid, intelligence.instanceId),
       tx.get(currentRef),
       tx.get(playersRef),
       tx.get(secretsRef),
-      tx.get(auditRef),
     ]);
     const label = 'Wolf Cult intelligence';
     const activeRoleIds = configuredRoleIds(authority.session);
@@ -14772,7 +14771,6 @@ export const deliverWolfCultIntelligence = onCall<{
         actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay(label);
           requireActiveGameplayPhase(authority.session);
           if (authority.session.get('wolfCultEnabled') !== true || cultHolders.length !== 1 || wolfAgents.length !== 1) {
             throw commandError(
@@ -14815,6 +14813,8 @@ export const deliverWolfCultIntelligence = onCall<{
       isReply: (value): value is WolfCultIntelligenceResult =>
         isWolfCultIntelligenceResult(value, intelligence.sessionId),
       legacyRequestIds: { allowedPaths: [] },
+      // The private audit is written with the receipt; one without it is a legacy unbound command.
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<WolfCultIntelligenceResult> => {
     const writes = recordCommandWrites();
     const recipientUid = cultHolders[0]!.uid;
@@ -24774,8 +24774,6 @@ function validateWolfAttackDeclaration(
   archiveProjection: DocumentSnapshot | undefined,
   threatScheduleProjection: DocumentSnapshot | undefined,
   threatPressureProjection: DocumentSnapshot | undefined,
-  eventProjection: DocumentSnapshot,
-  auditProjection: DocumentSnapshot,
   fleetGroups: { readonly docs: readonly DocumentSnapshot[] },
   departures: { readonly docs: readonly DocumentSnapshot[] },
   transitChains: { readonly docs: readonly DocumentSnapshot[] },
@@ -24795,9 +24793,6 @@ function validateWolfAttackDeclaration(
       'Declare a Wolf attack only after the live game configuration has started.',
       'invalid-phase',
     );
-  }
-  if (eventProjection.exists || auditProjection.exists) {
-    rejectLegacyEventReplay('Wolf attack declaration');
   }
   const phase = turnPhaseState(session.get('turnPhase'));
   const currentTurn = sessionTurn(session.get('currentTurn'));
@@ -25266,10 +25261,10 @@ export const declareWolfAttack = onCall<{
 
   const [preflightSession, preflightPlayer, preflightInstance, preflightPreparation,
     preflightWindow, preflightNavigation, preflightState,
-    preflightAudit, preflightEvent, preflightFleetGroups, preflightPlayers,
+    preflightFleetGroups, preflightPlayers,
     preflightDepartures, preflightTransitChains] = await Promise.all([
     sessionRef.get(), playerRef.get(), instanceRef.get(), preparationRef.get(),
-    windowRef.get(), navigationRef.get(), stateRef.get(), auditRef.get(), eventRef.get(),
+    windowRef.get(), navigationRef.get(), stateRef.get(),
     fleetGroupsRef.get(), playersRef.get(), departuresRef.get(), transitChainsRef.get(),
   ]);
   if (!preflightSession.exists) throw new HttpsError('not-found', 'No such session.');
@@ -25294,7 +25289,6 @@ export const declareWolfAttack = onCall<{
     preflightSession, preflightPlayer, preflightInstance, preflightPreparation,
     preflightWindow, preflightCommanderLedger, preflightState, preflightFinalizationAudit, preflightArchive,
     preflightThreatSchedule, preflightThreatPressure,
-    preflightEvent, preflightAudit,
     preflightFleetGroups, preflightDepartures, preflightTransitChains, uid, declaration.expectedRevision,
     declaredAt, declaration.requestId,
   );
@@ -25338,10 +25332,10 @@ export const declareWolfAttack = onCall<{
 
   return db.runTransaction(async tx => {
     const [session, player, instance, preparation, window, navigation,
-      state, pdfEscortWingState, audit, event, fleetGroups, players, departures, transitChains] = await Promise.all([
+      state, pdfEscortWingState, fleetGroups, players, departures, transitChains] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(preparationRef),
       tx.get(windowRef), tx.get(navigationRef), tx.get(stateRef), tx.get(pdfEscortWingRef),
-      tx.get(auditRef), tx.get(eventRef), tx.get(fleetGroupsRef), tx.get(playersRef),
+      tx.get(fleetGroupsRef), tx.get(playersRef),
       tx.get(departuresRef), tx.get(transitChainsRef),
     ]);
     const carryoverRefs = wolfAttackCarryoverDocumentRefs(declaration.sessionId, state);
@@ -25366,12 +25360,16 @@ export const declareWolfAttack = onCall<{
     const command = declarationCommand(player, instance, declared);
     const { reply } = await runCommandReceipt(tx, db, {
       ...command,
+      // The public event and private audit are written with the receipt; either one
+      // without it is a legacy unbound command. The rate-limited preflight leaves
+      // them to this transaction, so such a request still spends its rate limit.
+      unboundRecords: [eventRef.path, auditRef.path],
       admission: {
         ...command.admission,
         preconditions: () => {
           validated = validateWolfAttackDeclaration(
             session, player, instance, preparation, window, commanderLedger, state, finalizationAudit, archive,
-            threatSchedule, threatPressure, event, audit,
+            threatSchedule, threatPressure,
             fleetGroups, departures, transitChains, uid, declaration.expectedRevision, declaredAt,
             declaration.requestId,
           );
