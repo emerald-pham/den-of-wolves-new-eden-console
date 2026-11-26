@@ -2258,6 +2258,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedNavigationRevision'],
     callSite: 'Pending replacement refused; caller\'s ship must be in the expected current fleet ' +
       'group and the coordinate known to it.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the sender must ' +
+      'still be in the expected fleet group with its ship in that group.',
   },
   stageWolfAttackPreparation: {
     actor: [['active-player', 'verified-facilitator']],
