@@ -6042,21 +6042,21 @@ async function requireFacilitatorInstance(
  * facilitators already see for every way the caller fails admission.
  */
 const FACILITATOR_INSTANCE_REQUIRED = 'An active facilitator instance is required.';
-const FACILITATOR_INSTANCE_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
-  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
-    .map((denial) => [denial, FACILITATOR_INSTANCE_REQUIRED]),
+const FACILITATOR_INSTANCE_WORDING = politicsActorWording(
+  FACILITATOR_INSTANCE_REQUIRED,
+  ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'],
 );
 
 /** A mission card discard keeps its one refusal for every caller who is not an active player. */
-const MISSION_DISCARD_JOIN_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
-  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
-    .map((denial) => [denial, 'Join the session before discarding a mission card.']),
+const MISSION_DISCARD_JOIN_WORDING = politicsActorWording(
+  'Join the session before discarding a mission card.',
+  ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'],
 );
 
 /** Member actions keep their one "join first" refusal for every inactive caller record. */
-const JOIN_SESSION_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
-  (['missing-player', 'kicked', 'disconnected', 'stale-presence'] as const)
-    .map((denial) => [denial, 'Join the session first.']),
+const JOIN_SESSION_WORDING = politicsActorWording(
+  'Join the session first.',
+  ['missing-player', 'kicked', 'disconnected', 'stale-presence'],
 );
 
 /** Plain document reads for a command-receipt preflight, outside any transaction. */
@@ -6999,8 +6999,9 @@ function retainedShuttleTransitionForDestruction(
 
 /** Shuttle control refusals keep the wording its players already see. */
 const SHUTTLE_CONTROL_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = {
-  ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence'] as const)
-    .map((denial) => [denial, 'Join the session before transferring a shuttle.'])),
+  ...politicsActorWording('Join the session before transferring a shuttle.', [
+    'missing-player', 'kicked', 'disconnected', 'stale-presence',
+  ]),
   'not-player-role': 'A connected player or facilitator is required.',
 };
 
@@ -17721,9 +17722,9 @@ export const readFleetGroupMessages = onCall(async request => {
   });
 });
 /** Every way a caller fails the active-member path keeps the refusal group notes already give. */
-const GROUP_NOTE_MEMBER_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
-  (['missing-player', 'kicked', 'disconnected', 'stale-presence'] as const)
-    .map((denial) => [denial, 'An active session member is required.']),
+const GROUP_NOTE_MEMBER_WORDING = politicsActorWording(
+  'An active session member is required.',
+  ['missing-player', 'kicked', 'disconnected', 'stale-presence'],
 );
 
 export const sendFleetGroupMessage = onCall(async request => {
@@ -22647,9 +22648,9 @@ function isWolfAttackTimerInterventionResult(value: unknown): value is WolfAttac
 
 /** Hold or resume the live turn clock through the GM emergency interlock. */
 /** The emergency timer, cycle advance and GM kicks keep one refusal for every way a caller fails admission. */
-const LIVE_GM_INSTANCE_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
-  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
-    .map((denial) => [denial, 'This GM instance is no longer active.']),
+const LIVE_GM_INSTANCE_WORDING = politicsActorWording(
+  'This GM instance is no longer active.',
+  ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'],
 );
 
 /**
@@ -28524,10 +28525,9 @@ function coreConsoleActor(uid: string, player: DocumentSnapshot, roleId: string)
  * unchanged.
  */
 function consoleHolderDenials(message: string): Readonly<Partial<Record<AdmissionDenial, string>>> {
-  return {
-    'missing-player': message, 'kicked': message, 'disconnected': message, 'stale-presence': message,
-    'not-player-role': message, 'not-console-holder': message,
-  };
+  return politicsActorWording(message, [
+    'missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-console-holder',
+  ]);
 }
 
 /**
@@ -32233,7 +32233,9 @@ export const commitWolfRangeSupportActionChoice = onCall<{
               now: new Date(),
             },
             denialWording: {
-              ...politicsActorWording(holderRefusal, ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role']),
+              ...politicsActorWording(holderRefusal, [
+                'missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role',
+              ]),
               'not-console-holder': 'Open the current source console before choosing this range action.',
             },
           }),
@@ -38582,8 +38584,9 @@ function commissarHolderUid(player: DocumentSnapshot, uid: string): string | und
 
 /** Commissar refusals keep the wording the purge already used. */
 const COMMISSAR_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = {
-  ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
-    .map((denial) => [denial, 'Join the session first.'])),
+  ...politicsActorWording('Join the session first.', [
+    'missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role',
+  ]),
   'not-console-holder': 'The active Commissar replacement role is required.',
 };
 
@@ -38606,9 +38609,9 @@ function captainConsoleHolderUid(player: DocumentSnapshot, uid: string, shipId: 
 }
 
 /** Captain consent keeps its one refusal for every caller who is not the current captain. */
-const CAPTAIN_CONSENT_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
-  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-console-holder'] as const)
-    .map((denial) => [denial, CAPTAIN_CONSENT_REFUSAL]),
+const CAPTAIN_CONSENT_DENIAL_WORDING = politicsActorWording(
+  CAPTAIN_CONSENT_REFUSAL,
+  ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-console-holder'],
 );
 
 /**
@@ -38938,7 +38941,9 @@ function presidentOfficeAdmission(
     actor: { uid, player: actor.player, facilitatorInstance: actor.instance, now: new Date() },
     authorize: () => requirePresidentSpecificAuthority(tx, sessionId, actor.player, instanceId),
     denialWording: {
-      ...politicsActorWording(refusal, ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-gm-role']),
+      ...politicsActorWording(refusal, [
+        'missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-gm-role',
+      ]),
       'not-verified-facilitator': 'Active GM instance required.',
     },
   };
@@ -43725,8 +43730,8 @@ export const runVoyage33Maintenance = onCall<{
         actor: facilitatorAdmissionActor(uid, command),
         authorize: () => undefined,
         denialWording: {
-          ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-console-holder'] as const)
-            .map((denial) => [denial, VOYAGE_33_RECONCILE_REQUIRED])),
+          ...politicsActorWording(VOYAGE_33_RECONCILE_REQUIRED,
+            ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-console-holder']),
           'not-verified-facilitator': parsed.instanceId ? 'Active GM instance required.' : VOYAGE_33_RECONCILE_REQUIRED,
         },
       },
@@ -43945,8 +43950,9 @@ const VULCAN_CAPTAIN_OR_GM_REQUIRED = 'An active Vulcan Captain or GM is require
 
 /** Additional Labour refusals keep the wording its players already see. */
 const VULCAN_LABOUR_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = {
-  ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
-    .map((denial) => [denial, VULCAN_CAPTAIN_OR_GM_REQUIRED])),
+  ...politicsActorWording(VULCAN_CAPTAIN_OR_GM_REQUIRED, [
+    'missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role',
+  ]),
   'not-console-holder': 'An active Vulcan Captain replacement role is required.',
 };
 
@@ -44310,8 +44316,9 @@ function maintenanceConsoleHolderUid(
 
 /** Maintenance refusals keep the wording the maintenance authority always gave. */
 const MAINTENANCE_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = {
-  ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
-    .map((denial) => [denial, MAINTENANCE_OFFICER_REQUIRED])),
+  ...politicsActorWording(MAINTENANCE_OFFICER_REQUIRED, [
+    'missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role',
+  ]),
   'not-console-holder': 'An active role aboard this ship is required.',
 };
 
@@ -45044,9 +45051,9 @@ export const drawVipCard = onCall<{
 
 /** Transfer one unspent VIP card during the printed Coordination window. */
 /** VIP card transfer refusals keep the wording players already see. */
-const VIP_TRANSFER_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
-  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
-    .map((denial) => [denial, 'Join the session before transferring a VIP card.']),
+const VIP_TRANSFER_DENIAL_WORDING = politicsActorWording(
+  'Join the session before transferring a VIP card.',
+  ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'],
 );
 
 export const transferVipCard = onCall<{
