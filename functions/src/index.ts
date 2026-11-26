@@ -21945,8 +21945,43 @@ export const advanceTurn = onCall<{
     const demoState = session.get('singlePlayerDemo');
     const isDemo = demoState !== undefined && demoState !== null;
     const decidesEmergency = advance.pursuitEmergencyDecision !== undefined;
+    // An emergency decision's pursuit authority is read before the receipt, so
+    // its navigation revision can be declared; an error the read raised is
+    // thrown in the step, where it always was.
+    const emergencyAuthorityRead = decidesEmergency
+      ? await readTurnPursuitAuthority(tx, advance.sessionId, session).then(
+        (authority) => ({ authority }), (error: unknown) => ({ error }))
+      : undefined;
+    const emergencyAuthority = (): TurnPursuitAuthority | undefined => {
+      if (emergencyAuthorityRead && 'error' in emergencyAuthorityRead) throw emergencyAuthorityRead.error;
+      return emergencyAuthorityRead?.authority;
+    };
+    /**
+     * The emergency window's navigation revision, compared by the module. Where
+     * the step answers or refuses before it ever compared it, this reads as the
+     * expected value, so the step's own reply still comes first. A window that
+     * disagrees with the live navigation matches no expected revision.
+     */
+    const pursuitDecisionRevision = (): unknown => {
+      const expected = advance.expectedPursuitNavigationRevision;
+      if (isDemo && getSinglePlayerDemoAdvanceBoundary(true, session.get('currentTurn'))) return expected;
+      const marker = pursuitEmergencyWindowMarker(session);
+      if (!marker || (session.get('phase') !== undefined && session.get('phase') !== 'active') ||
+          marker.cycle !== advance.expectedTurn) return expected;
+      let authority: TurnPursuitAuthority | undefined;
+      let window: PursuitEmergencyWindow | undefined;
+      try {
+        authority = emergencyAuthority();
+        window = authority ? pursuitEmergencyWindowState(session, authority.navigationSnapshot) : undefined;
+      } catch {
+        return expected;
+      }
+      if (!authority || !window) return expected;
+      return authority.navigationRevision === window.navigationRevision ? window.navigationRevision : null;
+    };
+    const writes = recordCommandWrites();
     const committed = (result: TurnAdvanceResult): CommandStepResult<TurnAdvanceResult> =>
-      ({ kind: 'commit', reply: result, writes: [] });
+      ({ kind: 'commit', reply: result, writes: writes.writes });
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'advanceTurn',
@@ -21967,6 +22002,15 @@ export const advanceTurn = onCall<{
               'stale-revision',
             );
           },
+          fields: decidesEmergency ? {
+            expectedPursuitNavigationRevision: {
+              expected: advance.expectedPursuitNavigationRevision,
+              get current() { return pursuitDecisionRevision(); },
+              stale: () => {
+                throw commandError('failed-precondition', 'Pursuit changed; refresh before deciding.', 'stale-revision');
+              },
+            },
+          } : undefined,
         },
       },
       fingerprint,
@@ -21981,7 +22025,7 @@ export const advanceTurn = onCall<{
             const marker = { status: 'complete' as const, finalCycle: 1 as const };
             const existing = demoState as Record<string, unknown>;
             if (existing.status !== marker.status || existing.finalCycle !== marker.finalCycle) {
-              tx.update(sessionRef, {
+              writes.update(sessionRef, {
                 singlePlayerDemo: marker,
                 updatedAt: FieldValue.serverTimestamp(),
               });
@@ -22005,7 +22049,7 @@ export const advanceTurn = onCall<{
           if (emergencyMarker.cycle !== advance.expectedTurn) {
             throw commandError('failed-precondition', 'The pursuit emergency cycle changed; refresh before deciding.', 'stale-revision');
           }
-          const authority = await readTurnPursuitAuthority(tx, advance.sessionId, session);
+          const authority = emergencyAuthority();
           if (!authority) {
             throw commandError('failed-precondition', 'Pursuit changed; refresh before deciding.', 'stale-revision');
           }
@@ -22013,10 +22057,7 @@ export const advanceTurn = onCall<{
           if (!existingEmergencyWindow) {
             throw commandError('failed-precondition', 'There is no current pursuit emergency decision to resolve.', 'conflict');
           }
-          if (advance.expectedPursuitNavigationRevision !== existingEmergencyWindow.navigationRevision ||
-              authority.navigationRevision !== existingEmergencyWindow.navigationRevision) {
-            throw commandError('failed-precondition', 'Pursuit changed; refresh before deciding.', 'stale-revision');
-          }
+          // The module has compared the window's navigation revision.
           const currentGroupIds = pursuitEmergencyGroupIds(authority.navigation, authority.fleetGroups);
           if (currentGroupIds.length === 0 ||
               currentGroupIds.join('\u0000') !== [...existingEmergencyWindow.groupIds].sort().join('\u0000')) {
@@ -22030,7 +22071,7 @@ export const advanceTurn = onCall<{
               navigationRevision: existingEmergencyWindow.navigationRevision,
               occurredAt,
             };
-            tx.update(sessionRef, {
+            writes.update(sessionRef, {
               phase: 'failure', gameOutcome,
               survivorOutcome: survivorOutcomeForSession(
                 advance.sessionId, session, shipDamage(session.get('shipDamage')),
@@ -22042,8 +22083,8 @@ export const advanceTurn = onCall<{
               updatedAt: FieldValue.serverTimestamp(),
             });
             const clearedWindow = { pursuitEmergencyWindow: FieldValue.delete() };
-            tx.set(navigationStateRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
-            tx.set(gmDiscoveryProjectionRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+            writes.set(navigationStateRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+            writes.set(gmDiscoveryProjectionRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
             const result: TurnAdvanceResult = {
               currentTurn: existingEmergencyWindow.cycle, phase: 'failure', gameOutcome,
             };
@@ -22058,13 +22099,13 @@ export const advanceTurn = onCall<{
           ).length === 0) return committed(finishAsFailure());
           const offeredWindow: PursuitEmergencyWindow = { ...existingEmergencyWindow, status: 'offered' };
           const publicOfferedWindow = publicPursuitEmergencyWindow(offeredWindow);
-          tx.update(sessionRef, {
+          writes.update(sessionRef, {
             pursuitEmergencyWindow: publicOfferedWindow,
             updatedAt: FieldValue.serverTimestamp(),
           });
           const protectedWindow = { pursuitEmergencyWindow: offeredWindow };
-          tx.set(navigationStateRef(advance.sessionId), protectedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
-          tx.set(gmDiscoveryProjectionRef(advance.sessionId), protectedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+          writes.set(navigationStateRef(advance.sessionId), protectedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+          writes.set(gmDiscoveryProjectionRef(advance.sessionId), protectedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
           const activePhase = turnPhaseState(session.get('turnPhase'));
           if (!activePhase || activePhase.turn !== existingEmergencyWindow.cycle) {
             throw commandError('failed-precondition', 'No valid current server phase is available for the emergency decision.', 'invalid-phase');
@@ -22127,10 +22168,11 @@ export const advanceTurn = onCall<{
             session,
             activePhase.openAirspaceEndsAt,
             `sessions/${advance.sessionId}`,
+            writes,
           );
         }
         const result = advanceTurnInTransaction(
-          tx,
+          writes,
           sessionRef,
           advance.sessionId,
           session,
@@ -22148,7 +22190,7 @@ export const advanceTurn = onCall<{
         // emergency-window result is replayed.
         const terminal = result.status === 'complete' || result.phase === 'debrief' || result.phase === 'failure' ||
           result.pursuitEmergencyWindow;
-        return terminal ? committed(result) : { kind: 'commit', reply: result, writes: [], receipt: 'none' };
+        return terminal ? committed(result) : { kind: 'commit', reply: result, writes: writes.writes, receipt: 'none' };
       },
     });
     return reply;
@@ -22610,6 +22652,7 @@ export const setEmergencyTimerPaused = onCall<{
           value.delta.from.attackRevision === requestData.expectedAttackRevision,
         unboundRecords: [attackAuditRef.path, attackEventRef.path],
         step: (): CommandStepResult<WolfAttackTimerInterventionResult> => {
+          const writes = recordCommandWrites();
           const attack = attackState.data() as Record<string, unknown>;
           const attackTurn = attack.turn;
           const attackRevision = attack.revision as number;
@@ -22754,19 +22797,19 @@ export const setEmergencyTimerPaused = onCall<{
             },
             createdAt: FieldValue.serverTimestamp(),
           });
-          tx.update(sessionRef, {
+          writes.update(sessionRef, {
             turnPhase,
             ...(turnState ? { turnState } : {}),
             fleetTicker,
             updatedAt: FieldValue.serverTimestamp(),
           });
-          tx.update(attackStateRef, nextAttackState);
-          tx.set(attackAudienceRef, projectWolfAttackMemberView({
+          writes.update(attackStateRef, nextAttackState);
+          writes.set(attackAudienceRef, projectWolfAttackMemberView({
             sessionId: requestData.sessionId,
             state: nextAttackState,
             serverTime: eventServerTime,
           }));
-          tx.set(attackAuditRef, {
+          writes.set(attackAuditRef, {
             type: 'wolf-attack-timer-intervention',
             action: requestData.paused ? 'paused' : 'resumed',
             turn: currentTurn,
@@ -22781,8 +22824,8 @@ export const setEmergencyTimerPaused = onCall<{
             rollback: { allowed: false },
             createdAt: FieldValue.serverTimestamp(),
           });
-          tx.set(attackEventRef, eventRecord);
-          return { kind: 'commit', reply: result, writes: [] };
+          writes.set(attackEventRef, eventRecord);
+          return { kind: 'commit', reply: result, writes: writes.writes };
         },
       });
       return reply;
@@ -22806,6 +22849,7 @@ export const setEmergencyTimerPaused = onCall<{
       command: { sessionId: requestData.sessionId, actorUid: uid, expectedRevision: requestData.expectedTurn },
       label: 'emergency timer',
       step: () => {
+        const writes = recordCommandWrites();
         const phase = turnPhaseState(session.get('turnPhase'));
         if (!phase || phase.turn !== currentTurn) {
           throw commandError('failed-precondition', 'No current cycle phase is available.', 'invalid-phase');
@@ -22818,14 +22862,14 @@ export const setEmergencyTimerPaused = onCall<{
         if (currentlyPaused === requestData.paused) {
           const turnState = sessionTurnState(session, lockedPhase);
           if (lockedPhase !== phase) {
-            tx.update(sessionRef, {
+            writes.update(sessionRef, {
               turnPhase: lockedPhase,
               ...(turnState ? { turnState } : {}),
               updatedAt: FieldValue.serverTimestamp(),
             });
           }
           return {
-            kind: 'commit' as const, writes: [],
+            kind: 'commit' as const, writes: writes.writes,
             reply: { turnPhase: lockedPhase, ...(turnState ? { turnState } : {}) },
           };
         }
@@ -22858,13 +22902,13 @@ export const setEmergencyTimerPaused = onCall<{
             ? FLEET_TICKER_COPY.airspaceClosed : FLEET_TICKER_COPY.airspaceOpen,
           tone: 'normal', gap: 'long', sourceId: `airspace:${currentTurn}:${turnPhase.airspace.state}`,
         }, transitionServerTime);
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           turnPhase,
           ...(turnState ? { turnState } : {}),
           fleetTicker,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(db.doc(`sessions/${requestData.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
+        writes.set(db.doc(`sessions/${requestData.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
           type: 'timer-pause',
           payload: {
             action: requestData.paused ? 'paused' : 'resumed',
@@ -22875,7 +22919,7 @@ export const setEmergencyTimerPaused = onCall<{
           },
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply: { turnPhase, ...(turnState ? { turnState } : {}) }, writes: [] };
+        return { kind: 'commit', reply: { turnPhase, ...(turnState ? { turnState } : {}) }, writes: writes.writes };
       },
     });
     return reply;
