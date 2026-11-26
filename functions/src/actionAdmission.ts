@@ -210,8 +210,10 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Caller must hold the Commissar replacement role (replacementRoleId commissar, ' +
-      'activeConsoleRoleId null, replacementStatus null); also requires a live captain consent for ' +
-      'the same turn and vessel revision; once per ship per cycle.',
+      'activeConsoleRoleId null, the console holder the row names); also requires a live captain ' +
+      'consent for the same turn and vessel revision; once per ship per cycle.',
+    handlerAuthorization: 'Before the receipt: a pending replacement (replacementStatus set) is ' +
+      'refused with "Join the session first.", as before.',
     openQuestion: 'requireCommissarActor does not check escapeState; other replacement-role ' +
       'actors (runSmallShipMaintenance, runVulcanAdditionalLabour) refuse escaping players via ' +
       'requirePlayerShipActionAuthority.',
@@ -653,8 +655,10 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Caller must be the current Captain of the named ship (activeConsoleRoleId equals ' +
-      'the ship\'s captain role, configured and active); pending replacement refused via ' +
-      'replacementAuthorityAllowsRole; turn one or later.',
+      'the ship\'s captain role, the console holder the row names); turn one or later.',
+    handlerAuthorization: 'Before the receipt: the ship is active, its captain role is configured, ' +
+      'and replacementAuthorityAllowsRole allows the captain role (a pending replacement is refused), ' +
+      'all with the captain consent refusal.',
     openQuestion: 'No escape-state (pending/fled) check on this Captain path, unlike Captain ship ' +
       'actions through requireShipCounterAuthority/requireConsoleAuthority which call ' +
       'requirePlayerShipActionAuthority.',

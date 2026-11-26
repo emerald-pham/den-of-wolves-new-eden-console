@@ -38045,16 +38045,52 @@ function captainRoleForShip(shipId: string): string | undefined {
   return shipId === 'aegis' ? 'admiral' : `${shipId}-captain`;
 }
 
-function requireCommissarActor(player: DocumentSnapshot): void {
-  if (!isActivePlayer(player) || player.get('role') !== 'player' ||
-      player.get('replacementStatus') != null) {
+/**
+ * The Commissar replacement holds no console of its own: its declared holder
+ * is a caller carrying the Commissar replacement role with no active console.
+ */
+function commissarHolderUid(player: DocumentSnapshot, uid: string): string | undefined {
+  return player.get('replacementRoleId') === 'commissar' && player.get('activeConsoleRoleId') === null
+    ? uid : undefined;
+}
+
+/** Commissar refusals keep the wording the purge already used. */
+const COMMISSAR_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = {
+  ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
+    .map((denial) => [denial, 'Join the session first.'])),
+  'not-console-holder': 'The active Commissar replacement role is required.',
+};
+
+/**
+ * The Commissar check a declared row cannot express, for an action whose row
+ * already admitted an active Commissar holder: a pending replacement.
+ */
+function requireCommissarReplacementSettled(player: DocumentSnapshot): void {
+  if (player.get('replacementStatus') != null) {
     throw new HttpsError('permission-denied', 'Join the session first.');
-  }
-  if (player.get('replacementRoleId') !== 'commissar' || player.get('activeConsoleRoleId') !== null) {
-    throw new HttpsError('permission-denied', 'The active Commissar replacement role is required.');
   }
 }
 
+const CAPTAIN_CONSENT_REFUSAL = 'The current captain must authorize this ship.';
+
+/** A ship's captain console's declared holder: the caller whose active console is that captain role. */
+function captainConsoleHolderUid(player: DocumentSnapshot, uid: string, shipId: string): string | undefined {
+  const captainRoleId = captainRoleForShip(shipId);
+  return captainRoleId !== undefined && player.get('activeConsoleRoleId') === captainRoleId ? uid : undefined;
+}
+
+/** Captain consent keeps its one refusal for every caller who is not the current captain. */
+const CAPTAIN_CONSENT_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-console-holder'] as const)
+    .map((denial) => [denial, CAPTAIN_CONSENT_REFUSAL]),
+);
+
+/**
+ * The captain checks a declared row cannot express, for an action whose row
+ * already admitted the active player holding the ship's captain console: the
+ * ship and its captain role are active and configured, and the replacement
+ * rules allow the captain role. Returns the captain role.
+ */
 function requireCaptainConsentAuthority(
   player: DocumentSnapshot,
   session: DocumentSnapshot,
@@ -38063,12 +38099,10 @@ function requireCaptainConsentAuthority(
   const captainRoleId = captainRoleForShip(shipId);
   if (!captainRoleId || !activeVesselIdsForSession(session).includes(shipId) ||
       !configuredRoleIds(session).includes(captainRoleId) ||
-      !isActivePlayer(player) || player.get('role') !== 'player' ||
-      player.get('activeConsoleRoleId') !== captainRoleId ||
       !replacementAuthorityAllowsRole(
         player.get('replacementRoleId'), captainRoleId, player.get('replacementStatus'),
       )) {
-    throw new HttpsError('permission-denied', 'The current captain must authorize this ship.');
+    throw new HttpsError('permission-denied', CAPTAIN_CONSENT_REFUSAL);
   }
   return captainRoleId;
 }
@@ -38904,83 +38938,85 @@ export const consentCommissarPurge = onCall<{
   const uid = requireUid(request.auth);
   const consent = requireCommissarPurgeRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${consent.sessionId}`);
-  const receiptRef = commandReceiptRef(consent.sessionId, consent.requestId);
   const fingerprint = vesselActionFingerprint(
     'commissar-consent', consent.sessionId, consent.requestId, uid, null,
     consent.expectedRevision, { shipId: consent.shipId },
   );
   return db.runTransaction(async (tx) => {
-    const [session, player, prior, purgeStateSnapshot, players] = await Promise.all([
+    const [session, player, purgeStateSnapshot, players] = await Promise.all([
       tx.get(sessionRef),
       tx.get(db.doc(`sessions/${consent.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
       tx.get(commissarPurgeStateRef(consent.sessionId)),
       tx.get(db.collection(`sessions/${consent.sessionId}/players`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const captainRoleId = requireCaptainConsentAuthority(player, session, consent.shipId);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'Commissar consent');
-    if (replay) return replay;
-    requireActiveGameplayPhase(session);
-    requireTurnOneForGameplay(session);
+    let captainRoleId = '';
     const currentRevision = vesselActionRevision(session, consent.shipId);
-    if (consent.expectedRevision !== currentRevision) {
-      const stale = {
-        status: 'stale' as const,
-        shipId: consent.shipId,
-        currentRevision,
-        ...vesselActionEnvelope(
-          session, player, uid, consent.shipId, currentRevision,
-          consent.requestId, 'commissar-consent',
-        ),
-      };
-      tx.set(receiptRef, {
-        fingerprint, result: stale, createdAt: FieldValue.serverTimestamp(),
-      });
-      return stale;
-    }
-    const priorState = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
-    const ledger = priorState.ledger;
-    if (ledger[consent.shipId]?.turn === sessionTurn(session.get('currentTurn'))) {
-      throw commandError('already-exists', 'This ship has already used its Commissar purge this cycle.', 'conflict');
-    }
-    const consents = { ...priorState.consents };
-    const existing = consents[consent.shipId];
-    const alreadyConsented = existing?.turn === sessionTurn(session.get('currentTurn')) &&
-      existing.captainUid === uid &&
-      existing.captainRoleId === captainRoleId && existing.vesselRevision === currentRevision;
-    if (!alreadyConsented) {
-      consents[consent.shipId] = {
-        turn: sessionTurn(session.get('currentTurn')),
-        captainUid: uid,
-        captainRoleId,
-        vesselRevision: currentRevision,
-      };
-      tx.set(commissarPurgeStateRef(consent.sessionId), {
-        type: 'commissar-purge-state',
-        consents,
-        ledger,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-    writeCommissarPurgeAuthorityViews(tx, consent.sessionId, session, players, {
-      consents,
-      ledger,
+    const envelope = () => vesselActionEnvelope(
+      session, player, uid, consent.shipId, currentRevision,
+      consent.requestId, 'commissar-consent',
+    );
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'consentCommissarPurge',
+        actor: {
+          uid, player, consoleHolderUid: captainConsoleHolderUid(player, uid, consent.shipId), now: new Date(),
+        },
+        authorize: () => { captainRoleId = requireCaptainConsentAuthority(player, session, consent.shipId); },
+        denialWording: CAPTAIN_CONSENT_DENIAL_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(session);
+          requireTurnOneForGameplay(session);
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => ({ status: 'stale' as const, shipId: consent.shipId, currentRevision, ...envelope() }),
+        },
+      },
+      fingerprint,
+      label: 'Commissar consent',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const priorState = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
+        const ledger = priorState.ledger;
+        if (ledger[consent.shipId]?.turn === sessionTurn(session.get('currentTurn'))) {
+          throw commandError('already-exists', 'This ship has already used its Commissar purge this cycle.', 'conflict');
+        }
+        const consents = { ...priorState.consents };
+        const existing = consents[consent.shipId];
+        const alreadyConsented = existing?.turn === sessionTurn(session.get('currentTurn')) &&
+          existing.captainUid === uid &&
+          existing.captainRoleId === captainRoleId && existing.vesselRevision === currentRevision;
+        if (!alreadyConsented) {
+          consents[consent.shipId] = {
+            turn: sessionTurn(session.get('currentTurn')),
+            captainUid: uid,
+            captainRoleId,
+            vesselRevision: currentRevision,
+          };
+          tx.set(commissarPurgeStateRef(consent.sessionId), {
+            type: 'commissar-purge-state',
+            consents,
+            ledger,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        writeCommissarPurgeAuthorityViews(tx, consent.sessionId, session, players, {
+          consents,
+          ledger,
+        });
+        const result = {
+          status: (alreadyConsented ? 'already-consented' : 'committed') as 'already-consented' | 'committed',
+          consented: true,
+          shipId: consent.shipId,
+          captainRoleId,
+          ...envelope(),
+        };
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    const result = {
-      status: (alreadyConsented ? 'already-consented' : 'committed') as 'already-consented' | 'committed',
-      consented: true,
-      shipId: consent.shipId,
-      captainRoleId,
-      ...vesselActionEnvelope(
-        session, player, uid, consent.shipId, currentRevision,
-        consent.requestId, 'commissar-consent',
-      ),
-    };
-    tx.set(receiptRef, {
-      fingerprint, result, createdAt: FieldValue.serverTimestamp(),
-    });
-    return result;
+    return reply;
   });
 });
 
@@ -38991,150 +39027,156 @@ export const applyCommissarPurge = onCall<{
   const uid = requireUid(request.auth);
   const purge = requireCommissarPurgeRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${purge.sessionId}`);
-  const receiptRef = commandReceiptRef(purge.sessionId, purge.requestId);
   const fingerprint = vesselActionFingerprint(
     'commissar-purge', purge.sessionId, purge.requestId, uid, null,
     purge.expectedRevision, { shipId: purge.shipId },
   );
   let recordedAt: string | undefined;
   return db.runTransaction(async (tx) => {
-    const [session, player, prior, purgeStateSnapshot] = await Promise.all([
+    const [session, player, purgeStateSnapshot] = await Promise.all([
       tx.get(sessionRef),
       tx.get(db.doc(`sessions/${purge.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
       tx.get(commissarPurgeStateRef(purge.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireCommissarActor(player);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'Commissar purge');
-    if (replay) return replay;
-    requireActiveGameplayPhase(session);
-    requireTurnOneForGameplay(session);
-    if (!activeVesselIdsForSession(session).includes(purge.shipId)) {
-      throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
-    }
     const currentRevision = vesselActionRevision(session, purge.shipId);
-    if (purge.expectedRevision !== currentRevision) {
-      const stale = {
-        status: 'stale' as const,
-        shipId: purge.shipId,
-        currentRevision,
-        ...vesselActionEnvelope(
-          session, player, uid, purge.shipId, currentRevision,
-          purge.requestId, 'commissar-purge',
-        ),
-      };
-      tx.set(receiptRef, {
-        fingerprint, result: stale, createdAt: FieldValue.serverTimestamp(),
-      });
-      return stale;
-    }
-    const currentTurn = sessionTurn(session.get('currentTurn'));
-    const priorState = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
-    const ledger = priorState.ledger;
-    if (ledger[purge.shipId]?.turn === currentTurn) {
-      throw commandError('already-exists', 'This ship has already used its Commissar purge this cycle.', 'conflict');
-    }
-    const captain = await activeCaptainForShip(tx, purge.sessionId, session, purge.shipId);
-    const consents = priorState.consents;
-    const storedConsent = consents[purge.shipId];
-    if (!storedConsent || storedConsent.turn !== currentTurn ||
-        storedConsent.captainUid !== captain.uid ||
-        storedConsent.captainRoleId !== captain.roleId ||
-        storedConsent.vesselRevision !== currentRevision) {
-      throw commandError('failed-precondition', 'The current captain must consent at this vessel revision.', 'conflict');
-    }
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'applyCommissarPurge',
+        actor: { uid, player, consoleHolderUid: commissarHolderUid(player, uid), now: new Date() },
+        authorize: () => requireCommissarReplacementSettled(player),
+        denialWording: COMMISSAR_DENIAL_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(session);
+          requireTurnOneForGameplay(session);
+          if (!activeVesselIdsForSession(session).includes(purge.shipId)) {
+            throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
+          }
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const,
+            shipId: purge.shipId,
+            currentRevision,
+            ...vesselActionEnvelope(
+              session, player, uid, purge.shipId, currentRevision,
+              purge.requestId, 'commissar-purge',
+            ),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'Commissar purge',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const currentTurn = sessionTurn(session.get('currentTurn'));
+        const priorState = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
+        const ledger = priorState.ledger;
+        if (ledger[purge.shipId]?.turn === currentTurn) {
+          throw commandError('already-exists', 'This ship has already used its Commissar purge this cycle.', 'conflict');
+        }
+        const captain = await activeCaptainForShip(tx, purge.sessionId, session, purge.shipId);
+        const consents = priorState.consents;
+        const storedConsent = consents[purge.shipId];
+        if (!storedConsent || storedConsent.turn !== currentTurn ||
+            storedConsent.captainUid !== captain.uid ||
+            storedConsent.captainRoleId !== captain.roleId ||
+            storedConsent.vesselRevision !== currentRevision) {
+          throw commandError('failed-precondition', 'The current captain must consent at this vessel revision.', 'conflict');
+        }
 
-    const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
-    const population = populationForShip(purge.shipId, session.get('shipSurvivors'));
-    if (population === undefined) {
-      throw commandError('failed-precondition', 'That ship has no survivor track.', 'malformed-input');
-    }
-    let populationResult: ReturnType<typeof populationChange>;
-    try {
-      populationResult = populationChange(
-        purge.shipId, population, -1, Boolean(populationAlerts[purge.shipId]),
-      );
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'The survivor track cannot accept this purge.',
-        'conflict',
-      );
-    }
-    const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-    const unrest = shipUnrest(session.get('shipUnrest'))[purge.shipId];
-    if (unrest === undefined || unrest <= 0) {
-      throw commandError('failed-precondition', 'Civil unrest is already at zero.', 'conflict');
-    }
-    const unrestResult = unrestChange(unrest, -1, Boolean(unrestAlerts[purge.shipId]));
-    if (unrestResult.kind === 'blocked') {
-      throw commandError('failed-precondition', 'The GM unrest alert must be dismissed first.', 'conflict');
-    }
-    recordedAt ??= new Date().toISOString();
-    const nextConsents = { ...consents };
-    delete nextConsents[purge.shipId];
-    const nextLedger = {
-      ...ledger,
-      [purge.shipId]: { turn: currentTurn, revision: currentRevision + 1 },
-    };
-    const nextPopulationAlerts = { ...populationAlerts };
-    if (populationResult.alertRaised) {
-      const instances = await tx.get(db.collection(`sessions/${purge.sessionId}/gmInstances`));
-      const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
-      if (targetGmInstanceIds.length > 0) {
-        nextPopulationAlerts[purge.shipId] = {
-          shipId: purge.shipId,
-          shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[purge.shipId] ?? purge.shipId,
-          population: populationResult.amount,
-          targetGmInstanceIds,
-          createdAt: recordedAt,
+        const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
+        const population = populationForShip(purge.shipId, session.get('shipSurvivors'));
+        if (population === undefined) {
+          throw commandError('failed-precondition', 'That ship has no survivor track.', 'malformed-input');
+        }
+        let populationResult: ReturnType<typeof populationChange>;
+        try {
+          populationResult = populationChange(
+            purge.shipId, population, -1, Boolean(populationAlerts[purge.shipId]),
+          );
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'The survivor track cannot accept this purge.',
+            'conflict',
+          );
+        }
+        const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+        const unrest = shipUnrest(session.get('shipUnrest'))[purge.shipId];
+        if (unrest === undefined || unrest <= 0) {
+          throw commandError('failed-precondition', 'Civil unrest is already at zero.', 'conflict');
+        }
+        const unrestResult = unrestChange(unrest, -1, Boolean(unrestAlerts[purge.shipId]));
+        if (unrestResult.kind === 'blocked') {
+          throw commandError('failed-precondition', 'The GM unrest alert must be dismissed first.', 'conflict');
+        }
+        recordedAt ??= new Date().toISOString();
+        const nextConsents = { ...consents };
+        delete nextConsents[purge.shipId];
+        const nextLedger = {
+          ...ledger,
+          [purge.shipId]: { turn: currentTurn, revision: currentRevision + 1 },
         };
-      }
-    }
-    const players = await tx.get(db.collection(`sessions/${purge.sessionId}/players`));
-    tx.update(sessionRef, {
-      [`shipSurvivors.${purge.shipId}`]: populationResult.amount,
-      [`shipUnrest.${purge.shipId}`]: unrestResult.amount,
-      populationAlerts: nextPopulationAlerts,
-      ...vesselActionRevisionPatch(purge.shipId, currentRevision + 1),
-      updatedAt: FieldValue.serverTimestamp(),
+        const nextPopulationAlerts = { ...populationAlerts };
+        if (populationResult.alertRaised) {
+          const instances = await tx.get(db.collection(`sessions/${purge.sessionId}/gmInstances`));
+          const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
+          if (targetGmInstanceIds.length > 0) {
+            nextPopulationAlerts[purge.shipId] = {
+              shipId: purge.shipId,
+              shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[purge.shipId] ?? purge.shipId,
+              population: populationResult.amount,
+              targetGmInstanceIds,
+              createdAt: recordedAt,
+            };
+          }
+        }
+        const players = await tx.get(db.collection(`sessions/${purge.sessionId}/players`));
+        tx.update(sessionRef, {
+          [`shipSurvivors.${purge.shipId}`]: populationResult.amount,
+          [`shipUnrest.${purge.shipId}`]: unrestResult.amount,
+          populationAlerts: nextPopulationAlerts,
+          ...vesselActionRevisionPatch(purge.shipId, currentRevision + 1),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        const nextState = { consents: nextConsents, ledger: nextLedger };
+        tx.set(commissarPurgeStateRef(purge.sessionId), {
+          type: 'commissar-purge-state',
+          ...nextState,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writeCommissarPurgeAuthorityViews(tx, purge.sessionId, session, players, nextState, {
+          [purge.shipId]: currentRevision + 1,
+        });
+        const result = {
+          status: 'committed' as const,
+          shipId: purge.shipId,
+          survivorsRemoved: population - populationResult.amount,
+          population: populationResult.amount,
+          unrest: unrestResult.amount,
+          unrestReduced: unrest - unrestResult.amount,
+          ...vesselActionEnvelope(
+            session, player, uid, purge.shipId, currentRevision + 1,
+            purge.requestId, 'commissar-purge',
+          ),
+        };
+        writePressLogEvent(tx, purge.sessionId, buildCommissarPurgePressLogEntry({
+          sourceId: `commissar-purge:${purge.requestId}`,
+          shipId: purge.shipId,
+          cycle: currentTurn,
+          recordedAt,
+          populationBefore: population,
+          populationAfter: populationResult.amount,
+          unrestBefore: unrest,
+          unrestAfter: unrestResult.amount,
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    const nextState = { consents: nextConsents, ledger: nextLedger };
-    tx.set(commissarPurgeStateRef(purge.sessionId), {
-      type: 'commissar-purge-state',
-      ...nextState,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    writeCommissarPurgeAuthorityViews(tx, purge.sessionId, session, players, nextState, {
-      [purge.shipId]: currentRevision + 1,
-    });
-    const result = {
-      status: 'committed' as const,
-      shipId: purge.shipId,
-      survivorsRemoved: population - populationResult.amount,
-      population: populationResult.amount,
-      unrest: unrestResult.amount,
-      unrestReduced: unrest - unrestResult.amount,
-      ...vesselActionEnvelope(
-        session, player, uid, purge.shipId, currentRevision + 1,
-        purge.requestId, 'commissar-purge',
-      ),
-    };
-    writePressLogEvent(tx, purge.sessionId, buildCommissarPurgePressLogEntry({
-      sourceId: `commissar-purge:${purge.requestId}`,
-      shipId: purge.shipId,
-      cycle: currentTurn,
-      recordedAt,
-      populationBefore: population,
-      populationAfter: populationResult.amount,
-      unrestBefore: unrest,
-      unrestAfter: unrestResult.amount,
-    }));
-    tx.set(receiptRef, {
-      fingerprint, result, createdAt: FieldValue.serverTimestamp(),
-    });
-    return result;
+    return reply;
   });
 });
 
