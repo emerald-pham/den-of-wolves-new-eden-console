@@ -878,6 +878,10 @@ function parseModule(source, file) {
     const keyword = tokensOfStatement[index]?.type === 'word' ? tokensOfStatement[index].value : null;
     let kind = null;
     let names = [];
+    if (keyword === 'module' && tokensOfStatement[index + 1]?.value === '.' &&
+        tokensOfStatement[index + 2]?.value === 'exports') {
+      throw unattributable(file, 'it writes exports directly');
+    }
     if (keyword === 'function') {
       kind = 'function';
       const nameIndex = tokensOfStatement[index + 1]?.value === '*' ? index + 2 : index + 1;
@@ -1259,6 +1263,13 @@ function entrypointFunctions(graph) {
   if (!index) return functions;
   if (index.starExports.some(star => !star.typeOnly)) {
     throw unattributable(FUNCTIONS_ENTRYPOINT, 'an export * hides which Functions it deploys');
+  }
+  // `exports.x = ...`, `Object.assign(exports, ...)` and `module.exports` add
+  // Functions this analysis cannot name, and deletion trusts it to name every one.
+  if (index.statements.some(statement => statement.refs.has('exports') || statement.tokens.some((token, at) =>
+    token.type === 'word' && token.value === 'module' && statement.tokens[at - 1]?.value !== '.' &&
+    statement.tokens[at + 1]?.value === '.' && statement.tokens[at + 2]?.value === 'exports'))) {
+    throw unattributable(FUNCTIONS_ENTRYPOINT, 'it writes exports directly');
   }
   const add = (name, node) => {
     if (functions.has(name)) throw unattributable(FUNCTIONS_ENTRYPOINT, `it exports ${name} twice`);
