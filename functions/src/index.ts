@@ -810,6 +810,9 @@ import {
 } from './commandReceipt';
 import { playerRecordMeets, type ActorSnapshots } from './actor';
 import {
+  attackViewRevision, readOnce, receiptBoundReplayAudit, unstoredStaleRevision, type UnstoredStaleAssessment,
+} from './commandReceiptAdapters';
+import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
   FLEET_TICKER_PRIORITIES,
@@ -7536,17 +7539,10 @@ export const transferShuttleControlCommand = onCall<{
   });
 });
 
-/**
- * A receipt-bound audit's replay rule: the receipt binds the session, actor,
- * action, request and revision, while the role and phase are the stored
- * original's, which the reply cannot prove. A missing audit is never
- * backfilled.
- */
-function receiptBoundReplayAudit(stored: DocumentSnapshot, revision: number): CommandReplayAudit {
-  return {
-    kind: 'committed-if-audited', revision,
-    actorRoleId: stored.get('actorRoleId'), phase: stored.get('phase'),
-  };
+/** A stored reply's binding: it committed the revision right after the one its command expected. */
+function committedAfterExpectedRevision(revision: unknown, fingerprint: CommandFingerprint): boolean {
+  const expected = fingerprint.expectedRevision;
+  return typeof expected === 'number' && revision === expected + 1;
 }
 
 /**
@@ -7557,31 +7553,6 @@ function playerDenials(message: string): Readonly<Partial<Record<AdmissionDenial
   return {
     'missing-player': message, 'kicked': message, 'disconnected': message, 'stale-presence': message,
     'not-player-role': message,
-  };
-}
-
-/**
- * What a new command of an action that answers a stale view without a receipt
- * found: the current value of its declared revision, and either its unstored
- * stale reply or what it will commit.
- */
-type UnstoredStaleAssessment<S, F> = Readonly<{ current: number }> &
-  (Readonly<{ stale: S }> | (Readonly<{ stale?: undefined }> & F));
-
-/**
- * The declared revision of such an action. Its compare-and-set over every
- * field it binds stays in its own assessment, which also builds the stale
- * reply; the module returns that reply without storing a receipt.
- */
-function unstoredStaleRevision<S>(assess: () => Readonly<{ current: number; stale?: S }>) {
-  return {
-    get current() { return assess().current; },
-    stale: (): S => {
-      const { stale } = assess();
-      if (stale === undefined) throw new Error('A stale declared revision needs a stale assessment.');
-      return stale;
-    },
-    unstored: true as const,
   };
 }
 
@@ -8184,8 +8155,7 @@ function isBlacksmithRepairReply(
     value.systemIds.every((id, index) => id === expectedSystemIds[index]) &&
     Number.isSafeInteger(value.materialsRemaining) && (value.materialsRemaining as number) >= 0 &&
     value.cycle === fingerprint.payload.expectedCycle &&
-    typeof fingerprint.expectedRevision === 'number' &&
-    value.repairRevision === fingerprint.expectedRevision + 1;
+    committedAfterExpectedRevision(value.repairRevision, fingerprint);
 }
 
 /** Repair one or two damaged consoles on Blacksmith's authoritative docked host. */
@@ -8443,8 +8413,7 @@ function isPhiliaRepairReply(
     value.systemIds.every((id, index) => id === expectedSystemIds[index]) &&
     Number.isSafeInteger(value.materialsRemaining) && (value.materialsRemaining as number) >= 0 &&
     value.cycle === fingerprint.payload.expectedCycle &&
-    typeof fingerprint.expectedRevision === 'number' &&
-    value.repairRevision === fingerprint.expectedRevision + 1;
+    committedAfterExpectedRevision(value.repairRevision, fingerprint);
 }
 
 /** Repair one or two damaged consoles on Philia's authoritative docked host. */
@@ -27748,25 +27717,6 @@ function requireAegisExecutiveOfficerPlayer(player: DocumentSnapshot, uid: strin
     throw new HttpsError('permission-denied', 'The active AEGIS Executive Officer console is required.');
   }
   requirePlayerShipActionAuthority(player);
-}
-
-/** A value read once, the first time a new command needs it; a replay never reads it. */
-function readOnce<T>(read: () => T): () => T {
-  let value: { readonly current: T } | undefined;
-  return () => (value ??= { current: read() }).current;
-}
-
-/**
- * The attack revision an attack-bound action's view is bound to, for its
- * declared revision rule. It is read only when a new command reaches that
- * rule. A stale view is refused outright and never stored, as every
- * attack-bound action did before the command-receipt module.
- */
-function attackViewRevision(current: () => number, staleView: () => Error) {
-  return {
-    get current() { return current(); },
-    stale: (): never => { throw staleView(); },
-  };
 }
 
 /**

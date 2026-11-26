@@ -1625,7 +1625,10 @@ export const ACTION_ADMISSION = {
       'repairAllShipDamage still accepts a new command without it.',
   },
   repairConsolesFromAlly: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // An escaping holder hears the Ally permission refusal, which the shared
+    // escape denial (a failed precondition) would change, so the handler
+    // refuses it; see handlerAuthorization.
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
@@ -1634,6 +1637,8 @@ export const ACTION_ADMISSION = {
       'shuttle-control holder, be in a fleet group containing the requested host ship, and act only ' +
       'in a live, unpaused Coordination window; a pending replacement (replacementStatus) is not ' +
       'checked; no GM path.',
+    handlerAuthorization: 'The active Joint Engineering Union role, no pending escape (refused as ' +
+      'permission-denied), and a fleet group containing the requested host ship.',
     openQuestion: 'A stale expected revision is not thrown; it returns a \'stale\' reply without ' +
       'mutating (recorded as required). Unlike repairGorgoneionWithDrones and ' +
       'repairWarriorWithDrones, this repair does not refuse a pending replacement ' +
