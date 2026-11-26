@@ -214,7 +214,8 @@ it('offers every connected same-group teammate as a participant and leader carri
 it('includes a source-available extra-ship Captain in the mission request and preserves its exact retry after role change', async () => {
   const user = userEvent.setup();
   mocks.startAwayMission
-    .mockRejectedValueOnce(new Error('Connection lost after submission.'))
+    // A lost connection reaches the panel as a coded transport failure (#523).
+    .mockRejectedValueOnce(Object.assign(new Error('Connection lost after submission.'), { code: 'functions/unavailable' }))
     .mockResolvedValueOnce({
       status: 'committed', sessionId: 's1', requestId: 'request-replayed',
       opportunityId: opportunity.id, missionId: `mission-${opportunity.id}`,
@@ -243,7 +244,7 @@ it('includes a source-available extra-ship Captain in the mission request and pr
   expect(savedAttempt.command).toEqual(firstCommand);
   expect(savedAttempt.fingerprint).toContain('"participantUids":["gorg-captain"]');
   expect(screen.getByRole('status', { name: 'Mission start result' }))
-    .toHaveTextContent('Connection lost after submission.');
+    .toHaveTextContent('The fleet service is temporarily unavailable. Reconnect and retry.');
   first.unmount();
 
   render(<AwayMissionStartPanel
@@ -451,7 +452,8 @@ it('does not treat a replayed stale revision receipt as a committed mission', as
 it('recovers an uncertain exact start after remount and replays it with original revisions after phase advance', async () => {
   const user = userEvent.setup();
   mocks.startAwayMission
-    .mockRejectedValueOnce(new Error('Connection lost after submission.'))
+    // A lost connection reaches the panel as a coded transport failure (#523).
+    .mockRejectedValueOnce(Object.assign(new Error('Connection lost after submission.'), { code: 'functions/unavailable' }))
     .mockResolvedValueOnce({
       status: 'replayed', sessionId: 's1', requestId: 'request-1',
       opportunityId: opportunity.id, snapshotId: opportunity.id,
@@ -492,7 +494,8 @@ it('recovers an uncertain exact start after remount and replays it with original
 it('replays a committed saved request after remount in debrief without making a second deal', async () => {
   const user = userEvent.setup();
   mocks.startAwayMission
-    .mockRejectedValueOnce(new Error('Connection lost after submission.'))
+    // A lost connection reaches the panel as a coded transport failure (#523).
+    .mockRejectedValueOnce(Object.assign(new Error('Connection lost after submission.'), { code: 'functions/unavailable' }))
     .mockResolvedValueOnce({
       status: 'replayed', sessionId: 's1', requestId: 'request-1',
       opportunityId: opportunity.id, snapshotId: opportunity.id,
@@ -524,7 +527,8 @@ it('replays a committed saved request after remount in debrief without making a 
 it('replays the saved exact request after remount in debrief and reports a server stale marker without claiming success', async () => {
   const user = userEvent.setup();
   mocks.startAwayMission
-    .mockRejectedValueOnce(new Error('Connection lost after submission.'))
+    // A lost connection reaches the panel as a coded transport failure (#523).
+    .mockRejectedValueOnce(Object.assign(new Error('Connection lost after submission.'), { code: 'functions/unavailable' }))
     .mockResolvedValueOnce({
       status: 'replayed', sessionId: 's1', requestId: 'request-1',
       opportunityId: opportunity.id, snapshotId: opportunity.id,
