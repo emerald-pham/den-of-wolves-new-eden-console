@@ -25,6 +25,23 @@ function exportedCallableNames(): string[] {
  */
 const AIRSPACE_TASK_HANDLERS = ['parkShuttlesAtAirspaceClosure', 'reconcileAirspaceClosureTasks', 'scheduleAirspaceClosureParking'];
 
+/**
+ * #470: the deployed Functions that are not game actions, each with why it has
+ * no admission row. Every other export Firebase deploys, the same set the
+ * deploy selector (`scripts/deployment-targets.mjs`) names, must be a declared
+ * game action, so a new action cannot ship without its row.
+ */
+const DECLARED_NON_ACTION_EXPORTS: Readonly<Record<string, string>> = {
+  automaticallyResolveScoutRequest: 'Firestore trigger: resolves a scout request a callable already admitted and ' +
+    'committed; no caller reaches it.',
+  syncWolfAttackAudienceProjection: 'Firestore trigger: rebuilds the Wolf attack audience projection after a write.',
+  advanceWolfAttackLifecycle: 'Firestore trigger: advances an attack the admitted actions already changed.',
+  refreshWolfAttackDecisionSummaryOnPlayerChange: 'Firestore trigger: refreshes a read projection when a player ' +
+    'record changes.',
+  deleteInactiveSessions: 'Schedule: housekeeping that deletes abandoned sessions; no caller reaches it.',
+  expireStalePlayers: 'Schedule: housekeeping that marks stale presence disconnected; no caller reaches it.',
+};
+
 /** The endpoint key Firebase gives each declared trigger kind. */
 const TRIGGER_ENDPOINT_KEY = { 'document-write': 'eventTrigger', 'task-queue': 'taskQueueTrigger', schedule: 'scheduleTrigger' };
 
@@ -49,6 +66,16 @@ describe('action admission declarations', () => {
       const key = TRIGGER_ENDPOINT_KEY[row.trigger as keyof typeof TRIGGER_ENDPOINT_KEY];
       expect(key !== undefined && endpoints.get(name)?.[key] !== undefined, `${name} declares its trigger`).toBe(true);
     }
+  });
+
+  it('declares every deployed Function as a game action with an admission row or as a named non-action export', () => {
+    const deployed = exportedEndpoints().map(([name]) => name).sort();
+    const declared = [...Object.keys(ACTION_ADMISSION), ...Object.keys(DECLARED_NON_ACTION_EXPORTS)].sort();
+    // Guards the enumeration: the deploy selector named 238 Functions when this test was written.
+    expect(deployed.length).toBeGreaterThanOrEqual(238);
+    expect(deployed.filter((name) => !declared.includes(name)), 'deployed with no row or declared exception').toEqual([]);
+    expect(declared.filter((name) => !deployed.includes(name)), 'declared but not deployed').toEqual([]);
+    expect(Object.keys(DECLARED_NON_ACTION_EXPORTS).filter((name) => name in ACTION_ADMISSION)).toEqual([]);
   });
 
   it('cites no source line numbers, which drift as the files change', () => {
