@@ -296,3 +296,13 @@ it('writes no facilitator receipt detail for a denied actor', async () => {
   await expect(repairConsolesFromMacaw.run(request(command, 'stranger'))).rejects.toMatchObject({ code: expect.any(String) });
   expect([...mock.documents.keys()].some((path) => path.includes('/actionAuditDetails/'))).toBe(false);
 });
+
+it('refuses an escaping caller off the Captain console with the holder refusal, as before', async () => {
+  put('sessions/s1/players/escaper', {
+    role: 'player', connected: true, assignedRoleId: 'capybara-recycler', activeConsoleRoleId: null, fleetGroupId: 'fleet-1',
+    escapeState: { status: 'pending', shipId: 'capybara', destructionEventId: 'damage-destroyed-capybara', revision: 8 },
+  });
+  await expect(repairConsolesFromMacaw.run(request({ ...command, requestId: 'escaping-off-console' }, 'escaper')))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'Only a connected Macaw holder may repair consoles.' });
+  expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});
