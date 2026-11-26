@@ -405,7 +405,26 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
       const groupRead = typeof rawGroupId === 'string' && GROUP_ID.test(rawGroupId)
         ? await transaction.get(dependencies.db.doc(`sessions/${command.sessionId}/fleetGroups/${rawGroupId}`))
         : undefined;
-      let context: ActorContext | undefined;
+      // The Recycler, Boa holder and fleet group rule, read once and refusing nothing
+      // here: the module runs it after the receipt, as the declared after-receipt rule.
+      let recycler: Readonly<{ context?: ActorContext; refusal?: unknown }> | undefined;
+      const readRecycler = () => {
+        if (!recycler) {
+          try {
+            const session = requireDocument(sessionRead, 'The live session');
+            const actor = requireDocument(actorRead, 'The current player');
+            const groupId = actor.get('fleetGroupId');
+            if (typeof groupId !== 'string' || !GROUP_ID.test(groupId)) {
+              throw new HttpsError('permission-denied', 'Choose a current fleet group before using Boa.');
+            }
+            const group = requireDocument(groupRead, 'The current fleet group');
+            recycler = { context: requireBoaActor(session, actor, group, actorUid) };
+          } catch (refusal) {
+            recycler = { refusal };
+          }
+        }
+        return recycler;
+      };
       const controlOrCycleChanged = (): never => fail(
         'failed-precondition', 'Boa control or mission cycle changed. Refresh before choosing again.',
       );
@@ -420,25 +439,20 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
             // Any signed-in caller reaches the receipt: an exact retry replays after the
             // Recycler leaves, disconnects or the session closes, as it always has.
             actor: { uid: actorUid, now: new Date() },
-            // The Recycler, Boa holder, fleet group, cycle and control revision gate a new choice only.
-            preconditions: () => {
-              const session = requireDocument(sessionRead, 'The live session');
-              const actor = requireDocument(actorRead, 'The current player');
-              const groupId = actor.get('fleetGroupId');
-              if (typeof groupId !== 'string' || !GROUP_ID.test(groupId)) {
-                throw new HttpsError('permission-denied', 'Choose a current fleet group before using Boa.');
-              }
-              const group = requireDocument(groupRead, 'The current fleet group');
-              context = requireBoaActor(session, actor, group, actorUid);
-            },
             // Boa control and the mission cycle are compared first, then the selection. A
             // changed, consumed or malformed selection (read as -1) is refused, never stored.
+            // The control revision and cycle are the Recycler's own: for a caller the
+            // Recycler rule refuses there are none to compare, and that rule decides.
             revision: {
               expected: command.expectedControlRevision,
-              get current() { return context!.controlRevision; },
+              get current() { return readRecycler().context?.controlRevision ?? command.expectedControlRevision; },
               stale: controlOrCycleChanged,
               fields: {
-                expectedCycle: { expected: command.expectedCycle, get current() { return context!.cycle; }, stale: controlOrCycleChanged },
+                expectedCycle: {
+                  expected: command.expectedCycle,
+                  get current() { return readRecycler().context?.cycle ?? command.expectedCycle; },
+                  stale: controlOrCycleChanged,
+                },
                 expectedChoiceRevision: {
                   expected: command.expectedChoiceRevision,
                   current: currentChoiceRevision,
@@ -448,6 +462,11 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
                 },
               },
             },
+            // The declared Recycler, Boa holder and fleet group rule, with its own refusal.
+            authorizeAfterReceipt: () => {
+              const { refusal } = readRecycler();
+              if (refusal !== undefined) throw refusal;
+            },
           },
           fingerprint: expectedFingerprint,
           label: 'Boa choice',
@@ -455,7 +474,7 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
           isReply: (value): value is BoaMissionReclamationChoiceReply => isChoiceReply(value, command.sessionId),
           receiptWrite: 'create',
           step: async (): Promise<CommandStepResult<BoaMissionReclamationChoiceReply>> => {
-            const current = context!;
+            const current = readRecycler().context!;
             const opportunitySnapshot = requireDocument(opportunityRead, 'The mission opportunity');
             if (!opportunitySnapshot.exists) fail('not-found', 'That mission opportunity is no longer available.');
             const opportunity = parseOpportunity(opportunitySnapshot, command.sessionId);

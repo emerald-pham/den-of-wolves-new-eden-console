@@ -1074,6 +1074,19 @@ describe('GM instance ownership', () => {
     expect(read('sessions/s1/players/u2')).toMatchObject({ fleetGroupId: null });
   });
 
+  it('kicks a connected player whose stored kickedAt is falsy, as an active member (#482)', async () => {
+    session({ activeVesselIds: ['aegis'] });
+    player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });
+    player('u2', { fleetGroupId: 'fleet-1', kickedAt: 0 });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'] });
+    instance('bridge', 'u1');
+
+    await expect(kickPlayer.run(request({
+      sessionId: 's1', instanceId: 'bridge', targetUid: 'u2',
+    }))).resolves.toEqual({ targetUid: 'u2' });
+    expect(read('sessions/s1/players/u2')).toMatchObject({ connected: false });
+  });
+
   it('removes a kicked member only from its current partition without collapsing vessel groups', async () => {
     session({ activeVesselIds: ['aegis', 'dione'], fleetPartitionRevision: 1 });
     player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });
