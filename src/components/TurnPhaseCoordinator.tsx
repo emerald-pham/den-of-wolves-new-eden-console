@@ -22,6 +22,7 @@ export default function TurnPhaseCoordinator() {
   // console waits until a new cycle or window changes the key.
   const lapsed = useRef<string | null>(null);
   const [lapsedKey, setLapsedKey] = useState<string | null>(null);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const phase = phaseForSession(session);
   const sessionId = session?.id;
   const windowKey = phase
@@ -109,11 +110,12 @@ export default function TurnPhaseCoordinator() {
     };
   }, [connection, phase, session, sessionId, actorUid, attackLocked, windowKey]);
 
-  if (!windowKey || lapsedKey !== windowKey) return null;
+  if (!windowKey || lapsedKey !== windowKey || dismissedKey === windowKey) return null;
   return (
     <aside className="airspace-wait cic-frame" role="status">
       <strong>Airspace window closed</strong>
       <span>This console reached the handoff after the airspace window closed. Wait for the next cycle.</span>
+      <button type="button" aria-label="Dismiss airspace notice" onClick={() => setDismissedKey(windowKey)}>×</button>
     </aside>
   );
 }
