@@ -10,11 +10,26 @@ import { advanceVoyage33Maintenance, emptyVoyage33MaintenanceState } from '../..
 import { VOYAGE_33_ID } from '../../functions/src/voyageAdmission';
 import Voyage33MovementWorkspace from './Voyage33MovementWorkspace';
 
-const { runVoyage33Maintenance } = vi.hoisted(() => ({
-  runVoyage33Maintenance: vi.fn(),
-}));
+/**
+ * The in-memory server's answer to each runVoyage33Maintenance command (#523).
+ * The maintenance panel sends on the workspace's command transport; this fake
+ * receives each payload's fields in the order the panel chose them, so the
+ * tests below read as the request the panel made.
+ */
+const runVoyage33Maintenance = vi.fn();
+const MAINTENANCE_ENVELOPE = new Set([
+  'sessionId', 'shipId', 'instanceId', 'action', 'expectedRevision', 'expectedDockingRevision',
+  'expectedCycle', 'requestId', 'reconcileOnly',
+]);
 
-vi.mock('@/lib/smallShipService', () => ({ runVoyage33Maintenance }));
+function maintenanceServer(callable: string, payload: Readonly<Record<string, unknown>>): unknown {
+  if (callable !== 'runVoyage33Maintenance') throw new Error(`No in-memory reply for ${callable}.`);
+  const choices = Object.fromEntries(Object.entries(payload).filter(([key]) => !MAINTENANCE_ENVELOPE.has(key)));
+  return runVoyage33Maintenance(
+    payload.action, payload.expectedRevision, payload.expectedDockingRevision, choices,
+    payload.requestId, payload.expectedCycle, payload.reconcileOnly,
+  );
+}
 
 let transport: InMemoryCommandTransport;
 let minted = 0;
@@ -203,7 +218,7 @@ function installGm(session: GameSession, freshness: 'server' | 'cache' = 'server
 }
 
 beforeEach(() => {
-  transport = createInMemoryCommandTransport();
+  transport = createInMemoryCommandTransport(maintenanceServer);
   minted = 0;
   runVoyage33Maintenance.mockReset();
   Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
@@ -393,7 +408,7 @@ describe('Voyage 33-0 movement workspace', () => {
       },
     });
     installGm(session);
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const workspace = screen.getByRole('region', { name: 'Voyage 33-0 movement workspace' });
     const maintenance = within(workspace).getByRole('region', { name: 'Voyage 33-0 maintenance' });
@@ -413,7 +428,7 @@ describe('Voyage 33-0 movement workspace', () => {
       },
     });
     installGm(session);
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     expect(within(maintenance).getByRole('radio', { name: /Hydroponics/i })).toBeInTheDocument();
@@ -445,7 +460,7 @@ describe('Voyage 33-0 movement workspace', () => {
     runVoyage33Maintenance.mockImplementation(() => new Promise((resolve) => {
       resolveReceipt = resolve;
     }));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /roll.*unrest/i }));
@@ -535,7 +550,7 @@ describe('Voyage 33-0 movement workspace', () => {
     });
     installGm(session);
     runVoyage33Maintenance.mockImplementation(() => new Promise(() => undefined));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.change(within(maintenance).getByLabelText('Voyage 33-0 food ration level'), { target: { value: '1' } });
@@ -572,7 +587,7 @@ describe('Voyage 33-0 movement workspace', () => {
       expectedDockingRevision: 4,
       currentDockingRevision: 4,
     }));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /apply host-funded rations/i }));
@@ -615,7 +630,7 @@ describe('Voyage 33-0 movement workspace', () => {
       .mockRejectedValueOnce(Object.assign(new Error('response lost'), { code: 'functions/unavailable' }))
       .mockImplementationOnce(async (_action, _revision, _dockingRevision, _choices, requestId) =>
         maintenanceCommit(session, requestId as string, 'unrest', 2, 4, nextState));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /roll unrest/i }));
@@ -652,7 +667,7 @@ describe('Voyage 33-0 movement workspace', () => {
       .mockRejectedValueOnce(Object.assign(new Error('response lost'), { code: 'functions/unavailable' }))
       .mockImplementationOnce(async (_action, _revision, _dockingRevision, _choices, requestId) =>
         maintenanceCommit(session, requestId as string, 'unrest', 2, 4, nextState));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /roll unrest/i }));
@@ -700,7 +715,7 @@ describe('Voyage 33-0 movement workspace', () => {
       .mockRejectedValueOnce(Object.assign(new Error('response lost'), { code: 'functions/unavailable' }))
       .mockImplementationOnce(async (_action, _revision, _dockingRevision, _choices, requestId) =>
         maintenanceCommit(session, requestId as string, 'unrest', 2, 4, nextState));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     let maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /roll unrest/i }));
@@ -754,7 +769,7 @@ describe('Voyage 33-0 movement workspace', () => {
       .mockRejectedValueOnce(Object.assign(new Error('response lost'), { code: 'functions/unavailable' }))
       .mockImplementationOnce(async (_action, _revision, _dockingRevision, _choices, requestId) =>
         maintenanceCommit(session, requestId as string, 'unrest', 2, 4, receiptState));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     let maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /roll unrest/i }));
@@ -824,7 +839,7 @@ describe('Voyage 33-0 movement workspace', () => {
         ...maintenanceCommit(session, requestId as string, 'unrest', 2, 4, receiptState),
         currentTurn: 2,
       }));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /roll unrest/i }));
@@ -860,7 +875,7 @@ describe('Voyage 33-0 movement workspace', () => {
     runVoyage33Maintenance
       .mockRejectedValueOnce(Object.assign(new Error('response unavailable'), { code: 'functions/unavailable' }))
       .mockImplementation(() => new Promise(() => undefined));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /begin maintenance cycle/i }));
     await within(maintenance).findByRole('button', { name: /retry exact/i });
@@ -884,7 +899,7 @@ describe('Voyage 33-0 movement workspace', () => {
         return { status: 'absent', sessionId: session.id, requestId, actorUid: useSessionStore.getState().me!.uid, instanceId: useSessionStore.getState().gmInstance!.id,
           shipId: 'voyage-33-0', action, expectedRevision, expectedDockingRevision, expectedCycle, currentCycle: 2 };
       });
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /begin maintenance cycle/i }));
     await within(maintenance).findByRole('button', { name: /retry exact/i });
@@ -910,7 +925,7 @@ describe('Voyage 33-0 movement workspace', () => {
           actorUid: useSessionStore.getState().me!.uid, instanceId: useSessionStore.getState().gmInstance!.id,
           action, expectedRevision, expectedDockingRevision, expectedCycle, currentCycle: 2, [field]: 'invalid',
         }));
-      render(<Voyage33MovementWorkspace />);
+      renderWorkspace();
       const region = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
       fireEvent.change(within(region).getByLabelText('Voyage 33-0 food ration level'), { target: { value: '3' } });
       fireEvent.change(within(region).getByLabelText('Voyage 33-0 water ration level'), { target: { value: '2' } });
@@ -935,7 +950,7 @@ describe('Voyage 33-0 movement workspace', () => {
       installGm(session);
       runVoyage33Maintenance.mockRejectedValueOnce(Object.assign(new Error('response lost'), { code: 'functions/unavailable' }))
         .mockRejectedValueOnce(Object.assign(new Error('recovery denied'), { code }));
-      render(<Voyage33MovementWorkspace />);
+      renderWorkspace();
       const region = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
       fireEvent.change(within(region).getByLabelText('Voyage 33-0 food ration level'), { target: { value: '3' } });
       fireEvent.change(within(region).getByLabelText('Voyage 33-0 water ration level'), { target: { value: '2' } });
@@ -963,7 +978,7 @@ describe('Voyage 33-0 movement workspace', () => {
     });
     installGm(session);
     runVoyage33Maintenance.mockRejectedValueOnce(Object.assign(new Error('response lost'), { code: 'functions/unavailable' }));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /roll unrest/i }));
@@ -1052,7 +1067,7 @@ describe('Voyage 33-0 movement workspace', () => {
       }));
       return receipt;
     });
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     expect(within(maintenance).getByRole('button', { name: /roll unrest/i })).toBeEnabled();
@@ -1098,7 +1113,7 @@ describe('Voyage 33-0 movement workspace', () => {
       code: 'functions/failed-precondition',
       details: { kind: 'conflict' },
     }));
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     fireEvent.click(within(maintenance).getByRole('button', { name: /apply host-funded rations/i }));
@@ -1118,7 +1133,7 @@ describe('Voyage 33-0 movement workspace', () => {
       },
     });
     installGm(session);
-    render(<Voyage33MovementWorkspace />);
+    renderWorkspace();
 
     const maintenance = screen.getByRole('region', { name: 'Voyage 33-0 maintenance' });
     expect(within(maintenance).queryByRole('radio')).not.toBeInTheDocument();
