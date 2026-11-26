@@ -22395,13 +22395,12 @@ export const setWolfAttackWindow = onCall<{
   };
 
   const result = await db.runTransaction(async tx => {
-    const [session, player, instance, projection, attackState, audit] = await Promise.all([
+    const [session, player, instance, projection, attackState] = await Promise.all([
       tx.get(sessionRef),
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
       tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
       tx.get(projectionRef),
       tx.get(attackStateRef),
-      tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const current = projection.exists ? wolfAttackWindowState(projection.data()) : undefined;
@@ -22417,7 +22416,6 @@ export const setWolfAttackWindow = onCall<{
         actor: { uid, player, facilitatorInstance: instance, now: new Date() },
         denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('Wolf attack timing');
           if (session.get('phase') === 'closed') {
             throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
           }
@@ -22457,6 +22455,8 @@ export const setWolfAttackWindow = onCall<{
       },
       fingerprint,
       label: 'Wolf attack timing',
+      // A legacy audit without its receipt is an unbound command.
+      unboundRecords: [auditRef.path],
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WolfAttackWindow => wolfAttackWindowState(value) !== undefined,
       // This request ID is shared with the older M1 command stores. A legacy
@@ -22659,10 +22659,10 @@ export const commitWolfCommanderAttackDial = onCall<{
   };
 
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, players, navigation, groups, windowProjection, attackState, ledger, audit] =
+    const [session, player, players, navigation, groups, windowProjection, attackState, ledger] =
       await Promise.all([
         tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(navigationRef), tx.get(groupsRef),
-        tx.get(windowRef), tx.get(attackStateRef), tx.get(ledgerRef), tx.get(auditRef),
+        tx.get(windowRef), tx.get(attackStateRef), tx.get(ledgerRef),
       ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const cycle = sessionTurn(session.get('currentTurn'));
@@ -22675,7 +22675,6 @@ export const commitWolfCommanderAttackDial = onCall<{
         authorize: () => requireAssignedWolfCommander(player, uid, players),
         denialWording: politicsActorWording('Only the active Wolf Commander player may use this action.'),
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('Wolf Commander attack dial');
           requireActiveGameplayPhase(session);
           // The cycle is this action's second revision field, compared first as before.
           if (cycle !== expectedCycle || cycle < 1) {
@@ -22710,6 +22709,8 @@ export const commitWolfCommanderAttackDial = onCall<{
       },
       fingerprint,
       label: 'Wolf Commander attack dial',
+      // A legacy audit without its receipt is an unbound command.
+      unboundRecords: [auditRef.path],
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is Record<string, unknown> => isRecord(value) &&
         value.type === 'wolf-commander-cycle-attack' && value.status === 'committed' &&
@@ -23493,14 +23494,13 @@ export const stageWolfAttackPreparation = onCall<{
   };
 
   const result = await db.runTransaction(async tx => {
-    const [session, player, instance, projection, windowProjection, attackState, audit] = await Promise.all([
+    const [session, player, instance, projection, windowProjection, attackState] = await Promise.all([
       tx.get(sessionRef),
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
       tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
       tx.get(projectionRef),
       tx.get(windowRef),
       tx.get(attackStateRef),
-      tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const currentTurn = sessionTurn(session.get('currentTurn'));
@@ -23512,7 +23512,6 @@ export const stageWolfAttackPreparation = onCall<{
         actor: { uid, player, facilitatorInstance: instance, now: new Date() },
         denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('Wolf attack preparation');
           if (session.get('phase') === 'closed') {
             throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
           }
@@ -23551,6 +23550,8 @@ export const stageWolfAttackPreparation = onCall<{
       },
       fingerprint,
       label: 'Wolf attack preparation',
+      // A legacy audit without its receipt is an unbound command.
+      unboundRecords: [auditRef.path],
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WolfAttackPreparation => wolfAttackPreparationState(value) !== undefined,
       legacyRequestIds: { allowedPaths: [] },
