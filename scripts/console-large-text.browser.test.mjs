@@ -676,3 +676,50 @@ test('at 320x844, an open capacity tooltip stays inside the viewport and never s
   }
   assert.deepEqual(failures, [], `Capacity tooltips outside a 320x844 viewport:\n${failures.join('\n')}`);
 });
+
+// Changes that reach an already open tooltip: the phone rotating to a narrow portrait
+// screen, and the player raising the text size. Each tooltip opens inside the viewport.
+const CHANGES_WHILE_OPEN = [
+  {name: 'rotating from 844x390 to 320x844', viewport: {width: 844, height: 390},
+    apply: (page) => page.setViewportSize(NARROW_PHONE)},
+  {name: 'raising the root text from 16px to 32px at 320x844', viewport: NARROW_PHONE,
+    apply: (page) => setRootFontSize(page, '32px')},
+];
+
+// Where the open tooltip sits after the layout settles, and whether the page scrolls sideways.
+const measureOpenTooltip = (page) => page.evaluate(async () => {
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  const box = document.querySelector('[role="tooltip"]').getBoundingClientRect();
+  const width = document.documentElement.clientWidth;
+  return {left: Math.round(box.left), right: Math.round(box.right), width,
+    scroll: document.documentElement.scrollWidth - width, scrollX: Math.round(scrollX)};
+});
+
+test('a capacity tooltip left open through a rotation or a text-size change stays inside the viewport', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  const failures = [];
+  for (const change of CHANGES_WHILE_OPEN) {
+    for (const index of [0, 1]) {
+      await withConsolePage(shepherd, change.viewport, async (page) => {
+        await setRootFontSize(page, '16px');
+        const warnings = page.getByRole('button', {name: /crew and passenger capacity exceeded/i});
+        assert.equal(await warnings.count(), 2, 'the Shepherd page shows a crew and a passenger warning');
+        await warnings.nth(index).focus();
+        await page.getByRole('tooltip').waitFor({state: 'visible', timeout: 2_000});
+        const opened = await measureOpenTooltip(page);
+        assert.ok(opened.left >= 0 && opened.right <= opened.width,
+          `warning ${index + 1} must open inside the viewport before ${change.name}`);
+        await change.apply(page);
+        assert.equal(await page.getByRole('tooltip').count(), 1, `warning ${index + 1} stays open through ${change.name}`);
+        const measured = await measureOpenTooltip(page);
+        if (measured.scroll > 0 || measured.scrollX !== 0) {
+          failures.push(`${change.name}, warning ${index + 1}: the page scrolls ${measured.scroll}px sideways (scrolled to ${measured.scrollX}px)`);
+        }
+        if (measured.left < 0 || measured.right > measured.width) {
+          failures.push(`${change.name}, warning ${index + 1}: tooltip spans ${measured.left}-${measured.right}px in a ${measured.width}px viewport`);
+        }
+      });
+    }
+  }
+  assert.deepEqual(failures, [], `Open capacity tooltips left outside the viewport:\n${failures.join('\n')}`);
+});
