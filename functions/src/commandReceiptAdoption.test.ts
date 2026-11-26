@@ -63,11 +63,25 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'facilitator authoring': ['authorArbourVision', 'transitionCrisis', 'setCandidatePlanCheckpoint'],
   replacement: ['setReplacementEligibility', 'assignReplacementRole'],
   'away-mission discards': ['openPrivateMissionDiscards', 'discardPrivateMissionCard'],
+  'facilitator rule calls': ['authorFacilitatorRuleCall'],
+  'Voyage 33-0 admission': ['admitVoyage33'],
+  'fleet partition': ['confirmFleetPartition'],
+  'emergency timer': ['setEmergencyTimerPaused'],
+  'dice rolls': ['rollDice'],
+  'setup and start': ['confirmSetup', 'startGame'],
+  'away-mission card deal': ['dealPrivateInitialCards'],
+  'cycle advance': ['advanceTurn'],
   seats: ['claimSeat', 'releaseSeat'],
   'facilitator responsibility': ['setFacilitatorResponsibility'],
   // #480's loyalty assignment, moved with the other older-receipt actions.
   'loyalty assignment': ['assignLoyalty'],
 };
+
+/**
+ * #482: the actions that keep their own receipt path instead of the module.
+ * Each is a declared exception, with its reason, in its admission row.
+ */
+const OWN_RECEIPT_EXCEPTIONS = ['createSession', 'releaseGmInstance'];
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
   ['receipt reference', /\bcommandReceiptRef\(/],
@@ -139,6 +153,14 @@ describe('command-receipt module adoption', () => {
       ];
     });
     expect(offenders).toEqual([]);
+  });
+
+  it('declares, with its reason, each session action that keeps its own receipt path', () => {
+    const declared = Object.entries(ACTION_ADMISSION)
+      .filter(([, row]) => typeof (row as { ownReceipt?: unknown }).ownReceipt === 'string')
+      .map(([name]) => name).sort();
+    expect(declared).toEqual(OWN_RECEIPT_EXCEPTIONS);
+    expect(OWN_RECEIPT_EXCEPTIONS.filter((name) => /\brunCommandReceipt\(/.test(callableBlock(name) ?? ''))).toEqual([]);
   });
 
   it.each(Object.entries(SHIP_FAMILIES))('runs every %s action through the command-receipt module', (_family, actions) => {

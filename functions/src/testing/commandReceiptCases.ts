@@ -10,6 +10,7 @@ import {
 import type { ActorRecord, ActorSnapshots } from '../actor';
 import type { CommandFingerprint } from '../commandIdempotency';
 import {
+  replayCommandReceipt,
   runCommandReceipt,
   runCommandWithoutReceipt,
   type CommandReceiptDatabase,
@@ -261,6 +262,10 @@ type Advance = Readonly<{
   receiptPath?: string;
   /** #481: the transaction reads this document as absent, as if another writer stored it after the read. */
   unseen?: string;
+  /** #482: replay before the transaction with plain reads only. */
+  preflight?: boolean;
+  /** #482: the action keeps no receipt for its commit. */
+  unreceiptedCommit?: boolean;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -287,7 +292,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       };
     }
 
-    function advance(options: Advance = {}): Promise<CommandReceiptOutcome<CounterReply>> {
+    function advance(options: Advance = {}): Promise<CommandReceiptOutcome<CounterReply> | undefined> {
       const command = fingerprint(options);
       const base = { requestId: REQUEST, actorRoleId: 'wing-commander', phase: 'active' } as const;
       // The toy action's own older fingerprint shape: no instance or revision fields.
@@ -295,7 +300,12 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       return h.run(async (realTx) => {
         const tx = options.unseen ? hiding(realTx, options.unseen) : realTx;
         const current = await tx.get(h.db.doc(paths().session));
-        return runCommandReceipt(tx, h.db, {
+        // A preflight gets a reader that cannot write.
+        const run = options.preflight
+          ? (input: Parameters<typeof replayCommandReceipt<CounterReply>>[2]) =>
+            replayCommandReceipt({ get: (reference) => tx.get(reference) }, h.db, input)
+          : (input: Parameters<typeof runCommandReceipt<CounterReply>>[2]) => runCommandReceipt(tx, h.db, input);
+        return run({
         fingerprint: command,
         ...(options.ownFingerprintShape ? {
           storedFingerprint: {
@@ -387,6 +397,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
               }]
               : []),
           ];
+          if (options.unreceiptedCommit) return { kind: 'commit', reply, writes, receipt: 'none' };
           if (options.unaudited) return { kind: 'commit', reply, writes };
           return {
             kind: 'commit',
@@ -461,6 +472,64 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await expect(advance({ replayed })).resolves.toEqual({ outcome: 'replayed', reply: { ...committed, phase: 'replayed' } });
       await advance({ replayed });
       expect(storedAt).toEqual([expect.anything(), storedAt[0]]);
+    });
+
+    it('a preflight replays a committed command with plain reads, without running the step or writing', async () => {
+      await advance();
+      stepRuns = 0;
+      const audit = await h.read(paths().audit);
+
+      await expect(advance({ preflight: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+      expect(await h.read(paths().audit)).toEqual(audit);
+    });
+
+    it('a preflight answers nothing for a new command and refuses a reused request id as the transaction would', async () => {
+      await expect(advance({ preflight: true })).resolves.toBeUndefined();
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+
+      await advance();
+      await expect(advance({ preflight: true, actorUid: 'u2' })).rejects.toMatchObject({
+        code: 'permission-denied', details: { commandError: 'unauthorized' },
+      });
+      await expect(advance({ preflight: true, step: 2 })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+      await expect(advance({ preflight: true, actor: caller({ player: { role: 'player', connected: false } }) }))
+        .rejects.toMatchObject({ code: 'permission-denied', details: { admissionDenial: 'disconnected' } });
+    });
+
+    it('a preflight leaves a replay whose audit needs a backfill to the transaction', async () => {
+      await advance();
+      await h.remove(paths().audit);
+
+      await expect(advance({ preflight: true })).resolves.toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+      await expect(advance()).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().audit)).toMatchObject({ action: 'fighter-construction', revision: 1 });
+    });
+
+    it('a preflight replays an action\'s own older receipt', async () => {
+      await advance({ legacyReceipt: true });
+
+      await expect(advance({ legacyReceipt: true, preflight: true })).resolves.toEqual({
+        outcome: 'replayed', reply: { ...committed, phase: 'legacy' },
+      });
+    });
+
+    it('a commit the action keeps no receipt for writes only its domain change, so a retry runs again', async () => {
+      await expect(advance({ unaudited: true, unreceiptedCommit: true }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+
+      stepRuns = 0;
+      await expect(advance({ unaudited: true, unreceiptedCommit: true, expectedRevision: 1 }))
+        .resolves.toEqual({ outcome: 'committed', reply: { ...committed, counter: 2, revision: 2 } });
+      expect(stepRuns).toBe(1);
+      expect(await h.read(paths().receipt)).toBeUndefined();
     });
 
     it('a retry that reuses the request id with a changed payload is a collision', async () => {
