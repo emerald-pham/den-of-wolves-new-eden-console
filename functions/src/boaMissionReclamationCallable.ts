@@ -43,20 +43,8 @@ export interface BoaMissionReclamationCallableDatabase {
   runTransaction<T>(work: (transaction: unknown) => Promise<T>): Promise<T>;
 }
 
-export interface BoaMissionReclamationCommandMarkerAdapter {
-  readonly read: (transaction: unknown, sessionId: string, requestId: string) => Promise<BoaMissionReclamationCallableSnapshot>;
-  readonly create: (transaction: unknown, fingerprint: CommandFingerprint,
-    result: BoaMissionReclamationChoiceReply) => void;
-}
-
 export interface BoaMissionReclamationCallableDependencies {
   readonly db: BoaMissionReclamationCallableDatabase;
-  /**
-   * No longer read: the command-receipt module reads and creates the choice's
-   * receipt at `sessions/{sessionId}/commandReceipts/{requestId}`, where this
-   * adapter kept it.
-   */
-  readonly commandMarkers?: BoaMissionReclamationCommandMarkerAdapter;
   readonly isActivePlayer: (player: BoaMissionReclamationCallableSnapshot) => boolean;
   readonly serverTimestamp: () => unknown;
 }

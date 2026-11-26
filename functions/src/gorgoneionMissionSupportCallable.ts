@@ -64,29 +64,8 @@ export interface GorgoneionMissionSupportCallableDatabase {
   runTransaction<T>(work: (transaction: unknown) => Promise<T>): Promise<T>;
 }
 
-export interface GorgoneionMissionSupportCommandMarkerAdapter {
-  /** Read the shared session commandReceipts marker in the same transaction. */
-  readonly read: (
-    transaction: unknown,
-    sessionId: string,
-    requestId: string,
-  ) => Promise<GorgoneionMissionSupportCallableSnapshot>;
-  /** Atomically occupy the shared request-id namespace with its safe reply. */
-  readonly create: (
-    transaction: unknown,
-    fingerprint: CommandFingerprint,
-    result: GorgoneionMissionSupportApplyReply,
-  ) => void;
-}
-
 export interface GorgoneionMissionSupportCallableDependencies {
   readonly db: GorgoneionMissionSupportCallableDatabase;
-  /**
-   * No longer read: the command-receipt module reads and creates the support
-   * receipt at `sessions/{sessionId}/commandReceipts/{requestId}`, where this
-   * adapter kept it.
-   */
-  readonly commandMarkers?: GorgoneionMissionSupportCommandMarkerAdapter;
   readonly isActivePlayer: (player: GorgoneionMissionSupportCallableSnapshot) => boolean;
   readonly serverTimestamp: () => unknown;
 }
