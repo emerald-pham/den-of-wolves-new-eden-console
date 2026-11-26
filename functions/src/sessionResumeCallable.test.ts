@@ -301,7 +301,8 @@ it('persists the current-turn ATC baseline while resuming an empty stream', asyn
     turnPhase: {
       turn: 2,
       teamPhaseEndsAt: '2026-09-06T20:03:00.000Z',
-      openAirspaceEndsAt: '2026-09-06T20:18:00.000Z',
+      // The open window must still be running at the real test clock.
+      openAirspaceEndsAt: '2099-09-06T20:18:00.000Z',
       airspace: { state: 'lifted', tickerActive: false, pressAccess: false },
     },
   });
