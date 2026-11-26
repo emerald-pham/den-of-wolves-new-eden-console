@@ -498,7 +498,8 @@ export const ACTION_ADMISSION = {
       'requirePdfFighterAcePermission and was not traced further.',
   },
   commitWolfBoardingDefenceChoice: {
-    actor: [['active-player', 'player-role', 'not-escaping']],
+    // Escape is refused only through the stage actor set, so the path does not declare it.
+    actor: [['active-player', 'player-role']],
     wolfAttack: { exception: 'Requires the declared attack at its boarding step with restricted, ' +
       'unpaused airspace and boarding parties on the caller\'s ship.' },
     revision: 'required',
@@ -507,6 +508,8 @@ export const ACTION_ADMISSION = {
       'and the caller must be in the current defence stage\'s crew actor set (excludes escaping ' +
       'players); expectedTurn must also match; no GM path.',
     openQuestion: 'not-escaping is enforced only indirectly, through the stage actor set.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold a validated current fleet berth aboard the named target ship.',
   },
   commitWolfBoardingSpecialChoice: {
     actor: [

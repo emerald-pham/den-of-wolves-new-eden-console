@@ -32194,7 +32194,6 @@ export const commitWolfBoardingDefenceChoice = onCall<{
   const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
   const playersRef = db.collection(`sessions/${sessionId}/players`);
   const groupsRef = db.collection(`sessions/${sessionId}/fleetGroups`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/${requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'commit-wolf-boarding-defence-choice', sessionId, requestId, actorUid: uid,
@@ -32203,72 +32202,98 @@ export const commitWolfBoardingDefenceChoice = onCall<{
   };
   const committedAt = new Date().toISOString();
   return db.runTransaction(async (tx: Transaction): Promise<WolfBoardingDefenceChoiceResult> => {
-    const [session, player, state, receipt, players, groups] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(receiptRef),
-      tx.get(playersRef), tx.get(groupsRef),
+    const [session, player, state, players, groups] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(playersRef), tx.get(groupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!player.exists) throw new HttpsError('permission-denied', 'Join the session first.');
-    const groupId = currentPlayerFleetGroupId(player);
-    const groupSnapshot = groups.docs.find((group) => group.id === groupId);
-    if (!groupSnapshot) throw new HttpsError('permission-denied', 'The current ship berth is unavailable.');
-    const berth = requireWolfBoardingPlayerBerth(player, uid, groupSnapshot);
-    if (targetShipId !== berth.targetShipId) {
-      throw new HttpsError('permission-denied', "Boarding defence applies only to the player's current ship.");
-    }
-    const replay = replayBoundCommand(receipt, fingerprint, isWolfBoardingDefenceChoiceResult,
-      'Wolf boarding defence choice');
-    if (replay) {
-      requireCurrentWolfAttackReceipt(session, state, replay.turn, replay.attackId);
-      return replay;
-    }
-    const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs);
-    const inputs = snapshot.inputs;
-    if (!inputs.targetRing.includes(targetShipId) || inputs.boardingParties[targetShipId] < 1) {
-      throw commandError('failed-precondition', 'This ship has no active Wolf boarding parties to defend against.', 'invalid-phase');
-    }
-    if (raw.expectedTurn !== inputs.turn || raw.expectedRevision !== inputs.revision) {
-      throw commandError('failed-precondition', 'The boarding choice is stale. Refresh the current attack.', 'stale-revision');
-    }
-    if (inputs.choices[targetShipId] !== undefined) {
-      throw commandError('failed-precondition', 'This ship has already committed its boarding defence choice.', 'conflict');
-    }
-    if (snapshot.stage.kind !== 'defence' || snapshot.stage.target !== targetShipId ||
-        !snapshot.stage.actorUids.includes(uid)) {
-      throw commandError('failed-precondition', 'This ship crew is not the current boarding defence actor.', 'invalid-phase');
-    }
-    const availableSecurityTeams = wolfBoardingSecurityTeams(session, targetShipId);
-    if (securityTeams > availableSecurityTeams) {
-      throw commandError('failed-precondition', 'The chosen Security Teams exceed the current ship inventory.', 'conflict');
-    }
-    const nextRevision = inputs.revision + 1;
-    const result: WolfBoardingDefenceChoiceResult = {
-      status: 'committed', type: 'wolf-boarding-defence-choice', sessionId, requestId,
-      attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
-      targetShipId, securityTeams, currentStep: 'boarding',
-    };
-    tx.update(sessionRef, { [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
-      updatedAt: FieldValue.serverTimestamp() });
-    tx.update(stateRef, {
-      revision: nextRevision,
-      boardingDefenceChoices: {
-        ...inputs.choices,
-        [targetShipId]: {
-          type: 'wolf-boarding-defence-choice', turn: inputs.turn, revision: nextRevision,
-          actorUid: uid, actorRoleId: player.get('activeConsoleRoleId') ?? player.get('assignedRoleId') ?? null,
-          requestId, securityTeams, availableBefore: availableSecurityTeams, committedAt,
+    let boarding: ReturnType<typeof wolfBoardingProtocolSnapshot> | undefined;
+    const boardingSnapshot = () => boarding ??= wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs);
+    const staleChoice = () => commandError('failed-precondition', 'The boarding choice is stale. Refresh the current attack.', 'stale-revision');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'commitWolfBoardingDefenceChoice',
+        actor: { uid, player, now: new Date() },
+        authorize: () => {
+          if (player.get('replacementStatus') != null) {
+            throw new HttpsError('permission-denied', 'An active ship crew member is required to choose boarding defence.');
+          }
+          const groupId = currentPlayerFleetGroupId(player);
+          const groupSnapshot = groups.docs.find((group) => group.id === groupId);
+          if (!groupSnapshot) throw new HttpsError('permission-denied', 'The current ship berth is unavailable.');
+          const berth = requireWolfBoardingPlayerBerth(player, uid, groupSnapshot);
+          if (targetShipId !== berth.targetShipId) {
+            throw new HttpsError('permission-denied', "Boarding defence applies only to the player's current ship.");
+          }
+        },
+        denialWording: {
+          ...politicsActorWording('An active ship crew member is required to choose boarding defence.',
+            ['kicked', 'disconnected', 'stale-presence', 'not-player-role']),
+          'missing-player': 'Join the session first.',
+        },
+        // The declared attack at its boarding step with parties on the caller's ship.
+        wolfAttackException: () => {
+          const { inputs } = boardingSnapshot();
+          if (!inputs.targetRing.includes(targetShipId) || inputs.boardingParties[targetShipId] < 1) {
+            throw commandError('failed-precondition', 'This ship has no active Wolf boarding parties to defend against.', 'invalid-phase');
+          }
+        },
+        revision: {
+          get current() { return boardingSnapshot().inputs.revision; },
+          stale: (): never => { throw staleChoice(); },
         },
       },
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'wolf-boarding-defence-choice', targetShipId, turn: inputs.turn, revision: nextRevision,
-      actorUid: uid, requestId, securityTeams, availableBefore: availableSecurityTeams,
-      availableAfter: availableSecurityTeams - securityTeams, deadlineAt: inputs.deadlineAt,
+      fingerprint,
+      label: 'Wolf boarding defence choice',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: isWolfBoardingDefenceChoiceResult,
+      step: (): CommandStepResult<WolfBoardingDefenceChoiceResult> => {
+        const inputs = boardingSnapshot().inputs;
+        // The turn is this action's second revision field.
+        if (raw.expectedTurn !== inputs.turn) throw staleChoice();
+        const snapshot = boardingSnapshot();
+        if (inputs.choices[targetShipId] !== undefined) {
+          throw commandError('failed-precondition', 'This ship has already committed its boarding defence choice.', 'conflict');
+        }
+        if (snapshot.stage.kind !== 'defence' || snapshot.stage.target !== targetShipId ||
+            !snapshot.stage.actorUids.includes(uid)) {
+          throw commandError('failed-precondition', 'This ship crew is not the current boarding defence actor.', 'invalid-phase');
+        }
+        const availableSecurityTeams = wolfBoardingSecurityTeams(session, targetShipId);
+        if (securityTeams > availableSecurityTeams) {
+          throw commandError('failed-precondition', 'The chosen Security Teams exceed the current ship inventory.', 'conflict');
+        }
+        const nextRevision = inputs.revision + 1;
+        const result: WolfBoardingDefenceChoiceResult = {
+          status: 'committed', type: 'wolf-boarding-defence-choice', sessionId, requestId,
+          attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
+          targetShipId, securityTeams, currentStep: 'boarding',
+        };
+        tx.update(sessionRef, { [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
+          updatedAt: FieldValue.serverTimestamp() });
+        tx.update(stateRef, {
+          revision: nextRevision,
+          boardingDefenceChoices: {
+            ...inputs.choices,
+            [targetShipId]: {
+              type: 'wolf-boarding-defence-choice', turn: inputs.turn, revision: nextRevision,
+              actorUid: uid, actorRoleId: player.get('activeConsoleRoleId') ?? player.get('assignedRoleId') ?? null,
+              requestId, securityTeams, availableBefore: availableSecurityTeams, committedAt,
+            },
+          },
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          type: 'wolf-boarding-defence-choice', targetShipId, turn: inputs.turn, revision: nextRevision,
+          actorUid: uid, requestId, securityTeams, availableBefore: availableSecurityTeams,
+          availableAfter: availableSecurityTeams - securityTeams, deadlineAt: inputs.deadlineAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    // A replay still answers only for the current attack.
+    if (outcome === 'replayed') requireCurrentWolfAttackReceipt(session, state, reply.turn, reply.attackId);
+    return reply;
   });
 });
 
