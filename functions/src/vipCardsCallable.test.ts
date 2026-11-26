@@ -399,6 +399,26 @@ describe('transferVipCard', () => {
     });
   });
 
+  it.each([0, false, ''])('transfers to a target whose kickedAt is the falsy value %j, as origin/main did', async (kickedAt) => {
+    // #482 spec review b1: the original active-player rule read only a truthy kickedAt as kicked.
+    mock.documents.set('sessions/s1/serverState/vipCards', {
+      revision: 1,
+      cards: [
+        { id: 'party-deck', name: 'Party Deck', ownerUid: 'alice', status: 'available' },
+        ...['spa-deck', 'gaming-deck', 'casino-deck', 'theatre-deck', 'restaurant-deck', 'art-deck', 'family-fun-deck', 'theme-park-deck']
+          .map(id => ({ id, name: id, ownerUid: null, status: 'available' })),
+      ],
+    });
+    Object.assign(bobFields, { kickedAt });
+    try {
+      await expect(transferVipCard.run(request({
+        sessionId: 's1', requestId: 'falsy-kicked-target', cardId: 'party-deck', targetUid: 'bob', expectedRevision: 1,
+      }, 'alice'))).resolves.toMatchObject({ status: 'committed', targetUid: 'bob', committedRevision: 2 });
+    } finally {
+      delete (bobFields as Record<string, unknown>).kickedAt;
+    }
+  });
+
   it('rechecks a GM grant before replaying a committed transfer', async () => {
     mock.documents.set('sessions/s1/serverState/vipCards', {
       revision: 1,
