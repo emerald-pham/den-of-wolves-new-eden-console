@@ -3155,3 +3155,47 @@ it('refuses an escaping Ace with the unique-Ace refusal, and still reads back an
   await expect(commitPdfFighterAceCombat.run(request(payload, 'ace-current')))
     .resolves.toEqual({ ...committed, status: 'replayed' });
 });
+
+// #480 risk review 2b, SF1: the escape transition clears the console, so an
+// escaping caller of a Wolf range action is off its console and hears the
+// console refusal, as on origin/main; an escaping holder still hears the escape.
+const wolfRangeEscapeCases = [
+  ['commitWolfRangeActionChoice', () => commitWolfRangeActionChoice, { sessionId: 's1', requestId: 'escape-range',
+    expectedTurn: 1, expectedRevision: 4, range: 'long-range', actionIds: [] }, 'executive-officer',
+  'The active AEGIS Executive Officer console is required.'],
+  ['assignWolfRangeTargets', () => assignWolfRangeTargets, { sessionId: 's1', requestId: 'escape-assign',
+    expectedTurn: 1, expectedRevision: 4, range: 'medium-range',
+    assignments: [{ actionId: 'aegis-missile-launchers', contactIds: ['contact-1'] }] }, 'executive-officer',
+  'The active AEGIS Executive Officer console is required.'],
+  ['commitWolfFighterRangeActionChoice', () => commitWolfFighterRangeActionChoice, { sessionId: 's1',
+    requestId: 'escape-fighter-range', expectedTurn: 1, expectedRevision: 4, range: 'short-range',
+    sourceId: 'fighter-wing-alpha', fighterIndexes: [0] }, 'wing-commander',
+  'The active AEGIS Wing Commander console is required.'],
+  ['commitWolfEscortRangeActionChoice', () => commitWolfEscortRangeActionChoice, { sessionId: 's1',
+    requestId: 'escape-escort-range', sourceId: 'pdf-escort-fighter-wing', range: 'medium-range', expectedTurn: 1,
+    expectedRevision: 4, actions: [{ fighterIndex: 0, kind: 'attack', targetContactId: 'contact-1' }] },
+  'refinery-124-pdf-colonel', 'The active P.D.F. Colonel console is required.'],
+  ['passWolfFighterLaunchChoice', () => passWolfFighterLaunchChoice, { sessionId: 's1', requestId: 'escape-launch-pass',
+    sourceId: 'maliades', expectedTurn: 1, expectedRevision: 4 }, 'dione-engineer',
+  'The active Dione Engineer console is required.'],
+] as const;
+
+it.each(wolfRangeEscapeCases)('%s refuses an escaping caller, whose console the escape cleared, with the console refusal',
+  async (_name, handler, data, roleId, message) => {
+    put('sessions/s1/players/escaper', { uid: 'escaper', role: 'player', connected: true, assignedRoleId: roleId,
+      activeConsoleRoleId: null, fleetGroupId: 'fleet-1', escapeState: escaping });
+    const saved = structuredClone([...testState.documents]);
+    await expect(handler().run(request(data, 'escaper'))).rejects.toMatchObject({ code: 'permission-denied', message });
+    expect([...testState.documents]).toEqual(saved);
+  });
+
+it.each(wolfRangeEscapeCases)('%s still refuses an escaping caller holding its console with the escape refusal',
+  async (_name, handler, data, roleId) => {
+    put('sessions/s1/players/escaper', { uid: 'escaper', role: 'player', connected: true, assignedRoleId: roleId,
+      activeConsoleRoleId: roleId, fleetGroupId: 'fleet-1', escapeState: escaping });
+    const saved = structuredClone([...testState.documents]);
+    await expect(handler().run(request(data, 'escaper'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
+    });
+    expect([...testState.documents]).toEqual(saved);
+  });
