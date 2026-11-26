@@ -454,25 +454,17 @@ function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
 }
 
 /**
- * #483: the main-file declarations that still refuse a legacy unbound record
- * by hand (`rejectLegacyEventReplay`) instead of declaring it to the module
- * (`unboundRecords`) or its legacy request-id handling. Each is an open gap;
- * none is left. The Admiral directive, President action and political capital
- * events are keyed by the revision they commit, not the request id, so they are
- * declared as `revisionKeyedUnboundRecords`: an ordinary stale request still
- * hears its stale reply first. The list may only shrink: a listed declaration
- * that no longer refuses by hand must leave it.
+ * #483: a legacy unbound record is declared to the module (`unboundRecords`,
+ * or `revisionKeyedUnboundRecords` for a record keyed by the revision it
+ * commits) or its legacy request-id handling, never refused by hand.
  */
-const LEGACY_EVENT_STILL_INLINE: readonly string[] = [
-];
-
 const HAND_LEGACY_REFUSAL = /\brejectLegacyEventReplay\(/;
 
-/** Main-file declarations, other than the helper itself, that refuse a legacy record by hand. */
-function handLegacyRefusals(): readonly string[] {
-  return namedBlocks('index.ts')
-    .filter(([name, block]) => name !== 'rejectLegacyEventReplay' && HAND_LEGACY_REFUSAL.test(block))
-    .map(([name]) => name);
+/** The top-level declarations of a source that refuse a legacy record by hand. */
+function handLegacyRefusals(source: string): readonly string[] {
+  return topLevelBlocks(source)
+    .filter((block) => HAND_LEGACY_REFUSAL.test(block))
+    .map((block) => /^(?:export )?(?:const|let|function|async function|type|interface|class) (\w+)/.exec(block)?.[1] ?? '?');
 }
 
 /**
@@ -669,10 +661,14 @@ describe('command-receipt module adoption', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('refuses a legacy unbound record by hand only where the open list says so', () => {
-    const found = handLegacyRefusals();
-    expect(found.filter((name) => !LEGACY_EVENT_STILL_INLINE.includes(name))).toEqual([]);
-    expect(LEGACY_EVENT_STILL_INLINE.filter((name) => !found.includes(name))).toEqual([]);
+  it('refuses no legacy unbound record by hand in the main callables file, and would find one', () => {
+    expect(handLegacyRefusals(readFileSync(join(__dirname, 'index.ts'), 'utf8'))).toEqual([]);
+    const fixture = [
+      'export const fixtureAction = onCall(async () => {',
+      "  await rejectLegacyEventReplay(tx, eventRef, 'fixture');",
+      '});',
+    ].join('\n');
+    expect(handLegacyRefusals(fixture)).toEqual(['fixtureAction']);
   });
 
   it('answers each listed preflight retry through the module, with no hand-written receipt replay', () => {
