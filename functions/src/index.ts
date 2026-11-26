@@ -16247,7 +16247,6 @@ export const submitCivilUnrestGrievance = onCall<{
   const currentRefFor = (shipId: string) => db.doc(
     `sessions/${grievance.sessionId}/civilUnrestGrievances/${shipId}`,
   );
-  const receiptRef = commandReceiptRef(grievance.sessionId, grievance.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'submit-civil-unrest-grievance',
     sessionId: grievance.sessionId,
@@ -16272,9 +16271,33 @@ export const submitCivilUnrestGrievance = onCall<{
       tx.get(crisisRef),
       tx.get(publicRef),
     ]);
-    if (!session.exists || !player.exists || !isActivePlayer(player) || player.get('role') !== 'player') {
-      throw commandError('permission-denied', 'Only an active player may submit a team grievance.', 'unauthorized');
-    }
+    const notActivePlayer = 'Only an active player may submit a team grievance.';
+    if (!session.exists) throw commandError('permission-denied', notActivePlayer, 'unauthorized');
+    const activeShips = activeVesselIdsForSession(session);
+    const roleId = player.get('replacementStatus') != null
+      ? undefined
+      : typeof player.get('replacementRoleId') === 'string'
+        ? player.get('replacementRoleId') as string
+        : typeof player.get('activeConsoleRoleId') === 'string'
+          ? player.get('activeConsoleRoleId') as string
+          : player.get('assignedRoleId');
+    const entitledShips = civilUnrestShipsForRole(roleId).filter((shipId) =>
+      activeShips.includes(shipId) && civilUnrestShipId(shipId));
+    const chosenShipId = grievance.affectedShipId ?? (entitledShips.length === 1 ? entitledShips[0] : undefined);
+    const shipId = chosenShipId && civilUnrestShipId(chosenShipId) && entitledShips.includes(chosenShipId)
+      ? chosenShipId : undefined;
+    const currentRef = shipId === undefined ? undefined : currentRefFor(shipId);
+    const current = currentRef === undefined ? undefined : await tx.get(currentRef);
+    const currentRevision = current?.exists ? current.get('revision') as number : 0;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'submitCivilUnrestGrievance',
+        actor: { uid, player, now: new Date() },
+        denialWording: politicsActorWording(notActivePlayer),
+        // Before the receipt, as before: the Team Phase window, the crisis at the
+        // expected crisis revision and the caller's current team, so a retry is
+        // refused once any of them has changed.
+        authorize: () => {
     requireActiveGameplayPhase(session);
     if (!civilUnrestTeamPhase(session)) {
       throw commandError('failed-precondition', 'Team grievances are only available during Team Phase.', 'invalid-phase');
@@ -16288,33 +16311,15 @@ export const submitCivilUnrestGrievance = onCall<{
     if (crisis.get('revision') !== grievance.expectedCrisisRevision) {
       throw commandError('failed-precondition', 'The crisis changed. Refresh before submitting your grievance.', 'stale-revision');
     }
-    const activeShips = activeVesselIdsForSession(session);
-    const roleId = player.get('replacementStatus') != null
-      ? undefined
-      : typeof player.get('replacementRoleId') === 'string'
-        ? player.get('replacementRoleId') as string
-        : typeof player.get('activeConsoleRoleId') === 'string'
-          ? player.get('activeConsoleRoleId') as string
-          : player.get('assignedRoleId');
-    const entitledShips = civilUnrestShipsForRole(roleId).filter((shipId) =>
-      activeShips.includes(shipId) && civilUnrestShipId(shipId));
     if (entitledShips.length === 0) {
       throw commandError('permission-denied', 'Your current role is not assigned to an affected team.', 'unauthorized');
     }
-    const shipId = grievance.affectedShipId ?? (entitledShips.length === 1 ? entitledShips[0] : undefined);
-    if (!shipId || !civilUnrestShipId(shipId) || !entitledShips.includes(shipId)) {
+    if (!shipId) {
       throw commandError('permission-denied', 'Choose one active ship in your current team assignment.', 'unauthorized');
     }
-    const currentRef = currentRefFor(shipId);
-    const [current, receipt] = await Promise.all([tx.get(currentRef), tx.get(receiptRef)]);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is CivilUnrestGrievanceResult => isCivilUnrestGrievanceResult(value, grievance.sessionId),
-      'Civil Unrest grievance',
-    );
-    if (replay) return replay;
-    if (current.exists && (
+        },
+        preconditions: () => {
+    if (current?.exists && (
       current.get('type') !== 'civil-unrest-grievance' || current.get('sessionId') !== grievance.sessionId ||
       current.get('crisisId') !== grievance.crisisId || current.get('shipId') !== shipId ||
       !['private', 'public'].includes(current.get('visibility')) || typeof current.get('text') !== 'string' ||
@@ -16322,10 +16327,23 @@ export const submitCivilUnrestGrievance = onCall<{
     )) {
       throw commandError('failed-precondition', 'The current team grievance is malformed; refresh before retrying.', 'malformed-input');
     }
-    const currentRevision = current.exists ? current.get('revision') as number : 0;
-    if (currentRevision !== grievance.expectedGrievanceRevision) {
-      throw commandError('failed-precondition', 'Your team grievance changed. Refresh before revising it.', 'stale-revision');
-    }
+        },
+        // The fingerprint keeps expectedRevision null (both revisions are in its
+        // payload); the declared rule compares the grievance revision.
+        revision: {
+          expected: grievance.expectedGrievanceRevision,
+          current: currentRevision,
+          stale: () => {
+            throw commandError('failed-precondition', 'Your team grievance changed. Refresh before revising it.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Civil Unrest grievance',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is CivilUnrestGrievanceResult => isCivilUnrestGrievanceResult(value, grievance.sessionId),
+      step: (): CommandStepResult<CivilUnrestGrievanceResult> => {
+    if (!shipId || !currentRef) throw new Error('A grievance passed authorization without its ship.');
     const storedPublic = publicProjection.exists ? publicProjection.data() : undefined;
     const publicGrievances = storedPublic && Array.isArray(storedPublic.grievances)
       ? storedPublic.grievances.filter((entry): entry is Record<string, unknown> => isRecord(entry))
@@ -16365,8 +16383,10 @@ export const submitCivilUnrestGrievance = onCall<{
       state: crisis.get('state'), revision: grievance.expectedCrisisRevision,
       grievances: nextPublicGrievances, updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -17303,7 +17323,6 @@ export const revealAndroidProof = onCall<{
   const playerRef = db.doc(`sessions/${disclosure.sessionId}/players/${uid}`);
   const secretRef = db.doc(`sessions/${disclosure.sessionId}/secrets/loyalty-${uid}`);
   const eventRef = db.doc(`sessions/${disclosure.sessionId}/events/${disclosure.requestId}`);
-  const receiptRef = commandReceiptRef(disclosure.sessionId, disclosure.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'reveal-android-proof',
     sessionId: disclosure.sessionId,
@@ -17314,35 +17333,41 @@ export const revealAndroidProof = onCall<{
     payload: {},
   };
   return db.runTransaction(async (tx) => {
-    const [session, player, secret, receipt, legacyEvent] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(secretRef), tx.get(receiptRef), tx.get(eventRef),
+    const [session, player, secret, legacyEvent] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(secretRef), tx.get(eventRef),
     ]);
-    if (!session.exists || !isActivePlayer(player) || player.get('role') !== 'player' ||
-        player.get('replacementStatus') != null) {
-      throw new HttpsError('permission-denied', 'Only the active Android holder may disclose Android proof.');
-    }
+    const notAndroidHolder = 'Only the active Android holder may disclose Android proof.';
+    if (!session.exists) throw new HttpsError('permission-denied', notAndroidHolder);
+    const payload = secret.get('payload');
+    // A replay answers with the same bare disclosure, whatever else its receipt stored.
+    await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'revealAndroidProof',
+        actor: { uid, player, now: new Date() },
+        denialWording: politicsActorWording(notAndroidHolder),
+        // Before the receipt, as before: only the settled holder of the private
+        // Android proof may disclose it or read back a disclosure.
+        authorize: () => {
+    if (player.get('replacementStatus') != null) throw new HttpsError('permission-denied', notAndroidHolder);
     requireActiveGameplayPhase(session);
     if (!secret.exists) throw new HttpsError('permission-denied', 'No private Android proof is assigned to this identity.');
     const visibleToUids = secret.get('visibleToUids');
     if (!Array.isArray(visibleToUids) || visibleToUids.length !== 1 || visibleToUids[0] !== uid) {
       throw new HttpsError('permission-denied', 'No private Android proof is assigned to this identity.');
     }
-    const payload = secret.get('payload');
     if (!isCanonicalAndroidPayload(payload)) {
       throw new HttpsError('permission-denied', 'Only the Android holder may disclose Android proof.');
     }
-    await rejectForeignLegacyM1Command(
-      tx, disclosure.sessionId, disclosure.requestId, 'Android disclosure', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
+        },
+      },
       fingerprint,
-      (value): value is { disclosed: true } =>
+      label: 'Android disclosure',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is { disclosed: true } =>
         typeof value === 'object' && value !== null &&
         (value as { disclosed?: unknown }).disclosed === true,
-      'Android disclosure',
-    );
-    if (replay) return { disclosed: true as const };
+      legacyRequestIds: { allowedPaths: [eventRef.path] },
+      step: (): CommandStepResult<{ disclosed: true }> => {
     if (legacyEvent.exists) rejectLegacyEventReplay('Android disclosure');
     if ((payload as Record<string, unknown>).proofRevealed === true) {
       throw commandError(
@@ -17360,9 +17385,10 @@ export const revealAndroidProof = onCall<{
       },
       createdAt: FieldValue.serverTimestamp(),
     }));
-    const result = { disclosed: true as const };
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return { kind: 'commit', reply: { disclosed: true as const }, writes: [] };
+      },
+    });
+    return { disclosed: true as const };
   });
 });
 

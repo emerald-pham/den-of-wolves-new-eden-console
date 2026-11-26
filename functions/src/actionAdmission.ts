@@ -1901,6 +1901,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Pending replacement refused; caller must be the sole visibleToUids holder of their ' +
       'Android loyalty secret.',
     openQuestion: 'No escape-state check on this player path.',
+    handlerAuthorization: 'Before the receipt: no pending replacement, an active gameplay phase and ' +
+      'sole possession of a canonical Android loyalty secret, so a retry is refused once any is lost.',
   },
   revokePermissionedDismantlingConsent: {
     actor: [[]],
@@ -2310,6 +2312,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Team Phase only; pending replacement refused (no role resolves); the caller\'s ' +
       'current role must belong to an affected active ship team.',
     openQuestion: 'No escape-state check on this player path.',
+    handlerAuthorization: 'Before the receipt: Team Phase, the Civil Unrest crisis at the expected ' +
+      'crisis revision, and the caller\'s current role on an affected active ship team, so a retry is ' +
+      'refused once any of them has changed.',
   },
   submitWolfHomingBeacon: {
     actor: [['active-player', 'player-role']],
