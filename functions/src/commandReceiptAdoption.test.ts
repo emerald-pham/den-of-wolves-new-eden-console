@@ -30,14 +30,21 @@ const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
   fleeDestroyedShip: ['escape check'],
 };
 
-/** Each exported callable in the main callables file that runs the command-receipt module. */
+/** Split-out action modules that import the command-receipt module directly (#467). */
+const SPLIT_MODULE_FILES: readonly string[] = ['allyRepairCallable.ts'];
+
+/**
+ * Each exported callable in the main callables file, or in a split-out action
+ * module, that runs the command-receipt module.
+ */
 function moduleCallables(): ReadonlyArray<readonly [string, string]> {
-  const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
-  // Each block ends at the next top-level declaration, so a helper declared
-  // after a callable is not read as part of it.
-  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
-    .filter((block) => block.startsWith('export const ') && /\brunCommandReceipt\(/.test(block))
-    .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const);
+  return ['index.ts', ...SPLIT_MODULE_FILES].flatMap((file) => readFileSync(join(__dirname, file), 'utf8')
+    // Each block ends at the next top-level declaration, so a helper declared
+    // after a callable is not read as part of it.
+    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    // A call may name its reply type: runCommandReceipt<Reply | StaleReply>(...).
+    .filter((block) => block.startsWith('export const ') && /\brunCommandReceipt\s*[<(]/.test(block))
+    .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const));
 }
 
 /**
@@ -96,6 +103,16 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'adjustShipResource', 'adjustShipUnrest', 'adjustShipPopulation', 'applyShipCounterSteps',
   ],
   'ship damage and stores': ['addShipDamage', 'repairAllShipDamage', 'scavengeDestroyedShipStores'],
+  'attack-bound combat': [
+    'launchAegisFighterWing', 'commitAegisEnrichedWarheadChoice', 'applyAegisCommandAndControl',
+    'passAegisCommandAndControl', 'launchPdfEscortWing', 'grantPdfFighterAcePermission',
+    'commitPdfFighterAceCombat', 'launchDioneMaliades',
+  ],
+  'audited repairs and shuttle service': [
+    'repairConsolesFromBlacksmith', 'repairConsolesFromPhilia', 'repairConsolesFromMacaw',
+    'repairConsolesFromChacau', 'repairConsolesFromAlly', 'transferShuttleCargoCommand',
+    'rechargeHostConsoleFromShuttle',
+  ],
   'ship console lock and facilitator movement': [
     'setShipConsoleLock', 'moveShipToLocation', 'adjudicateFailedJump',
   ],

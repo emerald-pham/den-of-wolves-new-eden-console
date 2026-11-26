@@ -219,6 +219,14 @@ type Advance = Readonly<{
   classifyReplay?: (reply: CounterReply) => CommandReplayAudit;
   /** An action that writes no standardized audit. */
   unaudited?: boolean;
+  /** The expected revision an action supplies apart from its fingerprint's. */
+  suppliedRevision?: number | null;
+  /** An action that refuses a stale view outright instead of storing a stale reply. */
+  staleThrows?: boolean;
+  /** An action that returns its stale reply without storing a receipt. */
+  unstoredStale?: boolean;
+  /** The step finds another field the action compares has moved on. */
+  stepStale?: boolean;
   /** #482: the action keeps writing, and replays from, its own older receipt store. */
   legacyReceipt?: boolean;
   /** #480: the older receipt answers only a retry with no shared receipt. */
@@ -272,12 +280,15 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           revision: {
             current: current.get('revision') as number,
             stale: () => {
+              if (options.staleThrows) throw new Error('The counter view is stale. Refresh it.');
               if (options.refuseStale) throw new Error('The counter changed; refresh first.');
               return {
                 ...base, status: 'stale', counter: current.get('counter') as number,
                 revision: current.get('revision') as number,
               };
             },
+            ...(options.suppliedRevision === undefined ? {} : { expected: options.suppliedRevision }),
+            ...(options.unstoredStale ? { unstored: true as const } : {}),
           },
           ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
           ...(options.preconditions ? { preconditions: options.preconditions } : {}),
@@ -313,6 +324,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           const counter = session.get('counter') as number;
           const revision = session.get('revision') as number;
           if (options.refuse) throw new Error('The domain step refused this advance.');
+          if (options.stepStale) return { kind: 'stale-unstored', reply: { ...base, status: 'stale', counter, revision } };
           // The module owns the declared revision rule; the step never compares it.
           if (counter >= LIMIT) return { kind: 'no-op', reply: { ...base, status: 'unchanged', counter, revision } };
           const reply: CounterReply = { ...base, status: 'committed', counter: counter + 1, revision: revision + 1 };
@@ -496,6 +508,36 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
 
       await expect(advance({ expectedRevision: 4 })).resolves.toEqual({ outcome: 'replayed', reply: stale });
       expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    it('a stale view the action refuses outright stores no receipt, and a fresh retry commits', async () => {
+      // Attack-bound actions refuse a stale view instead of storing a stale reply.
+      await expect(advance({ expectedRevision: 4, staleThrows: true }))
+        .rejects.toThrow('The counter view is stale. Refresh it.');
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+
+      await expect(advance({ staleThrows: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+    });
+
+    it('a stale reply the action keeps unstored writes nothing, so a fresh retry commits', async () => {
+      // Audited repairs and shuttle service answer a stale view without a receipt.
+      const stale = { ...committed, status: 'stale', counter: 0, revision: 0 };
+      await expect(advance({ expectedRevision: 4, unstoredStale: true })).resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+
+      // Another field the step compares has moved on.
+      await expect(advance({ unstoredStale: true, stepStale: true })).resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+      expect(await h.read(paths().detail)).toBeUndefined();
+
+      await expect(advance({ unstoredStale: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
     });
 
     it('an audit without its bound receipt is orphaned and fails closed before the step runs', async () => {
@@ -984,6 +1026,19 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         expect(await h.read(paths().receipt)).toMatchObject({ result: stale });
         expect(await h.read(paths().audit)).toBeUndefined();
       }
+    });
+
+    it('an action whose expected revision is not its fingerprint\'s supplies it, and the declared rule compares that one', async () => {
+      // Its stored fingerprints keep expectedRevision null; the revision travels in the payload.
+      const picked = actionWith('allowed', 'required');
+      await expect(advance({ ...picked, expectedRevision: null, suppliedRevision: 4 }))
+        .resolves.toEqual({ outcome: 'stale', reply: stale });
+      await h.remove(paths().receipt);
+      await expect(advance({ ...picked, expectedRevision: null, suppliedRevision: null }))
+        .rejects.toMatchObject(MISSING_REVISION_DENIAL);
+      await expect(advance({ ...picked, expectedRevision: null, suppliedRevision: 0 }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().receipt)).toMatchObject({ fingerprint: { expectedRevision: null } });
     });
 
     it.each(declaredCombinations())('hold %s with revision %s: the hold is decided before the revision during an attack',

@@ -19,6 +19,15 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   election: ['configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection'],
   'VIP Host visit': ['attestVipHostVisit'],
   'Wolf Commander address': ['publishWolfCommanderAddress'],
+  'facilitator politics records': [
+    'recordCivilUnrestResolution', 'acknowledgeWolfHackingAlert', 'deliverWolfCultIntelligence', 'startWolfConsoleVisit',
+  ],
+  'Wolf agent actions': [
+    'investigateAsIntelligenceAgent', 'resolveWolfConsoleSabotage', 'submitWolfHomingBeacon', 'submitWolfIntelligence',
+    'submitWolfSupplySabotage',
+  ],
+  'President office': ['recordPresidentActionCommand', 'recordPresidentialVisit', 'updatePoliticalCapital'],
+  'Civil Unrest grievance and Android proof': ['submitCivilUnrestGrievance', 'revealAndroidProof'],
   'Wolf attack facilitator timing': [
     'setWolfAttackWindow', 'stageWolfAttackPreparation', 'advanceWolfAttackToLongRange',
   ],
