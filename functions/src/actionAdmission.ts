@@ -1276,19 +1276,23 @@ export const ACTION_ADMISSION = {
       'may still jump); a GM needs the scoped GM ship console write grant for that ship.',
   },
   jumpSmallShip: {
-    actor: [
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
-      ['active-player', 'verified-facilitator'],
-    ],
+    // The split-out jump module receives the caller's authority as the
+    // injected small-ship Captain authority (index.ts) and runs it before the
+    // receipt, as before; the actor module cannot read its result.
+    actor: [[]],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: [
       'expectedMovementRevision',
       'expectedDockingRevision',
       'expectedCycleRevision',
+      'expectedOrigin',
     ],
-    callSite: 'Same small-ship Captain replacement authority as the workspace; expectedOrigin is ' +
-      'also bound.',
+    callSite: 'Same small-ship Captain replacement authority as the workspace; the current host ' +
+      'coordinate is compared with expectedOrigin like a revision.',
+    handlerAuthorization: 'Before the receipt, as before: the injected small-ship Captain authority (an active ' +
+      'player; a pending replacement, then an escaping player, refused; a live GM instance or the craft\'s ' +
+      'Captain replacement role), then only the entitled Captain, never a GM, may jump.',
   },
   jumpVoyage33: {
     actor: [
