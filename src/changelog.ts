@@ -27,6 +27,18 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
+      'When a Wolf attack reopens the airspace, the fleet ticker keeps showing AIRSPACE OPEN for the rest of the window and then AIRSPACE CLOSED, instead of dropping back to awaiting dispatch.',
+      'If a console tries an action before it has signed in, the message now says to sign in before taking the action, instead of before joining a session.',
+      '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    ],
+  },
+  {
+    version: '0.5.87',
+    implementationProgress: {
+      completed: 703, total: 751, percentage: '93.61%',
+      done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
+    },
+    changes: [
       'A ship whose earlier jump failed can again jump to a system that opens an away-mission opportunity, instead of the jump failing with an error.',
       'Once a cycle\'s open-airspace window ends, the fleet ticker and the console status line say AIRSPACE CLOSED instead of still showing AIRSPACE OPEN, including when a Wolf attack ended or reopened the airspace during the cycle.',
       'Ship and shuttle names, refuelling buttons and capacity warnings stay whole and on screen on the narrowest phones, at large text sizes, after rotating the phone and after changing text size mid-session.',
