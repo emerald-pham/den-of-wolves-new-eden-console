@@ -17,6 +17,7 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'publishAdmiralDirectiveCommand',
   ],
   election: ['configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection'],
+  'VIP Host visit': ['attestVipHostVisit'],
 };
 
 /** Each exported callable in the main callables file, with its source block. */
