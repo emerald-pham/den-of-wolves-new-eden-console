@@ -58,6 +58,7 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'fleet partition': ['confirmFleetPartition'],
   'emergency timer': ['setEmergencyTimerPaused'],
   'dice rolls': ['rollDice'],
+  'setup and start': ['confirmSetup', 'startGame'],
   seats: ['claimSeat', 'releaseSeat'],
   'facilitator responsibility': ['setFacilitatorResponsibility'],
   // #480's loyalty assignment, moved with the other older-receipt actions.
