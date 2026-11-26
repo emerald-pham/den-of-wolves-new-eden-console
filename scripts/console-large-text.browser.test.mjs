@@ -1,7 +1,7 @@
 // Rendered 200% text check for the shared console workspace frame (#450), the
-// readability of what it wraps (#546), and narrow phones and text-size changes
-// made after the page has loaded (#555). It loads the built app with a
-// prepared, offline session (no authentication, no Firebase traffic) and
+// readability of what it wraps (#546), narrow phones and text-size changes made
+// after the page has loaded (#555), and titles after a rotation (#563). It loads
+// the built app with a prepared, offline session (no authentication, no Firebase traffic) and
 // measures real layout boxes in Chromium.
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
@@ -121,8 +121,8 @@ const HEADINGS_CONTROLS_AND_LABELS = [WHOLE_WORD_LABELS, HEADINGS_AND_BUTTONS, '
 // hyphen (or soft hyphen) is a hyphenation point. Any other break counts as one
 // only when the engine still makes it with anywhere-breaking switched off, which
 // leaves hyphenation as its only way into a word.
-async function measureWordBreaks(page, selector) {
-  return page.evaluate((selector) => {
+async function measureWordBreaks(page, selector, within = '.console-workspace') {
+  return page.evaluate(({selector, within}) => {
     const visible = (element) => {
       const style = getComputedStyle(element);
       const box = element.getBoundingClientRect();
@@ -144,7 +144,7 @@ async function measureWordBreaks(page, selector) {
     };
     const splits = [];
     for (const element of document.querySelectorAll(selector)) {
-      if (!element.closest('.console-workspace') || !visible(element)) continue;
+      if (!element.closest(within) || !visible(element)) continue;
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         for (const match of node.data.matchAll(/\S+/g)) {
@@ -168,7 +168,7 @@ async function measureWordBreaks(page, selector) {
       }
     }
     return splits;
-  }, selector);
+  }, {selector, within});
 }
 
 const shownSplit = ({tag, label, word, breaks}) =>
@@ -722,4 +722,57 @@ test('a capacity tooltip left open through a rotation or a text-size change stay
     }
   }
   assert.deepEqual(failures, [], `Open capacity tooltips left outside the viewport:\n${failures.join('\n')}`);
+});
+
+// Every title and heading a player reads on a ship or shuttle console, the ship's
+// own name included, which sits outside the workspace frame.
+const TITLES_AND_HEADINGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', '.console-workspace__eyebrow'].join(',');
+const ROTATIONS_TO_NARROW_PHONE = [{width: 844, height: 390}, {width: 1440, height: 900}];
+
+// Size and type size of each visible title and heading, after the layout settles.
+const titleLayout = (page, selector) => page.evaluate(async (selector) => {
+  await document.fonts.ready;
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  return [...document.querySelectorAll(selector)]
+    .filter((element) => element.closest('.ship-console') && element.getBoundingClientRect().width > 2)
+    .map((element) => {
+      const box = element.getBoundingClientRect();
+      const text = element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32);
+      return `${element.tagName.toLowerCase()} "${text}" ${Math.round(box.width)}x${Math.round(box.height)} ` +
+        `at ${getComputedStyle(element).fontSize}`;
+    });
+}, selector);
+
+// Words split anywhere but a written hyphen in the console's titles and headings.
+const splitTitleWords = async (page) => (await measureWordBreaks(page, TITLES_AND_HEADINGS, '.ship-console'))
+  .filter(({word, breaks}) => breaks.some((at) => !/[-\u2010\u00ad]/.test(word[at - 1])));
+
+test('at 320x844, titles and headings keep whole words on load and after a rotation or window narrowing, laid out as loading there does', async () => {
+  const failures = [];
+  for (const target of PAGES) {
+    let loaded;
+    await withConsolePage(target, NARROW_PHONE, async (page) => {
+      await setRootFontSize(page, '16px');
+      loaded = await titleLayout(page, TITLES_AND_HEADINGS);
+      const split = await splitTitleWords(page);
+      if (split.length > 0) failures.push(`${target.name} loaded at 320x844, words split:\n  ${split.map(shownSplit).join('\n  ')}`);
+    });
+    for (const start of ROTATIONS_TO_NARROW_PHONE) {
+      await withConsolePage(target, start, async (page) => {
+        await setRootFontSize(page, '16px');
+        await page.setViewportSize(NARROW_PHONE);
+        const resized = await titleLayout(page, TITLES_AND_HEADINGS);
+        const from = `${target.name} from ${start.width}x${start.height}`;
+        const split = await splitTitleWords(page);
+        if (split.length > 0) failures.push(`${from}, words split:\n  ${split.map(shownSplit).join('\n  ')}`);
+        const onlyLoaded = loaded.filter((box) => !resized.includes(box));
+        const onlyResized = resized.filter((box) => !loaded.includes(box));
+        if (onlyLoaded.length + onlyResized.length > 0) {
+          failures.push(`${from}, after resizing:\n  ${onlyResized.join('\n  ')}\n` +
+            `  loading at 320x844:\n  ${onlyLoaded.join('\n  ')}`);
+        }
+      });
+    }
+  }
+  assert.deepEqual(failures, [], `Titles and headings at 320x844, loaded or narrowed:\n${failures.join('\n')}`);
 });
