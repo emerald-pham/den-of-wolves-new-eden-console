@@ -1,4 +1,6 @@
-import { getFirestore, FieldValue, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
+import {
+  getFirestore, FieldValue, type DocumentData, type DocumentReference, type DocumentSnapshot, type Transaction,
+} from 'firebase-admin/firestore';
 import { getFunctions } from 'firebase-admin/functions';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
@@ -131,6 +133,13 @@ export function createAirspaceClosureParkingTask() {
   });
 }
 
+/** The writes the parking makes, to the transaction or to a command's recorded step writes. */
+interface ParkingWriter {
+  update(reference: DocumentReference, fields: DocumentData): unknown;
+  delete(reference: DocumentReference): unknown;
+  create(reference: DocumentReference, fields: DocumentData): unknown;
+}
+
 /**
  * Resolve and atomically project a cycle's ordinary airspace close. The GM
  * `advanceTurn` path calls this same helper as a catch-up safety boundary.
@@ -141,6 +150,8 @@ export async function parkAtOrdinaryAirspaceDeadline(
   session: DocumentSnapshot,
   closedAt: string,
   sessionPath = sessionRef.path,
+  // Where the parking is written: the transaction itself, or a step's recorded writes.
+  writer: ParkingWriter = tx,
 ): Promise<void> {
   const currentTurn = sessionTurn(session.get('currentTurn'));
   const phase = turnPhaseState(session.get('turnPhase'));
@@ -239,17 +250,17 @@ export async function parkAtOrdinaryAirspaceDeadline(
     return;
   }
 
-  tx.update(sessionRef, {
+  writer.update(sessionRef, {
     shuttleDockings: parking.dockings.map(docking => ({ ...docking })),
     shuttleVisitLog: parking.visitLog.map(visit => ({ ...visit })),
     updatedAt: FieldValue.serverTimestamp(),
   });
   for (const shuttleId of parking.clearedTransitIds) {
-    tx.delete(db.doc(`${sessionPath}/shuttleDepartures/${shuttleId}`));
-    tx.delete(db.doc(`${sessionPath}/shuttleTransitChains/${shuttleId}`));
+    writer.delete(db.doc(`${sessionPath}/shuttleDepartures/${shuttleId}`));
+    writer.delete(db.doc(`${sessionPath}/shuttleTransitChains/${shuttleId}`));
   }
   const eventId = airspaceClosureEventId(currentTurn, closedAt);
-  tx.create(eventRef, buildPrivacySafeEventRecord({
+  writer.create(eventRef, buildPrivacySafeEventRecord({
     type: 'airspace-closure-parking',
     envelope: {
       sessionId,

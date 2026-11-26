@@ -153,3 +153,49 @@ it('rejects a previous-cycle exact retry before returning its receipt', async ()
   expect(random.randomInt).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+it('replays a detector test receipt and its audit as the previous release (0.5.87) stored them', async () => {
+  // Release 0.5.87 stored these for this exact test, with an accuracy roll of 4.
+  const storedReply = {
+    status: 'committed', type: 'wolf-agent-detector-test', sessionId: 's1', requestId: 'detector-1',
+    cycle: 1, revision: 1, investigatorUid: 'u1', targetUid: 'u2', targetDisplayName: 'Target', reportedWolf: true,
+  };
+  const storedReceipt = {
+    fingerprint: {
+      action: 'wolf-agent-detector-test', sessionId: 's1', requestId: 'detector-1', actorUid: 'u1',
+      instanceId: null, expectedRevision: 0, payload: { expectedCycle: 1, targetUid: 'u2' },
+    },
+    result: storedReply,
+    createdAt: 'server-time',
+  };
+  const storedAudit = {
+    type: 'wolf-agent-detector-audit', sessionId: 's1', requestId: 'detector-1', cycle: 1, revision: 1,
+    investigatorUid: 'u1', targetUid: 'u2', targetLoyaltyKind: 'wolf-agent', actualWolf: true, reportedWolf: true,
+    accuracyRoll: 4, accurate: true, createdAt: 'server-time',
+  };
+  const receiptPath = 'sessions/s1/commandReceipts/detector-1';
+  const auditPath = 'sessions/s1/wolfAgentDetectorAudits/detector-1';
+  const fixture = structuredClone([...mock.documents]);
+
+  // A fresh test on this branch stores the same receipt and audit.
+  random.randomInt.mockReturnValue(4);
+  await expect(runWolfAgentDetectorTest.run(request())).resolves.toEqual(storedReply);
+  expect(mock.documents.get(receiptPath)).toEqual(storedReceipt);
+  expect(mock.documents.get(auditPath)).toEqual(storedAudit);
+
+  // The state 0.5.87's test left, with its receipt and audit.
+  mock.documents.clear();
+  for (const [path, fields] of fixture) mock.documents.set(path, fields);
+  put('sessions/s1/wolfAgentDetectorStates/u1', { cycle: 1, revision: 1, testsUsed: 1 });
+  put('sessions/s1/wolfAgentDetectorReports/u1', { ...storedReply, visibleToUids: ['u1'], updatedAt: 'server-time' });
+  put(receiptPath, structuredClone(storedReceipt));
+  put(auditPath, structuredClone(storedAudit));
+  const stored = JSON.stringify([...mock.documents]);
+  mock.set.mockClear(); random.randomInt.mockClear();
+
+  // 0.5.87 answered its own retry with the stored reply unchanged, drew no die and wrote nothing.
+  await expect(runWolfAgentDetectorTest.run(request())).resolves.toEqual(storedReply);
+  expect(random.randomInt).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+});

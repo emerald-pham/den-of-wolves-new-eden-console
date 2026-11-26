@@ -1074,6 +1074,19 @@ describe('GM instance ownership', () => {
     expect(read('sessions/s1/players/u2')).toMatchObject({ fleetGroupId: null });
   });
 
+  it('kicks a connected player whose stored kickedAt is falsy, as an active member (#482)', async () => {
+    session({ activeVesselIds: ['aegis'] });
+    player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });
+    player('u2', { fleetGroupId: 'fleet-1', kickedAt: 0 });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'] });
+    instance('bridge', 'u1');
+
+    await expect(kickPlayer.run(request({
+      sessionId: 's1', instanceId: 'bridge', targetUid: 'u2',
+    }))).resolves.toEqual({ targetUid: 'u2' });
+    expect(read('sessions/s1/players/u2')).toMatchObject({ connected: false });
+  });
+
   it('removes a kicked member only from its current partition without collapsing vessel groups', async () => {
     session({ activeVesselIds: ['aegis', 'dione'], fleetPartitionRevision: 1 });
     player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });
@@ -1145,6 +1158,92 @@ describe('GM instance ownership', () => {
       sessionId: 's1', instanceId: 'bridge', targetUid: 'u2',
     }))).rejects.toMatchObject({ code: 'permission-denied' });
     expect(read('sessions/s1/players/u2')).toMatchObject({ connected: true });
+  });
+
+  it('kicks another GM instance once, demoting its owner, and a retry replays the kick', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    instance('bridge', 'u1');
+    instance('tablet', 'u2', { shipConsoleWriteGrant: { shipId: 'aegis', grantedAt: new Date().toISOString() } });
+    const command = { sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'tablet', requestId: 'kick-gm-1' };
+
+    await expect(kickGmInstance.run(request(command))).resolves.toEqual({ targetInstanceId: 'tablet' });
+    expect(read('sessions/s1/gmInstances/tablet')).toBeUndefined();
+    expect(read('sessions/s1/gmInstances/tablet/private/shipConsoleWriteGrant')).toBeUndefined();
+    expect(read('sessions/s1/players/u2')).toMatchObject({ role: 'player' });
+    expect(read('sessions/s1/commandReceipts/kick-gm-1')).toMatchObject({
+      fingerprint: expect.objectContaining({ action: 'kick-gm-instance', actorUid: 'u1' }),
+      result: { targetInstanceId: 'tablet' },
+    });
+
+    // u2 reclaims a GM instance under the same name; the retry must not remove it.
+    player('u2', { role: 'gm' });
+    instance('tablet', 'u2');
+    await expect(kickGmInstance.run(request(command))).resolves.toEqual({ targetInstanceId: 'tablet' });
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ uid: 'u2' });
+    await expect(kickGmInstance.run(request({ ...command, targetInstanceId: 'bridge' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(read('sessions/s1/gmInstances/bridge')).toMatchObject({ uid: 'u1' });
+  });
+
+  it('does not let an ordinary player or a lapsed GM instance remove a GM instance', async () => {
+    session();
+    player('u1');
+    player('u2', { role: 'gm' });
+    instance('bridge', 'u1');
+    instance('tablet', 'u2');
+    const command = { sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'tablet' };
+
+    await expect(kickGmInstance.run(request(command))).rejects.toMatchObject({ code: 'permission-denied' });
+    player('u1', { role: 'gm' });
+    instance('bridge', 'u1', { connected: false });
+    await expect(kickGmInstance.run(request({ ...command, requestId: 'kick-gm-lapsed' })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: 'This GM instance is no longer active.' });
+    expect(read('sessions/s1/gmInstances/tablet')).toMatchObject({ uid: 'u2' });
+    expect(read('sessions/s1/players/u2')).toMatchObject({ role: 'gm' });
+    expect(read('sessions/s1/commandReceipts/kick-gm-lapsed')).toBeUndefined();
+  });
+
+  it('does not let a GM kick a player or GM instance in a session it does not facilitate', async () => {
+    session();
+    player('u1', { role: 'gm' });
+    instance('bridge', 'u1');
+    put('sessions/s2', { ownerUid: 'u3', gmControlsLocked: false });
+    put('sessions/s2/players/u1', { uid: 'u1', sessionId: 's2', role: 'player', connected: true, seatId: null });
+    put('sessions/s2/players/u2', { uid: 'u2', sessionId: 's2', role: 'player', connected: true, seatId: null });
+    put('sessions/s2/players/u3', { uid: 'u3', sessionId: 's2', role: 'gm', connected: true, seatId: null });
+    put('sessions/s2/gmInstances/tablet', {
+      uid: 'u3', sessionId: 's2', name: 'tablet', connected: true,
+      claimedAt: DEFAULT_GM_LEASE, lastSeenAt: new Date().toISOString(),
+    });
+
+    await expect(kickPlayer.run(request({
+      sessionId: 's2', instanceId: 'bridge', targetUid: 'u2', requestId: 'cross-session-kick',
+    }))).rejects.toMatchObject({ code: 'permission-denied', message: 'This GM instance is no longer active.' });
+    await expect(kickGmInstance.run(request({
+      sessionId: 's2', instanceId: 'bridge', targetInstanceId: 'tablet', requestId: 'cross-session-gm-kick',
+    }))).rejects.toMatchObject({ code: 'permission-denied', message: 'This GM instance is no longer active.' });
+    expect(read('sessions/s2/players/u2')).toMatchObject({ connected: true });
+    expect(read('sessions/s2/players/u2')).not.toHaveProperty('kickedAt');
+    expect(read('sessions/s2/gmInstances/tablet')).toMatchObject({ uid: 'u3' });
+    expect(read('sessions/s2/players/u3')).toMatchObject({ role: 'gm' });
+    expect(read('sessions/s2/commandReceipts/cross-session-kick')).toBeUndefined();
+    expect(read('sessions/s2/commandReceipts/cross-session-gm-kick')).toBeUndefined();
+  });
+
+  it('refuses a kick replay to a GM whose instance is no longer live', async () => {
+    session({ activeVesselIds: ['aegis'] });
+    player('u1', { role: 'gm', fleetGroupId: 'fleet-1' });
+    player('u2', { fleetGroupId: 'fleet-1' });
+    put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1', 'u2'] });
+    instance('bridge', 'u1');
+    const command = { sessionId: 's1', instanceId: 'bridge', targetUid: 'u2', requestId: 'kick-lapsed-replay' };
+    await expect(kickPlayer.run(request(command))).resolves.toEqual({ targetUid: 'u2' });
+
+    instance('bridge', 'u1', { connected: false });
+    await expect(kickPlayer.run(request(command)))
+      .rejects.toMatchObject({ code: 'permission-denied', message: 'This GM instance is no longer active.' });
   });
 });
 
@@ -1421,4 +1520,52 @@ describe('casting consumer on released GM renewal and revocation', () => {
     await expect(castingCompanionCommand.run(castingRequest('workspace', { workspace: 'w'.repeat(32) }))).rejects.toMatchObject({ code: 'unauthenticated' });
     expect(mock.get.mock.calls.length).toBe(before);
   });
+});
+
+it('replays a GM instance kick receipt as the previous release (0.5.87) stored it', async () => {
+  // 0.5.87 wrote this receipt from the release and kick path it shared, captured from this file's harness.
+  const command = { sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'tablet', requestId: 'kick-gm-replay' };
+  const receiptPath = 'sessions/s1/commandReceipts/kick-gm-replay';
+  const fingerprint = {
+    action: 'kick-gm-instance', sessionId: 's1', requestId: 'kick-gm-replay', actorUid: 'u1',
+    instanceId: 'bridge', expectedRevision: null, payload: { targetInstanceId: 'tablet' },
+  };
+  const result = { targetInstanceId: 'tablet' };
+  const tableBeforeKick = () => {
+    mock.documents.clear();
+    session();
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    instance('bridge', 'u1');
+  };
+  tableBeforeKick();
+  instance('tablet', 'u2', { shipConsoleWriteGrant: { shipId: 'aegis', grantedAt: '2026-11-26T10:00:00.000Z' } });
+  // A fresh kick on this branch stores 0.5.87's receipt and leaves the table as 0.5.87 left it.
+  const beforeKick = new Map([...mock.documents].map(([path, fields]) => [path, JSON.stringify(fields)]));
+  await expect(kickGmInstance.run(request(command))).resolves.toEqual(result);
+  // 0.5.87 changed exactly these documents and removed exactly these.
+  expect([...mock.documents].filter(([path, fields]) => beforeKick.get(path) !== JSON.stringify(fields))
+    .map(([path]) => path)).toEqual(['sessions/s1/players/u2', receiptPath]);
+  expect([...beforeKick.keys()].filter((path) => !mock.documents.has(path)))
+    .toEqual(['sessions/s1/gmInstances/tablet', 'sessions/s1/gmInstances/tablet/private/shipConsoleWriteGrant']);
+  // The harness's server timestamp is a fresh { toMillis } object the test cannot reproduce.
+  expect(read(receiptPath)).toEqual({ fingerprint, result, createdAt: { toMillis: expect.any(Function) } });
+  expect(read('sessions/s1/gmInstances/tablet')).toBeUndefined();
+  expect(read('sessions/s1/gmInstances/tablet/private/shipConsoleWriteGrant')).toBeUndefined();
+  expect(read('sessions/s1/players/u2')).toEqual({
+    uid: 'u2', sessionId: 's1', displayName: 'u2', role: 'player', connected: true, seatId: null,
+  });
+
+  // The table as 0.5.87's commit left it, with its literal receipt.
+  tableBeforeKick();
+  player('u2', { role: 'player' });
+  put(receiptPath, { fingerprint, result, createdAt: { toMillis: () => 1795710520589 } });
+  const stored = JSON.stringify([...mock.documents]);
+  mock.set.mockClear(); mock.update.mockClear(); mock.remove.mockClear(); mock.directUpdate.mockClear();
+  await expect(kickGmInstance.run(request(command))).resolves.toEqual(result);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.remove).not.toHaveBeenCalled();
+  expect(mock.directUpdate).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
 });

@@ -173,10 +173,6 @@ function seed(overrides: Stored = {}) {
   });
   const callables = createVoyage33MovementCallables({
     db: db as never,
-    requireUid: (auth) => {
-      if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in first.');
-      return auth.uid;
-    },
     requireShipCounterAuthority,
     serverTimestamp: () => 'server-time',
     deleteField: () => ({ __deleteField: true }),

@@ -3,7 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { boundCoreConsoleRole } from './consoleRolePolicy';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import { readOnce, unstoredStaleRevision, type UnstoredStaleAssessment } from './commandReceiptAdapters';
 import { commandError } from './commandErrors';
 import { EventVisibility, buildAuthoritativeEventEnvelope } from './eventEnvelope';
@@ -216,7 +216,7 @@ export const resolveMaliadesShort = onCall(CALLABLE_RUNTIME_OPTIONS, async reque
   runMaliadesRangeAction(request, 'short'));
 
 export const repairMaliades = onCall(CALLABLE_RUNTIME_OPTIONS, async request => {
-  const uid = requireSignedInUid(request.auth, UNAUTHENTICATED_MESSAGE);
+  const uid = commandCallerUid(request.auth, UNAUTHENTICATED_MESSAGE);
   const command = exactCommandRequest(request.data, 'repair');
   const fingerprint = fingerprintFor('maliades-repair', uid, command);
   const db = getFirestore();

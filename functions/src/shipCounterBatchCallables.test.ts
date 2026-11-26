@@ -45,7 +45,9 @@ vi.mock('firebase-admin/firestore', () => ({
   Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
 }));
 
-import { adjustShipResource, adjustShipUnrest, applyShipCounterSteps, dismissUnrestAlert } from './index';
+import {
+  adjustShipResource, adjustShipUnrest, applyShipCounterSteps, dismissPopulationAlert, dismissUnrestAlert,
+} from './index';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
   const withRevision = data.counter === undefined || data.expectedRevision !== undefined
@@ -454,6 +456,50 @@ it('refuses a player and a disconnected facilitator an unrest alert dismissal wi
   mock.role = 'gm';
   mock.connected = false;
   await expect(dismissUnrestAlert.run(request(dismissal))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Join the session first.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+const capybaraPopulationAlert = { shipId: 'capybara', population: 15_000, targetGmInstanceIds: ['gm1'] };
+const populationDismissal = {
+  sessionId: 's1', instanceId: 'gm1', shipId: 'capybara', requestId: 'dismiss-population-1', expectedRevision: 0,
+};
+
+it('dismisses a population alert once, and a retry replays the dismissal', async () => {
+  mock.populationAlerts = { capybara: capybaraPopulationAlert };
+  const dismissed = await dismissPopulationAlert.run(request(populationDismissal));
+  expect(dismissed).toMatchObject({ dismissed: true, actorUid: 'u1', vesselId: 'capybara', revision: 1 });
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    populationAlerts: {}, 'vesselActionRevisions.capybara': 1,
+  }));
+  await expect(dismissPopulationAlert.run(request(populationDismissal))).resolves.toEqual(dismissed);
+  expect(mock.update).toHaveBeenCalledTimes(1);
+});
+
+it('stores the stale reply for an out-of-date population alert dismissal, and a plain reply when no alert remains', async () => {
+  mock.populationAlerts = { capybara: capybaraPopulationAlert };
+  const stale = await dismissPopulationAlert.run(request({ ...populationDismissal, expectedRevision: 3 }));
+  expect(stale).toMatchObject({ status: 'stale', shipId: 'capybara', currentRevision: 0 });
+  expect(mock.receipts['sessions/s1/commandReceipts/dismiss-population-1']).toMatchObject({ result: stale });
+
+  mock.populationAlerts = {};
+  const nothing = await dismissPopulationAlert.run(request({ ...populationDismissal, requestId: 'dismiss-population-2' }));
+  expect(nothing).toMatchObject({ dismissed: true, vesselId: 'capybara', revision: 0 });
+  expect(mock.receipts['sessions/s1/commandReceipts/dismiss-population-2']).toMatchObject({ result: nothing });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('refuses a player and a disconnected facilitator a population alert dismissal without a write', async () => {
+  mock.populationAlerts = { capybara: capybaraPopulationAlert };
+  mock.role = 'player';
+  await expect(dismissPopulationAlert.run(request(populationDismissal))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Active GM instance required.',
+  });
+  mock.role = 'gm';
+  mock.connected = false;
+  await expect(dismissPopulationAlert.run(request(populationDismissal))).rejects.toMatchObject({
     code: 'permission-denied', message: 'Join the session first.',
   });
   expect(mock.update).not.toHaveBeenCalled();

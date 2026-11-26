@@ -313,3 +313,47 @@ it('enforces effective capacity from the authoritative Construction Bay upgrade'
   await expect(setFighterWingCount.run(request({ ...base, requestId: 'wing-2', count: 5 })))
     .resolves.toMatchObject({ status: 'committed', count: 5, capacity: 6 });
 });
+
+it('replays a fighter-wing correction receipt and audit as the previous release (0.5.87) stored them', async () => {
+  // Release 0.5.87 stored these for this exact correction: its own receipt document, the
+  // fingerprint fields beside the fingerprint, the reply under `reply`, and the audit.
+  const fingerprint = {
+    sessionId: 's1', instanceId: 'gm1', requestId: 'wing-1', wingId: 'fighter-wing-alpha', count: 3,
+    expectedRevision: 0, actorUid: 'u1',
+  };
+  const storedReply = {
+    status: 'committed', sessionId: 's1', requestId: 'wing-1', wingId: 'fighter-wing-alpha', count: 3,
+    capacity: 4, actorUid: 'u1', actorRoleId: null, vesselId: 'aegis', turn: 1, phase: 'active', revision: 1,
+    idempotencyKey: 'wing-1', auditId: 'fighter-count-wing-1',
+  };
+  const receiptPath = 'sessions/s1/fighterWingCountRequests/wing-1';
+  const auditPath = 'sessions/s1/actionAudits/wing-1';
+  const storedReceipt = { ...fingerprint, fingerprint, reply: storedReply, createdAt: 'server-time' };
+  const storedAudit = {
+    schemaVersion: 1, sessionId: 's1', actorUid: 'u1', actorRoleId: null, action: 'fighter-wing-count',
+    phase: 'active', requestId: 'wing-1', revision: 1, outcome: 'committed', resolutionSource: 'facilitator',
+    redactionPolicy: 'action-audit-metadata-only-v1', createdAt: 'server-time',
+  };
+
+  // A fresh correction on this branch stores the same receipt and audit.
+  await expect(setFighterWingCount.run(request(base))).resolves.toEqual(storedReply);
+  expect(mock.receipts).toEqual({ [receiptPath]: storedReceipt });
+  expect(mock.audits).toEqual({ [auditPath]: storedAudit });
+
+  // The state 0.5.87's correction left, with its receipt and audit.
+  mock.session.fighterWingCounts = {
+    'fighter-wing-alpha': { count: 3, revision: 1 },
+    'fighter-wing-bravo': { count: 4, revision: 0 },
+  };
+  mock.receipts = { [receiptPath]: structuredClone(storedReceipt) };
+  mock.audits = { [auditPath]: structuredClone(storedAudit) };
+  mock.set.mockClear();
+  mock.update.mockClear();
+
+  // 0.5.87 answered its own retry with the stored reply marked replayed, and wrote nothing.
+  await expect(setFighterWingCount.run(request(base))).resolves.toEqual({ ...storedReply, status: 'replayed' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.receipts).toEqual({ [receiptPath]: storedReceipt });
+  expect(mock.audits).toEqual({ [auditPath]: storedAudit });
+});

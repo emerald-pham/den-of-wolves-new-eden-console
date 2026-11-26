@@ -236,6 +236,30 @@ it('spends only an available point and never produces a negative balance', async
   });
 });
 
+it('preserves an orphaned same-revision political capital event without a write', async () => {
+  mock.events.set('sessions/s1/events/political-capital-1', { type: 'legacy-event' });
+  await expect(updatePoliticalCapital.run(request(capitalData))).rejects.toMatchObject({
+    code: 'failed-precondition', message: expect.stringContaining('political capital request has a legacy unbound receipt'),
+    details: { commandError: 'conflict' },
+  });
+  expect(mock.events.get('sessions/s1/events/political-capital-1')).toEqual({ type: 'legacy-event' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('refuses a stale political capital request as stale, not unbound, when its successor wrote the next event', async () => {
+  mock.politicalCapital = { revision: 1, balance: 1, entries: [{
+    id: 'gain-one', action: 'gain', amount: 1, balanceAfter: 1,
+    crisisId: 'crisis-0', crisisRevision: 3, crisisTitle: 'Earlier crisis', cycle: 1,
+    recordedAt: '2026-09-21T20:00:00.000Z',
+  }] };
+  mock.events.set('sessions/s1/events/political-capital-1', { type: 'political-capital' });
+  await expect(updatePoliticalCapital.run(request(capitalData))).rejects.toMatchObject({
+    code: 'failed-precondition', details: { commandError: 'stale-revision' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('rejects a stale or missing crisis outcome before any session mutation', async () => {
   mock.outcomeRevision = 5;
   await expect(updatePoliticalCapital.run(request(capitalData))).rejects.toMatchObject({

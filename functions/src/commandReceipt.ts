@@ -14,7 +14,7 @@ import {
   type AdmissionPath,
   type DeclaredActionName,
 } from './actionAdmission';
-import { admitActor, type ActorDenial, type ActorSnapshots } from './actor';
+import { admitActor, signedInUid, type ActorDenial, type ActorSnapshots } from './actor';
 import { commandError, REQUEST_RECOVERY_GUIDANCE, type CommandErrorKind } from './commandErrors';
 import {
   commandReceiptDisposition,
@@ -35,7 +35,9 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * 5. refuse an audit, or a record the action writes beside its receipt, that
  *    has no bound receipt (an action outside the audit contract reads no audit);
  * 6. run the action's call-site preconditions, then its declared Wolf-attack
- *    hold and revision rule;
+ *    hold, an actor rule its row declares to check after the receipt, and its
+ *    revision rule, then refuse a record keyed by the revision the command
+ *    commits that has no bound receipt;
  * 7. run the action's domain step, which commits or is a terminal no-op;
  * 8. write the domain writes, audit, facilitator detail and receipt together.
  *
@@ -76,7 +78,7 @@ export interface CommandReceiptTransaction {
   set(reference: unknown, fields: Fields, options?: { merge: boolean } | { mergeFields: string[] }): unknown;
   update(reference: unknown, fields: Fields): unknown;
   delete(reference: unknown): unknown;
-  /** Required only by an action that writes its receipt with create semantics. */
+  /** Required only by an action that writes its receipt, or a domain document, with create semantics. */
   create?(reference: unknown, fields: Fields): unknown;
 }
 
@@ -84,15 +86,26 @@ export interface CommandReceiptDatabase {
   doc(path: string): unknown;
 }
 
+/**
+ * A domain document's fields: any object, so a step can write a typed domain
+ * record (an interface with no index signature) without casting it.
+ */
+type DocumentFields = object;
+
 /** One domain write, applied by the envelope after its reads. */
 export type CommandWrite =
   /**
    * `merge` deep-merges into the document and `mergeFields` replaces only the
    * named fields; both create a missing document.
    */
-  | Readonly<{ kind: 'set'; reference: unknown; fields: Fields; merge?: true; mergeFields?: readonly string[] }>
-  | Readonly<{ kind: 'update'; reference: unknown; fields: Fields }>
-  | Readonly<{ kind: 'delete'; reference: unknown }>;
+  | Readonly<{ kind: 'set'; reference: unknown; fields: DocumentFields; merge?: true; mergeFields?: readonly string[] }>
+  | Readonly<{ kind: 'update'; reference: unknown; fields: DocumentFields }>
+  | Readonly<{ kind: 'delete'; reference: unknown }>
+  /** Refuses, at commit, a document another writer stored after this transaction read it. */
+  | Readonly<{ kind: 'create'; reference: unknown; fields: DocumentFields }>;
+
+/** A commit that changes nothing beside its receipt and audit. */
+export const NO_DOMAIN_WRITES: readonly CommandWrite[] = [];
 
 /** The committed attribution an audit records: the original revision, role and phase. */
 export type CommandAuditBinding = Readonly<{
@@ -191,6 +204,17 @@ export type CommandAdmission<R> = Readonly<{
    */
   authorize?: () => void | Promise<void>;
   /**
+   * The actor rule the row declares as `actorAfterReceipt` (#469), such as a
+   * holder check the action has always made in its domain step. The module
+   * runs it after the receipt, once a new command has passed its call-site
+   * preconditions and Wolf-attack hold, and before its revision rule: an exact
+   * retry replays first, so a former holder still reads back a command they
+   * committed, while a caller it refuses is never shown a stale reply. It
+   * throws the action's own refusal, so its code and wording are unchanged.
+   * Required exactly when the row declares `actorAfterReceipt`.
+   */
+  authorizeAfterReceipt?: () => void | Promise<void>;
+  /**
    * The action's own wording for a shared denial its players already know,
    * such as its Wolf-attack hold. The code and denial slug stay shared.
    */
@@ -203,6 +227,13 @@ export type CommandRevisionField<R> = Readonly<{
   current: unknown;
   /** The action's stale reply for this field, when it is not `revision.stale()`. */
   stale?(): R;
+  /**
+   * Compare this field right after the action's authorization, before the
+   * receipt is read, as an action that compared it in its own authorization
+   * always did: a retry is refused once it has moved, and it decides before
+   * the expected revision. Its stale reply is never stored.
+   */
+  beforeReceipt?: true;
 }>;
 
 export type CommandReceiptInput<R> = Readonly<{
@@ -231,6 +262,14 @@ export type CommandReceiptInput<R> = Readonly<{
    */
   unboundRecords?: readonly string[];
   /**
+   * Documents the action writes together with its receipt whose id is the
+   * revision the command commits, not its request id. A stale request names
+   * the record its successor wrote, so one found is refused as a legacy
+   * unbound command only once a new command has passed its preconditions,
+   * Wolf-attack hold and revision rule; a stale request hears its stale reply.
+   */
+  revisionKeyedUnboundRecords?: readonly string[];
+  /**
    * Shape a replayed reply from the stored one and the stored receipt's
    * `createdAt`, such as filling a time older releases did not store. The
    * stored receipt is never rewritten.
@@ -253,23 +292,32 @@ export type CommandReceiptInput<R> = Readonly<{
     disposition(stored: unknown): CommandReceiptDisposition;
   }>;
   /**
-   * Fields the action stores on its receipt beside `fingerprint`, `result`
-   * and `createdAt`, such as the role or event a command was bound to, and
-   * checks when a retry replays that receipt.
+   * The action's own receipt rules, each optional: fields it stores on its
+   * receipt beside `fingerprint`, `result` and `createdAt`, such as the role
+   * or event a command was bound to, and a check when a retry replays that
+   * receipt.
    */
   receiptFields?: Readonly<{
     /** The fields stored with this reply, for every stored reply. */
-    record(reply: R): Fields;
+    record?(reply: R): Fields;
     /** Check the stored receipt of a replay, after its reply is recognised; throw to refuse. */
-    replay(stored: CommandReceiptSnapshot, reply: R): void | Promise<void>;
+    replay?(stored: CommandReceiptSnapshot, reply: R): void | Promise<void>;
   }>;
   /** `create`: never overwrite a receipt another writer stored after this transaction read it. */
   receiptWrite?: 'create';
   /**
    * The action's receipt document, when its receipts never lived at
-   * `sessions/{sessionId}/commandReceipts/{requestId}`.
+   * `sessions/{sessionId}/commandReceipts/{requestId}`: this is the one
+   * receipt the module reads and writes. An action that keeps an older store
+   * beside the shared receipt declares that as `legacyReceipt` instead.
    */
   receiptPath?: string;
+  /**
+   * The field the action's receipts keep their reply in, when it is not the
+   * shared `result`, such as receipts stored at the action's own document
+   * since before the module. It is read and written there only.
+   */
+  resultField?: 'reply';
   step(): CommandStepResult<R> | Promise<CommandStepResult<R>>;
 }>;
 
@@ -304,6 +352,12 @@ export type CommandReceiptOutcome<R> = Readonly<{
   outcome: 'committed' | 'replayed' | 'stale' | 'no-op';
   reply: R;
 }>;
+
+/**
+ * `legacyRequestIds` for an action with no legacy path of its own: a request
+ * id already bound to any command from before commandReceipts is refused.
+ */
+export const REFUSE_LEGACY_REQUEST_IDS: Readonly<{ allowedPaths: readonly string[] }> = { allowedPaths: [] };
 
 /**
  * Before commandReceipts existed, M1 commands stored replay state in several
@@ -369,6 +423,19 @@ function isFacilitatorPath(path: AdmissionPath): boolean {
 }
 
 /**
+ * The caller's uid for a callable on this module: the signed-in uid every
+ * declared actor path requires implicitly. A request with none is refused with
+ * the module's shared unauthenticated denial before the action reads anything,
+ * so no callable on the module checks sign-in by hand. An action may keep the
+ * sign-in wording its players already see.
+ */
+export function commandCallerUid(auth: { readonly uid?: unknown } | null | undefined, wording?: string): string {
+  const uid = signedInUid(auth);
+  if (uid !== undefined) return uid;
+  throw admissionDenied('unauthenticated', undefined, wording === undefined ? undefined : { unauthenticated: wording });
+}
+
+/**
  * Admit the caller through any one declared path. When every path refuses,
  * report the path meant for the caller's own role, so a facilitator hears the
  * facilitator reason and a player the player reason.
@@ -422,11 +489,7 @@ function enforceDeclaredRevision<R>(
     throw new Error(`${admission.action} declares a ${row.revision} revision but supplied no current revision.`);
   }
   const { revision } = admission;
-  const fields = Object.entries(revision.fields ?? {});
-  const undeclared = fields.map(([field]) => field).filter((field) => !row.revisionFields.includes(field));
-  if (undeclared.length) {
-    throw new Error(`${admission.action} compares revision fields its row does not declare: ${undeclared.join(', ')}.`);
-  }
+  const fields = declaredRevisionFields(row, admission).filter(([, field]) => !field.beforeReceipt);
   const expected = revision.expected === undefined ? fingerprintExpected : revision.expected;
   const kind = revision.unstored ? 'stale-unstored' : 'stale';
   if (expected !== null || row.revision !== 'legacy-optional') {
@@ -438,6 +501,29 @@ function enforceDeclaredRevision<R>(
   const moved = fields.find(([, field]) => field.expected !== field.current)?.[1];
   if (!moved) return undefined;
   return { kind, reply: moved.stale ? moved.stale() : revision.stale() };
+}
+
+/** The action's further revision fields, each named by its row; an undeclared one fails closed. */
+function declaredRevisionFields<R>(
+  row: ActionAdmissionDeclaration,
+  admission: CommandAdmission<R>,
+): Array<readonly [string, CommandRevisionField<R>]> {
+  const fields = Object.entries(admission.revision?.fields ?? {});
+  const undeclared = fields.map(([field]) => field).filter((field) => !row.revisionFields.includes(field));
+  if (undeclared.length) {
+    throw new Error(`${admission.action} compares revision fields its row does not declare: ${undeclared.join(', ')}.`);
+  }
+  return fields;
+}
+
+/** The stale reply of a field compared before the receipt that has moved on; undefined when none has. */
+function staleBeforeReceipt<R>(row: ActionAdmissionDeclaration, admission: CommandAdmission<R>): R | undefined {
+  if (row.revision === 'not-applicable' || !admission.revision) return undefined;
+  const { revision } = admission;
+  const moved = declaredRevisionFields(row, admission)
+    .find(([, field]) => field.beforeReceipt && field.expected !== field.current)?.[1];
+  if (!moved) return undefined;
+  return moved.stale ? moved.stale() : revision.stale();
 }
 
 function conflict(message: string) {
@@ -471,14 +557,38 @@ async function admitCommand<R>(admission: CommandAdmission<R>, actorUid: string)
   if (row.handlerAuthorization !== undefined && !admission.authorize) {
     throw new Error(`${admission.action} authorizes more than its actor paths express but supplied no authorize.`);
   }
+  // An after-receipt actor rule is declared in the row, never supplied silently.
+  if ((row.actorAfterReceipt !== undefined) !== (admission.authorizeAfterReceipt !== undefined)) {
+    throw new Error(row.actorAfterReceipt !== undefined
+      ? `${admission.action} checks its actor after the receipt but supplied no authorizeAfterReceipt.`
+      : `${admission.action} supplied authorizeAfterReceipt but its row declares no actorAfterReceipt.`);
+  }
   await admission.authorize?.();
   return row;
 }
 
 /**
- * A new command's call-site preconditions, then its declared Wolf-attack hold
- * and revision rule, then its domain step: the order every action shares,
- * with or without a receipt.
+ * A new command's call-site preconditions, then its declared Wolf-attack hold,
+ * its declared after-receipt actor rule and its revision rule: a stale step
+ * result, or undefined to run the domain step. The actor rule comes before the
+ * revision rule, so a caller it refuses is never shown a stale reply.
+ */
+async function checkDeclared<R>(
+  row: ActionAdmissionDeclaration,
+  admission: CommandAdmission<R>,
+  attack: CommandReceiptSnapshot | undefined,
+  label: string,
+  expectedRevision: unknown,
+): Promise<CommandStepResult<R> | undefined> {
+  admission.preconditions?.();
+  enforceDeclaredHold(row, admission, attack, label);
+  await admission.authorizeAfterReceipt?.();
+  return enforceDeclaredRevision(row, admission, expectedRevision);
+}
+
+/**
+ * A new command's declared checks, then its domain step: the order every
+ * action shares, with or without a receipt.
  */
 async function runDeclaredStep<R>(
   row: ActionAdmissionDeclaration,
@@ -486,21 +596,39 @@ async function runDeclaredStep<R>(
   attack: CommandReceiptSnapshot | undefined,
   label: string,
   expectedRevision: unknown,
+  revisionKeyedUnbound: readonly CommandReceiptSnapshot[],
   step: () => CommandStepResult<R> | Promise<CommandStepResult<R>>,
 ): Promise<CommandStepResult<R>> {
-  admission.preconditions?.();
-  enforceDeclaredHold(row, admission, attack, label);
-  return enforceDeclaredRevision(row, admission, expectedRevision) ?? await step();
+  const stale = await checkDeclared(row, admission, attack, label, expectedRevision);
+  if (stale) return stale;
+  refuseUnbound(revisionKeyedUnbound, label);
+  return step();
+}
+
+/** A record the action writes with its receipt, found without that receipt. */
+function refuseUnbound(records: readonly CommandReceiptSnapshot[], label: string): void {
+  if (records.some((snapshot) => snapshot.exists)) {
+    throw conflict(`This ${label} request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`);
+  }
 }
 
 function applyWrites(tx: CommandReceiptTransaction, writes: readonly CommandWrite[]): void {
   for (const write of writes) {
+    if (write.kind === 'delete') {
+      tx.delete(write.reference);
+      continue;
+    }
+    // A document's fields are always keyed by field name.
+    const fields = write.fields as Fields;
     if (write.kind === 'set') {
-      if (write.merge) tx.set(write.reference, write.fields, { merge: true });
-      else if (write.mergeFields) tx.set(write.reference, write.fields, { mergeFields: [...write.mergeFields] });
-      else tx.set(write.reference, write.fields);
-    } else if (write.kind === 'update') tx.update(write.reference, write.fields);
-    else tx.delete(write.reference);
+      if (write.merge) tx.set(write.reference, fields, { merge: true });
+      else if (write.mergeFields) tx.set(write.reference, fields, { mergeFields: [...write.mergeFields] });
+      else tx.set(write.reference, fields);
+    } else if (write.kind === 'update') tx.update(write.reference, fields);
+    else {
+      if (!tx.create) throw new Error('A create write needs a transaction that can create documents.');
+      tx.create(write.reference, fields);
+    }
   }
 }
 
@@ -526,10 +654,12 @@ export async function runCommandWithoutReceipt<R>(
 ): Promise<CommandReceiptOutcome<R>> {
   const { command, label } = input;
   const row = await admitCommand(input.admission, command.actorUid);
+  const movedBeforeReceipt = staleBeforeReceipt(row, input.admission);
+  if (movedBeforeReceipt !== undefined) return { outcome: 'stale', reply: movedBeforeReceipt };
   const attack = row.wolfAttack === 'allowed'
     ? undefined
     : await tx.get(db.doc(`sessions/${command.sessionId}/wolfAttackState/current`));
-  const result = await runDeclaredStep(row, input.admission, attack, label, command.expectedRevision, input.step);
+  const result = await runDeclaredStep(row, input.admission, attack, label, command.expectedRevision, [], input.step);
   if (result.kind === 'commit') {
     if (result.audit !== undefined) throw new Error(`A ${label} command with no request id cannot carry an audit.`);
     applyWrites(tx, result.writes);
@@ -559,11 +689,17 @@ export interface CommandReceiptReader {
  * to the replay. It never writes: a new command, or a replay whose audit needs
  * a backfill, answers undefined, and the action's transaction then runs the
  * whole envelope, replay included.
+ *
+ * `checkNew`: a new command's call-site preconditions, declared Wolf-attack
+ * hold and revision rule are also checked, as the transaction checks them
+ * before its step, so work the action does between the two, such as drawing
+ * entropy, never happens for a command they refuse. A stale reply the module
+ * would store is still left to the transaction.
  */
 export async function replayCommandReceipt<R>(
   reader: CommandReceiptReader,
   db: CommandReceiptDatabase,
-  input: Omit<CommandReceiptInput<R>, 'step'>,
+  input: Omit<CommandReceiptInput<R>, 'step'> & Readonly<{ checkNew?: true }>,
 ): Promise<CommandReceiptOutcome<R> | undefined> {
   return runEnvelope(reader, undefined, db, {
     ...input,
@@ -576,7 +712,7 @@ async function runEnvelope<R>(
   reader: CommandReceiptReader,
   writer: CommandReceiptTransaction | undefined,
   db: CommandReceiptDatabase,
-  input: CommandReceiptInput<R>,
+  input: CommandReceiptInput<R> & Readonly<{ checkNew?: true }>,
 ): Promise<CommandReceiptOutcome<R> | undefined> {
   const { fingerprint, label } = input;
   const { sessionId, requestId } = fingerprint;
@@ -584,23 +720,28 @@ async function runEnvelope<R>(
   // Who may act is decided before the receipt, so a caller who lost admission
   // cannot read back an earlier reply either.
   const row = await admitCommand(input.admission, fingerprint.actorUid);
+  // A field compared before the receipt refuses a retry too, and stores nothing.
+  const movedBeforeReceipt = staleBeforeReceipt(row, input.admission);
+  if (movedBeforeReceipt !== undefined) return { outcome: 'stale', reply: movedBeforeReceipt };
   const bound = { ...fingerprint, sessionId };
   const receiptRef = db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
   const audited = input.audit;
   const unboundPaths = input.unboundRecords ?? [];
+  const revisionKeyedPaths = input.revisionKeyedUnboundRecords ?? [];
   const legacyPaths = input.legacyRequestIds ? legacyCommandPaths(sessionId, requestId) : [];
   const ownLegacy = input.legacyReceipt;
   // An action with no standardized audit never reads one, as before the module.
-  const [[receipt, unbound, legacy, ownLegacyReceipt], audit, attack] = await Promise.all([
+  const [[receipt, unbound, legacy, ownLegacyReceipt, revisionKeyedUnbound], audit, attack] = await Promise.all([
     Promise.all([
       reader.get(receiptRef),
       Promise.all(unboundPaths.map((path) => reader.get(db.doc(path)))),
       Promise.all(legacyPaths.map((path) => reader.get(db.doc(path)))),
       ownLegacy ? reader.get(db.doc(ownLegacy.path)) : Promise.resolve(undefined),
+      Promise.all(revisionKeyedPaths.map((path) => reader.get(db.doc(path)))),
     ]),
     input.audit ? reader.get(auditRef) : Promise.resolve(undefined),
-    row.wolfAttack === 'allowed' || !writer
+    row.wolfAttack === 'allowed' || (!writer && !input.checkNew)
       ? Promise.resolve(undefined)
       : reader.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
   ]);
@@ -624,9 +765,9 @@ async function runEnvelope<R>(
       if (!ownLegacyReceipt?.exists) throw conflict(`This ${label} request has a marker without a replayable receipt.`);
       return { outcome: 'replayed', reply: ownLegacy.replay(ownLegacyReceipt) };
     }
-    const reply = receipt.get('result');
+    const reply = receipt.get(input.resultField ?? 'result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
-    await input.receiptFields?.replay(receipt, reply);
+    await input.receiptFields?.replay?.(receipt, reply);
     if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, input.createdAt)) {
       return undefined;
     }
@@ -635,13 +776,18 @@ async function runEnvelope<R>(
   if (ownLegacy && ownLegacyReceipt?.exists) return { outcome: 'replayed', reply: ownLegacy.replay(ownLegacyReceipt) };
 
   if (audit?.exists) throw conflict(`This ${label} request has a standardized audit without its bound receipt.`);
-  if (unbound.some((snapshot) => snapshot.exists)) {
-    throw conflict(`This ${label} request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`);
+  refuseUnbound(unbound, label);
+  if (!writer) {
+    if (input.checkNew && !await checkDeclared(row, input.admission, attack, label, fingerprint.expectedRevision)) {
+      refuseUnbound(revisionKeyedUnbound, label);
+    }
+    return undefined;
   }
-  if (!writer) return undefined;
   const tx = writer;
 
-  const result = await runDeclaredStep(row, input.admission, attack, label, fingerprint.expectedRevision, input.step);
+  const result = await runDeclaredStep(
+    row, input.admission, attack, label, fingerprint.expectedRevision, revisionKeyedUnbound, input.step,
+  );
   if (result.kind === 'stale-unstored') return { outcome: 'stale', reply: result.reply };
   if (result.kind === 'commit') {
     if ((input.audit === undefined) !== (result.audit === undefined)) {
@@ -673,22 +819,22 @@ async function runEnvelope<R>(
   };
 }
 
-const RECEIPT_WIRE_FIELDS = ['fingerprint', 'result', 'createdAt'];
-
 function writeReceipt<R>(
   tx: CommandReceiptTransaction,
   receiptRef: unknown,
   input: CommandReceiptInput<R>,
   reply: R,
 ): void {
-  const own = input.receiptFields?.record(reply) ?? {};
-  if (Object.keys(own).some((field) => RECEIPT_WIRE_FIELDS.includes(field))) {
+  const own = input.receiptFields?.record?.(reply) ?? {};
+  const resultField = input.resultField ?? 'result';
+  const wireFields = ['fingerprint', 'result', resultField, 'createdAt'];
+  if (Object.keys(own).some((field) => wireFields.includes(field))) {
     throw new Error(`A ${input.label} receipt field may not replace a shared receipt field.`);
   }
   const fields = {
     ...own,
     fingerprint: input.storedFingerprint?.value ?? input.fingerprint,
-    result: reply,
+    [resultField]: reply,
     createdAt: input.createdAt,
   };
   if (input.receiptWrite !== 'create') {

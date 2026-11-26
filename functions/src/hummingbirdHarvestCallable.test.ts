@@ -621,3 +621,50 @@ it('keeps previous-cycle pending allocation fail-closed without returning the ol
   expect(mock.documents.get('sessions/s1')!.shuttleCargo).toEqual(cargoBefore);
   expect(mock.documents.get('sessions/s1/hummingbirdHarvestRequests/new-cycle-allocation')).toBeUndefined();
 });
+
+it('replays a Hummingbird harvest roll receipt as the previous release (0.5.87) stored it', async () => {
+  // Release 0.5.87 stored this for this exact roll of [2, 5]: its own receipt document, the
+  // fingerprint fields beside the fingerprint, the reply under `reply`, and the server rolls.
+  const storedAt = '2026-11-26T16:27:37.220Z';
+  const fingerprint = {
+    kind: 'roll', sessionId: 's1', actorUid: 'u1', expectedRevision: 0, hostShipId: 'quellon', turn: 1,
+  };
+  const harvest = {
+    sessionId: 's1', ownerUid: 'u1', turn: 1, hostShipId: 'quellon', revision: 1, status: 'pending',
+    rolls: [2, 5], requestId: 'hummingbird-roll-1', createdAt: storedAt,
+  };
+  const storedReply = {
+    status: 'committed', requestId: 'hummingbird-roll-1', sessionId: 's1', harvest,
+    actorUid: 'u1', actorRoleId: 'quellon-explorer', vesselId: 'hummingbird', hostShipId: 'quellon', turn: 1,
+    phase: 'active', revision: 1, idempotencyKey: 'hummingbird-roll-1',
+    auditId: 'hummingbird-harvest-hummingbird-roll-1',
+  };
+  const storedReceipt = {
+    ...fingerprint, fingerprint, requestId: 'hummingbird-roll-1', reply: storedReply, serverRolls: [2, 5],
+    createdAt: 'server-time',
+  };
+  const receiptPath = 'sessions/s1/hummingbirdHarvestRequests/hummingbird-roll-1';
+  const harvestPath = 'sessions/s1/hummingbirdHarvests/u1';
+  // The harness clock cannot reproduce the stored harvest time, so a fresh roll matches it by pattern.
+  const freshAt = expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+  const freshReply = { ...storedReply, harvest: { ...harvest, createdAt: freshAt } };
+
+  // A fresh roll on this branch stores the same receipt.
+  await expect(rollHummingbirdHarvest.run(request(rollRequest))).resolves.toEqual(freshReply);
+  expect(mock.documents.get(receiptPath)).toEqual({ ...storedReceipt, reply: freshReply });
+
+  // The state 0.5.87's roll left, with its receipt.
+  resetFixture();
+  put(harvestPath, { ...harvest, updatedAt: 'server-time' });
+  put(receiptPath, structuredClone(storedReceipt));
+  const stored = JSON.stringify([...mock.documents]);
+  cryptoMock.randomInt.mockClear();
+
+  // 0.5.87 answered its own retry with the stored reply marked replayed, drew no die and wrote nothing.
+  await expect(rollHummingbirdHarvest.run(request(rollRequest)))
+    .resolves.toEqual({ ...storedReply, status: 'replayed' });
+  expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+});

@@ -1,5 +1,5 @@
 import { beforeEach, expect, it } from 'vitest';
-import type { DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
+import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { craftStartingManifestForSetup, roleOwnedCraftManifestForSetup } from './craftOwnership';
 import { initialShuttleDockingsForRoles, initialShuttleVisitsForDockings } from './shuttlecraft';
@@ -17,16 +17,6 @@ const db = { doc: (path: string) => path, runTransaction: async (fn: (tx: unknow
   set: (path: string, data: Record<string, unknown>) => { writes.push({ path, data }); docs[path] = data; },
 }) } as unknown as Firestore;
 const handler = createUnionCraftStartingHostHandler({ db,
-  requireUid: auth => { if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in'); return auth.uid; },
-  requireFacilitatorInstance: async (tx: Transaction, sessionId: string, uid: string, instanceId: string) => {
-    const session = await tx.get(db.doc(`sessions/${sessionId}`));
-    const player = await tx.get(db.doc(`sessions/${sessionId}/players/${uid}`));
-    const instance = await tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`));
-    if (!session.exists) throw new HttpsError('not-found', 'No session');
-    if (player.get('role') !== 'gm' || player.get('kickedAt') || instance.get('uid') !== uid || instance.get('connected') !== true)
-      throw new HttpsError('permission-denied', 'Live GM only');
-    return { session, player, instance };
-  },
   requireCastingWindow: session => { if (!['lobby', 'casting'].includes(String(session.get('phase'))) || session.get('configurationLocked'))
     throw new HttpsError('failed-precondition', 'Casting closed'); },
   setupForSession: () => setup, serverTimestamp: () => 'server-time',
@@ -40,8 +30,8 @@ beforeEach(() => {
   docs = {
     'sessions/s1': { phase: 'casting', setupConfirmed: true, setupRevision: 4, currentTurn: 0,
       activeRoleIds: roles, shuttleDockings: dockings, shuttleVisitLog: initialShuttleVisitsForDockings(dockings) },
-    'sessions/s1/players/gm': { role: 'gm' }, 'sessions/s1/players/player': { role: 'player' },
-    'sessions/s1/gmInstances/bridge': { uid: 'gm', connected: true },
+    'sessions/s1/players/gm': { role: 'gm', connected: true }, 'sessions/s1/players/player': { role: 'player', connected: true },
+    'sessions/s1/gmInstances/bridge': { uid: 'gm', connected: true, lastSeenAt: new Date().toISOString() },
     'sessions/s1/craftOwnership/manifest': { ...roleOwnedCraftManifestForSetup(roles, 'core'),
       startingCraft: craftStartingManifestForSetup(roles, 'core', dockings), setupRevision: 4 },
   }; writes = [];
@@ -98,4 +88,33 @@ it('rejects malformed current docking or ownership manifests without repairing u
   docs['sessions/s1/craftOwnership/manifest']!.roleOwnedCraft = [];
   await expect(handler(request())).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(writes).toHaveLength(0);
+});
+it('replays a Union craft starting host receipt as the previous release (0.5.87) stored it', async () => {
+  // 0.5.87's receipt and reply, captured from this file's harness (requestId host1, facilitator gm on bridge).
+  const committed = { status: 'committed', sessionId: 's1', requestId: 'host1', craftId: 'wobbly', hostShipId: 'quellon', setupRevision: 5 };
+  const receipt = {
+    fingerprint: { action: 'set-union-craft-starting-host', sessionId: 's1', instanceId: 'bridge', requestId: 'host1',
+      actorUid: 'gm', expectedRevision: 4, payload: { craftId: 'wobbly', hostShipId: 'quellon' } },
+    result: committed, createdAt: 'server-time',
+  };
+  // The session and manifest as 0.5.87's commit left them (checked against its capture).
+  const dockings = [...initialShuttleDockingsForRoles(roles), { shuttleId: 'wobbly', shipId: 'quellon', dockedAt: 'SESSION START' }];
+  const storedByPrevious: Record<string, Record<string, unknown>> = {
+    ...structuredClone(docs),
+    'sessions/s1': { ...structuredClone(docs['sessions/s1']!), shuttleDockings: dockings,
+      shuttleVisitLog: [...initialShuttleVisitsForDockings(initialShuttleDockingsForRoles(roles)), ...initialShuttleVisitsForDockings([dockings.at(-1)!])],
+      setupRevision: 5, updatedAt: 'server-time' },
+    'sessions/s1/craftOwnership/manifest': { ...roleOwnedCraftManifestForSetup(roles, 'core'),
+      startingCraft: craftStartingManifestForSetup(roles, 'core', dockings), setupRevision: 5, updatedAt: 'server-time' },
+    'sessions/s1/commandReceipts/host1': receipt,
+  };
+  // A fresh commit on this branch stores 0.5.87's receipt and the same domain state.
+  expect(await handler(request())).toEqual(committed);
+  expect(docs['sessions/s1/commandReceipts/host1']).toEqual(receipt);
+  expect(docs).toEqual(storedByPrevious);
+  // 0.5.87's stored receipt replays with 0.5.87's own replay reply and no write.
+  docs = structuredClone(storedByPrevious); writes = [];
+  expect(await handler(request())).toEqual(committed);
+  expect(writes).toEqual([]);
+  expect(JSON.stringify(docs)).toBe(JSON.stringify(storedByPrevious));
 });

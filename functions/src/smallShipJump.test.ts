@@ -160,10 +160,6 @@ function seed(overrides: Stored = {}, captainUid = 'u1') {
   });
   const callables = createSmallShipJumpCallables({
     db: db as never,
-    requireUid: (auth) => {
-      if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in first.');
-      return auth.uid;
-    },
     requireSmallShipCaptainAuthority: requireSmallShipCaptainAuthority as never,
     requireSmallShipMode: () => undefined,
     serverTimestamp: () => 'server-time',
@@ -363,3 +359,51 @@ for (const uid of ['__proto__', 'constructor', 'toString', 'captain.with.period'
     }, uid))).resolves.toMatchObject({ arrivalCoordinates: ['0000', '5143'] });
   });
 }
+
+it('replays a small-craft jump receipt as the previous release (0.5.87) stored it', async () => {
+  // Captured from release 0.5.87: smallShipJumpRequests/{requestId} keeps the
+  // jump's own fingerprint and the reply under `reply`, with the actor beside them.
+  const reply0587 = {
+    status: 'committed', sessionId: 's1', smallShipId: 'gorgoneion', requestId: 'jump-1',
+    origin: '0000', destination: '5143', length: 'short', fuelCost: 1, remainingHostFuel: 4,
+    expectedMovementRevision: 0, movementRevision: 1, expectedDockingRevision: 1, dockingRevision: 2,
+    expectedCycleRevision: 8, cycleRevision: 9, detached: true,
+  };
+  const receipt0587 = {
+    actorUid: 'u1',
+    fingerprint: {
+      kind: 'jump', sessionId: 's1', smallShipId: 'gorgoneion', actorUid: 'u1', instanceId: null,
+      hostShipId: 'aegis', destination: '5143', expectedOrigin: '0000',
+      expectedMovementRevision: 0, expectedDockingRevision: 1, expectedCycleRevision: 8,
+    },
+    reply: reply0587,
+    createdAt: 'server-time',
+  };
+  const receiptPath = 'sessions/s1/smallShipJumpRequests/jump-1';
+
+  const fresh = seed();
+  await expect(fresh.callables.jumpSmallShip(request(jump))).resolves.toEqual(reply0587);
+  expect(fresh.db.documents.get(receiptPath)).toEqual(receipt0587);
+  expect([...fresh.db.documents.keys()].filter((path) => path.includes('/commandReceipts/'))).toEqual([]);
+
+  // The session and movement authority as 0.5.87's commit left them, with its stored receipt.
+  const { db, callables } = seed();
+  const committed = db.documents.get(sessionPath)!;
+  (committed.smallShipStates as Stored).gorgoneion = {
+    id: 'gorgoneion', hostShipId: null, dockingRevision: 2, population: 1000, unrest: 0,
+    cycle: { step: 0, revision: 9, results: {}, charges: [], turn: 3 },
+  };
+  ((committed.shipResources as Stored).aegis as Stored).fuel = 4;
+  committed.updatedAt = 'server-time';
+  db.documents.set(movementPath, {
+    type: 'small-ship-movement', sessionId: 's1', smallShipId: 'gorgoneion', coordinate: '5143',
+    revision: 1, lastJumpTurn: 3, captainArrivalsByUid: { u1: ['0000', '5143'] },
+  });
+  db.documents.set(receiptPath, structuredClone(receipt0587));
+  const before = structuredClone([...db.documents]);
+
+  // 0.5.87's own replay reply: the stored reply, marked replayed.
+  await expect(callables.jumpSmallShip(request(jump))).resolves.toEqual({ ...reply0587, status: 'replayed' });
+  expect(db.writes).toEqual([]);
+  expect([...db.documents]).toEqual(before);
+});

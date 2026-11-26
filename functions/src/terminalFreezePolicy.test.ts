@@ -275,7 +275,7 @@ it('routes both Boa mission-reclamation paths through their live-phase actor gua
   const chooseStart = boaMissionReclamationSource.indexOf('chooseBoaMissionReclamationOpportunity: async (');
   expect(readStart).toBeGreaterThanOrEqual(0);
   expect(chooseStart).toBeGreaterThan(readStart);
-  const guardCall = 'requireBoaActor(session, actor, group, actorUid, dependencies.isActivePlayer)';
+  const guardCall = 'requireBoaActor(session, actor, group, actorUid)';
   expect(boaMissionReclamationSource.slice(readStart, chooseStart)).toContain(guardCall);
   expect(boaMissionReclamationSource.slice(chooseStart)).toContain(guardCall);
   expect(sourceFunctionIn(boaMissionReclamationSource, 'requireBoaActor'))

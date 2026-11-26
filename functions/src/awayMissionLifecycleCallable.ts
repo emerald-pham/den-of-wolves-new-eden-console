@@ -1,6 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { requireSignedInUid } from './actor';
+import { isActiveSessionMember } from './actor';
 import {
   commandReceiptDisposition,
   type CommandFingerprint,
@@ -111,7 +112,6 @@ export interface AwayMissionLifecycleCallableDependencies {
   readonly db: AwayMissionLifecycleCallableDatabase;
   readonly commandMarkers: AwayMissionLifecycleCommandMarkerAdapter;
   readonly serverTimestamp: () => unknown;
-  readonly isActivePlayer: (player: AwayMissionLifecycleCallableSnapshot) => boolean;
   /** Must verify the actor's current connected GM player and matching live instance. */
   readonly requireActiveGm: (
     transaction: unknown,
@@ -267,7 +267,7 @@ export function createAwayMissionLifecycleCallables(
           const instanceId = parsed.instanceId;
           if (!instanceId) fail('invalid-argument', 'An active facilitator instance is required.');
           await dependencies.requireActiveGm(rawTransaction, parsed.sessionId, actorUid, instanceId);
-        } else if (!dependencies.isActivePlayer(playerSnapshot)) {
+        } else if (!isActiveSessionMember(playerSnapshot)) {
           fail('permission-denied', 'An active session player is required for this away-mission command.');
         }
 

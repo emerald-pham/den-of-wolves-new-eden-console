@@ -3165,6 +3165,23 @@ it('sends and reads ordinary notes only for the current authoritative group, wit
   await expect(calls.sendFleetGroupMessage.run(request({ sessionId: 's1', expectedGroupId: 'fleet-2', text: 'Forbidden' }))).rejects.toThrow(/group/i);
 });
 
+it('refuses an ordinary note, and its retry, to a disconnected member', async () => {
+  const calls = jumpCallables as unknown as { sendFleetGroupMessage: { run: (request: unknown) => Promise<unknown> } };
+  const command = request({ sessionId: 's1', expectedGroupId: 'fleet-1', text: 'Hold at the present system.' });
+  await calls.sendFleetGroupMessage.run(command);
+  mock.commandReceiptRecord = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/commandReceipts/test-jump')?.[1];
+  mock.set.mockClear();
+
+  mock.connected = false;
+  await expect(calls.sendFleetGroupMessage.run(command)).rejects.toMatchObject({
+    code: 'permission-denied', message: 'An active session member is required.',
+  });
+  await expect(calls.sendFleetGroupMessage.run(request({
+    sessionId: 's1', expectedGroupId: 'fleet-1', requestId: 'disconnected-note', text: 'Too late.',
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: 'An active session member is required.' });
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('refuses malformed private note storage and a valid-looking receipt for another group', async () => {
   const calls = jumpCallables as unknown as {
     sendFleetGroupMessage: { run: (request: unknown) => Promise<unknown> };
@@ -3318,4 +3335,39 @@ describe('Quellon Explorer jump authority', () => {
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
   });
+});
+
+it('replays a fleet group note receipt as the previous release (0.5.87) stored it', async () => {
+  const calls = jumpCallables as unknown as { sendFleetGroupMessage: { run: (request: unknown) => Promise<unknown> } };
+  // 0.5.87's receipt, note and replies, captured from this file's harness.
+  const command = request({ sessionId: 's1', expectedGroupId: 'fleet-1', requestId: 'note-replay', text: 'Hold at the present system.' });
+  const committed = { status: 'committed', groupId: 'fleet-1', messageId: 'note-replay' };
+  const receipt = {
+    fingerprint: { action: 'send-fleet-group-message', sessionId: 's1', requestId: 'note-replay', actorUid: 'u1',
+      instanceId: null, expectedRevision: null, payload: { groupId: 'fleet-1', text: 'Hold at the present system.' } },
+    result: committed, createdAt: 'server-time',
+  };
+  const notesByPrevious = { groupId: 'fleet-1', messages: [{ id: 'note-replay', actorUid: 'u1',
+    text: 'Hold at the present system.', sentAt: '2026-11-26T16:29:18.226Z' }], updatedAt: 'server-time' };
+  // A fresh note on this branch writes 0.5.87's receipt and note, and nothing else.
+  expect(await calls.sendFleetGroupMessage.run(command)).toEqual(committed);
+  // The note's send time is the server clock, which the harness cannot reproduce.
+  expect(mock.set.mock.calls).toEqual([
+    ['sessions/s1/fleetGroupMessages/fleet-1', { ...notesByPrevious, messages: [{ ...notesByPrevious.messages[0],
+      sentAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/) }] }],
+    ['sessions/s1/commandReceipts/note-replay', receipt],
+  ]);
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.delete).not.toHaveBeenCalled();
+  // 0.5.87's stored receipt and note replay with 0.5.87's own replay reply and no write.
+  mock.groupMessages = structuredClone(notesByPrevious);
+  mock.commandReceiptRecord = structuredClone(receipt);
+  mock.set.mockClear(); mock.update.mockClear(); mock.delete.mockClear(); mock.setOptions.mockClear();
+  expect(await calls.sendFleetGroupMessage.run(command)).toEqual(committed);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.delete).not.toHaveBeenCalled();
+  expect(mock.setOptions).not.toHaveBeenCalled();
+  expect(mock.groupMessages).toEqual(notesByPrevious);
+  expect(mock.commandReceiptRecord).toEqual(receipt);
 });

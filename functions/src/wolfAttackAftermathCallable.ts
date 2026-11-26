@@ -19,14 +19,14 @@ import { shuttleDockingsAreParked, shuttleHostIsAllowed } from './craftOwnership
 import { parseSmallShipState, isSmallShipInMutiny } from './smallShip';
 import { SHUTTLE_CARGO_TYPES } from './shuttleCargoTransfer';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { admitActor, requireSignedInUid } from './actor';
+import { admitActor } from './actor';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
 import { parseRetainedShuttles } from './retainedShuttles';
 import {
   parseAttackScrapPickups, shipIsDestroyed, takeAttackScrapPickup, withCurrentShipDestruction,
 } from './attackScrapPickups';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
-import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import type { CommandFingerprint, CommandReceiptDisposition } from './commandIdempotency';
 
 type RecordValue = Record<string, unknown>;
@@ -340,7 +340,7 @@ export const resolveWolfAttackAftermath = onCall<{
   sessionId?: unknown; attackId?: unknown; requestId?: unknown; action?: unknown;
   selectedShipIds?: unknown; shuttleId?: unknown; targetShipId?: unknown;
 }>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = requireSignedInUid(request.auth, 'Sign in before recording attack aftermath.');
+  const uid = commandCallerUid(request.auth, 'Sign in before recording attack aftermath.');
   const command = parseWolfAttackAftermathCommand(request.data);
   if (!command) throw new HttpsError('invalid-argument', 'Invalid Wolf attack aftermath choice.');
 
@@ -395,7 +395,7 @@ export const resolveWolfAttackAftermath = onCall<{
       },
       fingerprint: identity,
       storedFingerprint: { value: fingerprint, disposition: (stored) => aftermathDisposition(stored, fingerprint) },
-      receiptFields: { record: () => ({ actorRoleId }), replay: () => undefined },
+      receiptFields: { record: () => ({ actorRoleId }) },
       label: 'aftermath',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isAftermathReply,
@@ -415,12 +415,11 @@ export const resolveWolfAttackAftermath = onCall<{
           const reply = { status: 'committed', sessionId: command.sessionId, attackId: command.attackId,
             requestId: command.requestId, action: command.action, targetShipId: custody.targetShipId,
             shuttleId: custody.shuttleId, scrapGained: 1 };
-          tx.update(sessionRef, {
+          return { kind: 'commit', reply, writes: [{ kind: 'update', reference: sessionRef, fields: {
             shuttleCargo: cargoWithOneMoreScrap(sessionData, custody.shuttleId),
             attackScrapPickups: taken!.ledger,
             updatedAt: FieldValue.serverTimestamp(),
-          });
-          return { kind: 'commit', reply, writes: [] };
+          } }] };
         }
         if (!revisionBinding) throw new Error('A current resolved attack carries its finalization binding.');
         if (command.action === 'collect-scrap') {
@@ -597,10 +596,11 @@ export const resolveWolfAttackAftermath = onCall<{
             ...(command.action === 'doctor' ? { mitigated: privateResult.mitigated } :
               { targetShipId: privateResult.targetShipId, shuttleId: privateResult.shuttleId, scrapGained: 1 }) };
 
-        tx.update(sessionRef, sessionPatch);
-        tx.update(stateRef, nextState);
-        tx.set(audienceRef, publicView);
-        return { kind: 'commit', reply, writes: [] };
+        return { kind: 'commit', reply, writes: [
+          { kind: 'update', reference: sessionRef, fields: sessionPatch },
+          { kind: 'update', reference: stateRef, fields: nextState },
+          { kind: 'set', reference: audienceRef, fields: publicView },
+        ] };
       },
     });
     // A Scrap pickup has no expiry, so its committed receipt stays replayable

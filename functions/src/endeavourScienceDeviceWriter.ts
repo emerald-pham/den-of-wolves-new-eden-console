@@ -2,9 +2,14 @@ import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } fro
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { decideActionAuthorization } from './actionMetadata';
-import { requireSignedInUid } from './actor';
-import { requireEndeavourScientist } from './endeavourScientistAuthority';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import {
+  endeavourControlRevision,
+  endeavourScientistAdmissionWording,
+  endeavourScientistHolderUid,
+  requireEndeavourScientist,
+} from './endeavourScientistAuthority';
+import type { CommandFingerprint } from './commandIdempotency';
+import { commandCallerUid, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import { parseEndeavourEcmDeviceState } from './endeavourEcmDevice';
 import { endeavourScienceDeviceBuildCost, parseEndeavourScienceDevicesState,
   resolveEndeavourScienceDeviceBuild, type EndeavourScienceDeviceId } from './endeavourScienceDevices';
@@ -85,15 +90,6 @@ async function requireScientist(
   return controlRevision;
 }
 
-function legacyRequestPaths(sessionId: string, requestId: string): string[] {
-  const paths = ['setupMutationRequests', 'gmResponsibilityRequests', 'seatMutationRequests', 'loyaltyAssignmentRequests']
-    .map((collection) => `sessions/${sessionId}/${collection}/${requestId}`);
-  paths.push(`sessionStartRequests/${sessionId}_${requestId}`,
-    ...['', 'setup-confirm-', 'gm-responsibility-', 'start-', 'seat-claim-', 'seat-release-', 'press-availability-']
-      .map((prefix) => `sessions/${sessionId}/events/${prefix}${requestId}`));
-  return paths;
-}
-
 function fingerprintFor(uid: string, command: BuildCommand): CommandFingerprint {
   return {
     action: 'endeavour-science-device-build', sessionId: command.sessionId, requestId: command.requestId,
@@ -120,9 +116,18 @@ function safeCommittedResult(value: unknown, command: BuildCommand): value is Fi
   return isEndeavourScienceDeviceBuildCost(command.deviceId, value.materialCost);
 }
 
+/** The construction state a purchase builds on: an older used ECM Device counts as built. */
+function constructionForBuild(construction: DocumentSnapshot, ecm: DocumentSnapshot) {
+  const constructionState = parseEndeavourScienceDevicesState(construction.exists ? construction.data() : undefined);
+  const ecmState = parseEndeavourEcmDeviceState(ecm.exists ? ecm.data() : undefined);
+  const legacyUsedEcm = !construction.exists && ecmState?.status === 'used';
+  const state = legacyUsedEcm ? { revision: 1, ecmBuilt: true, detectorBuilt: false } : constructionState;
+  return { constructionState, ecmState, legacyUsedEcm, state };
+}
+
 /** Charge the printed construction price and persist Built in one private transaction. */
 export const buildEndeavourScienceDevice = onCall<Fields>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = requireSignedInUid(request.auth, 'Sign in before purchasing an Endeavour science device.');
+  const uid = commandCallerUid(request.auth, 'Sign in before purchasing an Endeavour science device.');
   const command = commandFor(request.data);
   const fingerprint = fingerprintFor(uid, command);
   const db = getFirestore();
@@ -132,108 +137,154 @@ export const buildEndeavourScienceDevice = onCall<Fields>(CALLABLE_RUNTIME_OPTIO
   const cadenceRef = db.doc(`sessions/${command.sessionId}/serverState/endeavourResearchCadence`);
   const constructionRef = db.doc(`sessions/${command.sessionId}/serverState/endeavourScienceDevices`);
   const ecmRef = db.doc(`sessions/${command.sessionId}/serverState/endeavourEcmDevice`);
-  const receiptRef = db.doc(`sessions/${command.sessionId}/commandReceipts/${command.requestId}`);
-  const auditRef = db.doc(`sessions/${command.sessionId}/endeavourScienceDeviceAudits/${command.requestId}`);
-  const legacyRefs = legacyRequestPaths(command.sessionId, command.requestId).map((path) => db.doc(path));
+  const auditPath = `sessions/${command.sessionId}/endeavourScienceDeviceAudits/${command.requestId}`;
+  const auditRef = db.doc(auditPath);
 
   return db.runTransaction(async (tx) => {
-    const [session, actor, research, cadenceSnapshot, construction, ecm, prior, audit, ...legacy] = await Promise.all([
+    const [session, actor, research, cadenceSnapshot, construction, ecm, audit] = await Promise.all([
       tx.get(sessionRef), tx.get(actorRef), tx.get(researchRef), tx.get(cadenceRef), tx.get(constructionRef),
-      tx.get(ecmRef), tx.get(receiptRef), tx.get(auditRef), ...legacyRefs.map((ref) => tx.get(ref)),
+      tx.get(ecmRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const controlRevision = await requireScientist(tx, session, actor, command.sessionId, uid);
-    if (legacy.some((snapshot) => snapshot.exists)) {
-      throw new HttpsError('failed-precondition', 'This request id belongs to a legacy command.');
-    }
-    if (prior.exists) {
-      const disposition = commandReceiptDisposition(prior.get('fingerprint'), fingerprint);
-      if (disposition.kind !== 'replay') {
-        throw new HttpsError(disposition.kind === 'foreign-actor' ? 'permission-denied' : 'failed-precondition',
-          'This science device request id belongs to another command.');
-      }
-      const result = prior.get('result');
-      if (!safeCommittedResult(result, command) || !audit.exists || audit.get('deviceId') !== command.deviceId ||
-          audit.get('requestId') !== command.requestId || audit.get('actorUid') !== uid ||
-          audit.get('materialCost') !== result.materialCost || audit.get('materialsAfter') !== result.shepherdMaterials) {
-        throw new HttpsError('failed-precondition', 'This science device request has no safe replay result.');
-      }
-      return { ...result, status: 'replayed' as const };
-    }
-    if (actor.get('activeConsoleRoleId') !== 'shepherd-scientist') {
-      throw new HttpsError('permission-denied', 'Select the Shepherd Scientist console before building science devices.');
-    }
-    if (audit.exists) throw new HttpsError('failed-precondition', 'This science device request id is already in use.');
-    requirePursuitEmergencyWindowAbsent(session);
-    if (session.get('phase') !== 'active') {
-      throw new HttpsError('failed-precondition', 'Endeavour science devices are available only during active gameplay.');
-    }
-    const cycle = session.get('currentTurn');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    const authorization = decideActionAuthorization({
-      action: 'research', actorScope: 'player', turnPhase: session.get('turnPhase'),
-    });
-    const deadline = phase ? Date.parse(phase.teamPhaseEndsAt) : NaN;
-    if (!authorization.allowed || !phase || phase.turn !== cycle || cycle !== command.expectedCycle ||
-        phase.airspace.state !== 'restricted' || phase.timerPause !== undefined ||
-        !Number.isFinite(deadline) || Date.now() >= deadline) {
-      throw new HttpsError('failed-precondition', 'Science device purchases require the current live Team Phase.');
-    }
     const cadence = parseEndeavourResearchCadenceState(cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined);
-    if (!cadence || cadence.cycle > command.expectedCycle || cadence.revision !== command.expectedResearchRevision ||
-        controlRevision !== command.expectedControlRevision) {
-      throw new HttpsError('failed-precondition', 'Endeavour research or control changed; refresh before purchasing.');
-    }
-    const resources = serviceRechargeResourceState(session.get('shipResources'), 'shepherd');
-    const constructionState = parseEndeavourScienceDevicesState(construction.exists ? construction.data() : undefined);
-    const ecmState = parseEndeavourEcmDeviceState(ecm.exists ? ecm.data() : undefined);
-    const legacyUsedEcm = !construction.exists && ecmState?.status === 'used';
-    const constructionForBuild = legacyUsedEcm
-      ? { revision: 1, ecmBuilt: true, detectorBuilt: false }
-      : constructionState;
-    if (!resources || !constructionState || !ecmState ||
-        (ecmState.status === 'used' && !constructionState.ecmBuilt && !legacyUsedEcm) ||
-        (command.deviceId === 'ecm-device' && ecmState.status === 'used')) {
-      throw new HttpsError('failed-precondition', 'The current Shepherd device or material state is unavailable.');
-    }
+    const build = constructionForBuild(construction, ecm);
     const progress = research.exists ? research.data() : {};
-    try {
-      const build = resolveEndeavourScienceDeviceBuild({
-        state: constructionForBuild,
-        progress,
-        deviceId: command.deviceId,
-        expectedRevision: command.expectedDeviceRevision,
-        shepherdMaterials: resources.materials,
-      });
-      const materialCost = endeavourScienceDeviceBuildCost(progress, command.deviceId);
-      if (materialCost === null || materialCost !== build.materialCost) {
-        throw new Error('The printed science device construction quote changed.');
+    const researchOrControlChanged = (): never => {
+      throw new HttpsError('failed-precondition', 'Endeavour research or control changed; refresh before purchasing.');
+    };
+    // The material and device checks, then the printed quote, as before.
+    const purchase = () => {
+      const resources = serviceRechargeResourceState(session.get('shipResources'), 'shepherd');
+      const { constructionState, ecmState, legacyUsedEcm } = build;
+      if (!resources || !constructionState || !ecmState ||
+          (ecmState.status === 'used' && !constructionState.ecmBuilt && !legacyUsedEcm) ||
+          (command.deviceId === 'ecm-device' && ecmState.status === 'used')) {
+        throw new HttpsError('failed-precondition', 'The current Shepherd device or material state is unavailable.');
       }
-      const result = {
-        status: 'committed' as const, sessionId: command.sessionId, requestId: command.requestId,
-        cycle: command.expectedCycle, deviceId: command.deviceId, deviceRevision: build.state.revision,
-        built: true as const, materialCost: build.materialCost, shepherdMaterials: build.shepherdMaterials,
-      };
-      tx.update(sessionRef, {
-        'shipResources.shepherd.materials': build.shepherdMaterials,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(constructionRef, build.state);
-      tx.set(auditRef, {
-        type: 'endeavour-science-device-built', sourceId: 'endeavour-printed-device-purchase',
-        requestId: command.requestId, actorUid: uid, cycle: command.expectedCycle, deviceId: command.deviceId,
-        researchRevision: cadence.revision, deviceRevision: build.state.revision,
-        materialCost: build.materialCost, materialsBefore: resources.materials,
-        materialsAfter: build.shepherdMaterials,
-        before: construction.exists ? construction.data() : constructionForBuild,
-        after: build.state, createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    } catch (cause) {
-      if (cause instanceof HttpsError) throw cause;
-      throw new HttpsError('failed-precondition',
-        cause instanceof Error ? cause.message : 'Science device purchase was rejected.');
-    }
+      try {
+        const built = resolveEndeavourScienceDeviceBuild({
+          state: build.state,
+          progress,
+          deviceId: command.deviceId,
+          expectedRevision: command.expectedDeviceRevision,
+          shepherdMaterials: resources.materials,
+        });
+        const materialCost = endeavourScienceDeviceBuildCost(progress, command.deviceId);
+        if (materialCost === null || materialCost !== built.materialCost) {
+          throw new Error('The printed science device construction quote changed.');
+        }
+        return { built, resources };
+      } catch (cause) {
+        if (cause instanceof HttpsError) throw cause;
+        throw new HttpsError('failed-precondition',
+          cause instanceof Error ? cause.message : 'Science device purchase was rejected.');
+      }
+    };
+
+    const outcome = await runCommandReceipt<Fields>(tx, db, {
+      admission: {
+        action: 'buildEndeavourScienceDevice',
+        actor: { uid, player: actor, consoleHolderUid: endeavourScientistHolderUid(session), now: new Date() },
+        denialWording: endeavourScientistAdmissionWording(DEVICE_SCIENTIST_DENIALS),
+        // As before, the whole Scientist check, escape included (permission-denied), before the receipt.
+        authorize: async () => {
+          await requireScientist(tx, session, actor, command.sessionId, uid);
+        },
+        preconditions: () => {
+          if (actor.get('activeConsoleRoleId') !== 'shepherd-scientist') {
+            throw new HttpsError('permission-denied',
+              'Select the Shepherd Scientist console before building science devices.');
+          }
+          requirePursuitEmergencyWindowAbsent(session);
+          if (session.get('phase') !== 'active') {
+            throw new HttpsError('failed-precondition',
+              'Endeavour science devices are available only during active gameplay.');
+          }
+          const cycle = session.get('currentTurn');
+          const phase = turnPhaseState(session.get('turnPhase'));
+          const authorization = decideActionAuthorization({
+            action: 'research', actorScope: 'player', turnPhase: session.get('turnPhase'),
+          });
+          const deadline = phase ? Date.parse(phase.teamPhaseEndsAt) : NaN;
+          if (!authorization.allowed || !phase || phase.turn !== cycle || cycle !== command.expectedCycle ||
+              phase.airspace.state !== 'restricted' || phase.timerPause !== undefined ||
+              !Number.isFinite(deadline) || Date.now() >= deadline) {
+            throw new HttpsError('failed-precondition', 'Science device purchases require the current live Team Phase.');
+          }
+          if (!cadence || cadence.cycle > command.expectedCycle) researchOrControlChanged();
+        },
+        revision: {
+          // Research, then control, then the device, in their original order.
+          expected: command.expectedResearchRevision,
+          current: cadence?.revision ?? -1,
+          stale: researchOrControlChanged,
+          fields: {
+            expectedControlRevision: {
+              expected: command.expectedControlRevision,
+              current: endeavourControlRevision(session),
+            },
+            expectedDeviceRevision: {
+              expected: command.expectedDeviceRevision,
+              current: build.state ? parseEndeavourScienceDevicesState(build.state)?.revision : undefined,
+              // The purchase refuses a construction revision that moved on, after its own checks.
+              stale: () => {
+                purchase();
+                throw new Error('A science device purchase resolved at a construction revision that moved on.');
+              },
+            },
+          },
+        },
+      },
+      fingerprint,
+      label: 'science device',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Fields => safeCommittedResult(value, command),
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
+      unboundRecords: [auditPath],
+      receiptFields: {
+        replay: (_stored, result) => {
+          if (!audit.exists || audit.get('deviceId') !== command.deviceId ||
+              audit.get('requestId') !== command.requestId || audit.get('actorUid') !== uid ||
+              audit.get('materialCost') !== result.materialCost ||
+              audit.get('materialsAfter') !== result.shepherdMaterials) {
+            throw new HttpsError('failed-precondition', 'This science device request has no safe replay result.');
+          }
+        },
+      },
+      replayed: (result) => ({ ...result, status: 'replayed' }),
+      step: (): CommandStepResult<Fields> => {
+        const { built, resources } = purchase();
+        const result = {
+          status: 'committed' as const, sessionId: command.sessionId, requestId: command.requestId,
+          cycle: command.expectedCycle, deviceId: command.deviceId, deviceRevision: built.state.revision,
+          built: true as const, materialCost: built.materialCost, shepherdMaterials: built.shepherdMaterials,
+        };
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            {
+              kind: 'update', reference: sessionRef, fields: {
+                'shipResources.shepherd.materials': built.shepherdMaterials,
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+            { kind: 'set', reference: constructionRef, fields: { ...built.state } },
+            {
+              kind: 'set', reference: auditRef, fields: {
+                type: 'endeavour-science-device-built', sourceId: 'endeavour-printed-device-purchase',
+                requestId: command.requestId, actorUid: uid, cycle: command.expectedCycle, deviceId: command.deviceId,
+                researchRevision: cadence!.revision, deviceRevision: built.state.revision,
+                materialCost: built.materialCost, materialsBefore: resources.materials,
+                materialsAfter: built.shepherdMaterials,
+                before: construction.exists ? construction.data() : build.state,
+                after: built.state, createdAt: FieldValue.serverTimestamp(),
+              },
+            },
+          ],
+        };
+      },
+    });
+    return outcome.reply;
   });
 });

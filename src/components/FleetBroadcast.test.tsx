@@ -239,9 +239,10 @@ const AIRSPACE_CLOSED_TEXT = 'AIRSPACE CONTROL // AIRSPACE CLOSED';
 
 function showCycleOneAirspace(options: {
   readonly now: string;
-  readonly sourceId: 'airspace:1:restricted' | 'airspace:1:lifted';
+  readonly sourceId: 'airspace:1:restricted' | 'airspace:1:lifted' | 'wolf-attack-airspace-reopened:1';
   readonly text: string;
   readonly paused?: boolean;
+  readonly queuedClosed?: boolean;
 }) {
   vi.useFakeTimers({ now: Date.parse(options.now) });
   const state = useSessionStore.getState();
@@ -264,7 +265,12 @@ function showCycleOneAirspace(options: {
         priority: 50, passCount: 1, sourceId: options.sourceId, text: options.text,
         tone: 'normal' as const, gap: 'long' as const, createdAt: '2026-09-13T16:00:00.000Z',
       },
-      queued: [], draining: [], dismissed: [],
+      queued: options.queuedClosed ? [{
+        id: 's1:fleet-ticker:5', sequence: 5, source: 'automatic' as const,
+        priority: 50, passCount: 1, sourceId: 'airspace:1:restricted', text: AIRSPACE_CLOSED_TEXT,
+        tone: 'normal' as const, gap: 'long' as const, createdAt: '2026-09-13T16:25:00.000Z',
+      }] : [],
+      draining: [], dismissed: [],
     },
   });
   render(<FleetBroadcast />);
@@ -309,4 +315,30 @@ it.each([
   act(() => { vi.advanceTimersByTime(60_000); });
 
   expect(lastTickerText()).toBe(openText);
+});
+
+it('keeps a reopened AIRSPACE OPEN repeating inside the window after its first pass', () => {
+  const openText = 'AIRSPACE CONTROL // AIRSPACE OPEN';
+  showCycleOneAirspace({
+    now: '2026-09-13T16:20:00.000Z',
+    sourceId: 'wolf-attack-airspace-reopened:1',
+    text: openText,
+  });
+  const props = (renderTicker.mock.calls.at(-1) as unknown[])[0] as {
+    fallback?: { text: string; passes?: number };
+  };
+  expect(props.fallback?.text).toBe(openText);
+  expect(props.fallback).not.toHaveProperty('passes');
+});
+
+it('replaces a reopened AIRSPACE OPEN with AIRSPACE CLOSED once the window deadline passes', () => {
+  showCycleOneAirspace({
+    now: '2026-09-13T16:26:00.000Z',
+    sourceId: 'wolf-attack-airspace-reopened:1',
+    text: 'AIRSPACE CONTROL // AIRSPACE OPEN',
+    queuedClosed: true,
+  });
+  const props = (renderTicker.mock.calls.at(-1) as unknown[])[0];
+  expect(lastTickerText()).toBe(AIRSPACE_CLOSED_TEXT);
+  expect(JSON.stringify(props)).not.toContain('AIRSPACE OPEN');
 });

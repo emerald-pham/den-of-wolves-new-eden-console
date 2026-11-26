@@ -8,7 +8,7 @@ import {
   shuttleMovementConflictForCurrentState,
 } from './shuttleMovementConflict';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import {
   ROLE_OWNED_CRAFT_CATALOG,
   shuttleDockingsAreParked,
@@ -19,7 +19,7 @@ import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { fleetGroupRecord } from './fleetGroups';
 import { isResourceShipId } from './resources';
 import { ROLE_IDS, recommendedRoleIds } from './roleConfiguration';
-import { playerRecordMeets, requireSignedInUid } from './actor';
+import { playerRecordMeets } from './actor';
 import { parseShuttleControl } from './shuttleControl';
 import { parseShuttleArrivalVisitLog, completeShuttleArrival as applyShuttleArrival } from './shuttleArrival';
 import { parseShuttleTransitAuthority } from './shuttleTransit';
@@ -127,7 +127,7 @@ export function createCompleteShuttleArrivalCallable() {
   transitRequestId?: unknown;
   expectedControlRevision?: unknown;
   }>(async request => {
-  const uid = requireSignedInUid(request.auth, 'Sign in before completing shuttle arrival.');
+  const uid = commandCallerUid(request.auth, 'Sign in before completing shuttle arrival.');
   const raw = request.data;
   const allowed = new Set(['sessionId', 'shuttleId', 'transitRequestId', 'expectedControlRevision']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) ||
@@ -184,6 +184,15 @@ export function createCompleteShuttleArrivalCallable() {
         authorize: () => {
           if (!playerRecordMeets(['not-escaping'], actor, new Date(now))) {
             throw new HttpsError('permission-denied', CONNECTED_HOLDER_REFUSAL);
+          }
+        },
+        // The declared holder rule: the shuttle control and the transit, with the
+        // refusal the arrival step always gave.
+        authorizeAfterReceipt: () => {
+          const transit = authorityOf()?.transit;
+          if (controls?.[data.shuttleId]?.holderUid !== uid || (transit && transit.holderUid !== uid)) {
+            throw commandError('failed-precondition',
+              'The shuttle arrival authority changed; refresh before completing arrival.', 'conflict');
           }
         },
         preconditions: () => {
@@ -333,15 +342,17 @@ export function createCompleteShuttleArrivalCallable() {
           },
           createdAt: FieldValue.serverTimestamp(),
         });
-        tx.update(sessionRef, {
-          shuttleDockings: arrival.dockings,
-          shuttleVisitLog: arrival.visitLog,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-        tx.delete(transitRef);
-        tx.delete(transitChainRef);
-        tx.create(proposedEventRef, event);
-        return { kind: 'commit', reply: arrived, writes: [] };
+        return { kind: 'commit', reply: arrived, writes: [
+          { kind: 'update', reference: sessionRef, fields: {
+            shuttleDockings: arrival.dockings,
+            shuttleVisitLog: arrival.visitLog,
+            updatedAt: FieldValue.serverTimestamp(),
+          } },
+          { kind: 'delete', reference: transitRef },
+          { kind: 'delete', reference: transitChainRef },
+          // The arrival event keeps its create semantics.
+          { kind: 'create', reference: proposedEventRef, fields: event },
+        ] };
       },
     });
     return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
