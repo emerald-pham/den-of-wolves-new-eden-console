@@ -45,6 +45,7 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'unrest alert and mutiny recovery': ['dismissUnrestAlert', 'resolveShipMutiny'],
   'Commissar purge': ['consentCommissarPurge', 'applyCommissarPurge'],
   'VIP card transfer': ['transferVipCard'],
+  'Wolf boarding special choice': ['commitWolfBoardingSpecialChoice'],
 };
 
 /**
