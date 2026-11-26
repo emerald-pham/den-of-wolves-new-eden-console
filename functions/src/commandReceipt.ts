@@ -99,6 +99,11 @@ export type CommandStepResult<R> =
     writes: readonly CommandWrite[];
     /** Required for an audited action; an action with no standardized audit omits it. */
     audit?: CommandAuditBinding & Readonly<{ detail?: ActionAuditDetail }>;
+    /**
+     * `none`: this result keeps no receipt, as the action has always done for
+     * it, so a retry runs again. Never with an audit, which needs its receipt.
+     */
+    receipt?: 'none';
   }>
   /** The session moved on: store the stale reply, write no audit. */
   | Readonly<{ kind: 'stale'; reply: R }>
@@ -541,6 +546,9 @@ async function runEnvelope<R>(
     if ((input.audit === undefined) !== (result.audit === undefined)) {
       throw new Error(`A ${label} commit must carry a standardized audit exactly when the action declares one.`);
     }
+    if (result.receipt === 'none' && (input.audit !== undefined || input.legacyReceipt !== undefined)) {
+      throw new Error(`A ${label} commit with no receipt cannot carry an audit or an older receipt.`);
+    }
     applyWrites(tx, result.writes);
     if (input.audit && result.audit) {
       tx.set(auditRef, auditRecord(bound, input.audit.action, result.audit, input.createdAt));
@@ -555,6 +563,7 @@ async function runEnvelope<R>(
       );
     }
   }
+  if (result.kind === 'commit' && result.receipt === 'none') return { outcome: 'committed', reply: result.reply };
   if (ownLegacy) tx.set(db.doc(ownLegacy.path), ownLegacy.record(result.reply));
   tx.set(receiptRef, { fingerprint, result: result.reply, createdAt: input.createdAt });
   return {
