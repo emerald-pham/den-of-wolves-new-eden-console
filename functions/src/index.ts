@@ -20367,7 +20367,7 @@ function shipJumpFailurePath(sessionId: string, requestId: string): string {
 }
 
 function writeShipJumpEvent(
-  tx: Transaction,
+  tx: DomainWriter,
   input: {
     readonly sessionId: string;
     readonly actorUid: string;
@@ -20448,6 +20448,8 @@ function withoutBlindJumpDestination<T extends { readonly destination: string }>
 /** Apply the shared population, alert, and destruction consequences of jump damage. */
 async function jumpDamageConsequences(input: {
   readonly tx: Transaction;
+  /** Where the consequences are written: the action's recorded step writes. */
+  readonly writer: DomainWriter;
   readonly sessionId: string;
   readonly session: DocumentSnapshot;
   readonly shipId: string;
@@ -20460,7 +20462,7 @@ async function jumpDamageConsequences(input: {
   readonly revision: number;
 }): Promise<Record<string, unknown>> {
   const {
-    tx, sessionId, session, shipId, requestId, occurredAt,
+    tx, writer, sessionId, session, shipId, requestId, occurredAt,
     previousDamage, nextDamage, damagedSystemIds, affectedPlayers, revision,
   } = input;
   const beforePopulation = populationForShip(shipId, session.get('shipSurvivors'))!;
@@ -20500,7 +20502,7 @@ async function jumpDamageConsequences(input: {
     }
   }
   if (nextPopulation !== beforePopulation) {
-    writePressLogEvent(tx, sessionId, buildSurvivorChangePressLogEntry({
+    writePressLogEvent(writer, sessionId, buildSurvivorChangePressLogEntry({
       sourceId: `ship-damage:${requestId}`,
       cause: 'ship-damage',
       vesselId: shipId,
@@ -20517,13 +20519,13 @@ async function jumpDamageConsequences(input: {
     ? retainedShuttleTransitionForDestruction(session, affectedPlayers, shipId, occurredAt)
     : undefined;
   if (newlyDestroyed && destruction) {
-    markPlayersForShipEscape(tx, affectedPlayers, shipId, destruction.eventId, revision);
+    markPlayersForShipEscape(writer, affectedPlayers, shipId, destruction.eventId, revision);
     for (const shuttleId of retainedShuttleTransition?.retainedShuttleIds ?? []) {
-      tx.delete(db.doc(`sessions/${sessionId}/shuttleDepartures/${shuttleId}`));
-      tx.delete(db.doc(`sessions/${sessionId}/shuttleTransitChains/${shuttleId}`));
+      writer.delete(db.doc(`sessions/${sessionId}/shuttleDepartures/${shuttleId}`));
+      writer.delete(db.doc(`sessions/${sessionId}/shuttleTransitChains/${shuttleId}`));
     }
     if (destruction.createEvent) {
-      tx.set(db.doc(`sessions/${sessionId}/damageDraws/${destruction.eventId}`), {
+      writer.set(db.doc(`sessions/${sessionId}/damageDraws/${destruction.eventId}`), {
         type: 'ship-destroyed', shipId,
         podCapacity: destruction.capacity.podCapacity,
         createdAt: FieldValue.serverTimestamp(),
@@ -20636,6 +20638,7 @@ export const jumpShip = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isVesselActionResult,
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
         if (change.shipId === 'capybara' && session.get('capybaraEnabled') === false) {
           throw commandError('failed-precondition', 'Capybara is not in this session.', 'conflict');
         }
@@ -20732,7 +20735,7 @@ export const jumpShip = onCall<{
           if (!currentFailureId || currentFailureId === replacementRequestId || !currentFailureSnapshot?.exists) return;
           const priorFailure = currentFailureSnapshot.data();
           if (isRecord(priorFailure) && priorFailure.status === 'unresolved') {
-            tx.update(shipJumpFailureRef(change.sessionId, currentFailureId), {
+            writes.update(shipJumpFailureRef(change.sessionId, currentFailureId), {
               status: 'resolved', resolution: 'superseded-by-new-attempt',
               resolvedAt: FieldValue.serverTimestamp(),
             });
@@ -20755,22 +20758,22 @@ export const jumpShip = onCall<{
             ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
               identity.requestId, 'jump-ship'),
           };
-          tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
+          writes.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
             requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
             ...(blind ? {} : { destination: requestedDestination! }),
             failureStatus: 'not-charged', failureRevision: currentRevision,
             currentTurn, fuelAtFailure: inventory.fuel, adjudicable: false, actorUid: uid,
             occurredAt: now.toISOString(),
           }));
-          tx.update(sessionRef, { [`shipJumpStates.${change.shipId}`]: failureState,
+          writes.update(sessionRef, { [`shipJumpStates.${change.shipId}`]: failureState,
             updatedAt: FieldValue.serverTimestamp() });
-          writeShipJumpEvent(tx, {
+          writeShipJumpEvent(writes, {
             sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
             shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
             phase: vesselActionPhase(session), revision: currentRevision, outcome: 'not-charged',
             occurredAt: now.toISOString(),
           });
-          return { kind: 'commit', reply, writes: [] };
+          return { kind: 'commit', reply, writes: writes.writes };
         }
 
         const destination = (() => {
@@ -20864,7 +20867,7 @@ export const jumpShip = onCall<{
               tx, change.sessionId, emergencyGroups, change.shipId,
             );
             const damageConsequences = await jumpDamageConsequences({
-              tx, sessionId: change.sessionId, session, shipId: change.shipId,
+              tx, writer: writes, sessionId: change.sessionId, session, shipId: change.shipId,
               requestId: identity.requestId, occurredAt: now.toISOString(),
               previousDamage: damage, nextDamage: emergencyDamage,
               damagedSystemIds: [
@@ -20914,24 +20917,24 @@ export const jumpShip = onCall<{
               turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
             } : {};
             writeWolfArrivalPressureForMovement(
-              tx, arrivalPressureRead, change.sessionId, emergencyGroups, nextNavigation, change.shipId,
+              writes, arrivalPressureRead, change.sessionId, emergencyGroups, nextNavigation, change.shipId,
               move.destination, chart, currentTurn, transitionId,
             );
-            writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
-            tx.set(navigationStateRef(change.sessionId), {
+            writeMissionOpportunity(writes, change.sessionId, missionOpportunity);
+            writes.set(navigationStateRef(change.sessionId), {
               ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
               ...(emergencyDecision.window ? { pursuitEmergencyWindow: emergencyDecision.window } : {}),
               updatedAt: FieldValue.serverTimestamp(),
             });
             publishDiscoveryProjections(
-              tx, change.sessionId, Array.isArray(players?.docs) ? players.docs : [player],
+              writes, change.sessionId, Array.isArray(players?.docs) ? players.docs : [player],
               nextNavigation, navigationRevision, chart, emergencyGroups, false,
               { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
               { sessionId: change.sessionId, movementState: voyageMovementState },
               { window: emergencyDecision.window },
             );
-            writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
-            tx.update(sessionRef, {
+            writeVoyageMovementAuthority(writes, change.sessionId, voyageMovementSnapshot, voyageMovementState);
+            writes.update(sessionRef, {
               shipGalacticCoordinates: removeLegacyNavigationField(),
               [`shipResources.${change.shipId}.fuel`]: 0,
               ...(nextIcebreakerOre === undefined ? {} : { 'shipResources.icebreaker.ore': nextIcebreakerOre }),
@@ -20949,12 +20952,12 @@ export const jumpShip = onCall<{
               ...vesselActionRevisionPatch(change.shipId, revision), updatedAt: FieldValue.serverTimestamp(),
             });
             if (!damage.damagedSystemIds.includes('jump-drive')) {
-              tx.set(db.doc(`sessions/${change.sessionId}/damageDraws/emergency-${identity.requestId}-jump-drive`), {
+              writes.set(db.doc(`sessions/${change.sessionId}/damageDraws/emergency-${identity.requestId}-jump-drive`), {
                 type: 'ship-damage', shipId: change.shipId, systemId: 'jump-drive',
                 systemName: 'Jump Drive', source: 'emergency-jump', createdAt: FieldValue.serverTimestamp(),
               });
             }
-            damageDraws.forEach((draw, index) => tx.set(
+            damageDraws.forEach((draw, index) => writes.set(
               db.doc(`sessions/${change.sessionId}/damageDraws/emergency-${identity.requestId}-${index + 1}`),
               { type: 'ship-damage', shipId: change.shipId, ...draw,
                 source: 'emergency-jump', createdAt: FieldValue.serverTimestamp() },
@@ -20962,13 +20965,13 @@ export const jumpShip = onCall<{
             if (currentFailureId && currentFailureSnapshot?.exists) {
               const priorFailure = currentFailureSnapshot.data();
               if (isRecord(priorFailure) && priorFailure.status === 'unresolved') {
-                tx.update(shipJumpFailureRef(change.sessionId, currentFailureId), {
+                writes.update(shipJumpFailureRef(change.sessionId, currentFailureId), {
                   status: 'resolved', resolution: sameFailure ? 'emergency-jump' : 'superseded-by-emergency',
                   resolvedAt: FieldValue.serverTimestamp(),
                 });
               }
             }
-            writeShipJumpEvent(tx, {
+            writeShipJumpEvent(writes, {
               sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
               shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
               phase: vesselActionPhase(session), revision, outcome: 'emergency', occurredAt: now.toISOString(),
@@ -20989,7 +20992,7 @@ export const jumpShip = onCall<{
               ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
                 identity.requestId, 'jump-ship'),
             };
-            return { kind: 'commit', reply, writes: [] };
+            return { kind: 'commit', reply, writes: writes.writes };
           } catch (cause) {
             if (cause instanceof HttpsError) throw cause;
             throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Emergency jump failed.', 'conflict');
@@ -21014,22 +21017,22 @@ export const jumpShip = onCall<{
               ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
                 identity.requestId, 'jump-ship'),
             };
-            tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
+            writes.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
               requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
               destination, failureStatus: 'fuel-shortage', failureRevision: currentRevision,
               currentTurn, fuelAtFailure: inventory.fuel, requiredFuel, adjudicable: true,
               actorUid: uid, occurredAt: now.toISOString(),
             }));
-            tx.update(sessionRef, {
+            writes.update(sessionRef, {
               [`shipJumpStates.${change.shipId}`]: failureState, updatedAt: FieldValue.serverTimestamp(),
             });
-            writeShipJumpEvent(tx, {
+            writeShipJumpEvent(writes, {
               sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
               shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
               phase: vesselActionPhase(session), revision: currentRevision, outcome: 'fuel-shortage',
               occurredAt: now.toISOString(), payload: { length: attemptedLength },
             });
-            return { kind: 'commit', reply, writes: [] };
+            return { kind: 'commit', reply, writes: writes.writes };
           }
         }
 
@@ -21071,13 +21074,13 @@ export const jumpShip = onCall<{
             ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
               identity.requestId, 'jump-ship'),
           };
-          writeShipJumpEvent(tx, {
+          writeShipJumpEvent(writes, {
             sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
             shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
             phase: vesselActionPhase(session), revision: currentRevision, outcome: 'integrity-locked',
             occurredAt: now.toISOString(),
           });
-          return { kind: 'commit', reply, writes: [] };
+          return { kind: 'commit', reply, writes: writes.writes };
         }
         if (result.status === 'integrity-lockout') {
           const revision = currentRevision + 1;
@@ -21086,13 +21089,13 @@ export const jumpShip = onCall<{
           const failureReply = blind
             ? { ...withoutBlindJumpDestination(result), state: failureState }
             : { ...result, state: failureState };
-          tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
+          writes.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
             requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
             destination, failureStatus: 'wrong-destination', failureRevision: revision,
             currentTurn, fuelAtFailure: inventory.fuel, adjudicable: true,
             actorUid: uid, occurredAt: now.toISOString(),
           }));
-          tx.update(sessionRef, {
+          writes.update(sessionRef, {
             [`shipJumpStates.${change.shipId}`]: failureState,
             ...vesselActionRevisionPatch(change.shipId, revision),
             updatedAt: FieldValue.serverTimestamp(),
@@ -21104,18 +21107,18 @@ export const jumpShip = onCall<{
             ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
               identity.requestId, 'jump-ship'),
           };
-          writeShipJumpEvent(tx, {
+          writeShipJumpEvent(writes, {
             sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
             shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
             phase: vesselActionPhase(session), revision, outcome: 'wrong-destination',
             occurredAt: now.toISOString(),
           });
-          return { kind: 'commit', reply, writes: [] };
+          return { kind: 'commit', reply, writes: writes.writes };
         }
         if (result.status === 'drive-failure') {
           supersedeEarlierFailure(identity.requestId);
           const failureState = { ...result.state, lastFailureRequestId: identity.requestId };
-          tx.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
+          writes.set(shipJumpFailureRef(change.sessionId, identity.requestId), jumpFailureRecord({
             requestId: identity.requestId, shipId: change.shipId, origin: currentCoordinate,
             destination, failureStatus: 'drive-failure', failureRevision: currentRevision,
             currentTurn, fuelAtFailure: inventory.fuel,
@@ -21123,7 +21126,7 @@ export const jumpShip = onCall<{
             failureRoll: integrityRoll, failureThreshold: upgraded ? 1 : 3, adjudicable: true,
             actorUid: uid, occurredAt: now.toISOString(),
           }));
-          tx.update(sessionRef, { [`shipJumpStates.${change.shipId}`]: failureState,
+          writes.update(sessionRef, { [`shipJumpStates.${change.shipId}`]: failureState,
             updatedAt: FieldValue.serverTimestamp() });
           const reply = {
             ...(blind ? withoutBlindJumpDestination(result) : result),
@@ -21135,7 +21138,7 @@ export const jumpShip = onCall<{
             ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
               identity.requestId, 'jump-ship'),
           };
-          writeShipJumpEvent(tx, {
+          writeShipJumpEvent(writes, {
             sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
             shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
             phase: vesselActionPhase(session), revision: currentRevision, outcome: 'drive-failure',
@@ -21144,7 +21147,7 @@ export const jumpShip = onCall<{
               failureThreshold: upgraded ? 1 : 3,
             },
           });
-          return { kind: 'commit', reply, writes: [] };
+          return { kind: 'commit', reply, writes: writes.writes };
         }
 
         const ramScoopCharged = change.shipId === 'icebreaker' &&
@@ -21235,7 +21238,7 @@ export const jumpShip = onCall<{
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
         } : {};
         writeWolfArrivalPressureForMovement(
-          tx,
+          writes,
           arrivalPressureRead,
           change.sessionId,
           pursuitFleetGroups,
@@ -21246,14 +21249,14 @@ export const jumpShip = onCall<{
           currentTurn,
           transitionId,
         );
-        writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
-        tx.set(navigationStateRef(change.sessionId), {
+        writeMissionOpportunity(writes, change.sessionId, missionOpportunity);
+        writes.set(navigationStateRef(change.sessionId), {
           ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
           ...(movementDecision.window ? { pursuitEmergencyWindow: movementDecision.window } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
         publishDiscoveryProjections(
-          tx,
+          writes,
           change.sessionId,
           Array.isArray(players?.docs) ? players.docs : [player],
           nextNavigation,
@@ -21265,8 +21268,8 @@ export const jumpShip = onCall<{
           { sessionId: change.sessionId, movementState: voyageMovementState },
           { window: movementDecision.window },
         );
-        writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
-        tx.update(sessionRef, {
+        writeVoyageMovementAuthority(writes, change.sessionId, voyageMovementSnapshot, voyageMovementState);
+        writes.update(sessionRef, {
           shipGalacticCoordinates: removeLegacyNavigationField(),
           [`shipResources.${change.shipId}.fuel`]: result.remainingFuel,
           ...(nextIcebreakerOre === undefined ? {} : { 'shipResources.icebreaker.ore': nextIcebreakerOre }),
@@ -21297,7 +21300,7 @@ export const jumpShip = onCall<{
           ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
             identity.requestId, 'jump-ship'),
         };
-        writeShipJumpEvent(tx, {
+        writeShipJumpEvent(writes, {
           sessionId: change.sessionId, actorUid: uid, actorRoleId: vesselActorRoleId(player),
           shipId: change.shipId, requestId: identity.requestId, turn: currentTurn,
           phase: vesselActionPhase(session), revision, outcome: 'completed',
@@ -21306,7 +21309,7 @@ export const jumpShip = onCall<{
             ...(ramScoopOreGain > 0 ? { ramScoopOreGain } : {}),
           },
         });
-        return { kind: 'commit', reply, writes: [] };
+        return { kind: 'commit', reply, writes: writes.writes };
       },
     });
     return reply;
@@ -21484,6 +21487,7 @@ export const adjudicateFailedJump = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isVesselActionResult,
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
         if (!failure) throw new Error('An adjudicable failure is checked before the step.');
         const shipId = failure.shipId;
         if (failure.failureRevision !== currentRevision) return { kind: 'stale', reply: staleReply(shipId) };
@@ -21530,16 +21534,16 @@ export const adjudicateFailedJump = onCall<{
           const revision = currentRevision + 1;
           const retainedJumpState = jumpStateWithoutFields(currentJumpState, ['lastFailureRequestId', 'integrityLockedUntil']);
           const jumpState = { ...retainedJumpState, lastJumpTurn: currentTurn };
-          tx.update(sessionRef, {
+          writes.update(sessionRef, {
             [`shipJumpStates.${shipId}`]: jumpState,
             ...vesselActionRevisionPatch(shipId, revision),
             updatedAt: FieldValue.serverTimestamp(),
           });
-          tx.update(failureRef, {
+          writes.update(failureRef, {
             status: 'resolved', resolution: change.consequence,
             resolvedBy: uid, resolvedAt: FieldValue.serverTimestamp(), adjudicationRequestId: change.requestId,
           });
-          writeShipJumpEvent(tx, {
+          writeShipJumpEvent(writes, {
             sessionId: change.sessionId, actorUid: uid, actorRoleId: null,
             shipId, requestId: change.requestId, turn: currentTurn,
             phase: vesselActionPhase(session), revision, outcome: 'facilitator-adjudication',
@@ -21552,7 +21556,7 @@ export const adjudicateFailedJump = onCall<{
             ...vesselActionEnvelope(session, player, uid, shipId, revision,
               change.requestId, 'adjudicate-failed-jump', undefined, null),
           };
-          return { kind: 'commit', reply: delayed, writes: [] };
+          return { kind: 'commit', reply: delayed, writes: writes.writes };
         }
         if (!change.destination) {
           throw new HttpsError('invalid-argument', 'A printed destination is required for this jump consequence.');
@@ -21614,7 +21618,7 @@ export const adjudicateFailedJump = onCall<{
         const revision = currentRevision + 1;
         const navigationRevision = nextNavigationRevision(storedNavigation);
         const damageConsequences = await jumpDamageConsequences({
-          tx, sessionId: change.sessionId, session, shipId,
+          tx, writer: writes, sessionId: change.sessionId, session, shipId,
           requestId: change.requestId, occurredAt,
           previousDamage: damage, nextDamage,
           damagedSystemIds: damageDraws.map((draw) => draw.systemId),
@@ -21650,24 +21654,24 @@ export const adjudicateFailedJump = onCall<{
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
         } : {};
         writeWolfArrivalPressureForMovement(
-          tx, arrivalPressureRead, change.sessionId, pursuitFleetGroups, nextNavigation, shipId,
+          writes, arrivalPressureRead, change.sessionId, pursuitFleetGroups, nextNavigation, shipId,
           move.destination, chart, currentTurn, transitionId,
         );
-        writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
-        tx.set(navigationStateRef(change.sessionId), {
+        writeMissionOpportunity(writes, change.sessionId, missionOpportunity);
+        writes.set(navigationStateRef(change.sessionId), {
           ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
           ...(!damageTerminal && movementDecision.window
             ? { pursuitEmergencyWindow: movementDecision.window } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
         publishDiscoveryProjections(
-          tx, change.sessionId, Array.isArray(players?.docs) ? players.docs : [player],
+          writes, change.sessionId, Array.isArray(players?.docs) ? players.docs : [player],
           nextNavigation, navigationRevision, chart, pursuitFleetGroups, false,
           { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: fleetGroups.docs },
           { sessionId: change.sessionId, movementState: voyageMovementState },
           { window: damageTerminal ? undefined : movementDecision.window },
         );
-        writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
+        writeVoyageMovementAuthority(writes, change.sessionId, voyageMovementSnapshot, voyageMovementState);
         const nextCycle = {
           ...currentCycle,
           ...(currentCycle.turn === currentTurn ? { charges: charges.filter((charge) => charge !== 'jump-drive') } : {}),
@@ -21680,7 +21684,7 @@ export const adjudicateFailedJump = onCall<{
           currentJumpState, ['lastFailureRequestId', 'integrityLockedUntil'],
         );
         const jumpState = { ...retainedJumpState, lastJumpTurn: currentTurn };
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           shipGalacticCoordinates: removeLegacyNavigationField(),
           [`shipResources.${shipId}.fuel`]: remainingFuel,
           [`maintenanceCycles.${shipId}`]: nextCycle,
@@ -21697,16 +21701,16 @@ export const adjudicateFailedJump = onCall<{
           ...vesselActionRevisionPatch(shipId, revision),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        damageDraws.forEach((draw, index) => tx.set(
+        damageDraws.forEach((draw, index) => writes.set(
           db.doc(`sessions/${change.sessionId}/damageDraws/jump-adjudication-${change.requestId}-${index + 1}`),
           { type: 'ship-damage', shipId, ...draw, source: 'failed-jump-adjudication', createdAt: FieldValue.serverTimestamp() },
         ));
-        tx.update(failureRef, {
+        writes.update(failureRef, {
           status: 'resolved', resolution: change.consequence,
           ...(stableDamageRoll === undefined ? {} : { damageRoll: stableDamageRoll, appliedDamageCount }),
           resolvedBy: uid, resolvedAt: FieldValue.serverTimestamp(), adjudicationRequestId: change.requestId,
         });
-        writeShipJumpEvent(tx, {
+        writeShipJumpEvent(writes, {
           sessionId: change.sessionId, actorUid: uid, actorRoleId: null,
           shipId, requestId: change.requestId, turn: currentTurn,
           phase: vesselActionPhase(session), revision, outcome: 'facilitator-adjudication',
@@ -21733,7 +21737,7 @@ export const adjudicateFailedJump = onCall<{
           ...vesselActionEnvelope(session, player, uid, shipId, revision,
             change.requestId, 'adjudicate-failed-jump', undefined, null),
         };
-        return { kind: 'commit', reply, writes: [] };
+        return { kind: 'commit', reply, writes: writes.writes };
       },
     });
     return reply;
