@@ -144,19 +144,22 @@ function holdKind(row: ActionAdmissionDeclaration): HoldKind {
 
 /**
  * The first declared action with this hold and revision rule that a seated
- * player can take. A case that supplies an authorize may also pick a row that
- * records handler authorization, so every declared combination stays covered.
+ * player can take. A row that records handler authorization is admitted by a
+ * pass-through authorize, since these cases are about its hold and revision
+ * rule; the handler-authorization case covers the authorize requirement.
  */
-function actionWith(hold: HoldKind, revision: RevisionRule, withAuthorize = false): DeclaredActionName {
-  const names = (Object.keys(ACTION_ADMISSION) as DeclaredActionName[])
-    .filter((name) => withAuthorize || modelledByGenericCases(name));
+function actionWith(hold: HoldKind, revision: RevisionRule): Readonly<{
+  action: DeclaredActionName;
+  authorize?: () => void;
+}> {
+  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
     return holdKind(row) === hold && row.revision === revision &&
       row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
   });
   if (!found) throw new Error(`No declared player action has hold ${hold} and revision ${revision}.`);
-  return found;
+  return modelledByGenericCases(found) ? { action: found } : { action: found, authorize: () => undefined };
 }
 
 /** Every hold and revision combination the declaration table uses. */
@@ -510,7 +513,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
 
     // #480: an older client may still send a command with no request id; it gets
     // the same admission, hold and revision rule, and no receipt or audit.
-    function advanceWithoutReceipt(options: Pick<Advance, 'actor' | 'expectedRevision' | 'action'> = {}) {
+    function advanceWithoutReceipt(options: Pick<Advance, 'actor' | 'expectedRevision' | 'action' | 'authorize'> = {}) {
       return h.run(async (tx) => {
         const sessionRef = h.db.doc(paths().session);
         const current = await tx.get(sessionRef);
@@ -522,6 +525,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
             action: options.action ?? actionWithPaths(CONSOLE_OR_FACILITATOR),
             actor: options.actor ?? caller(),
             revision: { current: revision, stale: () => ({ ...base, status: 'stale', counter, revision }) },
+            ...(options.authorize ? { authorize: options.authorize } : {}),
           },
           command: {
             sessionId: h.sessionId, actorUid: 'u1',
@@ -554,7 +558,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         .rejects.toMatchObject({ details: { admissionDenial: 'disconnected' } });
 
       await h.seed(paths().attack, ACTIVE_ATTACK);
-      await expect(advanceWithoutReceipt({ action: actionWith('holds', 'required'), expectedRevision: 1 }))
+      await expect(advanceWithoutReceipt({ ...actionWith('holds', 'required'), expectedRevision: 1 }))
         .rejects.toMatchObject(HOLD_DENIAL);
       expect(stepRuns).toBe(1);
     });
@@ -726,7 +730,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     it('a holding action is refused with the shared hold denial while an attack blocks movement', async () => {
       await h.seed(paths().attack, ACTIVE_ATTACK);
 
-      await expect(advance({ action: actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
+      await expect(advance({ ...actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
       expect(await h.read(paths().receipt)).toBeUndefined();
@@ -736,23 +740,23 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     it('a malformed attack document holds the action too', async () => {
       await h.seed(paths().attack, { attackId: 'attack-1' });
 
-      await expect(advance({ action: actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
+      await expect(advance({ ...actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
       expect(stepRuns).toBe(0);
     });
 
     it('a holding action commits once the attack has released normal movement', async () => {
       await h.seed(paths().attack, RELEASED_ATTACK);
 
-      await expect(advance({ action: actionWith('holds', 'required') }))
+      await expect(advance({ ...actionWith('holds', 'required') }))
         .resolves.toEqual({ outcome: 'committed', reply: committed });
     });
 
     it('a holding action still replays a command committed before the attack', async () => {
-      await advance({ action: actionWith('holds', 'required') });
+      await advance({ ...actionWith('holds', 'required') });
       await h.seed(paths().attack, ACTIVE_ATTACK);
       stepRuns = 0;
 
-      await expect(advance({ action: actionWith('holds', 'required') }))
+      await expect(advance({ ...actionWith('holds', 'required') }))
         .resolves.toEqual({ outcome: 'replayed', reply: committed });
       expect(stepRuns).toBe(0);
     });
@@ -760,7 +764,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     it('an action the attack allows commits while an attack blocks movement', async () => {
       await h.seed(paths().attack, ACTIVE_ATTACK);
 
-      await expect(advance({ action: actionWith('allowed', 'required') }))
+      await expect(advance({ ...actionWith('allowed', 'required') }))
         .resolves.toEqual({ outcome: 'committed', reply: committed });
     });
 
@@ -772,18 +776,18 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         throw new Error('This action waits for its attack step.');
       };
 
-      await expect(advance({ action: actionWith('exception', 'required'), attackException: refuseDuringAttack }))
+      await expect(advance({ ...actionWith('exception', 'required'), attackException: refuseDuringAttack }))
         .rejects.toThrow('This action waits for its attack step.');
       expect(seen).toEqual([ACTIVE_ATTACK]);
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().receipt)).toBeUndefined();
 
-      await expect(advance({ action: actionWith('exception', 'required'), attackException: () => undefined }))
+      await expect(advance({ ...actionWith('exception', 'required'), attackException: () => undefined }))
         .resolves.toEqual({ outcome: 'committed', reply: committed });
     });
 
     it('a named-exception action without its own attack predicate fails closed', async () => {
-      await expect(advance({ action: actionWith('exception', 'required') })).rejects.toThrow();
+      await expect(advance({ ...actionWith('exception', 'required') })).rejects.toThrow();
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().receipt)).toBeUndefined();
     });
@@ -803,7 +807,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     ];
 
     it.each(revisionCases)('a %s revision rule with a %s expected revision', async (rule, _label, expectedRevision, result) => {
-      const attempt = advance({ action: actionWith('allowed', rule), expectedRevision });
+      const attempt = advance({ ...actionWith('allowed', rule), expectedRevision });
       if (result === 'refused') {
         await expect(attempt).rejects.toMatchObject(MISSING_REVISION_DENIAL);
         expect(stepRuns).toBe(0);
@@ -823,7 +827,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       async (hold, rule) => {
         await h.seed(paths().attack, ACTIVE_ATTACK);
         const attempt = advance({
-          action: actionWith(hold, rule, true), expectedRevision: 4, authorize: () => undefined,
+          ...actionWith(hold, rule), expectedRevision: 4,
           ...(hold === 'exception' ? { attackException: () => undefined } : {}),
         });
         if (hold === 'holds') await expect(attempt).rejects.toMatchObject(HOLD_DENIAL);
@@ -834,7 +838,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     it('call-site preconditions refuse a new command before the declared hold, and a replay skips them', async () => {
       const closed = () => { throw new Error('Not this phase.'); };
       await h.seed(paths().attack, ACTIVE_ATTACK);
-      await expect(advance({ action: actionWith('holds', 'required'), preconditions: closed }))
+      await expect(advance({ ...actionWith('holds', 'required'), preconditions: closed }))
         .rejects.toThrow('Not this phase.');
 
       await h.remove(paths().attack);
