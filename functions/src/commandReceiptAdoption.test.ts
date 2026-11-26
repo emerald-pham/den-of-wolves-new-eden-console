@@ -200,6 +200,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'ship confetti': ['popShipConfetti'],
   'scout taxi courier': ['sendScoutTaxiCourier'],
   'Gorgoneion mission support': ['applyGorgoneionMissionSupport'],
+  'fighter-wing correction': ['setFighterWingCount'],
 };
 
 /**
