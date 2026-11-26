@@ -806,6 +806,7 @@ import {
   type CommandReplayAudit,
   type CommandStepResult,
 } from './commandReceipt';
+import { runCommandWithoutReceipt } from './commandReceipt';
 // #480: fleet politics actions on the command-receipt module.
 import type { AdmissionDenial, CommandWrite } from './commandReceipt';
 import { playerRecordMeets } from './actor';
@@ -17368,46 +17369,67 @@ export const relayPdfColonelNews = onCall(async request => {
   const fingerprint: CommandFingerprint = { action: 'relay-pdf-colonel-news', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: null, expectedRevision: null,
     payload: { groupId: data.expectedGroupId, text: data.text, handToPress: data.handToPress } };
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/pdfNewsRelayAudits/${data.requestId}`);
-  const attackStateRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   const now = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const actor = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
-    requirePdfColonel(actor);
-    const group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
-    const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${group.id}`);
-    const [session, notes, receipt, audit, attackState] = await Promise.all([
-      tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(notesRef), tx.get(receiptRef),
-      tx.get(auditRef), tx.get(attackStateRef),
+    const [actor, audit] = await Promise.all([
+      tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)), tx.get(auditRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint, (value): value is PdfNewsRelayReply =>
-      isPdfNewsRelayReply(value) && value.groupId === data.expectedGroupId && value.messageId === data.requestId &&
-        value.handedToPress === data.handToPress, 'P.D.F. news relay');
-    if (replay) return replay;
-    if (audit.exists) throw commandError('failed-precondition', 'The P.D.F. news relay has no replay receipt.', 'conflict');
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError('failed-precondition',
-        'P.D.F. news relays wait until the Wolf attack is resolved.', 'invalid-phase');
-    }
-    if (data.handToPress && session.get('pressEnabled') === false) {
-      throw commandError('failed-precondition',
-        'The Press is not enabled. Relay without the Press hand-off.', 'conflict');
-    }
-    const cycle = sessionTurn(session.get('currentTurn'));
-    appendGroupNote(tx, notesRef, notes, group.id, { id: data.requestId, actorUid: uid, text: data.text, sentAt: now });
-    if (data.handToPress) {
-      writePressLogEvent(tx, data.sessionId, buildPdfNewsRelayPressLogEntry({
-        sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
-      }));
-    }
-    tx.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
-      actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
-      handedToPress: data.handToPress, createdAt: FieldValue.serverTimestamp() });
-    const result: PdfNewsRelayReply = { status: 'committed', groupId: group.id, messageId: data.requestId,
-      handedToPress: data.handToPress };
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    let group: Awaited<ReturnType<typeof groupNoteAuthority>> | undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'relayPdfColonelNews',
+        actor: {
+          uid,
+          player: actor,
+          consoleHolderUid: actor.get('activeConsoleRoleId') === 'refinery-124-pdf-colonel' &&
+            boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) === 'refinery-124-pdf-colonel'
+            ? uid : undefined,
+          now: new Date(),
+        },
+        authorize: async () => {
+          requirePlayerReplacementSettled(actor);
+          group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
+        },
+        denialWording: {
+          ...politicsActorWording('The active P.D.F. Colonel console is required.',
+            POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
+          'wolf-attack-hold': 'P.D.F. news relays wait until the Wolf attack is resolved.',
+        },
+        preconditions: () => {
+          if (audit.exists) throw commandError('failed-precondition', 'The P.D.F. news relay has no replay receipt.', 'conflict');
+        },
+      },
+      fingerprint,
+      label: 'P.D.F. news relay',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is PdfNewsRelayReply =>
+        isPdfNewsRelayReply(value) && value.groupId === data.expectedGroupId && value.messageId === data.requestId &&
+          value.handedToPress === data.handToPress,
+      step: async (): Promise<CommandStepResult<PdfNewsRelayReply>> => {
+        if (!group) throw new Error('The P.D.F. news relay ran without its fleet group authority.');
+        const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${group.id}`);
+        const [session, notes] = await Promise.all([tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(notesRef)]);
+        if (data.handToPress && session.get('pressEnabled') === false) {
+          throw commandError('failed-precondition',
+            'The Press is not enabled. Relay without the Press hand-off.', 'conflict');
+        }
+        const cycle = sessionTurn(session.get('currentTurn'));
+        appendGroupNote(tx, notesRef, notes, group.id, { id: data.requestId, actorUid: uid, text: data.text, sentAt: now });
+        if (data.handToPress) {
+          writePressLogEvent(tx, data.sessionId, buildPdfNewsRelayPressLogEntry({
+            sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
+          }));
+        }
+        tx.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
+          actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
+          handedToPress: data.handToPress, createdAt: FieldValue.serverTimestamp() });
+        const result: PdfNewsRelayReply = { status: 'committed', groupId: group.id, messageId: data.requestId,
+          handedToPress: data.handToPress };
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -19476,7 +19498,6 @@ export const setPressEnabled = onCall<{
   const eventRef = db.doc(
     `sessions/${setting.sessionId}/events/press-availability-${setting.requestId}`,
   );
-  const receiptRef = commandReceiptRef(setting.sessionId, setting.requestId);
   const playersRef = db.collection(`sessions/${setting.sessionId}/players`);
   const secretsRef = db.collection(`sessions/${setting.sessionId}/secrets`);
   const wolfSecretRef = db.doc(`sessions/${setting.sessionId}/secrets/wolf-assignment`);
@@ -19492,126 +19513,113 @@ export const setPressEnabled = onCall<{
   };
 
   const result = await db.runTransaction(async (tx) => {
-    const [session, player, instance, players, secrets, receipt, legacyEvent, wolfSecret, census] = await Promise.all([
+    const [session, player, instance, players, secrets, legacyEvent, wolfSecret, census] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(instanceRef),
       tx.get(playersRef),
       tx.get(secretsRef),
-      tx.get(receiptRef),
       tx.get(eventRef),
       tx.get(wolfSecretRef),
       tx.get(censusRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const liveInstance = instance.exists
-      ? {
-        id: instance.id,
-        uid: typeof instance.get('uid') === 'string' ? instance.get('uid') as string : '',
-        connected: instance.get('connected') !== false,
-        lastSeenAt: gmInstanceLeaseTimestamp(instance),
-      }
-      : null;
-    if (
-      !isActivePlayer(player) || player.get('role') !== 'gm' ||
-      liveInstance === null || liveInstance.uid !== uid || !isLiveSetupGm(liveInstance)
-    ) {
-      throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
-    }
-    requireActiveGameplayPhase(session);
-    await rejectForeignLegacyM1Command(
-      tx, setting.sessionId, setting.requestId, 'Press availability', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is { pressEnabled: boolean; revision: number } =>
-        typeof value === 'object' && value !== null && !Array.isArray(value) &&
-        typeof (value as { pressEnabled?: unknown }).pressEnabled === 'boolean' &&
-        Number.isSafeInteger((value as { revision?: unknown }).revision),
-      'Press availability',
-    );
-    if (replay) {
-      return { pressEnabled: replay.pressEnabled, revision: replay.revision };
-    }
-    if (legacyEvent.exists) rejectLegacyEventReplay('Press availability');
-
     const storedRevision = session.get('pressAvailabilityRevision');
     const currentRevision = Number.isSafeInteger(storedRevision) && storedRevision >= 0
       ? storedRevision as number
       : 0;
     const currentEnabled = session.get('pressEnabled') !== false;
-    if (setting.expectedRevision !== currentRevision) {
-      if (setting.pressEnabled === currentEnabled) {
-        const result = { pressEnabled: currentEnabled, revision: currentRevision } as const;
-        tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-        return result;
-      }
-      throw commandError(
-        'failed-precondition',
-        'Press availability changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    if (setting.pressEnabled === currentEnabled) {
-      const result = { pressEnabled: currentEnabled, revision: currentRevision } as const;
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    }
-
-    const result = {
-      pressEnabled: setting.pressEnabled,
-      revision: currentRevision + 1,
-    } as const;
-    tx.update(sessionRef, {
-      pressEnabled: setting.pressEnabled,
-      pressAvailabilityRevision: result.revision,
-      ...(!setting.pressEnabled ? { pressHolderUid: null } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (!setting.pressEnabled) {
-      // Revoke live and stale station authority, while preserving assignments,
-      // dispatch history, and every counted/core roster field.
-      const removedLoyaltyUids = new Set<string>();
-      players.docs
-        .filter(hasPressState)
-        .forEach((candidate) => {
-          tx.update(candidate.ref, releasedPressFields(candidate));
-          if (!hasCoreStation(candidate)) {
-            tx.delete(db.doc(`sessions/${setting.sessionId}/secrets/loyalty-${candidate.id}`));
-            tx.delete(db.doc(
-              `sessions/${setting.sessionId}/intelligenceInvestigations/${candidate.id}`,
-            ));
-            removedLoyaltyUids.add(candidate.id);
-          }
-        });
-      removePressWolfRole(tx, wolfSecretRef, wolfSecret);
-      if (removedLoyaltyUids.size > 0) {
-        setLoyaltyCensusFromSecrets(
-          tx,
-          setting.sessionId,
-          result.revision,
-          secrets.docs ?? [],
-          players.docs,
-          configuredRoleIds(session),
-          new Map([...removedLoyaltyUids].map((removedUid) => [removedUid, null])),
-          census,
-        );
-      }
-    }
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'press-availability',
-      payload: {
-        actorUid: uid,
-        requestId: setting.requestId,
-        expectedRevision: setting.expectedRevision,
-        previousPressEnabled: currentEnabled,
-        pressEnabled: setting.pressEnabled,
+    const unchanged = { pressEnabled: currentEnabled, revision: currentRevision } as const;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setPressEnabled',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        // Before the receipt, as before: no retry outside the gameplay phase.
+        authorize: () => requireActiveGameplayPhase(session),
+        denialWording: politicsActorWording('This GM instance is no longer active.'),
+        preconditions: () => {
+          if (legacyEvent.exists) rejectLegacyEventReplay('Press availability');
+        },
+        revision: {
+          current: currentRevision,
+          // A stale request that asks for the current setting is already satisfied.
+          stale: () => {
+            if (setting.pressEnabled === currentEnabled) return unchanged;
+            throw commandError(
+              'failed-precondition',
+              'Press availability changed. Wait for the live update and try again.',
+              'stale-revision',
+            );
+          },
+        },
       },
+      fingerprint,
+      label: 'Press availability',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is { pressEnabled: boolean; revision: number } =>
+        typeof value === 'object' && value !== null && !Array.isArray(value) &&
+        typeof (value as { pressEnabled?: unknown }).pressEnabled === 'boolean' &&
+        Number.isSafeInteger((value as { revision?: unknown }).revision),
+      legacyRequestIds: { allowedPaths: [eventRef.path] },
+      step: (): CommandStepResult<{ pressEnabled: boolean; revision: number }> => {
+        if (setting.pressEnabled === currentEnabled) return { kind: 'no-op', reply: unchanged };
+
+        const result = {
+          pressEnabled: setting.pressEnabled,
+          revision: currentRevision + 1,
+        } as const;
+        tx.update(sessionRef, {
+          pressEnabled: setting.pressEnabled,
+          pressAvailabilityRevision: result.revision,
+          ...(!setting.pressEnabled ? { pressHolderUid: null } : {}),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (!setting.pressEnabled) {
+          // Revoke live and stale station authority, while preserving assignments,
+          // dispatch history, and every counted/core roster field.
+          const removedLoyaltyUids = new Set<string>();
+          players.docs
+            .filter(hasPressState)
+            .forEach((candidate) => {
+              tx.update(candidate.ref, releasedPressFields(candidate));
+              if (!hasCoreStation(candidate)) {
+                tx.delete(db.doc(`sessions/${setting.sessionId}/secrets/loyalty-${candidate.id}`));
+                tx.delete(db.doc(
+                  `sessions/${setting.sessionId}/intelligenceInvestigations/${candidate.id}`,
+                ));
+                removedLoyaltyUids.add(candidate.id);
+              }
+            });
+          removePressWolfRole(tx, wolfSecretRef, wolfSecret);
+          if (removedLoyaltyUids.size > 0) {
+            setLoyaltyCensusFromSecrets(
+              tx,
+              setting.sessionId,
+              result.revision,
+              secrets.docs ?? [],
+              players.docs,
+              configuredRoleIds(session),
+              new Map([...removedLoyaltyUids].map((removedUid) => [removedUid, null])),
+              census,
+            );
+          }
+        }
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'press-availability',
+          payload: {
+            actorUid: uid,
+            requestId: setting.requestId,
+            expectedRevision: setting.expectedRevision,
+            previousPressEnabled: currentEnabled,
+            pressEnabled: setting.pressEnabled,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    // The stored reply may carry more fields than this action reports.
+    return { pressEnabled: reply.pressEnabled, revision: reply.revision };
   });
 
   return result;
@@ -27453,6 +27461,75 @@ function facilitatorAdmissionActor(
 }
 
 const FACILITATOR_INSTANCE_REQUIRED = 'An active facilitator instance is required.';
+
+/**
+ * A ship console's declared holder for the actor module: a player whose active
+ * console is aboard that ship. Which crew member may operate which console
+ * stays with the console authority the action runs as its authorize.
+ */
+function shipConsoleHolderUid(player: DocumentSnapshot, uid: string, targetRole: string): string | undefined {
+  const ownRole = player.get('activeConsoleRoleId');
+  return typeof ownRole === 'string' && shipForRole(ownRole) !== undefined &&
+    shipForRole(ownRole) === shipForRole(targetRole) ? uid : undefined;
+}
+
+/** The caller's presented GM instance, read only when one was presented. */
+function readPresentedGmInstance(
+  tx: Transaction, sessionId: string, instanceId: string | undefined,
+): Promise<DocumentSnapshot | undefined> {
+  return instanceId === undefined
+    ? Promise.resolve(undefined)
+    : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`));
+}
+
+type PressDispatchReply = { dispatches: readonly unknown[]; revision: number };
+
+/**
+ * The declared Press Officer admission for a dispatch: the console is the Press
+ * post held with no core station and matching the session's Press holder. The
+ * Press toggle and gameplay phase stay before the receipt, so a retry is refused
+ * once Press is disabled or the session closes, as before.
+ */
+function pressDispatchAdmission(
+  action: 'publishPressDispatch' | 'dismissPressDispatch',
+  uid: string,
+  player: DocumentSnapshot,
+  session: DocumentSnapshot,
+  refusal: string,
+  current: number,
+  staleMessage: string,
+  gameplayGate: () => void,
+) {
+  const holder = session.get('pressHolderUid');
+  return {
+    action,
+    actor: {
+      uid,
+      player,
+      consoleHolderUid: player.get('activeConsoleRoleId') === 'press-officer' && !hasCoreStation(player) &&
+        (typeof holder !== 'string' || holder === uid) ? uid : undefined,
+      now: new Date(),
+    },
+    authorize: () => {
+      requirePlayerReplacementSettled(player);
+      if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      if (session.get('pressEnabled') === false) {
+        throw new HttpsError('permission-denied', 'Press is disabled.');
+      }
+      if (session.get('phase') === 'closed') {
+        throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+      }
+      gameplayGate();
+    },
+    denialWording: politicsActorWording(refusal, POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
+    revision: {
+      current,
+      stale: () => {
+        throw commandError('failed-precondition', staleMessage, 'stale-revision');
+      },
+    },
+  } as const;
+}
 
 /**
  * The Wolf Commander authority a declared active player-role path cannot
@@ -42983,7 +43060,6 @@ export const publishAdmiralDirectiveCommand = onCall<{
     instanceId: raw.instanceId as string | undefined,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(
     `sessions/${data.sessionId}/events/admiral-directive-${data.expectedRevision + 1}`,
   );
@@ -42995,83 +43071,104 @@ export const publishAdmiralDirectiveCommand = onCall<{
   };
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const player = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-      throw new HttpsError('permission-denied', 'Only the active AEGIS Admiral may publish fleet directives.');
-    }
-    await requireConsoleAuthority(tx, data.sessionId, player, 'admiral', data.instanceId);
-    const [session, receipt, event] = await Promise.all([
+    const [player, facilitatorInstance, session, event] = await Promise.all([
+      tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
+      readPresentedGmInstance(tx, data.sessionId, data.instanceId),
       tx.get(sessionRef),
-      tx.get(receiptRef),
       tx.get(eventRef),
     ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = replayBoundCommand(
-      receipt, fingerprint, isAdmiralDirectiveStateResult, 'Admiral directive',
-    );
-    if (replay) return replay;
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    requireActiveGameplayPhase(session);
-    if (session.get('phase') !== 'active') {
-      throw commandError(
-        'failed-precondition',
-        'Fleet directives are available after gameplay begins.',
-        'invalid-phase',
-      );
-    }
-    requireTurnOneForGameplay(session);
-    let current: ReturnType<typeof admiralDirectiveState>;
+    let stored: ReturnType<typeof admiralDirectiveState> | undefined;
     try {
-      current = admiralDirectiveState(session.get('admiralDirectives'));
+      stored = admiralDirectiveState(session.get('admiralDirectives'));
     } catch {
-      throw commandError(
-        'failed-precondition',
-        'Stored Admiral directive state is invalid. Ask the facilitator to recover the session.',
-        'conflict',
-      );
+      stored = undefined;
     }
-    if (current.revision !== data.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Admiral directives changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    if (event.exists) rejectLegacyEventReplay('Admiral directive');
-    const next = publishAdmiralDirective({
-      current,
-      expectedRevision: data.expectedRevision,
-      id: `admiral-directive:${data.requestId}`,
-      kind: data.kind,
-      text: data.text,
-      cycle: sessionTurn(session.get('currentTurn')),
-      publishedAt: serverTime,
-    });
-    tx.update(sessionRef, {
-      admiralDirectives: next,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(
-      eventRef,
-      buildPrivacySafeEventRecord({
-        type: 'admiral-directive',
-        payload: {
-          kind: data.kind,
-          revision: next.revision,
-          cycle: sessionTurn(session.get('currentTurn')),
-          serverTime,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'publishAdmiralDirectiveCommand',
+        actor: {
+          uid, player, facilitatorInstance, now: new Date(),
+          consoleHolderUid: shipConsoleHolderUid(player, uid, 'admiral'),
         },
-        createdAt: FieldValue.serverTimestamp(),
-      }),
-    );
-    tx.set(receiptRef, {
+        authorize: async () => {
+          await requireConsoleSpecificAuthority(tx, data.sessionId, player, 'admiral', data.instanceId);
+          if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+        },
+        denialWording: {
+          ...politicsActorWording('Only the active AEGIS Admiral may publish fleet directives.',
+            ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role']),
+          'not-console-holder': 'A role aboard this ship is required.',
+        },
+        preconditions: () => {
+          if (session.get('phase') === 'closed') {
+            throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+          }
+          requireActiveGameplayPhase(session);
+          if (session.get('phase') !== 'active') {
+            throw commandError(
+              'failed-precondition',
+              'Fleet directives are available after gameplay begins.',
+              'invalid-phase',
+            );
+          }
+          requireTurnOneForGameplay(session);
+          if (!stored) {
+            throw commandError(
+              'failed-precondition',
+              'Stored Admiral directive state is invalid. Ask the facilitator to recover the session.',
+              'conflict',
+            );
+          }
+        },
+        revision: {
+          current: stored?.revision ?? -1,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'Admiral directives changed. Wait for the live update and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
       fingerprint,
-      result: next,
+      label: 'Admiral directive',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: isAdmiralDirectiveStateResult,
+      step: (): CommandStepResult<ReturnType<typeof admiralDirectiveState>> => {
+        if (event.exists) rejectLegacyEventReplay('Admiral directive');
+        if (!stored) throw new Error('Admiral directive state passed its precondition without a value.');
+        const current = stored;
+        const next = publishAdmiralDirective({
+          current,
+          expectedRevision: data.expectedRevision,
+          id: `admiral-directive:${data.requestId}`,
+          kind: data.kind,
+          text: data.text,
+          cycle: sessionTurn(session.get('currentTurn')),
+          publishedAt: serverTime,
+        });
+        tx.update(sessionRef, {
+          admiralDirectives: next,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(
+          eventRef,
+          buildPrivacySafeEventRecord({
+            type: 'admiral-directive',
+            payload: {
+              kind: data.kind,
+              revision: next.revision,
+              cycle: sessionTurn(session.get('currentTurn')),
+              serverTime,
+            },
+            createdAt: FieldValue.serverTimestamp(),
+          }),
+        );
+        return { kind: 'commit', reply: next, writes: [] };
+      },
     });
-    return next;
+    return reply;
   });
 });
 
@@ -44109,7 +44206,6 @@ export const publishPressDispatch = onCall<{
   const dispatchId = randomUUID();
   const ref = db.doc(`sessions/${data.sessionId}`);
   const requestId = data.requestId;
-  const receiptRef = requestId ? commandReceiptRef(data.sessionId, requestId) : undefined;
   const fingerprint: CommandFingerprint | undefined = requestId ? {
     action: 'publish-press-dispatch', sessionId: data.sessionId, requestId, actorUid: uid,
     instanceId: null, expectedRevision: data.expectedRevision,
@@ -44121,43 +44217,19 @@ export const publishPressDispatch = onCall<{
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(ref),
     ]);
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role'))) ||
-        player.get('activeConsoleRoleId') !== 'press-officer' || hasCoreStation(player) ||
-        (typeof session.get('pressHolderUid') === 'string' &&
-          session.get('pressHolderUid') !== uid)) {
-      throw new HttpsError(
-        'permission-denied',
-        'Only the active Press Officer may publish a fleet dispatch.',
-      );
-    }
-    requirePlayerShipActionAuthority(player);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (session.get('pressEnabled') === false) {
-      throw new HttpsError('permission-denied', 'Press is disabled.');
-    }
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    requireActiveGameplayPhase(session);
-    const receipt = receiptRef ? await tx.get(receiptRef) : undefined;
-    if (receipt && fingerprint) {
-      const replay = replayBoundCommand(receipt, fingerprint, isPressDispatchResult, 'Press dispatch');
-      if (replay) return replay;
-    }
     const current = pressDispatchState(session.get('pressDispatch'));
-    if (current.revision !== data.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Press dispatch changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    const pressDispatch = {
-      dispatches: [
-        ...current.dispatches,
-        { id: dispatchId, text: `SNN // ${data.text}` },
-      ],
-      revision: data.expectedRevision + 1,
+    const admission = pressDispatchAdmission(
+      'publishPressDispatch', uid, player, session, 'Only the active Press Officer may publish a fleet dispatch.',
+      current.revision, 'Press dispatch changed. Wait for the live update and try again.',
+      () => requireActiveGameplayPhase(session),
+    );
+    const step = (): CommandStepResult<PressDispatchReply> => {
+      const pressDispatch = {
+        dispatches: [
+          ...current.dispatches,
+          { id: dispatchId, text: `SNN // ${data.text}` },
+        ],
+        revision: data.expectedRevision + 1,
     };
     const phase = turnPhaseState(session.get('turnPhase'));
     const turnPhase = phase?.turn === sessionTurn(session.get('currentTurn')) &&
@@ -44168,17 +44240,24 @@ export const publishPressDispatch = onCall<{
       source: 'press', priority: FLEET_TICKER_PRIORITIES.press,
       text: `SNN // ${data.text}`, tone: 'normal', gap: 'long', sourceId: dispatchId,
     }, serverTime);
-    tx.update(ref, {
+    writeFleetTickerAudit(tx, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
+    return { kind: 'commit', reply: pressDispatch, writes: [{ kind: 'update', reference: ref, fields: {
       pressDispatch,
       fleetTicker,
       ...(turnPhase ? { turnPhase } : {}),
       updatedAt: FieldValue.serverTimestamp(),
-    });
-    writeFleetTickerAudit(tx, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
-    if (receiptRef && fingerprint) {
-      tx.set(receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
-    }
-    return pressDispatch;
+    } }] };
+    };
+    const { reply } = fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'Press dispatch', createdAt: FieldValue.serverTimestamp(),
+        isReply: isPressDispatchResult, step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission, label: 'Press dispatch', step,
+        command: { sessionId: data.sessionId, actorUid: uid, expectedRevision: data.expectedRevision },
+      });
+    return reply;
   });
 });
 
@@ -44190,7 +44269,6 @@ export const dismissPressDispatch = onCall<{
   const data = requirePressDispatchDismissalRequest(request.data ?? {});
   const ref = db.doc(`sessions/${data.sessionId}`);
   const requestId = data.requestId;
-  const receiptRef = requestId ? commandReceiptRef(data.sessionId, requestId) : undefined;
   const fingerprint: CommandFingerprint | undefined = requestId ? {
     action: 'dismiss-press-dispatch', sessionId: data.sessionId, requestId, actorUid: uid,
     instanceId: null, expectedRevision: data.expectedRevision,
@@ -44202,43 +44280,19 @@ export const dismissPressDispatch = onCall<{
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(ref),
     ]);
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role'))) ||
-        player.get('activeConsoleRoleId') !== 'press-officer' || hasCoreStation(player) ||
-        (typeof session.get('pressHolderUid') === 'string' &&
-          session.get('pressHolderUid') !== uid)) {
-      throw new HttpsError(
-        'permission-denied',
-        'Only the active Press Officer may dismiss a fleet dispatch.',
-      );
-    }
-    requirePlayerShipActionAuthority(player);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (session.get('pressEnabled') === false) {
-      throw new HttpsError('permission-denied', 'Press is disabled.');
-    }
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    requireActiveGameplayPhase(session);
-    const receipt = receiptRef ? await tx.get(receiptRef) : undefined;
-    if (receipt && fingerprint) {
-      const replay = replayBoundCommand(receipt, fingerprint, isPressDispatchResult, 'Press dismissal');
-      if (replay) return replay;
-    }
     const current = pressDispatchState(session.get('pressDispatch'));
-    if (current.revision !== data.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Press dispatches changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    if (!current.dispatches.some(dispatch => dispatch.id === data.dispatchId)) {
-      throw commandError('failed-precondition', 'That press dispatch is no longer active.', 'stale-revision');
-    }
-    const pressDispatch = {
-      dispatches: current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
-      revision: data.expectedRevision + 1,
+    const admission = pressDispatchAdmission(
+      'dismissPressDispatch', uid, player, session, 'Only the active Press Officer may dismiss a fleet dispatch.',
+      current.revision, 'Press dispatches changed. Wait for the live update and try again.',
+      () => requireActiveGameplayPhase(session),
+    );
+    const step = (): CommandStepResult<PressDispatchReply> => {
+      if (!current.dispatches.some(dispatch => dispatch.id === data.dispatchId)) {
+        throw commandError('failed-precondition', 'That press dispatch is no longer active.', 'stale-revision');
+      }
+      const pressDispatch = {
+        dispatches: current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
+        revision: data.expectedRevision + 1,
     };
     const dismissedTicker = dismissFleetTickerSource(
       data.sessionId,
@@ -44257,12 +44311,20 @@ export const dismissPressDispatch = onCall<{
       ),
       serverTime,
     );
-    tx.update(ref, { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() });
     writeFleetTickerAudit(tx, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
-    if (receiptRef && fingerprint) {
-      tx.set(receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
-    }
-    return pressDispatch;
+    return { kind: 'commit', reply: pressDispatch, writes: [{ kind: 'update', reference: ref,
+      fields: { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() } }] };
+    };
+    const { reply } = fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'Press dismissal', createdAt: FieldValue.serverTimestamp(),
+        isReply: isPressDispatchResult, step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission, label: 'Press dismissal', step,
+        command: { sessionId: data.sessionId, actorUid: uid, expectedRevision: data.expectedRevision },
+      });
+    return reply;
   });
 });
 

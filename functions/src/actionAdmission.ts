@@ -739,6 +739,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Same Press Officer console check as publishPressDispatch; the dispatch must still ' +
       'be active.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and Press must ' +
+      'be enabled in a session that is open and in its gameplay phase.',
     openQuestion: 'A GM holding the press-officer console passes with no live GM instance check.',
   },
   dismissUnrestAlert: {
@@ -1375,6 +1377,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Player must operate the AEGIS Admiral console via requireConsoleAuthority (another ' +
       'AEGIS role may operate it when the AEGIS crew is not fully connected; AEGIS not in mutiny; ' +
       'pending replacement refused); GM path needs a scoped AEGIS write grant; turn one or later.',
+    handlerAuthorization: 'Before the receipt: the AEGIS console rules (a pending replacement, a ' +
+      'mutinous AEGIS, which crew member may operate the Admiral console) and, for a GM, a scoped ' +
+      'AEGIS write grant.',
   },
   publishPressDispatch: {
     actor: [
@@ -1386,6 +1391,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Caller must have activeConsoleRoleId press-officer, no core station, and match ' +
       'pressHolderUid when set; Press must be enabled; requestId is optional.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and Press must ' +
+      'be enabled in a session that is open and in its gameplay phase.',
     openQuestion: 'A GM holding the press-officer console passes with no live GM instance check, ' +
       'unlike other GM paths.',
   },
@@ -1561,6 +1568,8 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Console is the P.D.F. Colonel; pending replacement refused; caller must be in the ' +
       'expected current fleet group; Press hand-off needs Press enabled.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must still be in the expected fleet group of a session in its gameplay phase.',
   },
   releaseGmInstance: {
     actor: [['active-player', 'verified-facilitator']],
@@ -2152,6 +2161,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Inline live-instance check (role gm plus isLiveSetupGm); active gameplay phase; a ' +
       'stale revision that already matches the requested value is accepted as a no-op instead of ' +
       'refused.',
+    handlerAuthorization: 'Before the receipt: the session must be in its gameplay phase.',
   },
   setReplacementEligibility: {
     actor: [['active-player', 'verified-facilitator']],
