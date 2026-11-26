@@ -3021,7 +3021,7 @@ function navigationWithMissionCraftCommitments(
 }
 
 function publishDiscoveryProjections(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   players: readonly DocumentSnapshot[],
   navigation: NavigationState,
@@ -10246,11 +10246,14 @@ export const retargetShuttleTransit = onCall<{
           createdAt: FieldValue.serverTimestamp(),
         });
         requireMissionMovementAvailable(session, [data.shuttleId]);
-        tx.update(sessionRef, { updatedAt: FieldValue.serverTimestamp() });
-        tx.set(transitRef, toPublicShuttleTransit(result));
-        tx.set(transitChainRef, toShuttleTransitChain(result));
-        tx.create(db.doc(`sessions/${data.sessionId}/events/${proposedEventId}`), event);
-        return { kind: 'commit', reply: { ...toPublicShuttleTransit(result), sessionId: data.sessionId }, writes: [] };
+        const writes = recordCommandWrites();
+        writes.update(sessionRef, { updatedAt: FieldValue.serverTimestamp() });
+        writes.set(transitRef, toPublicShuttleTransit(result));
+        writes.set(transitChainRef, toShuttleTransitChain(result));
+        writes.create(db.doc(`sessions/${data.sessionId}/events/${proposedEventId}`), event);
+        return {
+          kind: 'commit', reply: { ...toPublicShuttleTransit(result), sessionId: data.sessionId }, writes: writes.writes,
+        };
       },
     });
     return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
@@ -17860,18 +17863,19 @@ export const shareKnownSystemDetails = onCall(async request => {
         const result: FleetKnownSystemShareReply = { status: 'committed', requestId: data.requestId,
           groupId, coordinate: data.coordinate, recipientShipIds: [...plan.recipientShipIds],
           navigationRevision: committedNavigationRevision };
+        const writes = recordCommandWrites();
         if (knowledgeChanged) {
-          tx.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(nextNavigation),
+          writes.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(nextNavigation),
             revision: committedNavigationRevision, updatedAt: FieldValue.serverTimestamp() });
-          publishDiscoveryProjections(tx, data.sessionId, players.docs, nextNavigation,
+          publishDiscoveryProjections(writes, data.sessionId, players.docs, nextNavigation,
             committedNavigationRevision, lockedNavigationChart(session), groups, true,
             { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs });
         }
-        tx.create(auditRef, { type: 'fleet-group-known-system-share', sessionId: data.sessionId,
+        writes.create(auditRef, { type: 'fleet-group-known-system-share', sessionId: data.sessionId,
           requestId: data.requestId, actorUid: uid, senderShipId, groupId, coordinate: data.coordinate,
           knownSystemFacts: discoverySystemsForCoordinates([data.coordinate]),
           recipientShipIds: [...plan.recipientShipIds], createdAt: FieldValue.serverTimestamp() });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     if (outcome !== 'replayed') return reply;
@@ -18221,13 +18225,13 @@ export const sendScoutTaxiCourier = onCall(async request => {
         if (currentNotes.some(note => note.id === data.requestId)) throw new HttpsError('failed-precondition', 'The courier note has no matching receipt.');
         const message: FleetGroupNote = { id: data.requestId, actorUid: uid,
           text: `Scout taxi from ${plan.anchorShipId}: ${plan.text}`, sentAt: new Date().toISOString() };
-        // The visit audit is created with the receipt and never overwritten, as before.
-        tx.create(auditRef, { visit: boundVisit, createdAt: FieldValue.serverTimestamp() });
         return {
           kind: 'commit',
           reply: { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId,
             targetShipId: data.targetShipId, cycle: data.expectedCycle },
           writes: [
+            // The visit audit is created with the receipt and never overwritten, as before.
+            { kind: 'create', reference: auditRef, fields: { visit: boundVisit, createdAt: FieldValue.serverTimestamp() } },
             { kind: 'set', reference: notesRef, fields: {
               groupId: plan.target.groupId, messages: [...currentNotes.slice(-19), message], updatedAt: FieldValue.serverTimestamp(),
             } },
@@ -18525,11 +18529,13 @@ export const sendScoutTaxiTransfer = onCall(async request => {
           const projectedGroups = plan.groups.map(group => transactionDocumentSnapshot(
             group.id, `sessions/${data.sessionId}/fleetGroups/${group.id}`, { ...group },
           ));
-          // The discovery projections are their own documents, written in this transaction.
-          publishDiscoveryProjections(tx, data.sessionId, projectedPlayers, navigation, nextNavigationRevision,
+          // The discovery projections are their own documents, written with the step's other writes.
+          const projections = recordCommandWrites();
+          publishDiscoveryProjections(projections, data.sessionId, projectedPlayers, navigation, nextNavigationRevision,
             lockedNavigationChart(session), plan.groups, true, {
               sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: projectedGroups,
             });
+          writes.push(...projections.writes);
         }
         writes.push(
           { kind: 'set', reference: cadenceRef, fields: route.nextCadence as unknown as Record<string, unknown> },
@@ -18543,13 +18549,14 @@ export const sendScoutTaxiTransfer = onCall(async request => {
           } },
         );
         // Created, as before: never overwrite an audit another writer stored after this read.
-        tx.create(auditRef, { type: 'fleet-group-scout-taxi-transfer', sessionId: data.sessionId, requestId: data.requestId,
+        writes.push({ kind: 'create', reference: auditRef, fields: {
+          type: 'fleet-group-scout-taxi-transfer', sessionId: data.sessionId, requestId: data.requestId,
           actorUid: uid, shuttleId: data.shuttleId, cycle: data.expectedCycle,
           sourceGroupId: plan.sourceGroupId, targetGroupId: plan.targetGroupId, targetShipId: plan.targetShipId,
           payload: data.payload, routeDistance: route.distance,
           ...(plan.kind === 'fuel' ? { sourceFuelRemaining: plan.sourceFuel, targetFuelAfter: plan.targetFuel } : {}),
           fleetPartitionRevision: partitionNextRevision,
-          createdAt: FieldValue.serverTimestamp() });
+          createdAt: FieldValue.serverTimestamp() } });
         return { kind: 'commit', reply: result, writes };
       },
     });
@@ -37077,14 +37084,14 @@ export const popShipConfetti = onCall<{
       } }];
       // A one-use signal and the GM log event are created, never overwritten, as before.
       if (reusable) signalRefs.forEach((signalRef) => writes.push({ kind: 'set', reference: signalRef, fields: event }));
-      else tx.create(signalRefs[0]!, event);
+      else writes.push({ kind: 'create', reference: signalRefs[0]!, fields: event });
       writes.push({ kind: 'delete', reference: approvalRef });
       if (shouldLogShipConfettiEvent(shipId)) {
-        tx.create(eventRef, buildPrivacySafeEventRecord({
+        writes.push({ kind: 'create', reference: eventRef, fields: buildPrivacySafeEventRecord({
           type: 'ship-confetti',
           payload: event,
           createdAt: event.createdAt,
-        }));
+        }) });
       }
       return { kind: 'commit', reply: 'fired', writes };
     };
@@ -42023,7 +42030,8 @@ export const requestScout = onCall<{
           receivingShipId,
           targetCoordinate,
         };
-        tx.create(requestRef, {
+        const writes = recordCommandWrites();
+        writes.create(requestRef, {
           type: 'scout-request', ...committed, actorUid: uid, scan,
           createdAt: FieldValue.serverTimestamp(),
         });
@@ -42031,9 +42039,9 @@ export const requestScout = onCall<{
           ...cadence,
           scans: [...cadence.scans, { requestId, actorUid: uid, scan }],
         };
-        if (cadenceSnapshot.exists) tx.set(cadenceRef, nextCadence);
-        else tx.create(cadenceRef, nextCadence);
-        return { kind: 'commit', reply: committed, writes: [] };
+        if (cadenceSnapshot.exists) writes.set(cadenceRef, nextCadence);
+        else writes.create(cadenceRef, nextCadence);
+        return { kind: 'commit', reply: committed, writes: writes.writes };
       },
     });
     if (outcome !== 'replayed') return reply;
