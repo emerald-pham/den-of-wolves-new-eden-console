@@ -5962,7 +5962,6 @@ export const confirmSetup = onCall<{
   const command = requireSetupConfirmationRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
   const requestRef = db.doc(`sessions/${command.sessionId}/setupMutationRequests/${command.requestId}`);
-  const markerRef = commandReceiptRef(command.sessionId, command.requestId);
   const eventRef = db.doc(`sessions/${command.sessionId}/events/setup-confirm-${command.requestId}`);
   const groupRef = fleetGroupRef(command.sessionId);
   const markerFingerprint: CommandFingerprint = {
@@ -5986,334 +5985,298 @@ export const confirmSetup = onCall<{
     },
   };
 
+  const fingerprint = setupCommandFingerprint(
+    command.configuration,
+    command.activeRoleIds,
+    command.expectedSetupRevision,
+    command.lockChart,
+  );
+  const setupCommand = (
+    authority: { session: DocumentSnapshot; player: DocumentSnapshot; instance: DocumentSnapshot },
+  ) => ({
+    admission: {
+      action: 'confirmSetup' as const,
+      actor: facilitatorAdmissionActor(uid, authority),
+      denialWording: FACILITATOR_INSTANCE_WORDING,
+      revision: {
+        current: setupRevision(authority.session),
+        stale: () => ({
+          status: 'stale' as const,
+          requestId: command.requestId,
+          entity: 'setup' as const,
+          expectedRevision: command.expectedSetupRevision,
+          currentRevision: setupRevision(authority.session),
+        }),
+      },
+    },
+    fingerprint: markerFingerprint,
+    label: 'setup',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null,
+    legacyRequestIds: { allowedPaths: [requestRef.path, eventRef.path] },
+    unboundRecords: [eventRef.path],
+    legacyReceipt: {
+      path: requestRef.path,
+      replay: (prior: { get(field: string): unknown }): Record<string, unknown> => {
+        if (
+          prior.get('action') !== 'confirm-setup' ||
+          prior.get('sessionId') !== command.sessionId ||
+          prior.get('actorUid') !== uid ||
+          prior.get('instanceId') !== command.instanceId
+        ) {
+          throw commandError('failed-precondition', 'This request id belongs to a different setup command.', 'conflict');
+        }
+        if (!sameSetupCommandFingerprint(prior.get('fingerprint'), fingerprint)) {
+          throw commandError('failed-precondition', 'This request id was already used for a different setup tuple.', 'conflict');
+        }
+        const reply = prior.get('reply');
+        if (typeof reply !== 'object' || reply === null) {
+          throw commandError('failed-precondition', 'This setup request has no replayable result.', 'conflict');
+        }
+        if ((reply as Record<string, unknown>).status === 'stale') return reply as Record<string, unknown>;
+        return { ...(reply as Record<string, unknown>), status: 'replayed' };
+      },
+      record: (reply: Record<string, unknown>) => ({
+        action: 'confirm-setup', requestId: command.requestId,
+        sessionId: command.sessionId, actorUid: uid, instanceId: command.instanceId,
+        fingerprint, reply,
+        createdAt: FieldValue.serverTimestamp(),
+      }),
+    },
+  });
+
   // Authenticate and resolve an exact request replay before charging the
   // bounded roster/seat scans in the authoritative transaction below.
-  const [preflightSession, preflightPlayer, preflightInstance, priorSetup, markerSetup, legacySetupEvent] = await Promise.all([
+  const [preflightSession, preflightPlayer, preflightInstance] = await Promise.all([
     sessionRef.get(),
     db.doc(`sessions/${command.sessionId}/players/${uid}`).get(),
     db.doc(`sessions/${command.sessionId}/gmInstances/${command.instanceId}`).get(),
-    requestRef.get(), markerRef.get(), eventRef.get(),
   ]);
   if (!preflightSession.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isLiveGmInstance(preflightInstance, preflightPlayer, uid)) {
-    throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-  }
-  await rejectForeignLegacyM1CommandBeforeReplay(
-    command.sessionId, command.requestId, 'setup', [requestRef.path, eventRef.path],
-  );
-  const preflightReply = (() => {
-    const prior = priorSetup;
-    const marker = markerSetup;
-    const legacyEvent = legacySetupEvent;
-    if (hasCompatibleCommandMarker(marker, markerFingerprint, 'setup') && !prior.exists) {
-      throw commandError('failed-precondition', 'This setup request has a marker without a replayable receipt.', 'conflict');
-    }
-    if (!prior.exists && legacyEvent.exists) rejectLegacyEventReplay('setup');
-    if (!prior.exists) return null;
-    if (
-      prior.get('action') !== 'confirm-setup' ||
-      prior.get('sessionId') !== command.sessionId ||
-      prior.get('actorUid') !== uid ||
-      prior.get('instanceId') !== command.instanceId
-    ) {
-      throw commandError('failed-precondition', 'This request id belongs to a different setup command.', 'conflict');
-    }
-    const expectedFingerprint = setupCommandFingerprint(
-      command.configuration,
-      command.activeRoleIds,
-      command.expectedSetupRevision,
-      command.lockChart,
-    );
-    if (!sameSetupCommandFingerprint(prior.get('fingerprint'), expectedFingerprint)) {
-      throw commandError('failed-precondition', 'This request id was already used for a different setup tuple.', 'conflict');
-    }
-    const reply = prior.get('reply');
-    if (typeof reply !== 'object' || reply === null) {
-      throw commandError('failed-precondition', 'This setup request has no replayable result.', 'conflict');
-    }
-    if (reply.status === 'stale') return reply as Record<string, unknown>;
-    return { ...(reply as Record<string, unknown>), status: 'replayed' };
-  })();
-  if (preflightReply) return preflightReply;
+  const preflight = await replayCommandReceipt(plainReads, db, setupCommand({
+    session: preflightSession, player: preflightPlayer, instance: preflightInstance,
+  }));
+  if (preflight) return preflight.reply;
   await enforceExpensiveCallableRateLimit(db, {
     callableName: 'confirmSetup', sessionId: command.sessionId, uid,
   });
 
   return db.runTransaction(async (tx) => {
-    const fingerprint = setupCommandFingerprint(
-      command.configuration,
-      command.activeRoleIds,
-      command.expectedSetupRevision,
-      command.lockChart,
-    );
-    const [prior, marker, authority, legacyEvent, storedGroup, storedNavigation, players] = await Promise.all([
-      tx.get(requestRef),
-      tx.get(markerRef),
-      requireFacilitatorInstance(tx, command.sessionId, uid, command.instanceId),
-      tx.get(eventRef),
+    const [authority, storedGroup, storedNavigation, players] = await Promise.all([
+      readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
       tx.get(groupRef),
       tx.get(navigationStateRef(command.sessionId)),
       tx.get(db.collection(`sessions/${command.sessionId}/players`)),
     ]);
     const playerDocs = Array.isArray(players?.docs) ? players.docs : [];
-    await rejectForeignLegacyM1Command(
-      tx, command.sessionId, command.requestId, 'setup', [requestRef.path, eventRef.path],
-    );
-    if (hasCompatibleCommandMarker(marker, markerFingerprint, 'setup') && !prior.exists) {
-      throw commandError('failed-precondition', 'This setup request has a marker without a replayable receipt.', 'conflict');
-    }
-    if (!prior.exists && legacyEvent.exists) rejectLegacyEventReplay('setup');
-    if (prior.exists) {
-      if (
-        prior.get('action') !== 'confirm-setup' ||
-        prior.get('sessionId') !== command.sessionId ||
-        prior.get('actorUid') !== uid ||
-        prior.get('instanceId') !== command.instanceId
-      ) {
-        throw commandError('failed-precondition', 'This request id belongs to a different setup command.', 'conflict');
-      }
-      const expectedFingerprint = setupCommandFingerprint(
-        command.configuration,
-        command.activeRoleIds,
-        command.expectedSetupRevision,
-        command.lockChart,
-      );
-      if (!sameSetupCommandFingerprint(prior.get('fingerprint'), expectedFingerprint)) {
-        throw commandError('failed-precondition', 'This request id was already used for a different setup tuple.', 'conflict');
-      }
-      const reply = prior.get('reply');
-      if (typeof reply !== 'object' || reply === null) {
-        throw commandError('failed-precondition', 'This setup request has no replayable result.', 'conflict');
-      }
-      if (reply.status === 'stale') return reply;
-      return { ...(reply as Record<string, unknown>), status: 'replayed' };
-    }
-    if (setupRevision(authority.session) !== command.expectedSetupRevision) {
-      const reply = {
-        status: 'stale' as const,
-        requestId: command.requestId,
-        entity: 'setup' as const,
-        expectedRevision: command.expectedSetupRevision,
-        currentRevision: setupRevision(authority.session),
-      };
-      tx.set(requestRef, {
-        action: 'confirm-setup', requestId: command.requestId,
-        sessionId: command.sessionId, actorUid: uid, instanceId: command.instanceId,
-        fingerprint, reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-    requireCastingWindow(authority.session);
-    requireVesselModeUnchanged(authority.session, command.configuration);
-    if (authority.session.get('chartSelectionLocked') === true &&
-        canonicalSetupForSession(authority.session, sessionActiveRoleIds(authority.session)).chartId !== command.configuration.chartId) {
-      throw commandError('failed-precondition', 'The star chart is locked.', 'conflict');
-    }
-    const currentRoleIds = sessionActiveRoleIds(authority.session);
-    const setup = canonicalSessionSetup(command.configuration, command.activeRoleIds);
-    const currentActiveVesselIds = activeVesselIdsForSession(authority.session);
-    const storedDockings = authority.session.get('shuttleDockings');
-    const rawCurrentDockings = Array.isArray(storedDockings)
-      ? storedDockings as Array<typeof INITIAL_SHUTTLE_DOCKINGS[number]>
-      : initialShuttleDockingsForRoles(currentRoleIds);
-    // Validate the persisted tuple before projection filtering can hide a
-    // moved craft whose current host is being removed from the next roster.
-    if (!shuttleDockingsAreParked(rawCurrentDockings, currentActiveVesselIds) ||
-        !shuttleDockingsMatchRoleOwnedCraft(currentRoleIds, rawCurrentDockings)) {
-      throw commandError(
-        'failed-precondition',
-        'The selected setup has malformed craft docking state.',
-        'malformed-input',
-      );
-    }
-    const nextActiveVessels = new Set(setup.activeVesselIds);
-    const nextEnabledShuttleIds = new Set(roleOwnedCraftForRoles(command.activeRoleIds)
-      .filter((craft) => craft.kind === 'shuttle')
-      .map((craft) => craft.id));
-    if (rawCurrentDockings.some((docking) =>
-      docking.shuttleId !== 'snn-press-shuttle' &&
-      nextEnabledShuttleIds.has(docking.shuttleId) &&
-      !nextActiveVessels.has(docking.shipId))) {
-      throw commandError(
-        'failed-precondition',
-        'The selected setup removes a host for an enabled craft; relocate it before changing the roster.',
-        'conflict',
-      );
-    }
-    await reconcileStableSeats(tx, command.sessionId, currentRoleIds, command.activeRoleIds);
-    const nextGroup = ensureInitialFleetGroup(
-      tx,
-      command.sessionId,
-      setup.activeVesselIds,
-      activeFleetGroupMemberUids(playerDocs),
-      storedGroup,
-      playerDocs,
-    );
-    const nextActiveVesselIds = setup.activeVesselIds;
-    const nextShipResources = reconcileActiveVesselMap(
-      authority.session.get('shipResources'),
-      currentActiveVesselIds,
-      nextActiveVesselIds,
-      shipResources,
-      INITIAL_SHIP_RESOURCES,
-    );
-    const nextShipUnrest = reconcileActiveVesselMap(
-      authority.session.get('shipUnrest'),
-      currentActiveVesselIds,
-      nextActiveVesselIds,
-      shipUnrest,
-      Object.fromEntries(nextActiveVesselIds.map((shipId) => [shipId, 0])),
-    );
-    const nextShipSurvivors = reconcileActiveVesselMap(
-      authority.session.get('shipSurvivors'),
-      currentActiveVesselIds,
-      nextActiveVesselIds,
-      (value) => activeShipSurvivors(value, Object.keys(INITIAL_SHIP_SURVIVORS)),
-      INITIAL_SHIP_SURVIVORS,
-    );
-    const currentNavigation = navigationStateForSession(
-      storedNavigation,
-      authority.session,
-      currentActiveVesselIds,
-    );
-    const nextShipGalacticCoordinates = reconcileActiveVesselMap(
-      currentNavigation.shipGalacticCoordinates,
-      currentActiveVesselIds,
-      nextActiveVesselIds,
-      shipGalacticCoordinates,
-      INITIAL_SHIP_GALACTIC_COORDINATES,
-    );
-    const nextShipNavigationLogs = reconcileActiveVesselMap(
-      currentNavigation.shipNavigationLogs,
-      currentActiveVesselIds,
-      nextActiveVesselIds,
-      shipNavigationLogs,
-      INITIAL_SHIP_NAVIGATION_LOGS,
-    );
-    const nextShipConsoleLocks = reconcileActiveVesselMap(
-      authority.session.get('shipConsoleLocks'),
-      currentActiveVesselIds,
-      nextActiveVesselIds,
-      shipConsoleLocks,
-      INITIAL_SHIP_CONSOLE_LOCKS,
-    );
-    const nextShipJumpStates = reconcileActiveVesselMap(
-      authority.session.get('shipJumpStates'),
-      currentActiveVesselIds,
-      nextActiveVesselIds,
-      shipJumpStates,
-      INITIAL_SHIP_JUMP_STATES,
-    );
-    const retainedDockings = activeShuttleDockingsForVessels(rawCurrentDockings, nextActiveVesselIds)
-      .filter((docking) => nextEnabledShuttleIds.has(docking.shuttleId));
-    const seededDockings = initialShuttleDockingsForRoles(setup.activeRoleIds);
-    const retainedByShuttleId = new Map(retainedDockings.map((docking) => [docking.shuttleId, docking]));
-    const seededShuttleIds = new Set(seededDockings.map((docking) => docking.shuttleId));
-    const nextDockings = [
-      ...seededDockings.map((docking) => docking.shuttleId === 'snn-press-shuttle'
-        ? docking
-        : retainedByShuttleId.get(docking.shuttleId) ?? docking),
-      ...retainedDockings.filter((docking) => !seededShuttleIds.has(docking.shuttleId)),
-    ];
-    const storedVisits = authority.session.get('shuttleVisitLog') as Array<{ shuttleId: string }> | undefined;
-    const nextVisits = storedVisits
-      ? [...activeShuttleVisitsForDockings(
-        storedVisits,
-        nextDockings.filter((docking) => docking.shuttleId !== 'snn-press-shuttle'),
-      )]
-      : [];
-    const existingVisitShuttles = new Set(nextVisits.map((visit) => visit.shuttleId));
-    for (const visit of initialShuttleVisitsForDockings(nextDockings)) {
-      if (!existingVisitShuttles.has(visit.shuttleId)) nextVisits.push(visit);
-    }
-    const nextCraftManifest = roleOwnedCraftManifestForSetup(
-      setup.activeRoleIds,
-      vesselModeForConfiguration(setup),
-    );
-    const nextStartingCraftManifest = craftStartingManifestForSetup(
-      setup.activeRoleIds,
-      vesselModeForConfiguration(setup),
-      nextDockings,
-    );
-    if (!shuttleDockingsAreParked(nextDockings, nextActiveVesselIds) ||
-        !shuttleDockingsMatchRoleOwnedCraft(command.activeRoleIds, nextDockings)) {
-      throw commandError(
-        'failed-precondition',
-        'The selected setup has unresolved craft starting hosts.',
-        'malformed-input',
-      );
-    }
-    const reply = {
-      status: 'committed' as const,
-      setupConfirmed: true,
-      chartSelectionLocked: authority.session.get('chartSelectionLocked') === true || command.lockChart,
-      requestId: command.requestId,
-      setupRevision: command.expectedSetupRevision + 1,
-      setup,
-      activeRoleIds: [...setup.activeRoleIds],
-      activeVesselIds: [...setup.activeVesselIds],
-    };
-    tx.update(sessionRef, {
-      ...setupWriteFields(setup),
-      setupConfirmed: true,
-      chartSelectionLocked: reply.chartSelectionLocked,
-      shipResources: nextShipResources,
-      shipUnrest: nextShipUnrest,
-      shipSurvivors: nextShipSurvivors,
-      shipGalacticCoordinates: removeLegacyNavigationField(),
-      shipNavigationLogs: removeLegacyNavigationField(),
-      shipConsoleLocks: nextShipConsoleLocks,
-      shipJumpStates: nextShipJumpStates,
-      shuttleDockings: nextDockings,
-      shuttleVisitLog: nextVisits,
-      setupRevision: reply.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    const nextNavigation = navigationState({
-      shipGalacticCoordinates: nextShipGalacticCoordinates,
-      shipNavigationLogs: nextShipNavigationLogs,
-      systemHistory: currentNavigation.systemHistory,
-      pursuitGroups: currentNavigation.pursuitGroups,
-    }, nextActiveVesselIds);
-    tx.set(navigationStateRef(command.sessionId), {
-      ...navigationProjectionFields(nextNavigation),
-      revision: reply.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    publishDiscoveryProjections(
-      tx, command.sessionId, playerDocs, nextNavigation, reply.setupRevision,
-      command.configuration.chartId, [nextGroup], false,
-      {
-        sessionSnapshot: authority.session,
-        navigationSnapshot: storedNavigation,
-        fleetGroupSnapshots: [storedGroup],
+    const { reply: committedReply } = await runCommandReceipt(tx, db, {
+      ...setupCommand(authority),
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        requireCastingWindow(authority.session);
+        requireVesselModeUnchanged(authority.session, command.configuration);
+        if (authority.session.get('chartSelectionLocked') === true &&
+            canonicalSetupForSession(authority.session, sessionActiveRoleIds(authority.session)).chartId !== command.configuration.chartId) {
+          throw commandError('failed-precondition', 'The star chart is locked.', 'conflict');
+        }
+        const currentRoleIds = sessionActiveRoleIds(authority.session);
+        const setup = canonicalSessionSetup(command.configuration, command.activeRoleIds);
+        const currentActiveVesselIds = activeVesselIdsForSession(authority.session);
+        const storedDockings = authority.session.get('shuttleDockings');
+        const rawCurrentDockings = Array.isArray(storedDockings)
+          ? storedDockings as Array<typeof INITIAL_SHUTTLE_DOCKINGS[number]>
+          : initialShuttleDockingsForRoles(currentRoleIds);
+        // Validate the persisted tuple before projection filtering can hide a
+        // moved craft whose current host is being removed from the next roster.
+        if (!shuttleDockingsAreParked(rawCurrentDockings, currentActiveVesselIds) ||
+            !shuttleDockingsMatchRoleOwnedCraft(currentRoleIds, rawCurrentDockings)) {
+          throw commandError(
+            'failed-precondition',
+            'The selected setup has malformed craft docking state.',
+            'malformed-input',
+          );
+        }
+        const nextActiveVessels = new Set(setup.activeVesselIds);
+        const nextEnabledShuttleIds = new Set(roleOwnedCraftForRoles(command.activeRoleIds)
+          .filter((craft) => craft.kind === 'shuttle')
+          .map((craft) => craft.id));
+        if (rawCurrentDockings.some((docking) =>
+          docking.shuttleId !== 'snn-press-shuttle' &&
+          nextEnabledShuttleIds.has(docking.shuttleId) &&
+          !nextActiveVessels.has(docking.shipId))) {
+          throw commandError(
+            'failed-precondition',
+            'The selected setup removes a host for an enabled craft; relocate it before changing the roster.',
+            'conflict',
+          );
+        }
+        await reconcileStableSeats(tx, command.sessionId, currentRoleIds, command.activeRoleIds);
+        const nextGroup = ensureInitialFleetGroup(
+          tx,
+          command.sessionId,
+          setup.activeVesselIds,
+          activeFleetGroupMemberUids(playerDocs),
+          storedGroup,
+          playerDocs,
+        );
+        const nextActiveVesselIds = setup.activeVesselIds;
+        const nextShipResources = reconcileActiveVesselMap(
+          authority.session.get('shipResources'),
+          currentActiveVesselIds,
+          nextActiveVesselIds,
+          shipResources,
+          INITIAL_SHIP_RESOURCES,
+        );
+        const nextShipUnrest = reconcileActiveVesselMap(
+          authority.session.get('shipUnrest'),
+          currentActiveVesselIds,
+          nextActiveVesselIds,
+          shipUnrest,
+          Object.fromEntries(nextActiveVesselIds.map((shipId) => [shipId, 0])),
+        );
+        const nextShipSurvivors = reconcileActiveVesselMap(
+          authority.session.get('shipSurvivors'),
+          currentActiveVesselIds,
+          nextActiveVesselIds,
+          (value) => activeShipSurvivors(value, Object.keys(INITIAL_SHIP_SURVIVORS)),
+          INITIAL_SHIP_SURVIVORS,
+        );
+        const currentNavigation = navigationStateForSession(
+          storedNavigation,
+          authority.session,
+          currentActiveVesselIds,
+        );
+        const nextShipGalacticCoordinates = reconcileActiveVesselMap(
+          currentNavigation.shipGalacticCoordinates,
+          currentActiveVesselIds,
+          nextActiveVesselIds,
+          shipGalacticCoordinates,
+          INITIAL_SHIP_GALACTIC_COORDINATES,
+        );
+        const nextShipNavigationLogs = reconcileActiveVesselMap(
+          currentNavigation.shipNavigationLogs,
+          currentActiveVesselIds,
+          nextActiveVesselIds,
+          shipNavigationLogs,
+          INITIAL_SHIP_NAVIGATION_LOGS,
+        );
+        const nextShipConsoleLocks = reconcileActiveVesselMap(
+          authority.session.get('shipConsoleLocks'),
+          currentActiveVesselIds,
+          nextActiveVesselIds,
+          shipConsoleLocks,
+          INITIAL_SHIP_CONSOLE_LOCKS,
+        );
+        const nextShipJumpStates = reconcileActiveVesselMap(
+          authority.session.get('shipJumpStates'),
+          currentActiveVesselIds,
+          nextActiveVesselIds,
+          shipJumpStates,
+          INITIAL_SHIP_JUMP_STATES,
+        );
+        const retainedDockings = activeShuttleDockingsForVessels(rawCurrentDockings, nextActiveVesselIds)
+          .filter((docking) => nextEnabledShuttleIds.has(docking.shuttleId));
+        const seededDockings = initialShuttleDockingsForRoles(setup.activeRoleIds);
+        const retainedByShuttleId = new Map(retainedDockings.map((docking) => [docking.shuttleId, docking]));
+        const seededShuttleIds = new Set(seededDockings.map((docking) => docking.shuttleId));
+        const nextDockings = [
+          ...seededDockings.map((docking) => docking.shuttleId === 'snn-press-shuttle'
+            ? docking
+            : retainedByShuttleId.get(docking.shuttleId) ?? docking),
+          ...retainedDockings.filter((docking) => !seededShuttleIds.has(docking.shuttleId)),
+        ];
+        const storedVisits = authority.session.get('shuttleVisitLog') as Array<{ shuttleId: string }> | undefined;
+        const nextVisits = storedVisits
+          ? [...activeShuttleVisitsForDockings(
+            storedVisits,
+            nextDockings.filter((docking) => docking.shuttleId !== 'snn-press-shuttle'),
+          )]
+          : [];
+        const existingVisitShuttles = new Set(nextVisits.map((visit) => visit.shuttleId));
+        for (const visit of initialShuttleVisitsForDockings(nextDockings)) {
+          if (!existingVisitShuttles.has(visit.shuttleId)) nextVisits.push(visit);
+        }
+        const nextCraftManifest = roleOwnedCraftManifestForSetup(
+          setup.activeRoleIds,
+          vesselModeForConfiguration(setup),
+        );
+        const nextStartingCraftManifest = craftStartingManifestForSetup(
+          setup.activeRoleIds,
+          vesselModeForConfiguration(setup),
+          nextDockings,
+        );
+        if (!shuttleDockingsAreParked(nextDockings, nextActiveVesselIds) ||
+            !shuttleDockingsMatchRoleOwnedCraft(command.activeRoleIds, nextDockings)) {
+          throw commandError(
+            'failed-precondition',
+            'The selected setup has unresolved craft starting hosts.',
+            'malformed-input',
+          );
+        }
+        const reply = {
+          status: 'committed' as const,
+          setupConfirmed: true,
+          chartSelectionLocked: authority.session.get('chartSelectionLocked') === true || command.lockChart,
+          requestId: command.requestId,
+          setupRevision: command.expectedSetupRevision + 1,
+          setup,
+          activeRoleIds: [...setup.activeRoleIds],
+          activeVesselIds: [...setup.activeVesselIds],
+        };
+        tx.update(sessionRef, {
+          ...setupWriteFields(setup),
+          setupConfirmed: true,
+          chartSelectionLocked: reply.chartSelectionLocked,
+          shipResources: nextShipResources,
+          shipUnrest: nextShipUnrest,
+          shipSurvivors: nextShipSurvivors,
+          shipGalacticCoordinates: removeLegacyNavigationField(),
+          shipNavigationLogs: removeLegacyNavigationField(),
+          shipConsoleLocks: nextShipConsoleLocks,
+          shipJumpStates: nextShipJumpStates,
+          shuttleDockings: nextDockings,
+          shuttleVisitLog: nextVisits,
+          setupRevision: reply.setupRevision,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        const nextNavigation = navigationState({
+          shipGalacticCoordinates: nextShipGalacticCoordinates,
+          shipNavigationLogs: nextShipNavigationLogs,
+          systemHistory: currentNavigation.systemHistory,
+          pursuitGroups: currentNavigation.pursuitGroups,
+        }, nextActiveVesselIds);
+        tx.set(navigationStateRef(command.sessionId), {
+          ...navigationProjectionFields(nextNavigation),
+          revision: reply.setupRevision,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        publishDiscoveryProjections(
+          tx, command.sessionId, playerDocs, nextNavigation, reply.setupRevision,
+          command.configuration.chartId, [nextGroup], false,
+          {
+            sessionSnapshot: authority.session,
+            navigationSnapshot: storedNavigation,
+            fleetGroupSnapshots: [storedGroup],
+          },
+        );
+        tx.set(db.doc(`sessions/${command.sessionId}/craftOwnership/manifest`), {
+          ...nextCraftManifest,
+          startingCraft: nextStartingCraftManifest,
+          setupRevision: reply.setupRevision,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'setup-confirm',
+          payload: {
+            action: 'confirm-setup', requestId: command.requestId,
+            actorUid: uid, instanceId: command.instanceId, revision: reply.setupRevision,
+            activeRoleIds: [...setup.activeRoleIds],
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply, writes: [] };
       },
-    );
-    tx.set(db.doc(`sessions/${command.sessionId}/craftOwnership/manifest`), {
-      ...nextCraftManifest,
-      startingCraft: nextStartingCraftManifest,
-      setupRevision: reply.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'setup-confirm',
-      payload: {
-        action: 'confirm-setup', requestId: command.requestId,
-        actorUid: uid, instanceId: command.instanceId, revision: reply.setupRevision,
-        activeRoleIds: [...setup.activeRoleIds],
-      },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(requestRef, {
-      action: 'confirm-setup', requestId: command.requestId,
-      sessionId: command.sessionId, actorUid: uid, instanceId: command.instanceId,
-      fingerprint, reply,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    return reply;
+    return committedReply;
   });
 });
 
@@ -6672,6 +6635,24 @@ function startLoyaltyRecord(
 }
 
 /** Start a ready casting roster exactly once through an active facilitator. */
+/** The session's GM instances as the start readiness check sees them. */
+function startGmInstances(
+  instances: readonly DocumentSnapshot[],
+  connectedPlayerDocs: readonly DocumentSnapshot[],
+) {
+  return instances.map((instance) => {
+    const owner = connectedPlayerDocs.find((player) => player.id === instance.get('uid'));
+    const storedLastSeen = gmInstanceLeaseTimestamp(instance);
+    return {
+      id: instance.id,
+      uid: typeof instance.get('uid') === 'string' ? instance.get('uid') as string : '',
+      connected: instance.get('connected') !== false && owner?.get('role') === 'gm',
+      lastSeenAt: storedLastSeen,
+      responsibilities: normalizedResponsibilities(instance),
+    };
+  });
+}
+
 export const startGame = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -6689,7 +6670,6 @@ export const startGame = onCall<{
   };
   const sessionRef = db.doc(`sessions/${start.sessionId}`);
   const startRequestRef = db.doc(`sessionStartRequests/${start.sessionId}_${start.requestId}`);
-  const markerRef = commandReceiptRef(start.sessionId, start.requestId);
   const eventRef = db.doc(`sessions/${start.sessionId}/events/start-${start.requestId}`);
   const playersRef = db.collection(`sessions/${start.sessionId}/players`);
   const instancesRef = db.collection(`sessions/${start.sessionId}/gmInstances`);
@@ -6708,39 +6688,68 @@ export const startGame = onCall<{
     expectedRevision: start.expectedSetupRevision,
     payload: {},
   };
-  const [preflightSession, preflightPlayer, preflightInstance, priorStart, markerStart, legacyStartEvent] = await Promise.all([
+  const startRecord = (reply: Record<string, unknown>) => ({
+    sessionId: start.sessionId,
+    requestId: start.requestId,
+    actorUid: uid,
+    instanceId: start.instanceId,
+    expectedSetupRevision: start.expectedSetupRevision,
+    fingerprint,
+    reply,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+  const startCommand = (
+    authority: { session: DocumentSnapshot; player: DocumentSnapshot; instance: DocumentSnapshot },
+  ) => ({
+    admission: {
+      action: 'startGame' as const,
+      actor: facilitatorAdmissionActor(uid, authority),
+      denialWording: FACILITATOR_INSTANCE_WORDING,
+      revision: {
+        current: setupRevision(authority.session),
+        stale: (): Record<string, unknown> => ({
+          status: 'stale' as const,
+          sessionId: start.sessionId,
+          requestId: start.requestId,
+          expectedSetupRevision: start.expectedSetupRevision,
+          currentSetupRevision: setupRevision(authority.session),
+        }),
+      },
+    },
+    fingerprint: markerFingerprint,
+    label: 'start',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null,
+    legacyRequestIds: { allowedPaths: [startRequestRef.path, eventRef.path] },
+    unboundRecords: [eventRef.path],
+    legacyReceipt: {
+      path: startRequestRef.path,
+      replay: (prior: { get(field: string): unknown }): Record<string, unknown> => {
+        if (!sameStartRequestFingerprint(prior.get('fingerprint'), fingerprint)) {
+          throw commandError('failed-precondition', 'This request id was already used for a different start payload or actor.', 'conflict');
+        }
+        const result = prior.get('reply');
+        if (typeof result !== 'object' || result === null) {
+          throw commandError('failed-precondition', 'This start request has no replayable result.', 'conflict');
+        }
+        if ((result as Record<string, unknown>).status === 'stale') return result as Record<string, unknown>;
+        // A replay is the same committed result with a truthful disposition.
+        // Never recompute private identities, clocks, or setup writes here.
+        return { ...(result as Record<string, unknown>), status: 'replayed' };
+      },
+      record: startRecord,
+    },
+  });
+  const [preflightSession, preflightPlayer, preflightInstance] = await Promise.all([
     sessionRef.get(),
     db.doc(`sessions/${start.sessionId}/players/${uid}`).get(),
     db.doc(`sessions/${start.sessionId}/gmInstances/${start.instanceId}`).get(),
-    startRequestRef.get(), markerRef.get(), eventRef.get(),
   ]);
   if (!preflightSession.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isLiveGmInstance(preflightInstance, preflightPlayer, uid)) {
-    throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-  }
-  await rejectForeignLegacyM1CommandBeforeReplay(
-    start.sessionId, start.requestId, 'start', [startRequestRef.path, eventRef.path],
-  );
-  const preflightReply = (() => {
-    const prior = priorStart;
-    const marker = markerStart;
-    const legacyEvent = legacyStartEvent;
-    if (hasCompatibleCommandMarker(marker, markerFingerprint, 'start') && !prior.exists) {
-      throw commandError('failed-precondition', 'This start request has a marker without a replayable receipt.', 'conflict');
-    }
-    if (!prior.exists && legacyEvent.exists) rejectLegacyEventReplay('start');
-    if (!prior.exists) return null;
-    if (!sameStartRequestFingerprint(prior.get('fingerprint'), fingerprint)) {
-      throw commandError('failed-precondition', 'This request id was already used for a different start payload or actor.', 'conflict');
-    }
-    const result = prior.get('reply');
-    if (typeof result !== 'object' || result === null) {
-      throw commandError('failed-precondition', 'This start request has no replayable result.', 'conflict');
-    }
-    if ((result as Record<string, unknown>).status === 'stale') return result as Record<string, unknown>;
-    return { ...(result as Record<string, unknown>), status: 'replayed' };
-  })();
-  if (preflightReply) return preflightReply;
+  const preflight = await replayCommandReceipt(plainReads, db, startCommand({
+    session: preflightSession, player: preflightPlayer, instance: preflightInstance,
+  }));
+  if (preflight) return preflight.reply;
   await enforceExpensiveCallableRateLimit(db, {
     callableName: 'startGame', sessionId: start.sessionId, uid,
   });
@@ -6749,472 +6758,414 @@ export const startGame = onCall<{
   let candidateMissionDeck: MissionDeckState | undefined;
 
   return db.runTransaction(async (tx) => {
-    const [prior, marker, authority, players, instances, seats, secrets, legacyEvent, craftOwnershipManifest, census, missionDeckSnapshot, storedGroup] = await Promise.all([
-      tx.get(startRequestRef),
-      tx.get(markerRef),
-      requireFacilitatorInstance(tx, start.sessionId, uid, start.instanceId),
+    const [authority, players, instances, seats, secrets, craftOwnershipManifest, census, missionDeckSnapshot, storedGroup] = await Promise.all([
+      readFacilitatorActor(tx, start.sessionId, uid, start.instanceId),
       tx.get(playersRef),
       tx.get(instancesRef),
       tx.get(seatsRef),
       tx.get(secretsRef),
-      tx.get(eventRef),
       tx.get(craftOwnershipManifestRef),
       tx.get(censusRef),
       tx.get(missionDeckRef),
       tx.get(fleetGroupRefForStart),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, start.sessionId, start.requestId, 'start', [startRequestRef.path, eventRef.path],
-    );
-    if (hasCompatibleCommandMarker(marker, markerFingerprint, 'start') && !prior.exists) {
-      throw commandError('failed-precondition', 'This start request has a marker without a replayable receipt.', 'conflict');
-    }
-    if (!prior.exists && legacyEvent.exists) rejectLegacyEventReplay('start');
-    if (prior.exists) {
-      if (!sameStartRequestFingerprint(prior.get('fingerprint'), fingerprint)) {
-        throw commandError('failed-precondition', 'This request id was already used for a different start payload or actor.', 'conflict');
-      }
-      const result = prior.get('reply');
-      if (typeof result === 'object' && result !== null) {
-        if ((result as Record<string, unknown>).status === 'stale') return result;
-        // A replay is the same committed result with a truthful disposition.
-        // Never recompute private identities, clocks, or setup writes here.
-        return { ...(result as Record<string, unknown>), status: 'replayed' };
-      }
-      throw commandError('failed-precondition', 'This start request has no replayable result.', 'conflict');
-    }
-    if (setupRevision(authority.session) !== start.expectedSetupRevision) {
-      const reply = {
-        status: 'stale' as const,
-        sessionId: start.sessionId,
-        requestId: start.requestId,
-        expectedSetupRevision: start.expectedSetupRevision,
-        currentSetupRevision: setupRevision(authority.session),
-      };
-      tx.set(startRequestRef, {
-        sessionId: start.sessionId,
-        requestId: start.requestId,
-        actorUid: uid,
-        instanceId: start.instanceId,
-        expectedSetupRevision: start.expectedSetupRevision,
-        fingerprint,
-        reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-    const persistedMissionDeck = missionDeckSnapshot.exists
-      ? parseMissionDeckState(missionDeckSnapshot.data())
-      : null;
-    if (missionDeckSnapshot.exists && !persistedMissionDeck) {
-      throw commandError('failed-precondition', 'Start blocked: mission-deck.', 'conflict');
-    }
-    requireCastingWindow(authority.session);
-    const persistedActiveRoleIds = authority.session.get('activeRoleIds');
-    const activeRoleIds = Array.isArray(persistedActiveRoleIds)
-      ? configuredRoleIds(authority.session)
-      : [];
-    const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
-    const expectedCraftManifest = roleOwnedCraftManifestForSetup(
-      lockedSetup.activeRoleIds,
-      vesselModeForConfiguration(lockedSetup),
-    );
-    if (craftOwnershipManifest.exists &&
-        !roleOwnedCraftManifestMatches(craftOwnershipManifest.data(), expectedCraftManifest)) {
-      throw commandError(
-        'failed-precondition',
-        'Start blocked: craft-ownership.',
-        'conflict',
-      );
-    }
-    const connectedPlayerDocs = players.docs.filter(isActivePlayer);
-    const connectedPlayers = connectedPlayerDocs.map((player) => player.id);
-    const activePressHolders = connectedPlayerDocs.filter(isAuthoritativePressHolder);
-    const storedPressHolderUid = authority.session.get('pressHolderUid');
-    const pressPlayerUids = activePressHolders.map((player) => player.id);
-    const facilitatorPlayerUids = connectedPlayerDocs
-      .filter((player) => player.get('role') === 'gm')
-      .map((player) => player.id);
-    const assignments = players.docs.flatMap((player) => {
-      const roleId = player.get('assignedRoleId');
-      return typeof roleId === 'string' ? [{ uid: player.id, roleId }] : [];
-    });
-    const pressEnabled = authority.session.get('pressEnabled') !== false;
-    const claimedPressPlayerUids = pressEnabled && pressPlayerUids.length === 1 &&
-      (storedPressHolderUid === undefined || storedPressHolderUid === pressPlayerUids[0])
-      ? pressPlayerUids
-      : [];
-    const coreAssignments = assignments.filter((assignment) =>
-      assignment.roleId !== 'press-officer' && !facilitatorPlayerUids.includes(assignment.uid));
-    const holderByUid = new Map(coreAssignments.map((assignment) => [assignment.uid, assignment.roleId]));
-    for (const pressUid of claimedPressPlayerUids) holderByUid.set(pressUid, 'press-officer');
-    const holders = [...holderByUid.entries()].map(([holderUid, roleId]) => ({ uid: holderUid, roleId }));
-    const loyaltySecrets = secrets.docs.filter((secret) => secret.id.startsWith('loyalty-'));
-    const loyaltyUids = loyaltySecrets.map((secret) => secret.id.slice('loyalty-'.length));
-    const rawSeatDocuments = (seats.docs ?? []).map((seat) => ({
-      id: seat.id,
-      roleId: seat.get('roleId'),
-      label: seat.get('label'),
-      factionId: seat.get('factionId'),
-      status: seat.get('status'),
-      holderUid: seat.get('holderUid'),
-      claimedAt: seat.get('claimedAt'),
-    }));
-    const seatDocuments = rawSeatDocuments.filter((seat): seat is {
-      id: string; roleId: string; label: string; factionId: string;
-      status: 'open' | 'claimed' | 'locked'; holderUid: string | null;
-      claimedAt: string | number | Date | null | undefined;
-    } => typeof seat.roleId === 'string' &&
-      typeof seat.label === 'string' && typeof seat.factionId === 'string' &&
-      (seat.status === 'open' || seat.status === 'claimed' || seat.status === 'locked') &&
-      (typeof seat.holderUid === 'string' || seat.holderUid === null));
-    const playerSeatPointers = connectedPlayerDocs
-      .filter((player) => !facilitatorPlayerUids.includes(player.id) && !pressPlayerUids.includes(player.id))
-      .map((player) => ({ uid: player.id, seatId: typeof player.get('seatId') === 'string' ? player.get('seatId') : null }));
-    const liveGmInstances = instances.docs.map((instance) => {
-      const owner = connectedPlayerDocs.find((player) => player.id === instance.get('uid'));
-      const storedLastSeen = gmInstanceLeaseTimestamp(instance);
-      return {
-        id: instance.id,
-        uid: typeof instance.get('uid') === 'string' ? instance.get('uid') as string : '',
-        connected: instance.get('connected') !== false && owner?.get('role') === 'gm',
-        lastSeenAt: storedLastSeen,
-        responsibilities: normalizedResponsibilities(instance),
-      };
-    });
-    const playerCount = lockedSetup.playerCount;
-    const canonicalRosterIds = [...recommendedRoleIds(playerCount)];
-    const configuredVesselIds = authority.session.get('activeVesselIds');
-    const activeVesselIds = Array.isArray(configuredVesselIds)
-      ? configuredVesselIds.filter((value): value is string => typeof value === 'string')
-      : [];
-    const setupNowMs = Date.now();
-    const effectiveLiveGmInstances = liveGmInstances.filter((instance) =>
-      isLiveSetupGm(instance, setupNowMs));
-    // Older sessions stored only one printed lane on their sole GM instance.
-    // The authorized start transaction upgrades that legacy record durably so
-    // later reads do not have to infer the second lane forever.
-    if (effectiveLiveGmInstances.length === 1) {
-      const sole = instances.docs.find((instance) => instance.id === effectiveLiveGmInstances[0]?.id);
-      if (sole && !Array.isArray(sole.get('responsibilities'))) {
-        const legacyResponsibility = sole.get('responsibility');
-        tx.update(sole.ref, {
-          responsibilities: ['main', 'assistant'],
-          responsibility: legacyResponsibility === 'assistant' ? 'assistant' : 'main',
+    const { reply: startReply } = await runCommandReceipt(tx, db, {
+      ...startCommand(authority),
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const persistedMissionDeck = missionDeckSnapshot.exists
+          ? parseMissionDeckState(missionDeckSnapshot.data())
+          : null;
+        if (missionDeckSnapshot.exists && !persistedMissionDeck) {
+          throw commandError('failed-precondition', 'Start blocked: mission-deck.', 'conflict');
+        }
+        requireCastingWindow(authority.session);
+        const persistedActiveRoleIds = authority.session.get('activeRoleIds');
+        const activeRoleIds = Array.isArray(persistedActiveRoleIds)
+          ? configuredRoleIds(authority.session)
+          : [];
+        const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
+        const expectedCraftManifest = roleOwnedCraftManifestForSetup(
+          lockedSetup.activeRoleIds,
+          vesselModeForConfiguration(lockedSetup),
+        );
+        if (craftOwnershipManifest.exists &&
+            !roleOwnedCraftManifestMatches(craftOwnershipManifest.data(), expectedCraftManifest)) {
+          throw commandError(
+            'failed-precondition',
+            'Start blocked: craft-ownership.',
+            'conflict',
+          );
+        }
+        const checkedAt = new Date();
+        const connectedPlayerDocs = players.docs.filter((player) => playerRecordMeets(['active-player'], player, checkedAt));
+        const connectedPlayers = connectedPlayerDocs.map((player) => player.id);
+        const activePressHolders = connectedPlayerDocs.filter(isAuthoritativePressHolder);
+        const storedPressHolderUid = authority.session.get('pressHolderUid');
+        const pressPlayerUids = activePressHolders.map((player) => player.id);
+        const facilitatorPlayerUids = connectedPlayerDocs
+          .filter((player) => player.get('role') === 'gm')
+          .map((player) => player.id);
+        const assignments = players.docs.flatMap((player) => {
+          const roleId = player.get('assignedRoleId');
+          return typeof roleId === 'string' ? [{ uid: player.id, roleId }] : [];
         });
-      }
-    }
-    const readiness = readinessForSetup({
-      phase: String(authority.session.get('phase')),
-      setupConfirmed: authority.session.get('setupConfirmed') === true,
-      playerCount,
-      connectedPlayers,
-      assignments,
-      loyaltyUids,
-      facilitatorResponsibilities: { main: true, assistant: true },
-      activeRoleIds,
-      activeVesselIds,
-      pressPlayerUids,
-      pressEnabled: authority.session.get('pressEnabled') !== false,
-      pressHolderUid: typeof storedPressHolderUid === 'string' ? storedPressHolderUid : null,
-      facilitatorPlayerUids,
-      seatDocuments,
-      seatDocumentsComplete: seatDocuments.length === rawSeatDocuments.length,
-      playerSeatPointers,
-      gmInstances: liveGmInstances,
-      nowMs: setupNowMs,
-    });
-    if (!readiness.ready) {
-      throw commandError(
-        'failed-precondition',
-        `Start blocked: ${readiness.reasons.join(', ')}.`,
-        'conflict',
-      );
-    }
+        const pressEnabled = authority.session.get('pressEnabled') !== false;
+        const claimedPressPlayerUids = pressEnabled && pressPlayerUids.length === 1 &&
+          (storedPressHolderUid === undefined || storedPressHolderUid === pressPlayerUids[0])
+          ? pressPlayerUids
+          : [];
+        const coreAssignments = assignments.filter((assignment) =>
+          assignment.roleId !== 'press-officer' && !facilitatorPlayerUids.includes(assignment.uid));
+        const holderByUid = new Map(coreAssignments.map((assignment) => [assignment.uid, assignment.roleId]));
+        for (const pressUid of claimedPressPlayerUids) holderByUid.set(pressUid, 'press-officer');
+        const holders = [...holderByUid.entries()].map(([holderUid, roleId]) => ({ uid: holderUid, roleId }));
+        const loyaltySecrets = secrets.docs.filter((secret) => secret.id.startsWith('loyalty-'));
+        const loyaltyUids = loyaltySecrets.map((secret) => secret.id.slice('loyalty-'.length));
+        const rawSeatDocuments = (seats.docs ?? []).map((seat) => ({
+          id: seat.id,
+          roleId: seat.get('roleId'),
+          label: seat.get('label'),
+          factionId: seat.get('factionId'),
+          status: seat.get('status'),
+          holderUid: seat.get('holderUid'),
+          claimedAt: seat.get('claimedAt'),
+        }));
+        const seatDocuments = rawSeatDocuments.filter((seat): seat is {
+          id: string; roleId: string; label: string; factionId: string;
+          status: 'open' | 'claimed' | 'locked'; holderUid: string | null;
+          claimedAt: string | number | Date | null | undefined;
+        } => typeof seat.roleId === 'string' &&
+          typeof seat.label === 'string' && typeof seat.factionId === 'string' &&
+          (seat.status === 'open' || seat.status === 'claimed' || seat.status === 'locked') &&
+          (typeof seat.holderUid === 'string' || seat.holderUid === null));
+        const playerSeatPointers = connectedPlayerDocs
+          .filter((player) => !facilitatorPlayerUids.includes(player.id) && !pressPlayerUids.includes(player.id))
+          .map((player) => ({ uid: player.id, seatId: typeof player.get('seatId') === 'string' ? player.get('seatId') : null }));
+        const liveGmInstances = startGmInstances(instances.docs, connectedPlayerDocs);
+        const playerCount = lockedSetup.playerCount;
+        const canonicalRosterIds = [...recommendedRoleIds(playerCount)];
+        const configuredVesselIds = authority.session.get('activeVesselIds');
+        const activeVesselIds = Array.isArray(configuredVesselIds)
+          ? configuredVesselIds.filter((value): value is string => typeof value === 'string')
+          : [];
+        const setupNowMs = Date.now();
+        const effectiveLiveGmInstances = liveGmInstances.filter((instance) =>
+          isLiveSetupGm(instance, setupNowMs));
+        // Older sessions stored only one printed lane on their sole GM instance.
+        // The authorized start transaction upgrades that legacy record durably so
+        // later reads do not have to infer the second lane forever.
+        if (effectiveLiveGmInstances.length === 1) {
+          const sole = instances.docs.find((instance) => instance.id === effectiveLiveGmInstances[0]?.id);
+          if (sole && !Array.isArray(sole.get('responsibilities'))) {
+            const legacyResponsibility = sole.get('responsibility');
+            tx.update(sole.ref, {
+              responsibilities: ['main', 'assistant'],
+              responsibility: legacyResponsibility === 'assistant' ? 'assistant' : 'main',
+            });
+          }
+        }
+        const readiness = readinessForSetup({
+          phase: String(authority.session.get('phase')),
+          setupConfirmed: authority.session.get('setupConfirmed') === true,
+          playerCount,
+          connectedPlayers,
+          assignments,
+          loyaltyUids,
+          facilitatorResponsibilities: { main: true, assistant: true },
+          activeRoleIds,
+          activeVesselIds,
+          pressPlayerUids,
+          pressEnabled: authority.session.get('pressEnabled') !== false,
+          pressHolderUid: typeof storedPressHolderUid === 'string' ? storedPressHolderUid : null,
+          facilitatorPlayerUids,
+          seatDocuments,
+          seatDocumentsComplete: seatDocuments.length === rawSeatDocuments.length,
+          playerSeatPointers,
+          gmInstances: liveGmInstances,
+          nowMs: setupNowMs,
+        });
+        if (!readiness.ready) {
+          throw commandError(
+            'failed-precondition',
+            `Start blocked: ${readiness.reasons.join(', ')}.`,
+            'conflict',
+          );
+        }
 
-    const storedShuttleDockings = authority.session.get('shuttleDockings');
-    const currentDockingsForManifest = Array.isArray(storedShuttleDockings)
-      ? storedShuttleDockings as Array<{ shuttleId: string; shipId: string }>
-      : initialShuttleDockingsForRoles(lockedSetup.activeRoleIds);
-    const startingCraftManifest = craftStartingManifestForSetup(
-      lockedSetup.activeRoleIds,
-      vesselModeForConfiguration(lockedSetup),
-      currentDockingsForManifest,
-    );
-    if (!shuttleDockingsAreParked(currentDockingsForManifest, lockedSetup.activeVesselIds) ||
-        !shuttleDockingsMatchRoleOwnedCraft(lockedSetup.activeRoleIds, currentDockingsForManifest) ||
-        !craftStartingManifestMatches(
-          startingCraftManifest,
-          startingCraftManifest,
+        const storedShuttleDockings = authority.session.get('shuttleDockings');
+        const currentDockingsForManifest = Array.isArray(storedShuttleDockings)
+          ? storedShuttleDockings as Array<{ shuttleId: string; shipId: string }>
+          : initialShuttleDockingsForRoles(lockedSetup.activeRoleIds);
+        const startingCraftManifest = craftStartingManifestForSetup(
+          lockedSetup.activeRoleIds,
+          vesselModeForConfiguration(lockedSetup),
+          currentDockingsForManifest,
+        );
+        if (!shuttleDockingsAreParked(currentDockingsForManifest, lockedSetup.activeVesselIds) ||
+            !shuttleDockingsMatchRoleOwnedCraft(lockedSetup.activeRoleIds, currentDockingsForManifest) ||
+            !craftStartingManifestMatches(
+              startingCraftManifest,
+              startingCraftManifest,
+              lockedSetup.activeVesselIds,
+            )) {
+          throw commandError(
+            'failed-precondition',
+            'Start blocked: craft-starting-manifest.',
+            'malformed-input',
+          );
+        }
+        const startingCraftIds = new Set(startingCraftManifest.entries.map((craft) => craft.id));
+        const shuttleControl = initialShuttleControl(
+          expectedCraftManifest.roleOwnedCraft.filter((craft) => startingCraftIds.has(craft.id)),
+          holders,
+        );
+        const persistedStartingCraft = craftOwnershipManifest.exists
+          ? craftOwnershipManifest.get('startingCraft')
+          : undefined;
+        const persistedStartingCraftMatches = persistedStartingCraft !== undefined &&
+          craftStartingManifestMatches(
+            persistedStartingCraft,
+            startingCraftManifest,
+            lockedSetup.activeVesselIds,
+          );
+        const persistedStartingCraftHasLegacyPlaceholder = persistedStartingCraft !== undefined &&
+          !persistedStartingCraftMatches &&
+          craftStartingManifestHasUnresolvedHosts(persistedStartingCraft, startingCraftManifest);
+        if (persistedStartingCraft !== undefined &&
+            !persistedStartingCraftMatches && !persistedStartingCraftHasLegacyPlaceholder) {
+          throw commandError(
+            'failed-precondition',
+            'Start blocked: craft-starting-manifest.',
+            'conflict',
+          );
+        }
+
+        const routineWolf = deriveRoutineWolfAssignment({
+          playerCount,
+          occupiedCoreRoleIds: canonicalRosterIds.filter((roleId) =>
+            coreAssignments.some((assignment) => assignment.roleId === roleId)),
+          pressEnabled,
+          claimedPressRoleId: claimedPressPlayerUids.length === 1 ? 'press-officer' : null,
+          randomIndex: randomInt,
+        });
+        const explicitRecords = loyaltySecrets.map((secret) => {
+          const uidForSecret = secret.id.slice('loyalty-'.length);
+          return startLoyaltyRecord(secret, uidForSecret, holderByUid.get(uidForSecret) ?? '');
+        });
+        let loyaltyAssignments: Readonly<Record<string, { kind: LoyaltyKind; suspicion: number | null }>>;
+        let selectedWolfRoleIds = [...routineWolf.selectedRoleIds];
+        let loyaltySource: 'automatic-default' | 'explicit-preserved';
+        if (explicitRecords.length === 0 &&
+          (lockedSetup.universalArbourEnabled || lockedSetup.wolfCultEnabled)) {
+          throw commandError(
+            'failed-precondition',
+            'Start blocked: loyalties-optional-conflicting.',
+            'conflict',
+          );
+        }
+        if (explicitRecords.length === 0) {
+          loyaltyAssignments = composeDefaultLoyaltyAssignments(holders, routineWolf.selectedRoleIds, randomInt);
+          loyaltySource = 'automatic-default';
+        } else {
+          const validation = validateExplicitLoyaltySetup(holders, explicitRecords, lockedSetup);
+          if (!validation.valid) {
+            throw commandError('failed-precondition', `Start blocked: loyalties-${validation.reason}.`, 'conflict');
+          }
+          const explicitWolfRoles = holders
+            .filter((holder) => {
+              const kind = validation.assignments[holder.uid]?.kind;
+              return kind === 'wolf-agent' || kind === 'wolf-cult';
+            })
+            .map((holder) => holder.roleId);
+          if (explicitWolfRoles.length !== routineWolf.wolfCount) {
+            throw commandError('failed-precondition', 'Start blocked: loyalties-conflicting-wolf-count.', 'conflict');
+          }
+          const roleOrder = new Map(canonicalRosterIds.map((roleId, index) => [roleId, index]));
+          selectedWolfRoleIds = [...explicitWolfRoles].sort((left, right) =>
+            (roleOrder.get(left) ?? Number.MAX_SAFE_INTEGER) -
+            (roleOrder.get(right) ?? Number.MAX_SAFE_INTEGER));
+          loyaltyAssignments = validation.assignments;
+          loyaltySource = 'explicit-preserved';
+        }
+
+        // Do not draw randomness until every start precondition has passed. The
+        // candidate is still shared across callback retries and only the first
+        // successful transaction persists it.
+        const missionDeckState = persistedMissionDeck ?? (candidateMissionDeck ??=
+          missionDeckStateFromCards(shuffledMissionDeck()));
+
+        const initialGroup = ensureInitialFleetGroup(
+          tx,
+          start.sessionId,
           lockedSetup.activeVesselIds,
-        )) {
-      throw commandError(
-        'failed-precondition',
-        'Start blocked: craft-starting-manifest.',
-        'malformed-input',
-      );
-    }
-    const startingCraftIds = new Set(startingCraftManifest.entries.map((craft) => craft.id));
-    const shuttleControl = initialShuttleControl(
-      expectedCraftManifest.roleOwnedCraft.filter((craft) => startingCraftIds.has(craft.id)),
-      holders,
-    );
-    const persistedStartingCraft = craftOwnershipManifest.exists
-      ? craftOwnershipManifest.get('startingCraft')
-      : undefined;
-    const persistedStartingCraftMatches = persistedStartingCraft !== undefined &&
-      craftStartingManifestMatches(
-        persistedStartingCraft,
-        startingCraftManifest,
-        lockedSetup.activeVesselIds,
-      );
-    const persistedStartingCraftHasLegacyPlaceholder = persistedStartingCraft !== undefined &&
-      !persistedStartingCraftMatches &&
-      craftStartingManifestHasUnresolvedHosts(persistedStartingCraft, startingCraftManifest);
-    if (persistedStartingCraft !== undefined &&
-        !persistedStartingCraftMatches && !persistedStartingCraftHasLegacyPlaceholder) {
-      throw commandError(
-        'failed-precondition',
-        'Start blocked: craft-starting-manifest.',
-        'conflict',
-      );
-    }
+          activeFleetGroupMemberUids(players.docs),
+          storedGroup,
+          players.docs,
+        );
 
-    const routineWolf = deriveRoutineWolfAssignment({
-      playerCount,
-      occupiedCoreRoleIds: canonicalRosterIds.filter((roleId) =>
-        coreAssignments.some((assignment) => assignment.roleId === roleId)),
-      pressEnabled,
-      claimedPressRoleId: claimedPressPlayerUids.length === 1 ? 'press-officer' : null,
-      randomIndex: randomInt,
-    });
-    const explicitRecords = loyaltySecrets.map((secret) => {
-      const uidForSecret = secret.id.slice('loyalty-'.length);
-      return startLoyaltyRecord(secret, uidForSecret, holderByUid.get(uidForSecret) ?? '');
-    });
-    let loyaltyAssignments: Readonly<Record<string, { kind: LoyaltyKind; suspicion: number | null }>>;
-    let selectedWolfRoleIds = [...routineWolf.selectedRoleIds];
-    let loyaltySource: 'automatic-default' | 'explicit-preserved';
-    if (explicitRecords.length === 0 &&
-      (lockedSetup.universalArbourEnabled || lockedSetup.wolfCultEnabled)) {
-      throw commandError(
-        'failed-precondition',
-        'Start blocked: loyalties-optional-conflicting.',
-        'conflict',
-      );
-    }
-    if (explicitRecords.length === 0) {
-      loyaltyAssignments = composeDefaultLoyaltyAssignments(holders, routineWolf.selectedRoleIds, randomInt);
-      loyaltySource = 'automatic-default';
-    } else {
-      const validation = validateExplicitLoyaltySetup(holders, explicitRecords, lockedSetup);
-      if (!validation.valid) {
-        throw commandError('failed-precondition', `Start blocked: loyalties-${validation.reason}.`, 'conflict');
-      }
-      const explicitWolfRoles = holders
-        .filter((holder) => {
-          const kind = validation.assignments[holder.uid]?.kind;
-          return kind === 'wolf-agent' || kind === 'wolf-cult';
-        })
-        .map((holder) => holder.roleId);
-      if (explicitWolfRoles.length !== routineWolf.wolfCount) {
-        throw commandError('failed-precondition', 'Start blocked: loyalties-conflicting-wolf-count.', 'conflict');
-      }
-      const roleOrder = new Map(canonicalRosterIds.map((roleId, index) => [roleId, index]));
-      selectedWolfRoleIds = [...explicitWolfRoles].sort((left, right) =>
-        (roleOrder.get(left) ?? Number.MAX_SAFE_INTEGER) -
-        (roleOrder.get(right) ?? Number.MAX_SAFE_INTEGER));
-      loyaltyAssignments = validation.assignments;
-      loyaltySource = 'explicit-preserved';
-    }
-
-    // Do not draw randomness until every start precondition has passed. The
-    // candidate is still shared across callback retries and only the first
-    // successful transaction persists it.
-    const missionDeckState = persistedMissionDeck ?? (candidateMissionDeck ??=
-      missionDeckStateFromCards(shuffledMissionDeck()));
-
-    const initialGroup = ensureInitialFleetGroup(
-      tx,
-      start.sessionId,
-      lockedSetup.activeVesselIds,
-      activeFleetGroupMemberUids(players.docs),
-      storedGroup,
-      players.docs,
-    );
-
-    const committedSetupRevision = start.expectedSetupRevision + 1;
-    const initialPursuitGroups = { [initialGroup.id]: 2 };
-    tx.set(navigationStateRef(start.sessionId), {
-      pursuitGroups: initialPursuitGroups,
-      updatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true });
-    tx.set(gmDiscoveryProjectionRef(start.sessionId), {
-      pursuitGroups: initialPursuitGroups,
-      shipFleetGroupIds: Object.fromEntries(initialGroup.vesselIds.map((shipId) => [shipId, initialGroup.id])),
-      updatedAt: FieldValue.serverTimestamp(),
-    }, { mergeFields: ['pursuitGroups', 'shipFleetGroupIds', 'updatedAt'] });
-    for (const player of players.docs) {
-      if (!player.exists || isKickedPlayer(player)) continue;
-      tx.set(playerDiscoveryProjectionRef(start.sessionId, player.id), {
-        groupId: initialGroup.id,
-        fleetGroupVesselIds: [...initialGroup.vesselIds],
-        pursuitValue: 2,
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-    }
-    const gmUids = [...new Set(effectiveLiveGmInstances
-      .map((instance) => instance.uid))];
-    const serverTime = new Date().toISOString();
-    const setupReceipt = {
-      source: 'routine-start',
-      playerCount,
-      universalArbourEnabled: lockedSetup.universalArbourEnabled,
-      wolfCultEnabled: lockedSetup.wolfCultEnabled,
-      mode: vesselModeForConfiguration(lockedSetup),
-      rosterIds: canonicalRosterIds,
-      pressEligibility: {
-        enabled: authority.session.get('pressEnabled') !== false,
-        activeClaimCount: activePressHolders.length,
-        claimed: claimedPressPlayerUids.length === 1,
-      },
-      excludedGmCount: players.docs.filter((player) => player.get('role') === 'gm').length,
-      wolfCount: routineWolf.wolfCount,
-      wolfRule: routineWolf.rule,
-      selectedWolfRoleIds,
-      eligibleRoleIds: [...routineWolf.eligibleRoleIds],
-      orderedModifiers: [],
-      roleOwnedCraft: expectedCraftManifest.roleOwnedCraft,
-      startingCraft: startingCraftManifest,
-      resultCount: holders.length,
-      loyaltySource,
-      request: fingerprint,
-      expectedSetupRevision: start.expectedSetupRevision,
-      committedSetupRevision,
-      actorUid: uid,
-      serverTime,
-      event: 'game-started',
-    } as const;
-    for (const holder of holders) {
-      const privateBrief = serializedRoleBrief(
-        start.sessionId,
-        holder.uid,
-        holder.roleId,
-        committedSetupRevision,
-        {
-          capybaraExpansion: lockedSetup.expansion === 'capybara',
-          activeRoleIds: lockedSetup.activeRoleIds,
-        },
-      );
-      if (!privateBrief) {
-        throw commandError('failed-precondition', 'Start blocked: brief-unavailable.', 'malformed-input');
-      }
-      tx.set(db.doc(`sessions/${start.sessionId}/roleBriefs/${holder.uid}`), privateBrief);
-      if (loyaltySource === 'automatic-default') {
-        const assignment = loyaltyAssignments[holder.uid];
-        if (!assignment) throw commandError('failed-precondition', 'Start blocked: loyalties-missing-result.', 'unavailable-service');
-        tx.set(db.doc(`sessions/${start.sessionId}/secrets/loyalty-${holder.uid}`), {
-          visibleToUids: [holder.uid],
-          payload: { type: 'loyalty', ...assignment },
+        const committedSetupRevision = start.expectedSetupRevision + 1;
+        const initialPursuitGroups = { [initialGroup.id]: 2 };
+        tx.set(navigationStateRef(start.sessionId), {
+          pursuitGroups: initialPursuitGroups,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        tx.set(gmDiscoveryProjectionRef(start.sessionId), {
+          pursuitGroups: initialPursuitGroups,
+          shipFleetGroupIds: Object.fromEntries(initialGroup.vesselIds.map((shipId) => [shipId, initialGroup.id])),
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { mergeFields: ['pursuitGroups', 'shipFleetGroupIds', 'updatedAt'] });
+        for (const player of players.docs) {
+          if (!player.exists || isKickedPlayer(player)) continue;
+          tx.set(playerDiscoveryProjectionRef(start.sessionId, player.id), {
+            groupId: initialGroup.id,
+            fleetGroupVesselIds: [...initialGroup.vesselIds],
+            pursuitValue: 2,
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
+        const gmUids = [...new Set(effectiveLiveGmInstances
+          .map((instance) => instance.uid))];
+        const serverTime = new Date().toISOString();
+        const setupReceipt = {
+          source: 'routine-start',
+          playerCount,
+          universalArbourEnabled: lockedSetup.universalArbourEnabled,
+          wolfCultEnabled: lockedSetup.wolfCultEnabled,
+          mode: vesselModeForConfiguration(lockedSetup),
+          rosterIds: canonicalRosterIds,
+          pressEligibility: {
+            enabled: authority.session.get('pressEnabled') !== false,
+            activeClaimCount: activePressHolders.length,
+            claimed: claimedPressPlayerUids.length === 1,
+          },
+          excludedGmCount: players.docs.filter((player) => player.get('role') === 'gm').length,
+          wolfCount: routineWolf.wolfCount,
+          wolfRule: routineWolf.rule,
+          selectedWolfRoleIds,
+          eligibleRoleIds: [...routineWolf.eligibleRoleIds],
+          orderedModifiers: [],
+          roleOwnedCraft: expectedCraftManifest.roleOwnedCraft,
+          startingCraft: startingCraftManifest,
+          resultCount: holders.length,
+          loyaltySource,
+          request: fingerprint,
+          expectedSetupRevision: start.expectedSetupRevision,
+          committedSetupRevision,
+          actorUid: uid,
+          serverTime,
+          event: 'game-started',
+        } as const;
+        for (const holder of holders) {
+          const privateBrief = serializedRoleBrief(
+            start.sessionId,
+            holder.uid,
+            holder.roleId,
+            committedSetupRevision,
+            {
+              capybaraExpansion: lockedSetup.expansion === 'capybara',
+              activeRoleIds: lockedSetup.activeRoleIds,
+            },
+          );
+          if (!privateBrief) {
+            throw commandError('failed-precondition', 'Start blocked: brief-unavailable.', 'malformed-input');
+          }
+          tx.set(db.doc(`sessions/${start.sessionId}/roleBriefs/${holder.uid}`), privateBrief);
+          if (loyaltySource === 'automatic-default') {
+            const assignment = loyaltyAssignments[holder.uid];
+            if (!assignment) throw commandError('failed-precondition', 'Start blocked: loyalties-missing-result.', 'unavailable-service');
+            tx.set(db.doc(`sessions/${start.sessionId}/secrets/loyalty-${holder.uid}`), {
+              visibleToUids: [holder.uid],
+              payload: { type: 'loyalty', ...assignment },
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          }
+        }
+        setLoyaltyCensusEntries(
+          tx,
+          start.sessionId,
+          committedSetupRevision,
+          holders.flatMap((holder) => {
+            const assignment = loyaltyAssignments[holder.uid];
+            return assignment
+              ? [{ uid: holder.uid, kind: assignment.kind, suspicion: assignment.suspicion }]
+              : [];
+          }),
+          census,
+        );
+        tx.set(db.doc(`sessions/${start.sessionId}/secrets/wolf-assignment`), {
+          visibleToUids: gmUids,
+          payload: { type: 'wolf-assignment', roleIds: selectedWolfRoleIds },
           createdAt: FieldValue.serverTimestamp(),
         });
-      }
-    }
-    setLoyaltyCensusEntries(
-      tx,
-      start.sessionId,
-      committedSetupRevision,
-      holders.flatMap((holder) => {
-        const assignment = loyaltyAssignments[holder.uid];
-        return assignment
-          ? [{ uid: holder.uid, kind: assignment.kind, suspicion: assignment.suspicion }]
-          : [];
-      }),
-      census,
-    );
-    tx.set(db.doc(`sessions/${start.sessionId}/secrets/wolf-assignment`), {
-      visibleToUids: gmUids,
-      payload: { type: 'wolf-assignment', roleIds: selectedWolfRoleIds },
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(db.doc(`sessions/${start.sessionId}/secrets/setup-receipt-${start.requestId}`), {
-      visibleToUids: gmUids,
-      payload: { type: 'setup-receipt', ...setupReceipt },
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    if (!craftOwnershipManifest.exists || persistedStartingCraft === undefined ||
-        persistedStartingCraftHasLegacyPlaceholder) {
-      tx.set(craftOwnershipManifestRef, {
-        ...expectedCraftManifest,
-        startingCraft: startingCraftManifest,
-        setupRevision: committedSetupRevision,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-    if (!persistedMissionDeck) {
-      tx.set(missionDeckRef, {
-        ...missionDeckState,
-        dealtCount: 0,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    } else if (missionDeckSnapshot.get('dealtCount') === undefined) {
-      tx.update(missionDeckRef, { dealtCount: 0 });
-    }
+        tx.set(db.doc(`sessions/${start.sessionId}/secrets/setup-receipt-${start.requestId}`), {
+          visibleToUids: gmUids,
+          payload: { type: 'setup-receipt', ...setupReceipt },
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        if (!craftOwnershipManifest.exists || persistedStartingCraft === undefined ||
+            persistedStartingCraftHasLegacyPlaceholder) {
+          tx.set(craftOwnershipManifestRef, {
+            ...expectedCraftManifest,
+            startingCraft: startingCraftManifest,
+            setupRevision: committedSetupRevision,
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        if (!persistedMissionDeck) {
+          tx.set(missionDeckRef, {
+            ...missionDeckState,
+            dealtCount: 0,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        } else if (missionDeckSnapshot.get('dealtCount') === undefined) {
+          tx.update(missionDeckRef, { dealtCount: 0 });
+        }
 
-    const turnOneState = atomicStartState({
-      activeVesselIds,
-      shipDamage: authority.session.get('shipDamage'),
-      maintenanceCycles: authority.session.get('maintenanceCycles'),
-      fighterWingCounts: authority.session.get('fighterWingCounts'),
-      fleetRedAlert: authority.session.get('fleetRedAlert'),
-      pressDispatch: authority.session.get('pressDispatch'),
-    });
-    const transition = advanceTurnInTransaction(tx, sessionRef, start.sessionId, authority.session, false, {
-      phase: 'active',
-      configurationLocked: true,
-      setupRevision: committedSetupRevision,
-      pursuitGroups: removeLegacyNavigationField(),
-      shuttleControl,
-      ...turnOneState,
-    });
-    const result = {
-      status: 'committed' as const,
-      sessionId: start.sessionId,
-      requestId: start.requestId,
-      currentTurn: transition.currentTurn,
-      setupRevision: committedSetupRevision,
-      turnStartAnnouncement: transition.turnStartAnnouncement,
-      turnPhase: transition.turnPhase,
-      ...(transition.turnState ? { turnState: transition.turnState } : {}),
-      setupReceipt,
-    };
-    tx.set(startRequestRef, {
-      sessionId: start.sessionId,
-      requestId: start.requestId,
-      actorUid: uid,
-      instanceId: start.instanceId,
-      expectedSetupRevision: start.expectedSetupRevision,
-      fingerprint,
-      reply: result,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(markerRef, { fingerprint: markerFingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'game-started',
-      payload: {
-        actorUid: uid,
-        requestId: start.requestId,
-        turn: 1,
-        phase: 'active',
-        revision: result.setupRevision,
-        expectedSetupRevision: start.expectedSetupRevision,
-        craftIds: expectedCraftManifest.roleOwnedCraft.map((craft) => craft.id),
+        const turnOneState = atomicStartState({
+          activeVesselIds,
+          shipDamage: authority.session.get('shipDamage'),
+          maintenanceCycles: authority.session.get('maintenanceCycles'),
+          fighterWingCounts: authority.session.get('fighterWingCounts'),
+          fleetRedAlert: authority.session.get('fleetRedAlert'),
+          pressDispatch: authority.session.get('pressDispatch'),
+        });
+        const transition = advanceTurnInTransaction(tx, sessionRef, start.sessionId, authority.session, false, {
+          phase: 'active',
+          configurationLocked: true,
+          setupRevision: committedSetupRevision,
+          pursuitGroups: removeLegacyNavigationField(),
+          shuttleControl,
+          ...turnOneState,
+        });
+        const result = {
+          status: 'committed' as const,
+          sessionId: start.sessionId,
+          requestId: start.requestId,
+          currentTurn: transition.currentTurn,
+          setupRevision: committedSetupRevision,
+          turnStartAnnouncement: transition.turnStartAnnouncement,
+          turnPhase: transition.turnPhase,
+          ...(transition.turnState ? { turnState: transition.turnState } : {}),
+          setupReceipt,
+        };
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'game-started',
+          payload: {
+            actorUid: uid,
+            requestId: start.requestId,
+            turn: 1,
+            phase: 'active',
+            revision: result.setupRevision,
+            expectedSetupRevision: start.expectedSetupRevision,
+            craftIds: expectedCraftManifest.roleOwnedCraft.map((craft) => craft.id),
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
       },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    return result;
+    });
+    return startReply;
   });
 });
 
