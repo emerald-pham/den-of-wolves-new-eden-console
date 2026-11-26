@@ -121,6 +121,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   ],
   'known-system sharing': ['shareKnownSystemDetails'],
   'scout requests': ['requestScout'],
+  'Highwall mining': ['runHighwallMining'],
   'destroyed-ship escape and fleet red alert': ['fleeDestroyedShip', 'setFleetRedAlert'],
   'shuttle retarget': ['retargetShuttleTransit'],
   'small-ship repair drones': ['repairWarriorWithDrones', 'repairGorgoneionWithDrones'],
