@@ -214,6 +214,8 @@ type Advance = Readonly<{
   classifyReplay?: (reply: CounterReply) => CommandReplayAudit;
   /** An action that writes no standardized audit. */
   unaudited?: boolean;
+  /** #482: the action keeps writing, and replays from, its own older receipt store. */
+  legacyReceipt?: boolean;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -273,6 +275,20 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
         ...(options.unboundRecords ? { unboundRecords: options.unboundRecords } : {}),
         ...(options.replayed ? { replayed: options.replayed } : {}),
+        ...(options.legacyReceipt ? {
+          legacyReceipt: {
+            path: paths().legacy,
+            // The toy action's own older replay: its own collision wording, and
+            // a reply marked so a case can tell which store answered.
+            replay: (stored: { get(field: string): unknown }): CounterReply => {
+              if (stored.get('step') !== command.payload.step) {
+                throw new Error('This request id belongs to a different counter command.');
+              }
+              return { ...(stored.get('reply') as CounterReply), phase: 'legacy' };
+            },
+            record: (reply: CounterReply) => ({ step: command.payload.step, reply, createdAt: h.serverTimestamp() }),
+          },
+        } : {}),
         step: async (): Promise<CommandStepResult<CounterReply>> => {
           stepRuns += 1;
           const sessionRef = h.db.doc(paths().session);
@@ -637,6 +653,63 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().receipt)).toBeUndefined();
       expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+    });
+
+    it('an action with its own older receipt store also writes it beside the shared receipt, for a stale reply and a commit', async () => {
+      const stale = { ...committed, status: 'stale', counter: 0, revision: 0 };
+      await expect(advance({ legacyReceipt: true, expectedRevision: 4 })).resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(await h.read(paths().legacy)).toEqual({ step: 1, reply: stale, createdAt: expect.anything() });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: stale });
+
+      await h.remove(paths().legacy);
+      await h.remove(paths().receipt);
+      await expect(advance({ legacyReceipt: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().legacy)).toEqual({ step: 1, reply: committed, createdAt: expect.anything() });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
+    });
+
+    it('an older receipt from before the shared receipt replays exactly as the action replays it, with nothing written', async () => {
+      await h.seed(paths().legacy, { step: 1, reply: committed });
+
+      await expect(advance({ legacyReceipt: true, legacyAllowedPaths: [] }))
+        .resolves.toEqual({ outcome: 'replayed', reply: { ...committed, phase: 'legacy' } });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+
+      await expect(advance({ legacyReceipt: true, legacyAllowedPaths: [], step: 2 }))
+        .rejects.toThrow('This request id belongs to a different counter command.');
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a retry answered by both stores replays the older receipt once the shared receipt admits the caller and command', async () => {
+      await advance({ legacyReceipt: true });
+      stepRuns = 0;
+
+      await expect(advance({ legacyReceipt: true }))
+        .resolves.toEqual({ outcome: 'replayed', reply: { ...committed, phase: 'legacy' } });
+      await expect(advance({ legacyReceipt: true, actorUid: 'u2' })).rejects.toMatchObject({
+        code: 'permission-denied', details: { commandError: 'unauthorized' },
+      });
+      await expect(advance({ legacyReceipt: true, step: 2 })).rejects.toMatchObject({
+        code: 'failed-precondition', message: 'This counter advance request id is bound to a different command.',
+        details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a shared receipt whose older receipt is missing fails closed instead of replaying', async () => {
+      await advance({ legacyReceipt: true });
+      await h.remove(paths().legacy);
+      stepRuns = 0;
+
+      await expect(advance({ legacyReceipt: true })).rejects.toMatchObject({
+        code: 'failed-precondition',
+        message: 'This counter advance request has a marker without a replayable receipt.',
+        details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
     });
 
     it('a foreign legacy command refusal tells the player how to recover', async () => {
