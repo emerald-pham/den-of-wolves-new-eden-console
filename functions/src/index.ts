@@ -901,19 +901,6 @@ const sameTableTradeCallables = createSameTableTradeCallables({
 
 const gorgoneionMissionSupportCallables = createGorgoneionMissionSupportCallables({
   db,
-  commandMarkers: {
-    read: (transaction, sessionId, requestId) =>
-      (transaction as Transaction).get(commandReceiptRef(sessionId, requestId)),
-    create: (transaction, fingerprint, result) => {
-      const sessionId = fingerprint.sessionId;
-      if (!sessionId) throw new Error('Gorgoneion mission-support receipts require a session ID.');
-      (transaction as Transaction).create(commandReceiptRef(sessionId, fingerprint.requestId), {
-        fingerprint,
-        result,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    },
-  },
   isActivePlayer: (player) => isActivePlayer(player as DocumentSnapshot),
   serverTimestamp: () => FieldValue.serverTimestamp(),
 });

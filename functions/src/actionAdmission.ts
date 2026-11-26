@@ -225,13 +225,17 @@ export const ACTION_ADMISSION = {
       'requirePlayerShipActionAuthority.',
   },
   applyGorgoneionMissionSupport: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The sole Captain replacement holder, and an escaping Captain (refused
+    // with the Captain wording, permission-denied), are its handler authorization.
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['dockingRevision'],
     callSite: 'Same sole Gorgoneion Captain check; the request actorUid must equal the caller, ' +
       'hostShipId and dealtCount 0 must match, and the inspected five card IDs must equal the ' +
       'current deck top.',
+    handlerAuthorization: 'Before the receipt, as before: the caller must be the unique current ' +
+      'Gorgoneion Captain replacement (no pending replacement, console, seat or escape).',
   },
   applyPermissionedDismantling: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
