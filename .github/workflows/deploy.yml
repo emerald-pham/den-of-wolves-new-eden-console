@@ -347,13 +347,20 @@ jobs:
             --output "$REVISION_FILE"
 
       # Every deployment, an owner's manual full deployment included, checks
-      # the Hosting dist and deploys named Functions in batches of ten.
+      # the Hosting dist and deploys named Functions in batches of ten. A manual
+      # full deployment names every Function in source, so it also deletes the
+      # Firebase-deployed Functions that source no longer has.
       - name: Deploy affected Firebase surfaces
         env:
           CI_VERIFIED_ARTIFACTS: '1'
           DEPLOY_ONLY: ${{ needs.determine-targets.outputs.deploy_only }}
           FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
-        run: node scripts/deploy-firebase-surfaces.mjs "$FIREBASE_PROJECT_ID" "$DEPLOY_ONLY"
+        run: |
+          if [[ "$MANUAL_DEPLOY" == "true" ]]; then
+            node scripts/deploy-firebase-surfaces.mjs "$FIREBASE_PROJECT_ID" "$DEPLOY_ONLY" --delete-functions-missing-from-source
+          else
+            node scripts/deploy-firebase-surfaces.mjs "$FIREBASE_PROJECT_ID" "$DEPLOY_ONLY"
+          fi
 
       # Firebase CLI creates callable services as public, but its update path
       # does not repair a missing callable invoker policy after a failed create.

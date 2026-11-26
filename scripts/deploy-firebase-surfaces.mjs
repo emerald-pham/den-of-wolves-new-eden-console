@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BUILD_TARGET_FILE } from './production-build-guard.mjs';
+import { listFirebaseManagedFunctions } from './verify-deployment.mjs';
 
 // Firebase recommends at most ten named Functions per deployment to avoid
 // mutation-rate and startup-capacity quotas. Keep the audited selector intact.
@@ -86,8 +87,34 @@ function runCommand(command, args) {
   });
 }
 
+const FUNCTIONS_REGION = 'us-central1';
+export const DELETE_FUNCTIONS_MISSING_FROM_SOURCE = '--delete-functions-missing-from-source';
+
+// An owner's manual full deployment names every Function in source. Naming a
+// Function that is gone from source makes the CLI refuse the batch ("No
+// function matches the filter"), so the deployed ones it no longer names are
+// deleted by name first, the way its unnamed deploy used to delete them.
+async function deleteFunctionsMissingFrom(batches, { project, run, log, listDeployedFunctions }) {
+  const named = new Set(batches.flat().filter(target => target.startsWith('functions:'))
+    .map(target => target.slice('functions:'.length)));
+  if (!named.size) {
+    throw new Error('Refusing to delete Functions missing from source: the deployment names no Function from source.');
+  }
+  const deployed = await listDeployedFunctions({ projectId: project, region: FUNCTIONS_REGION });
+  const missing = [...new Set(deployed)].filter(name => !named.has(name)).sort();
+  const unsafe = missing.filter(name => !/^[A-Za-z][A-Za-z0-9_]*$/.test(name));
+  if (unsafe.length) throw new Error('Refusing to delete deployed Functions with unexpected names: ' + unsafe.join(', ') + '.');
+  for (let index = 0; index < missing.length; index += FUNCTIONS_PER_BATCH) {
+    const batch = missing.slice(index, index + FUNCTIONS_PER_BATCH);
+    log('Deleting deployed Functions missing from source: ' + batch.join(','));
+    await run('npx', ['--yes', 'firebase-tools@15.29.0', 'functions:delete', ...batch, '--region', FUNCTIONS_REGION,
+      '--project', project, '--force']);
+  }
+}
+
 export async function deployFirebaseSurfaces({ project, deployOnly, distDirectory, run = runCommand,
-  log = console.log } = {}) {
+  log = console.log, deleteFunctionsMissingFromSource = false,
+  listDeployedFunctions = listFirebaseManagedFunctions } = {}) {
   if (typeof project !== 'string' || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project)) {
     throw new Error('A valid explicit Firebase project ID is required.');
   }
@@ -95,6 +122,9 @@ export async function deployFirebaseSurfaces({ project, deployOnly, distDirector
   if (distDirectory !== undefined && batches.flat().includes('hosting')) {
     const refusal = builtCastingRefusal(distDirectory) ?? builtTargetRefusal(distDirectory, project);
     if (refusal) throw new Error(refusal);
+  }
+  if (deleteFunctionsMissingFromSource) {
+    await deleteFunctionsMissingFrom(batches, { project, run, log, listDeployedFunctions });
   }
   for (const [index, targets] of batches.entries()) {
     log('Deploying Firebase batch ' + (index + 1) + '/' + batches.length + ': ' + targets.join(','));
@@ -105,7 +135,12 @@ export async function deployFirebaseSurfaces({ project, deployOnly, distDirector
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  deployFirebaseSurfaces({ project: process.argv[2], deployOnly: process.argv[3], distDirectory: 'dist' }).catch(error => {
+  const options = process.argv.slice(4);
+  const deploy = options.every(option => option === DELETE_FUNCTIONS_MISSING_FROM_SOURCE)
+    ? deployFirebaseSurfaces({ project: process.argv[2], deployOnly: process.argv[3], distDirectory: 'dist',
+      deleteFunctionsMissingFromSource: options.length > 0 })
+    : Promise.reject(new Error('Unknown deploy option: ' + options.join(' ')));
+  deploy.catch(error => {
     console.error(error.message);
     process.exitCode = 1;
   });

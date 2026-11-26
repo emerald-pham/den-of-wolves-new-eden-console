@@ -323,6 +323,22 @@ function revisionFromService(service) {
   return revision;
 }
 
+/**
+ * Functions the Firebase CLI deployed in one region, by name. The CLI's own
+ * unnamed deploy deletes only these (its deployment-tool label), so Functions
+ * that Extensions or other tools deployed are never counted.
+ */
+export async function listFirebaseManagedFunctions({ projectId, region = 'us-central1', runCommand = defaultRunCommand } = {}) {
+  const functions = parseJson(await runCommand('gcloud', [
+    'functions', 'list', '--v2', `--project=${projectId}`, `--regions=${region}`, '--format=json',
+  ]), 'gcloud functions list');
+  if (!Array.isArray(functions)) throw new Error('gcloud functions list returned an invalid response.');
+  return functions
+    .map((record) => ({ name: listedFunctionName(record, projectId, region), labels: record.labels }))
+    .filter(({ labels }) => String(labels?.['deployment-tool'] ?? '').startsWith('cli-firebase'))
+    .map(({ name }) => name);
+}
+
 export async function captureFunctionRevisions({ functionNames, projectId, region = 'us-central1', runCommand = defaultRunCommand } = {}) {
   const names = [...new Set(String(functionNames ?? '').split(',').map((name) => name.trim()).filter(Boolean))];
   if (!names.length) throw new Error('At least one named Function is required for revision capture.');
