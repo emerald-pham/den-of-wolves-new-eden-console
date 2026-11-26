@@ -201,6 +201,18 @@ type Advance = Readonly<{
   preconditions?: () => void;
   /** Authorization the action's row cannot express, run before the receipt. */
   authorize?: () => void;
+  /** #482: the step also deletes the marker document. */
+  clearMarker?: boolean;
+  /** #482: the step also merges a note into the marker document. */
+  mergeMarker?: boolean;
+  /** #482: the step also replaces only the named fields of the marker document. */
+  mergeMarkerFields?: boolean;
+  /** #482: records the action writes beside its receipt. */
+  unboundRecords?: readonly string[];
+  /** #482: the action refuses a mismatched revision instead of storing a stale reply. */
+  refuseStale?: boolean;
+  /** #482: the action shapes a replayed reply. */
+  replayed?: (reply: CounterReply, storedAt: unknown) => CounterReply;
   /** The action's own replay rule, when it differs from the toy action's. */
   classifyReplay?: (reply: CounterReply) => CommandReplayAudit;
   /** An action that writes no standardized audit. */
@@ -218,6 +230,8 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       detail: `sessions/${h.sessionId}/actionAuditDetails/${REQUEST}`,
       legacy: `sessions/${h.sessionId}/seatMutationRequests/${REQUEST}`,
       attack: `sessions/${h.sessionId}/wolfAttackState/current`,
+      marker: `sessions/${h.sessionId}/markers/m1`,
+      event: `sessions/${h.sessionId}/events/${REQUEST}`,
     });
 
     function fingerprint(options: Advance): CommandFingerprint {
@@ -242,10 +256,13 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           actor: options.actor ?? caller({ uid: command.actorUid }),
           revision: {
             current: current.get('revision') as number,
-            stale: () => ({
-              ...base, status: 'stale', counter: current.get('counter') as number,
-              revision: current.get('revision') as number,
-            }),
+            stale: () => {
+              if (options.refuseStale) throw new Error('The counter changed; refresh first.');
+              return {
+                ...base, status: 'stale', counter: current.get('counter') as number,
+                revision: current.get('revision') as number,
+              };
+            },
           },
           ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
           ...(options.preconditions ? { preconditions: options.preconditions } : {}),
@@ -257,6 +274,8 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           audit: { action: 'fighter-construction', classifyReplay: options.classifyReplay ?? classifyCounterReplay },
         }),
         ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
+        ...(options.unboundRecords ? { unboundRecords: options.unboundRecords } : {}),
+        ...(options.replayed ? { replayed: options.replayed } : {}),
         step: async (): Promise<CommandStepResult<CounterReply>> => {
           stepRuns += 1;
           const sessionRef = h.db.doc(paths().session);
@@ -267,7 +286,19 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           // The module owns the declared revision rule; the step never compares it.
           if (counter >= LIMIT) return { kind: 'no-op', reply: { ...base, status: 'unchanged', counter, revision } };
           const reply: CounterReply = { ...base, status: 'committed', counter: counter + 1, revision: revision + 1 };
-          const writes = [{ kind: 'update', reference: sessionRef, fields: { counter: counter + 1, revision: revision + 1 } }] as const;
+          const writes = [
+            { kind: 'update' as const, reference: sessionRef, fields: { counter: counter + 1, revision: revision + 1 } },
+            ...(options.clearMarker ? [{ kind: 'delete' as const, reference: h.db.doc(paths().marker) }] : []),
+            ...(options.mergeMarker
+              ? [{ kind: 'set' as const, reference: h.db.doc(paths().marker), fields: { note: { text: 'x' } }, merge: true as const }]
+              : []),
+            ...(options.mergeMarkerFields
+              ? [{
+                kind: 'set' as const, reference: h.db.doc(paths().marker),
+                fields: { note: { text: 'x' }, ignored: 1 }, mergeFields: ['note'],
+              }]
+              : []),
+          ];
           if (options.unaudited) return { kind: 'commit', reply, writes };
           return {
             kind: 'commit',
@@ -328,6 +359,20 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
       expect(await h.read(paths().audit)).toEqual(audit);
+    });
+
+    it('an action may shape a replayed reply from the stored one and the time its receipt was stored', async () => {
+      const storedAt: unknown[] = [];
+      const replayed = (reply: CounterReply, at: unknown): CounterReply => {
+        storedAt.push(at);
+        return { ...reply, phase: 'replayed' };
+      };
+      await expect(advance({ replayed })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(storedAt).toEqual([]);
+
+      await expect(advance({ replayed })).resolves.toEqual({ outcome: 'replayed', reply: { ...committed, phase: 'replayed' } });
+      await advance({ replayed });
+      expect(storedAt).toEqual([expect.anything(), storedAt[0]]);
     });
 
     it('a retry that reuses the request id with a changed payload is a collision', async () => {
@@ -523,6 +568,87 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
       expect(await h.read(paths().receipt)).toBeUndefined();
       expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    // #482: session, seat, setup and facilitator actions need these.
+    it('an action outside the standardized audit contract commits and replays without reading or writing an audit', async () => {
+      // A standardized audit at this id belongs to no command of this action.
+      await h.seed(paths().audit, { action: 'fighter-construction', requestId: REQUEST });
+
+      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().audit)).toEqual({ action: 'fighter-construction', requestId: REQUEST });
+      expect(await h.read(paths().detail)).toBeUndefined();
+      expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
+
+      stepRuns = 0;
+      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a domain step may delete a document together with its commit', async () => {
+      await h.seed(paths().marker, { held: true });
+
+      await expect(advance({ clearMarker: true })).resolves.toMatchObject({ outcome: 'committed' });
+      expect(await h.read(paths().marker)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+    });
+
+    it('a domain step may merge fields into a document, creating it when absent', async () => {
+      await h.seed(paths().marker, { held: true, note: { by: 'u1' } });
+
+      await expect(advance({ mergeMarker: true })).resolves.toMatchObject({ outcome: 'committed' });
+      expect(await h.read(paths().marker)).toEqual({ held: true, note: { by: 'u1', text: 'x' } });
+
+      await h.remove(paths().marker);
+      await h.remove(paths().receipt);
+      await h.remove(paths().audit);
+      await h.remove(paths().detail);
+      await expect(advance({ mergeMarker: true, expectedRevision: 1 })).resolves.toMatchObject({ outcome: 'committed' });
+      expect(await h.read(paths().marker)).toEqual({ note: { text: 'x' } });
+    });
+
+    it('a domain step may replace only named fields of a document, keeping the rest', async () => {
+      await h.seed(paths().marker, { held: true, note: { by: 'u1' } });
+
+      await expect(advance({ mergeMarkerFields: true })).resolves.toMatchObject({ outcome: 'committed' });
+      expect(await h.read(paths().marker)).toEqual({ held: true, note: { text: 'x' } });
+    });
+
+    it('a record the action writes beside its receipt, found without that receipt, is an unbound legacy command', async () => {
+      await h.seed(paths().event, { requestId: REQUEST });
+
+      await expect(advance({ legacyAllowedPaths: [], unboundRecords: [paths().event] })).rejects.toMatchObject({
+        code: 'failed-precondition',
+        message: expect.stringMatching(/legacy unbound receipt\. Refresh or resume the authoritative result/),
+        details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    it('the action\'s own record beside its receipt is neither foreign nor unbound on replay', async () => {
+      await advance({ legacyAllowedPaths: [], unboundRecords: [paths().event] });
+      await h.seed(paths().event, { requestId: REQUEST });
+      stepRuns = 0;
+
+      await expect(advance({ legacyAllowedPaths: [], unboundRecords: [paths().event] }))
+        .resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('an action that refuses a mismatched revision, instead of storing a stale reply, leaves no receipt', async () => {
+      await expect(advance({ expectedRevision: 4, refuseStale: true })).rejects.toThrow('The counter changed; refresh first.');
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+    });
+
+    it('a foreign legacy command refusal tells the player how to recover', async () => {
+      await h.seed(paths().legacy, { requestId: REQUEST });
+
+      await expect(advance({ legacyAllowedPaths: [] })).rejects.toMatchObject({
+        message: expect.stringMatching(/already bound to a legacy command\. Refresh or resume the authoritative result/),
+      });
     });
 
     // #479: the declared actor paths are enforced before the receipt is read.

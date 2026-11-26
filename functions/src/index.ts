@@ -52,7 +52,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { commandError } from './commandErrors';
+import { commandError, REQUEST_RECOVERY_GUIDANCE } from './commandErrors';
 import {
   DEMO_COMPLETE_RESULT,
   getSinglePlayerDemoAdvanceBoundary,
@@ -803,13 +803,13 @@ import {
 import {
   legacyCommandPaths,
   runCommandReceipt,
+  type AdmissionDenial,
   type CommandAdmission,
   type CommandReplayAudit,
   type CommandStepResult,
+  type CommandWrite,
 } from './commandReceipt';
 import { runCommandWithoutReceipt } from './commandReceipt';
-// #480: fleet politics actions on the command-receipt module.
-import type { AdmissionDenial, CommandWrite } from './commandReceipt';
 import { playerRecordMeets } from './actor';
 import {
   dismissFleetTickerSource,
@@ -4838,9 +4838,6 @@ async function consumeJoinCodeAttempt(uid: string): Promise<void> {
  */
 const CODE_ATTEMPTS = 12;
 
-const REQUEST_RECOVERY_GUIDANCE =
-  'Refresh or resume the authoritative result before retrying; start a new action only after confirming the intended action was not applied.';
-
 function isSessionCreationReply(value: unknown, uid: string): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const reply = value as Record<string, unknown>;
@@ -6353,6 +6350,53 @@ async function requireFacilitatorInstance(
     throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
   }
   return { session, player, instance };
+}
+
+/**
+ * Facilitator-only actions on the command-receipt module keep the one refusal
+ * facilitators already see for every way the caller fails admission.
+ */
+const FACILITATOR_INSTANCE_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
+    .map((denial) => [denial, 'An active facilitator instance is required.']),
+);
+
+/** A mission card discard keeps its one refusal for every caller who is not an active player. */
+const MISSION_DISCARD_JOIN_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
+    .map((denial) => [denial, 'Join the session before discarding a mission card.']),
+);
+
+/** Member actions keep their one "join first" refusal for every inactive caller record. */
+const JOIN_SESSION_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence'] as const)
+    .map((denial) => [denial, 'Join the session first.']),
+);
+
+/** The writes a domain helper makes, to a transaction or to a command-write recorder. */
+type DomainWriter = {
+  set(
+    reference: DocumentReference,
+    fields: FirebaseFirestore.DocumentData,
+    options?: { merge: boolean } | { mergeFields: string[] },
+  ): unknown;
+  update(reference: DocumentReference, fields: FirebaseFirestore.DocumentData): unknown;
+  delete(reference: DocumentReference): unknown;
+};
+
+/** Collect a domain step's writes for the command-receipt module to apply. */
+function recordCommandWrites(): DomainWriter & { readonly writes: readonly CommandWrite[] } {
+  const writes: CommandWrite[] = [];
+  return {
+    writes,
+    set: (reference, fields, options) => writes.push({
+      kind: 'set', reference, fields,
+      ...(options && 'merge' in options && options.merge ? { merge: true as const } : {}),
+      ...(options && 'mergeFields' in options ? { mergeFields: options.mergeFields } : {}),
+    }),
+    update: (reference, fields) => writes.push({ kind: 'update', reference, fields }),
+    delete: (reference) => writes.push({ kind: 'delete', reference }),
+  };
 }
 
 // Additive companion endpoint. Existing shared GM checks remain unchanged.
@@ -11089,7 +11133,7 @@ export const dealPrivateInitialCards = onCall<{
 
 /** Keep older deployed discard clients on the same authoritative lifecycle. */
 function synchronizeLegacyMissionLifecycle(
-  tx: Transaction,
+  tx: DomainWriter,
   session: DocumentSnapshot,
   mission: DocumentSnapshot,
   sessionId: string,
@@ -11194,23 +11238,16 @@ export const openPrivateMissionDiscards = onCall<{
   };
 
   return db.runTransaction(async (tx) => {
-    const [session, player, facilitatorInstance, missionSnapshot, eventSnapshot] = await Promise.all([
-      tx.get(db.doc(`sessions/${command.sessionId}`)),
-      tx.get(db.doc(`sessions/${command.sessionId}/players/${uid}`)),
-      tx.get(db.doc(`sessions/${command.sessionId}/gmInstances/${command.instanceId}`)),
+    const [authority, missionSnapshot] = await Promise.all([
+      readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
       tx.get(missionRef),
-      tx.get(eventRef),
     ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const currentSetupRevision = setupRevision(session);
-    const { outcome, reply } = await runCommandReceipt(tx, db, {
+    const currentSetupRevision = setupRevision(authority.session);
+    const { outcome, reply: stored } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'openPrivateMissionDiscards',
-        actor: { uid, player, facilitatorInstance, now: new Date() },
-        denialWording: FACILITATOR_INSTANCE_DENIAL_WORDING,
-        preconditions: () => {
-          if (eventSnapshot.exists) rejectLegacyEventReplay('away-mission-discard-ready');
-        },
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         revision: {
           current: currentSetupRevision,
           stale: (): AwayMissionDiscardReadyReply => ({
@@ -11228,9 +11265,11 @@ export const openPrivateMissionDiscards = onCall<{
       label: 'away-mission-discard-ready',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is AwayMissionDiscardReadyReply => isAwayMissionDiscardReadyReply(value, command.sessionId),
-      legacyRequestIds: { allowedPaths: [eventRef.path] },
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
       step: async (): Promise<CommandStepResult<AwayMissionDiscardReadyReply>> => {
-        if (session.get('phase') !== 'active') {
+        const writes = recordCommandWrites();
+        if (authority.session.get('phase') !== 'active') {
           throw commandError('failed-precondition', 'Away-mission cards require an active game.', 'invalid-phase');
         }
         if (!missionSnapshot.exists || missionSnapshot.get('missionId') !== command.missionId) {
@@ -11291,29 +11330,30 @@ export const openPrivateMissionDiscards = onCall<{
           participantCount: participants.length,
           expectedSetupRevision: command.expectedSetupRevision,
         };
-        synchronizeLegacyMissionLifecycle(tx, session, missionSnapshot, command.sessionId, uid, command.requestId, 'openDiscards');
-        tx.update(missionRef, {
+        synchronizeLegacyMissionLifecycle(writes, authority.session, missionSnapshot, command.sessionId, uid, command.requestId, 'openDiscards');
+        writes.update(missionRef, {
           phase: 'discarding',
           revision: (revision as number) + 1,
           updatedAt: FieldValue.serverTimestamp(),
         });
         if (missionSnapshot.get('lifecycleRecord') === undefined) participants.forEach((_participant, index) => {
-          tx.update(pointerRefs[index]!, {
+          writes.update(pointerRefs[index]!, {
             phase: 'discarding',
             revision: (revision as number) + 1,
             discarded: false,
             updatedAt: FieldValue.serverTimestamp(),
           });
         });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'mission-discards-opened',
           payload: {},
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply, writes: [] };
+        return { kind: 'commit', reply, writes: writes.writes };
       },
     });
-    return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
+    // Every replay, including a stored stale reply, reads back as replayed.
+    return outcome === 'replayed' ? { ...stored, status: 'replayed' as const } : stored;
   });
 });
 
@@ -11395,30 +11435,20 @@ export const discardPrivateMissionCard = onCall<{
   };
 
   return db.runTransaction(async (tx) => {
-    const [session, player, missionSnapshot, handSnapshot, pointerSnapshot, eventSnapshot] = await Promise.all([
+    const [session, player, missionSnapshot, handSnapshot, pointerSnapshot] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(missionRef),
       tx.get(handRef),
       tx.get(pointerRef),
-      tx.get(eventRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const currentSetupRevision = setupRevision(session);
-    const { outcome, reply } = await runCommandReceipt(tx, db, {
+    const { outcome, reply: stored } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'discardPrivateMissionCard',
         actor: { uid, player, now: new Date() },
-        denialWording: {
-          'missing-player': 'Join the session before discarding a mission card.',
-          'kicked': 'Join the session before discarding a mission card.',
-          'disconnected': 'Join the session before discarding a mission card.',
-          'stale-presence': 'Join the session before discarding a mission card.',
-          'not-player-role': 'Join the session before discarding a mission card.',
-        },
-        preconditions: () => {
-          if (eventSnapshot.exists) rejectLegacyEventReplay('away-mission-discard');
-        },
+        denialWording: MISSION_DISCARD_JOIN_WORDING,
         revision: {
           current: currentSetupRevision,
           stale: (): AwayMissionCardDiscardReply => ({
@@ -11435,8 +11465,10 @@ export const discardPrivateMissionCard = onCall<{
       label: 'away-mission-discard',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is AwayMissionCardDiscardReply => isAwayMissionCardDiscardReply(value, command.sessionId),
-      legacyRequestIds: { allowedPaths: [eventRef.path] },
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
       step: (): CommandStepResult<AwayMissionCardDiscardReply> => {
+        const writes = recordCommandWrites();
         if (session.get('phase') !== 'active') {
           throw commandError(
             'failed-precondition',
@@ -11509,19 +11541,19 @@ export const discardPrivateMissionCard = onCall<{
           missionId: command.missionId,
           expectedSetupRevision: command.expectedSetupRevision,
         };
-        synchronizeLegacyMissionLifecycle(tx, session, missionSnapshot, command.sessionId, uid, command.requestId, 'discardCard', command.cardId);
-        tx.update(handRef, {
+        synchronizeLegacyMissionLifecycle(writes, session, missionSnapshot, command.sessionId, uid, command.requestId, 'discardCard', command.cardId);
+        writes.update(handRef, {
           discarded: true,
           discardedAt: FieldValue.serverTimestamp(),
         });
-        tx.update(missionRef, {
+        writes.update(missionRef, {
           phase: allParticipantsDiscarded ? 'assignment-ready' : 'discarding',
           discardedParticipantUids: nextDiscardedParticipantUids,
           discardedCardIds: nextDiscardedCardIds,
           revision: revision + 1,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        if (missionSnapshot.get('lifecycleRecord') === undefined) tx.update(pointerRef, {
+        if (missionSnapshot.get('lifecycleRecord') === undefined) writes.update(pointerRef, {
           phase: allParticipantsDiscarded ? 'assignment-ready' : 'discarding',
           revision: revision + 1,
           discarded: true,
@@ -11530,22 +11562,23 @@ export const discardPrivateMissionCard = onCall<{
         if (allParticipantsDiscarded && missionSnapshot.get('lifecycleRecord') === undefined) {
           participants.forEach((candidate) => {
             if (candidate.uid === uid) return;
-            tx.update(db.doc(`sessions/${command.sessionId}/awayMissionHandPointers/${awayMissionHandId(command.missionId, candidate.uid)}`), {
+            writes.update(db.doc(`sessions/${command.sessionId}/awayMissionHandPointers/${awayMissionHandId(command.missionId, candidate.uid)}`), {
               phase: 'assignment-ready',
               revision: revision + 1,
               updatedAt: FieldValue.serverTimestamp(),
             });
           });
         }
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'mission-card-discarded',
           payload: {},
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply, writes: [] };
+        return { kind: 'commit', reply, writes: writes.writes };
       },
     });
-    return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
+    // Every replay, including a stored stale reply, reads back as replayed.
+    return outcome === 'replayed' ? { ...stored, status: 'replayed' as const } : stored;
   });
 });
 
@@ -11560,7 +11593,6 @@ export const setShipPreference = onCall<{
   const sessionRef = db.doc(`sessions/${preference.sessionId}`);
   const playerRef = db.doc(`sessions/${preference.sessionId}/players/${uid}`);
   const eventRef = db.doc(`sessions/${preference.sessionId}/events/${preference.requestId}`);
-  const receiptRef = commandReceiptRef(preference.sessionId, preference.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-ship-preference',
     sessionId: preference.sessionId,
@@ -11572,49 +11604,63 @@ export const setShipPreference = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CastingMutationResult> => {
-    const [session, player, receipt, legacyEvent] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(receiptRef), tx.get(eventRef),
-    ]);
+    const [session, player] = await Promise.all([tx.get(sessionRef), tx.get(playerRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
-    await rejectForeignLegacyM1Command(
-      tx, preference.sessionId, preference.requestId, 'preference', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is CastingMutationResult => isCastingMutationResult(value, preference.sessionId),
-      'preference',
-    );
-    if (replay) return replay;
-    if (legacyEvent.exists) rejectLegacyEventReplay('preference');
-    requireCastingWindow(session);
-    const lockedSetup = canonicalSetupForSession(session, configuredRoleIds(session));
-    const activeVessels = lockedSetup.activeVesselIds;
-    if (!activeVessels.includes(preference.shipId)) {
-      throw commandError('failed-precondition', 'That vessel is not active in this roster.', 'conflict');
-    }
-    const result = {
-      sessionId: preference.sessionId,
-      setupRevision: setupRevision(session) + 1,
-    } satisfies CastingMutationResult;
-    tx.update(playerRef, { shipPreferenceId: preference.shipId });
-    tx.update(sessionRef, {
-      phase: 'casting',
-      setupRevision: result.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'casting-preference',
-      payload: {
-        actorUid: uid,
-        shipId: preference.shipId,
-        requestId: preference.requestId,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setShipPreference',
+        actor: { uid, player, now: new Date() },
+        denialWording: JOIN_SESSION_WORDING,
+        preconditions: () => requireCastingWindow(session),
       },
+      fingerprint,
+      label: 'preference',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, preference.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: (): CommandStepResult<CastingMutationResult> => {
+        const lockedSetup = canonicalSetupForSession(session, configuredRoleIds(session));
+        const activeVessels = lockedSetup.activeVesselIds;
+        if (!activeVessels.includes(preference.shipId)) {
+          throw commandError('failed-precondition', 'That vessel is not active in this roster.', 'conflict');
+        }
+        const result = {
+          sessionId: preference.sessionId,
+          setupRevision: setupRevision(session) + 1,
+        } satisfies CastingMutationResult;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'update', reference: playerRef, fields: { shipPreferenceId: preference.shipId } },
+            {
+              kind: 'update',
+              reference: sessionRef,
+              fields: {
+                phase: 'casting',
+                setupRevision: result.setupRevision,
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+            {
+              kind: 'set',
+              reference: eventRef,
+              fields: buildPrivacySafeEventRecord({
+                type: 'casting-preference',
+                payload: {
+                  actorUid: uid,
+                  shipId: preference.shipId,
+                  requestId: preference.requestId,
+                },
+                createdAt: FieldValue.serverTimestamp(),
+              }),
+            },
+          ],
+        };
+      },
+    });
+    return reply;
   });
 });
 
@@ -11630,7 +11676,6 @@ export const assignRole = onCall<{
   const assignment = requireRoleAssignmentRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${assignment.sessionId}`);
   const eventRef = db.doc(`sessions/${assignment.sessionId}/events/${assignment.requestId}`);
-  const receiptRef = commandReceiptRef(assignment.sessionId, assignment.requestId);
   const playersRef = db.collection(`sessions/${assignment.sessionId}/players`);
   const fingerprint: CommandFingerprint = {
     action: 'assign-role',
@@ -11643,108 +11688,111 @@ export const assignRole = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CastingMutationResult> => {
-    const [receipt, legacyEvent, authority, target, players] = await Promise.all([
-      tx.get(receiptRef),
-      tx.get(eventRef),
-      requireFacilitatorInstance(tx, assignment.sessionId, uid, assignment.instanceId),
+    const [authority, target, players] = await Promise.all([
+      readFacilitatorActor(tx, assignment.sessionId, uid, assignment.instanceId),
       tx.get(db.doc(`sessions/${assignment.sessionId}/players/${assignment.targetUid}`)),
       tx.get(playersRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, assignment.sessionId, assignment.requestId, 'role assignment', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'assignRole',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireCastingWindow(authority.session),
+      },
       fingerprint,
-      (value): value is CastingMutationResult => isCastingMutationResult(value, assignment.sessionId),
-      'role assignment',
-    );
-    if (replay) return replay;
-    if (legacyEvent.exists) rejectLegacyEventReplay('role assignment');
-    requireCastingWindow(authority.session);
-    if (!isActivePlayer(target) || target.get('role') === 'observer') {
-      throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
-    }
-    if (
-      hasPressState(target) || hasPressSeat(target) ||
-      authority.session.get('pressHolderUid') === assignment.targetUid
-    ) {
-      throw commandError(
-        'failed-precondition',
-        'Release the player\'s Press station before assigning a core role.',
-        'conflict',
-      );
-    }
-    const storedSeatId = target.get('seatId');
-    const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`)
-      : undefined;
-    const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-    if (targetSeatRef) {
-      const canonicalHeldSeat = targetSeat?.exists &&
-        targetSeat.get('roleId') === storedSeatId &&
-        targetSeat.get('status') === 'claimed' &&
-        targetSeat.get('holderUid') === assignment.targetUid;
-      if (!canonicalHeldSeat || storedSeatId !== assignment.roleId) {
-        throw commandError(
-          'failed-precondition',
-          'Release the player\'s current station before assigning a different core role.',
-          'unavailable-service',
-        );
-      }
-    }
-    const activeRoleIds = configuredRoleIds(authority.session);
-    const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
-    const assignments = players.docs.filter((member) => !isKickedPlayer(member)).flatMap((member) => {
-      const roleId = member.get('assignedRoleId');
-      return typeof roleId === 'string' ? [{ uid: member.id, roleId }] : [];
-    });
-    const decision = roleAssignmentDecision(
-      assignments,
-      assignment.targetUid,
-      assignment.roleId,
-      activeRoleIds,
-    );
-    if (!decision.allowed) {
-      throw commandError('failed-precondition', `Role assignment rejected: ${decision.reason}.`, 'conflict');
-    }
-    const result = {
-      sessionId: assignment.sessionId,
-      setupRevision: setupRevision(authority.session) + 1,
-    } satisfies CastingMutationResult;
-    const privateBrief = serializedRoleBrief(
-      assignment.sessionId,
-      assignment.targetUid,
-      assignment.roleId,
-      result.setupRevision,
-      {
-        capybaraExpansion: lockedSetup.expansion === 'capybara',
-        activeRoleIds: lockedSetup.activeRoleIds,
-        voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
-      },
-    );
-    if (!privateBrief) {
-      throw commandError('failed-precondition', 'Role assignment rejected: brief-unavailable.', 'malformed-input');
-    }
-    tx.update(target.ref, { assignedRoleId: assignment.roleId, activeConsoleRoleId: null });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
-    tx.update(sessionRef, {
-      phase: 'casting',
-      setupRevision: result.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'role-assignment',
-      payload: {
-        actorUid: uid,
-        targetUid: assignment.targetUid,
-        roleId: assignment.roleId,
-        requestId: assignment.requestId,
-      },
+      label: 'role assignment',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, assignment.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: async (): Promise<CommandStepResult<CastingMutationResult>> => {
+        const writes = recordCommandWrites();
+        if (!playerRecordMeets(['active-player'], target, new Date()) || target.get('role') === 'observer') {
+          throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
+        }
+        if (
+          hasPressState(target) || hasPressSeat(target) ||
+          authority.session.get('pressHolderUid') === assignment.targetUid
+        ) {
+          throw commandError(
+            'failed-precondition',
+            'Release the player\'s Press station before assigning a core role.',
+            'conflict',
+          );
+        }
+        const storedSeatId = target.get('seatId');
+        const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+          ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`)
+          : undefined;
+        const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
+        if (targetSeatRef) {
+          const canonicalHeldSeat = targetSeat?.exists &&
+            targetSeat.get('roleId') === storedSeatId &&
+            targetSeat.get('status') === 'claimed' &&
+            targetSeat.get('holderUid') === assignment.targetUid;
+          if (!canonicalHeldSeat || storedSeatId !== assignment.roleId) {
+            throw commandError(
+              'failed-precondition',
+              'Release the player\'s current station before assigning a different core role.',
+              'unavailable-service',
+            );
+          }
+        }
+        const activeRoleIds = configuredRoleIds(authority.session);
+        const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
+        const assignments = players.docs.filter((member) => !isKickedPlayer(member)).flatMap((member) => {
+          const roleId = member.get('assignedRoleId');
+          return typeof roleId === 'string' ? [{ uid: member.id, roleId }] : [];
+        });
+        const decision = roleAssignmentDecision(
+          assignments,
+          assignment.targetUid,
+          assignment.roleId,
+          activeRoleIds,
+        );
+        if (!decision.allowed) {
+          throw commandError('failed-precondition', `Role assignment rejected: ${decision.reason}.`, 'conflict');
+        }
+        const result = {
+          sessionId: assignment.sessionId,
+          setupRevision: setupRevision(authority.session) + 1,
+        } satisfies CastingMutationResult;
+        const privateBrief = serializedRoleBrief(
+          assignment.sessionId,
+          assignment.targetUid,
+          assignment.roleId,
+          result.setupRevision,
+          {
+            capybaraExpansion: lockedSetup.expansion === 'capybara',
+            activeRoleIds: lockedSetup.activeRoleIds,
+            voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
+          },
+        );
+        if (!privateBrief) {
+          throw commandError('failed-precondition', 'Role assignment rejected: brief-unavailable.', 'malformed-input');
+        }
+        writes.update(target.ref, { assignedRoleId: assignment.roleId, activeConsoleRoleId: null });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
+        writes.update(sessionRef, {
+          phase: 'casting',
+          setupRevision: result.setupRevision,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'role-assignment',
+          payload: {
+            actorUid: uid,
+            targetUid: assignment.targetUid,
+            roleId: assignment.roleId,
+            requestId: assignment.requestId,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
+    });
+    return reply;
   });
 });
 
@@ -11759,7 +11807,6 @@ export const releaseRole = onCall<{
   const release = requireRoleReleaseRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${release.sessionId}`);
   const eventRef = db.doc(`sessions/${release.sessionId}/events/${release.requestId}`);
-  const receiptRef = commandReceiptRef(release.sessionId, release.requestId);
   const targetSecretRef = db.doc(`sessions/${release.sessionId}/secrets/loyalty-${release.targetUid}`);
   const targetBriefRef = db.doc(`sessions/${release.sessionId}/roleBriefs/${release.targetUid}`);
   const playersRef = db.collection(`sessions/${release.sessionId}/players`);
@@ -11776,114 +11823,115 @@ export const releaseRole = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CastingMutationResult> => {
-    const [receipt, legacyEvent, authority] = await Promise.all([
-      tx.get(receiptRef),
-      tx.get(eventRef),
-      requireFacilitatorInstance(tx, release.sessionId, uid, release.instanceId),
-    ]);
-    await rejectForeignLegacyM1Command(
-      tx, release.sessionId, release.requestId, 'role release', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is CastingMutationResult => isCastingMutationResult(value, release.sessionId),
-      'role release',
-    );
-    if (replay) return { sessionId: replay.sessionId, setupRevision: replay.setupRevision };
-    if (legacyEvent.exists) rejectLegacyEventReplay('role release');
-    const [target, targetSecret, players, secrets, census] = await Promise.all([
-      tx.get(db.doc(`sessions/${release.sessionId}/players/${release.targetUid}`)),
-      tx.get(targetSecretRef),
-      tx.get(playersRef),
-      tx.get(secretsRef),
-      tx.get(censusRef),
-    ]);
-    const storedSeatId = target.get('seatId');
-    const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${release.sessionId}/seats/${storedSeatId}`)
-      : undefined;
-    const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-    let partnerSecretRef: DocumentReference | undefined;
-    const partnerUid = privateFriendPartnerUid(targetSecret, release.targetUid);
-    if (partnerUid) {
-      partnerSecretRef = db.doc(`sessions/${release.sessionId}/secrets/loyalty-${partnerUid}`);
-    }
-    const partnerSecret = partnerSecretRef ? await tx.get(partnerSecretRef) : undefined;
-    requireCastingWindow(authority.session);
-    canonicalSetupForSession(authority.session, configuredRoleIds(authority.session));
-    if (!isActivePlayer(target)) throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
-    if (
-      !hasCoreAssignment(target) || hasPressState(target) || hasPressSeat(target) ||
-      authority.session.get('pressHolderUid') === release.targetUid
-    ) {
-      throw commandError(
-        'failed-precondition',
-        'Only a player with an assigned core role can be released through casting.',
-        'conflict',
-      );
-    }
-    if (targetSeatRef && targetSeat) {
-      const assignedRoleId = target.get('assignedRoleId');
-      const roleMatchesSeat = assignedRoleId === null || assignedRoleId === undefined ||
-        assignedRoleId === '' || assignedRoleId === storedSeatId;
-      const canonicalSeat = roleMatchesSeat && targetSeat.get('roleId') === storedSeatId;
-      const targetOwnsSeat = targetSeat.get('status') === 'claimed' &&
-        targetSeat.get('holderUid') === release.targetUid;
-      const openSeat = targetSeat.get('status') === 'open' && targetSeat.get('holderUid') === null;
-      if (!canonicalSeat || (!targetOwnsSeat && !openSeat)) {
-        throw commandError(
-          'failed-precondition',
-          'The player role and station records do not agree; refresh before releasing the role.',
-          'unavailable-service',
-        );
-      }
-    }
-    const result = {
-      sessionId: release.sessionId,
-      setupRevision: setupRevision(authority.session) + 1,
-    } satisfies CastingMutationResult;
-    tx.update(target.ref, { assignedRoleId: null, activeConsoleRoleId: null, seatId: null });
-    if (targetSeatRef && targetSeat?.exists && targetSeat.get('status') === 'claimed') {
-      tx.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
-    }
-    tx.delete(targetBriefRef);
-    // Role release and loyalty cleanup commit together. Reading the private
-    // record above also makes a concurrent assignment retry against this
-    // transaction instead of leaving a stale hidden faction behind.
-    if (targetSecret.exists) tx.delete(targetSecretRef);
-    const removedUids = new Map<string, LoyaltyCensusEntry | null>([
-      [release.targetUid, null],
-    ]);
-    if (partnerSecret?.exists && partnerSecretRef && partnerUid) {
-      const reciprocal = privateFriendPartnerUid(partnerSecret, partnerUid) === release.targetUid;
-      if (reciprocal) {
-        tx.delete(partnerSecretRef);
-        removedUids.set(partnerUid, null);
-      }
-    }
-    setLoyaltyCensusFromSecrets(
-      tx,
-      release.sessionId,
-      result.setupRevision,
-      secrets.docs ?? [],
-      players.docs,
-      configuredRoleIds(authority.session),
-      removedUids,
-      census,
-    );
-    tx.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'role-release',
-      payload: {
-        actorUid: uid,
-        targetUid: release.targetUid,
-        requestId: release.requestId,
+    const authority = await readFacilitatorActor(tx, release.sessionId, uid, release.instanceId);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'releaseRole',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireCastingWindow(authority.session),
       },
+      fingerprint,
+      label: 'role release',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, release.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: async (): Promise<CommandStepResult<CastingMutationResult>> => {
+        const writes = recordCommandWrites();
+        const [target, targetSecret, players, secrets, census] = await Promise.all([
+          tx.get(db.doc(`sessions/${release.sessionId}/players/${release.targetUid}`)),
+          tx.get(targetSecretRef),
+          tx.get(playersRef),
+          tx.get(secretsRef),
+          tx.get(censusRef),
+        ]);
+        const storedSeatId = target.get('seatId');
+        const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+          ? db.doc(`sessions/${release.sessionId}/seats/${storedSeatId}`)
+          : undefined;
+        const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
+        let partnerSecretRef: DocumentReference | undefined;
+        const partnerUid = privateFriendPartnerUid(targetSecret, release.targetUid);
+        if (partnerUid) {
+          partnerSecretRef = db.doc(`sessions/${release.sessionId}/secrets/loyalty-${partnerUid}`);
+        }
+        const partnerSecret = partnerSecretRef ? await tx.get(partnerSecretRef) : undefined;
+        canonicalSetupForSession(authority.session, configuredRoleIds(authority.session));
+        if (!playerRecordMeets(['active-player'], target, new Date())) throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
+        if (
+          !hasCoreAssignment(target) || hasPressState(target) || hasPressSeat(target) ||
+          authority.session.get('pressHolderUid') === release.targetUid
+        ) {
+          throw commandError(
+            'failed-precondition',
+            'Only a player with an assigned core role can be released through casting.',
+            'conflict',
+          );
+        }
+        if (targetSeatRef && targetSeat) {
+          const assignedRoleId = target.get('assignedRoleId');
+          const roleMatchesSeat = assignedRoleId === null || assignedRoleId === undefined ||
+            assignedRoleId === '' || assignedRoleId === storedSeatId;
+          const canonicalSeat = roleMatchesSeat && targetSeat.get('roleId') === storedSeatId;
+          const targetOwnsSeat = targetSeat.get('status') === 'claimed' &&
+            targetSeat.get('holderUid') === release.targetUid;
+          const openSeat = targetSeat.get('status') === 'open' && targetSeat.get('holderUid') === null;
+          if (!canonicalSeat || (!targetOwnsSeat && !openSeat)) {
+            throw commandError(
+              'failed-precondition',
+              'The player role and station records do not agree; refresh before releasing the role.',
+              'unavailable-service',
+            );
+          }
+        }
+        const result = {
+          sessionId: release.sessionId,
+          setupRevision: setupRevision(authority.session) + 1,
+        } satisfies CastingMutationResult;
+        writes.update(target.ref, { assignedRoleId: null, activeConsoleRoleId: null, seatId: null });
+        if (targetSeatRef && targetSeat?.exists && targetSeat.get('status') === 'claimed') {
+          writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+        }
+        writes.delete(targetBriefRef);
+        // Role release and loyalty cleanup commit together. Reading the private
+        // record above also makes a concurrent assignment retry against this
+        // transaction instead of leaving a stale hidden faction behind.
+        if (targetSecret.exists) writes.delete(targetSecretRef);
+        const removedUids = new Map<string, LoyaltyCensusEntry | null>([
+          [release.targetUid, null],
+        ]);
+        if (partnerSecret?.exists && partnerSecretRef && partnerUid) {
+          const reciprocal = privateFriendPartnerUid(partnerSecret, partnerUid) === release.targetUid;
+          if (reciprocal) {
+            writes.delete(partnerSecretRef);
+            removedUids.set(partnerUid, null);
+          }
+        }
+        setLoyaltyCensusFromSecrets(
+          writes,
+          release.sessionId,
+          result.setupRevision,
+          secrets.docs ?? [],
+          players.docs,
+          configuredRoleIds(authority.session),
+          removedUids,
+          census,
+        );
+        writes.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'role-release',
+          payload: {
+            actorUid: uid,
+            targetUid: release.targetUid,
+            requestId: release.requestId,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
+    });
+    return { sessionId: reply.sessionId, setupRevision: reply.setupRevision };
   });
 });
 
@@ -11933,20 +11981,17 @@ function receiptRecordedAt(value: unknown): string | undefined {
   return date instanceof Date && Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
-function replayReplacementMutation(
-  receipt: DocumentSnapshot,
-  fingerprint: CommandFingerprint,
-  sessionId: string,
+/**
+ * A replayed replacement decision returns its stored fields, with the actor and
+ * the decision time; receipts from releases that stored no time use the
+ * receipt's own time.
+ */
+function replayedReplacementMutation(
+  replay: ReplayableReplacementMutationResult,
+  storedAt: unknown,
+  actorUid: string,
   label: string,
-): ReplacementMutationResult | null {
-  const replay = replayBoundCommand(
-    receipt,
-    fingerprint,
-    (value): value is ReplayableReplacementMutationResult =>
-      isReplayableReplacementMutationResult(value, sessionId),
-    label,
-  );
-  if (!replay) return null;
+): ReplacementMutationResult {
   if (replay.status === 'stale') return {
     status: 'stale',
     sessionId: replay.sessionId,
@@ -11957,11 +12002,11 @@ function replayReplacementMutation(
   };
   const recordedAt = typeof replay.recordedAt === 'string' && Number.isFinite(Date.parse(replay.recordedAt))
     ? replay.recordedAt
-    : receiptRecordedAt(receipt.get('createdAt'));
+    : receiptRecordedAt(storedAt);
   if (!recordedAt) {
     throw commandError('failed-precondition', `This ${label} request has no replayable decision time.`, 'conflict');
   }
-  return { ...replay, actorUid: fingerprint.actorUid, recordedAt };
+  return { ...replay, actorUid, recordedAt };
 }
 
 function replacementRevision(snapshot: DocumentSnapshot): number {
@@ -12010,7 +12055,6 @@ export const setReplacementEligibility = onCall<{
   const sessionRef = db.doc(`sessions/${decision.sessionId}`);
   const targetRef = db.doc(`sessions/${decision.sessionId}/players/${decision.targetUid}`);
   const eligibilityRef = db.doc(`sessions/${decision.sessionId}/replacementEligibility/${decision.targetUid}`);
-  const receiptRef = commandReceiptRef(decision.sessionId, decision.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-replacement-eligibility', sessionId: decision.sessionId,
     requestId: decision.requestId, actorUid: uid, instanceId: decision.instanceId,
@@ -12021,61 +12065,105 @@ export const setReplacementEligibility = onCall<{
     },
   };
   return db.runTransaction(async (tx): Promise<ReplacementMutationResult> => {
-    const [authority, target, eligibility, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, decision.sessionId, uid, decision.instanceId),
-      tx.get(targetRef), tx.get(eligibilityRef), tx.get(receiptRef),
+    const [authority, target, eligibility] = await Promise.all([
+      readFacilitatorActor(tx, decision.sessionId, uid, decision.instanceId),
+      tx.get(targetRef), tx.get(eligibilityRef),
     ]);
-    const replay = replayReplacementMutation(
-      receipt, fingerprint, decision.sessionId, 'replacement eligibility',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
-    if (!target.exists || target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'Only a player record can receive replacement eligibility.', 'conflict');
-    }
-    if (setupRevision(authority.session) !== decision.expectedSetupRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: decision.sessionId,
-        targetUid: decision.targetUid, revision: replacementRevision(eligibility),
-        setupRevision: setupRevision(authority.session),
-      } satisfies ReplacementMutationResult;
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
     const currentRevision = replacementRevision(eligibility);
-    if (currentRevision !== decision.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: decision.sessionId,
-        targetUid: decision.targetUid, revision: currentRevision,
-        setupRevision: setupRevision(authority.session),
-      } satisfies ReplacementMutationResult;
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const result = {
-      status: 'committed' as const, sessionId: decision.sessionId,
-      targetUid: decision.targetUid, revision: currentRevision + 1,
-      setupRevision: setupRevision(authority.session) + 1,
-      actorUid: uid, recordedAt: new Date().toISOString(),
-    } satisfies ReplacementMutationResult;
-    tx.set(eligibilityRef, {
-      sessionId: decision.sessionId, targetUid: decision.targetUid,
-      reason: decision.reason, eligible: true, revision: result.revision,
-      actorUid: uid, requestId: decision.requestId,
-      recordedAt: result.recordedAt,
-      updatedAt: FieldValue.serverTimestamp(),
+    // A changed setup and a changed eligibility decision store the same stale reply.
+    const stale = (): ReplacementMutationResult => ({
+      status: 'stale', sessionId: decision.sessionId,
+      targetUid: decision.targetUid, revision: currentRevision,
+      setupRevision: setupRevision(authority.session),
     });
-    tx.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(db.doc(`sessions/${decision.sessionId}/replacementEligibility/${decision.targetUid}/audit/${decision.requestId}`), {
-      sessionId: decision.sessionId, targetUid: decision.targetUid,
-      reason: decision.reason, revision: result.revision, actorUid: uid,
-      requestId: decision.requestId, recordedAt: result.recordedAt,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setReplacementEligibility',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (!target.exists || target.get('role') !== 'player') {
+            throw commandError('failed-precondition', 'Only a player record can receive replacement eligibility.', 'conflict');
+          }
+        },
+        revision: { current: currentRevision, stale },
+      },
+      fingerprint,
+      label: 'replacement eligibility',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ReplacementMutationResult =>
+        isReplayableReplacementMutationResult(value, decision.sessionId),
+      replayed: (stored, storedAt) => replayedReplacementMutation(stored, storedAt, uid, 'replacement eligibility'),
+      step: (): CommandStepResult<ReplacementMutationResult> => {
+    if (setupRevision(authority.session) !== decision.expectedSetupRevision) return { kind: 'stale', reply: stale() };
+        const writes = recordCommandWrites();
+        const result = {
+          status: 'committed' as const, sessionId: decision.sessionId,
+          targetUid: decision.targetUid, revision: currentRevision + 1,
+          setupRevision: setupRevision(authority.session) + 1,
+          actorUid: uid, recordedAt: new Date().toISOString(),
+        } satisfies ReplacementMutationResult;
+        writes.set(eligibilityRef, {
+          sessionId: decision.sessionId, targetUid: decision.targetUid,
+          reason: decision.reason, eligible: true, revision: result.revision,
+          actorUid: uid, requestId: decision.requestId,
+          recordedAt: result.recordedAt,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(db.doc(`sessions/${decision.sessionId}/replacementEligibility/${decision.targetUid}/audit/${decision.requestId}`), {
+          sessionId: decision.sessionId, targetUid: decision.targetUid,
+          reason: decision.reason, revision: result.revision, actorUid: uid,
+          requestId: decision.requestId, recordedAt: result.recordedAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
+
+/**
+ * The replacement role must be active in this session and the target a player
+ * record free to take it: one with no replacement role, or one replacing the
+ * holder of a destroyed ship with a role away from that ship.
+ */
+function requireReplacementCandidate(
+  session: DocumentSnapshot,
+  target: DocumentSnapshot,
+  replacementRoleId: string,
+): Readonly<{ role: ReplacementRoleDefinition; activeVesselIds: readonly string[] }> {
+  const role = replacementRoleFor(replacementRoleId);
+  const activeVesselIds = replacementVesselIds(session);
+  if (!role || !replacementRoleAvailable(replacementRoleId, {
+    activeVesselIds, expansion: String(session.get('expansion') ?? 'base'),
+    smallShipStates: session.get('smallShipStates'),
+    capybaraEnabled: session.get('capybaraEnabled'),
+  })) {
+    throw commandError('failed-precondition', 'That replacement role is not active in this session.', 'conflict');
+  }
+  if (!target.exists || target.get('role') !== 'player') {
+    throw commandError('failed-precondition', 'Only a player record can receive a replacement role.', 'conflict');
+  }
+  const existingReplacementRoleId = target.get('replacementRoleId');
+  const existingEscapeState = playerEscapeState(target);
+  const replacingDestroyedShipHolder = typeof existingReplacementRoleId === 'string' &&
+    existingEscapeState !== undefined &&
+    replacementRoleFor(existingReplacementRoleId)?.vesselId === existingEscapeState.shipId;
+  if (typeof existingReplacementRoleId === 'string' && !replacingDestroyedShipHolder) {
+    throw commandError('failed-precondition', 'This player already has an active replacement role.', 'conflict');
+  }
+  if (replacingDestroyedShipHolder && existingEscapeState && role.vesselId === existingEscapeState.shipId) {
+    throw commandError(
+      'failed-precondition',
+      'Choose a replacement role away from the destroyed ship.',
+      'conflict',
+    );
+  }
+  return { role, activeVesselIds };
+}
 
 /** Assign one source-defined replacement role after an explicit eligibility decision. */
 export const assignReplacementRole = onCall<{
@@ -12093,7 +12181,6 @@ export const assignReplacementRole = onCall<{
   const targetRef = db.doc(`sessions/${assignment.sessionId}/players/${assignment.targetUid}`);
   const targetSecretRef = db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${assignment.targetUid}`);
   const eligibilityRef = db.doc(`sessions/${assignment.sessionId}/replacementEligibility/${assignment.targetUid}`);
-  const receiptRef = commandReceiptRef(assignment.sessionId, assignment.requestId);
   const eventRef = db.doc(`sessions/${assignment.sessionId}/events/${assignment.requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'assign-replacement-role', sessionId: assignment.sessionId,
@@ -12105,166 +12192,160 @@ export const assignReplacementRole = onCall<{
     },
   };
   return db.runTransaction(async (tx): Promise<ReplacementMutationResult> => {
-    const authority = await requireFacilitatorInstance(tx, assignment.sessionId, uid, assignment.instanceId);
-    const [target, eligibility, players, fleetGroupSnapshots, storedNavigation, receipt, targetSecret] = await Promise.all([
+    const [authority, target, eligibility, players, fleetGroupSnapshots, storedNavigation, targetSecret] = await Promise.all([
+      readFacilitatorActor(tx, assignment.sessionId, uid, assignment.instanceId),
       tx.get(targetRef), tx.get(eligibilityRef),
       tx.get(db.collection(`sessions/${assignment.sessionId}/players`)),
       tx.get(db.collection(`sessions/${assignment.sessionId}/fleetGroups`)),
       tx.get(navigationStateRef(assignment.sessionId)),
-      tx.get(receiptRef),
       tx.get(targetSecretRef),
     ]);
-    const replay = replayReplacementMutation(
-      receipt, fingerprint, assignment.sessionId, 'replacement assignment',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
-    if (setupRevision(authority.session) !== assignment.expectedSetupRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: assignment.sessionId,
-        targetUid: assignment.targetUid, revision: replacementRevision(eligibility),
-        setupRevision: setupRevision(authority.session),
-      } satisfies ReplacementMutationResult;
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const role = replacementRoleFor(assignment.replacementRoleId);
-    const activeVesselIds = replacementVesselIds(authority.session);
-    if (!role || !replacementRoleAvailable(assignment.replacementRoleId, {
-      activeVesselIds, expansion: String(authority.session.get('expansion') ?? 'base'),
-      smallShipStates: authority.session.get('smallShipStates'),
-      capybaraEnabled: authority.session.get('capybaraEnabled'),
-    })) {
-      throw commandError('failed-precondition', 'That replacement role is not active in this session.', 'conflict');
-    }
-    if (!target.exists || target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'Only a player record can receive a replacement role.', 'conflict');
-    }
-    const existingReplacementRoleId = target.get('replacementRoleId');
-    const existingEscapeState = playerEscapeState(target);
-    const replacingDestroyedShipHolder = typeof existingReplacementRoleId === 'string' &&
-      existingEscapeState !== undefined &&
-      replacementRoleFor(existingReplacementRoleId)?.vesselId === existingEscapeState.shipId;
-    if (typeof existingReplacementRoleId === 'string' && !replacingDestroyedShipHolder) {
-      throw commandError('failed-precondition', 'This player already has an active replacement role.', 'conflict');
-    }
-    if (replacingDestroyedShipHolder && existingEscapeState && role.vesselId === existingEscapeState.shipId) {
-      throw commandError(
-        'failed-precondition',
-        'Choose a replacement role away from the destroyed ship.',
-        'conflict',
-      );
-    }
     const currentRevision = replacementRevision(eligibility);
-    if (eligibility.get('eligible') !== true || currentRevision !== assignment.expectedRevision) {
-      throw commandError('failed-precondition', 'The player has no matching live replacement eligibility decision.', 'stale-revision');
-    }
-    if (replacementRoleIsOccupied(players.docs, assignment.targetUid, role)) {
-      throw commandError('failed-precondition', 'That replacement role is already assigned.', 'conflict');
-    }
-    const storedSeatId = target.get('seatId');
-    const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`) : undefined;
-    const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-    if (targetSeatRef && (!targetSeat?.exists || targetSeat.get('holderUid') !== assignment.targetUid ||
-        targetSeat.get('status') !== 'claimed')) {
-      throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.', 'unavailable-service');
-    }
-    // A Friend counterpart may need the target's new replacement identity. Read
-    // and update that private secret only for a complete reciprocal pair with
-    // exact audiences; malformed or unrelated legacy records stay untouched.
-    const friendPartnerUid = privateFriendPartnerUid(targetSecret, assignment.targetUid);
-    const friendPartnerSecretRef = friendPartnerUid
-      ? db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${friendPartnerUid}`)
-      : undefined;
-    const friendPartnerSecret = friendPartnerSecretRef ? await tx.get(friendPartnerSecretRef) : undefined;
-    if (friendPartnerUid && friendPartnerSecretRef && isCompleteReciprocalFriendPair(
-      targetSecret, assignment.targetUid, target.get('assignedRoleId'),
-      friendPartnerSecret, friendPartnerUid, assignment.targetUid,
-    )) {
-      tx.update(friendPartnerSecretRef, { 'payload.partnerRoleId': assignment.replacementRoleId });
-    }
-    const result = {
-      status: 'committed' as const, sessionId: assignment.sessionId,
-      targetUid: assignment.targetUid, revision: currentRevision + 1,
-      setupRevision: setupRevision(authority.session) + 1,
-      replacementRoleId: assignment.replacementRoleId,
-      actorUid: uid, recordedAt: new Date().toISOString(),
-    } satisfies ReplacementMutationResult;
-    const privateBrief = serializedRoleBrief(
-      assignment.sessionId, assignment.targetUid, assignment.replacementRoleId,
-      result.setupRevision, {
-        capybaraExpansion: authority.session.get('expansion') === 'capybara',
-        activeRoleIds: configuredRoleIds(authority.session),
-        voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
+    const setupStale = setupRevision(authority.session) !== assignment.expectedSetupRevision;
+    const stale = (): ReplacementMutationResult => ({
+      status: 'stale', sessionId: assignment.sessionId,
+      targetUid: assignment.targetUid, revision: currentRevision,
+      setupRevision: setupRevision(authority.session),
+    });
+    const noLiveEligibility = () => commandError(
+      'failed-precondition', 'The player has no matching live replacement eligibility decision.', 'stale-revision',
+    );
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'assignReplacementRole',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireActiveGameplayPhase(authority.session),
+        revision: {
+          current: currentRevision,
+          // A changed setup stores the stale reply first; otherwise the role and
+          // target checks come before the eligibility refusal, as they always have.
+          stale: () => {
+            if (setupStale) return stale();
+            requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
+            throw noLiveEligibility();
+          },
+        },
       },
-    );
-    if (!privateBrief) {
-      throw commandError('failed-precondition', 'Replacement role brief is unavailable.', 'malformed-input');
-    }
-    const navigation = navigationStateForSession(storedNavigation, authority.session, activeVesselIds);
-    const rawNavigationRevision = storedNavigation.get('revision');
-    const navigationRevision = typeof rawNavigationRevision === 'number' &&
-      Number.isSafeInteger(rawNavigationRevision) && rawNavigationRevision >= 0 ? rawNavigationRevision : 0;
-    const candidateReveals = currentGroupCandidateReveals(
-      assignment.sessionId,
-      authority.session,
-      storedNavigation,
-      navigation,
-      players.docs ?? [],
-      fleetGroupSnapshots.docs ?? [],
-      assignment.targetUid,
-    );
-    const targetGroupId = target.get('fleetGroupId');
-    const targetGroupSnapshot = typeof targetGroupId === 'string'
-      ? fleetGroupSnapshots.docs?.find((snapshot) => snapshot.id === targetGroupId)
-      : undefined;
-    const targetGroup = targetGroupSnapshot ? fleetGroupRecord(targetGroupSnapshot.data()) : undefined;
-    writePlayerDiscoveryProjection(
-      tx, playerDiscoveryProjectionRef(assignment.sessionId, assignment.targetUid),
-      { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId : target.get(field) },
-      navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
-      targetGroup?.memberShipIds?.[assignment.targetUid],
-    );
-    tx.update(targetRef, {
-      replacementRoleId: assignment.replacementRoleId,
-      replacementStatus: null,
-      activeConsoleRoleId: null,
-      seatId: null,
-      ...(target.get('escapeState') !== undefined ? { escapeState: null } : {}),
-    });
-    if (targetSeatRef) tx.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
-    tx.set(eligibilityRef, {
-      ...eligibility.data(), eligible: false, consumedAt: FieldValue.serverTimestamp(),
-      replacementRoleId: assignment.replacementRoleId, consumedByRequestId: assignment.requestId,
-      revision: result.revision, updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}`), {
-      sessionId: assignment.sessionId, targetUid: assignment.targetUid,
-      sourceRoleId: typeof target.get('assignedRoleId') === 'string' ? target.get('assignedRoleId') : null,
-      replacementRoleId: assignment.replacementRoleId, reason: eligibility.get('reason'),
-      previousSeatId: storedSeatId ?? null, seatReleased: targetSeatRef !== undefined,
-      loyaltyPreserved: true, actorUid: uid, requestId: assignment.requestId,
-      revision: result.revision, setupRevision: result.setupRevision,
-      recordedAt: result.recordedAt,
+      fingerprint,
+      label: 'replacement assignment',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ReplacementMutationResult =>
+        isReplayableReplacementMutationResult(value, assignment.sessionId),
+      replayed: (stored, storedAt) => replayedReplacementMutation(stored, storedAt, uid, 'replacement assignment'),
+      step: async (): Promise<CommandStepResult<ReplacementMutationResult>> => {
+    if (setupStale) return { kind: 'stale', reply: stale() };
+    const { role, activeVesselIds } = requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
+    if (eligibility.get('eligible') !== true) throw noLiveEligibility();
+        const writes = recordCommandWrites();
+        if (replacementRoleIsOccupied(players.docs, assignment.targetUid, role)) {
+          throw commandError('failed-precondition', 'That replacement role is already assigned.', 'conflict');
+        }
+        const storedSeatId = target.get('seatId');
+        const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+          ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`) : undefined;
+        const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
+        if (targetSeatRef && (!targetSeat?.exists || targetSeat.get('holderUid') !== assignment.targetUid ||
+            targetSeat.get('status') !== 'claimed')) {
+          throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.', 'unavailable-service');
+        }
+        // A Friend counterpart may need the target's new replacement identity. Read
+        // and update that private secret only for a complete reciprocal pair with
+        // exact audiences; malformed or unrelated legacy records stay untouched.
+        const friendPartnerUid = privateFriendPartnerUid(targetSecret, assignment.targetUid);
+        const friendPartnerSecretRef = friendPartnerUid
+          ? db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${friendPartnerUid}`)
+          : undefined;
+        const friendPartnerSecret = friendPartnerSecretRef ? await tx.get(friendPartnerSecretRef) : undefined;
+        if (friendPartnerUid && friendPartnerSecretRef && isCompleteReciprocalFriendPair(
+          targetSecret, assignment.targetUid, target.get('assignedRoleId'),
+          friendPartnerSecret, friendPartnerUid, assignment.targetUid,
+        )) {
+          writes.update(friendPartnerSecretRef, { 'payload.partnerRoleId': assignment.replacementRoleId });
+        }
+        const result = {
+          status: 'committed' as const, sessionId: assignment.sessionId,
+          targetUid: assignment.targetUid, revision: currentRevision + 1,
+          setupRevision: setupRevision(authority.session) + 1,
+          replacementRoleId: assignment.replacementRoleId,
+          actorUid: uid, recordedAt: new Date().toISOString(),
+        } satisfies ReplacementMutationResult;
+        const privateBrief = serializedRoleBrief(
+          assignment.sessionId, assignment.targetUid, assignment.replacementRoleId,
+          result.setupRevision, {
+            capybaraExpansion: authority.session.get('expansion') === 'capybara',
+            activeRoleIds: configuredRoleIds(authority.session),
+            voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
+          },
+        );
+        if (!privateBrief) {
+          throw commandError('failed-precondition', 'Replacement role brief is unavailable.', 'malformed-input');
+        }
+        const navigation = navigationStateForSession(storedNavigation, authority.session, activeVesselIds);
+        const rawNavigationRevision = storedNavigation.get('revision');
+        const navigationRevision = typeof rawNavigationRevision === 'number' &&
+          Number.isSafeInteger(rawNavigationRevision) && rawNavigationRevision >= 0 ? rawNavigationRevision : 0;
+        const candidateReveals = currentGroupCandidateReveals(
+          assignment.sessionId,
+          authority.session,
+          storedNavigation,
+          navigation,
+          players.docs ?? [],
+          fleetGroupSnapshots.docs ?? [],
+          assignment.targetUid,
+        );
+        const targetGroupId = target.get('fleetGroupId');
+        const targetGroupSnapshot = typeof targetGroupId === 'string'
+          ? fleetGroupSnapshots.docs?.find((snapshot) => snapshot.id === targetGroupId)
+          : undefined;
+        const targetGroup = targetGroupSnapshot ? fleetGroupRecord(targetGroupSnapshot.data()) : undefined;
+        writePlayerDiscoveryProjection(
+          writes, playerDiscoveryProjectionRef(assignment.sessionId, assignment.targetUid),
+          { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId : target.get(field) },
+          navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
+          targetGroup?.memberShipIds?.[assignment.targetUid],
+        );
+        writes.update(targetRef, {
+          replacementRoleId: assignment.replacementRoleId,
+          replacementStatus: null,
+          activeConsoleRoleId: null,
+          seatId: null,
+          ...(target.get('escapeState') !== undefined ? { escapeState: null } : {}),
+        });
+        if (targetSeatRef) writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
+        writes.set(eligibilityRef, {
+          ...eligibility.data(), eligible: false, consumedAt: FieldValue.serverTimestamp(),
+          replacementRoleId: assignment.replacementRoleId, consumedByRequestId: assignment.requestId,
+          revision: result.revision, updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}`), {
+          sessionId: assignment.sessionId, targetUid: assignment.targetUid,
+          sourceRoleId: typeof target.get('assignedRoleId') === 'string' ? target.get('assignedRoleId') : null,
+          replacementRoleId: assignment.replacementRoleId, reason: eligibility.get('reason'),
+          previousSeatId: storedSeatId ?? null, seatReleased: targetSeatRef !== undefined,
+          loyaltyPreserved: true, actorUid: uid, requestId: assignment.requestId,
+          revision: result.revision, setupRevision: result.setupRevision,
+          recordedAt: result.recordedAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}/audit/${assignment.requestId}`), {
+          sessionId: assignment.sessionId, targetUid: assignment.targetUid,
+          replacementRoleId: assignment.replacementRoleId, actorUid: uid,
+          requestId: assignment.requestId, revision: result.revision,
+          recordedAt: result.recordedAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        writes.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'replacement-assignment',
+          payload: { actorUid: uid, requestId: assignment.requestId, revision: result.revision },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}/audit/${assignment.requestId}`), {
-      sessionId: assignment.sessionId, targetUid: assignment.targetUid,
-      replacementRoleId: assignment.replacementRoleId, actorUid: uid,
-      requestId: assignment.requestId, revision: result.revision,
-      recordedAt: result.recordedAt,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'replacement-assignment',
-      payload: { actorUid: uid, requestId: assignment.requestId, revision: result.revision },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -12479,7 +12560,7 @@ function wolfCultHolderUids(entries: readonly LoyaltyCensusEntry[]): readonly st
 }
 
 function setLoyaltyCensusFromSecrets(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   revision: number,
   secrets: readonly DocumentSnapshot[],
@@ -12679,7 +12760,6 @@ export const setFacilitatorCensusNote = onCall<{
   const change = requireFacilitatorCensusNoteRequest(request.data ?? {});
   const censusRef = db.doc(`sessions/${change.sessionId}/loyaltyCensus/current`);
   const auditRef = db.doc(`sessions/${change.sessionId}/loyaltyCensus/current/audit/${change.requestId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-facilitator-census-note',
     sessionId: change.sessionId,
@@ -12691,74 +12771,91 @@ export const setFacilitatorCensusNote = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<FacilitatorCensusNoteResult> => {
-    const [authority, census, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, change.sessionId, uid, change.instanceId),
+    const [authority, census] = await Promise.all([
+      readFacilitatorActor(tx, change.sessionId, uid, change.instanceId),
       tx.get(censusRef),
-      tx.get(receiptRef),
-      tx.get(auditRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, change.sessionId, change.requestId, 'facilitator census note', [],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is FacilitatorCensusNoteResult => isFacilitatorCensusNoteResult(value, change.sessionId),
-      'facilitator census note',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('facilitator census note');
-    requireActiveGameplayPhase(authority.session);
     const currentRevision = census.exists && Number.isSafeInteger(census.get('revision')) &&
       (census.get('revision') as number) >= 0
       ? census.get('revision') as number
       : 0;
-    if (!census.exists || currentRevision !== change.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'The facilitator census changed. Wait for the live census and try again.',
-        'stale-revision',
-      );
-    }
-    const entries = storedLoyaltyCensusEntries(census);
-    if (!entries) {
-      throw commandError('failed-precondition', 'The facilitator census is malformed; refresh before retrying.', 'malformed-input');
-    }
-    if (!entries.some((entry) => entry.uid === change.targetUid)) {
-      throw commandError('failed-precondition', 'That identity is not currently in the facilitator census.', 'conflict');
-    }
-    const nextRevision = currentRevision + 1;
-    const nextEntries = entries.map((entry) => {
-      if (entry.uid !== change.targetUid) return entry;
-      return change.note ? { ...entry, note: change.note } : (() => {
-        const withoutNote = { ...entry };
-        delete withoutNote.note;
-        return withoutNote;
-      })();
-    });
-    const result: FacilitatorCensusNoteResult = {
-      sessionId: change.sessionId,
-      targetUid: change.targetUid,
-      revision: nextRevision,
-      note: change.note,
-    };
-    tx.set(censusRef, {
-      type: 'loyalty-census',
-      revision: nextRevision,
-      entries: nextEntries,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'loyalty-census-note',
-      action: change.note ? 'set' : 'clear',
-      targetUid: change.targetUid,
-      revision: nextRevision,
-      actorUid: uid,
-      instanceId: change.instanceId,
+    const censusChanged = () => commandError(
+      'failed-precondition',
+      'The facilitator census changed. Wait for the live census and try again.',
+      'stale-revision',
+    );
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setFacilitatorCensusNote',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (!census.exists) throw censusChanged();
+        },
+        revision: { current: currentRevision, stale: () => { throw censusChanged(); } },
+      },
+      fingerprint,
+      label: 'facilitator census note',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is FacilitatorCensusNoteResult => isFacilitatorCensusNoteResult(value, change.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<FacilitatorCensusNoteResult> => {
+        const entries = storedLoyaltyCensusEntries(census);
+        if (!entries) {
+          throw commandError('failed-precondition', 'The facilitator census is malformed; refresh before retrying.', 'malformed-input');
+        }
+        if (!entries.some((entry) => entry.uid === change.targetUid)) {
+          throw commandError('failed-precondition', 'That identity is not currently in the facilitator census.', 'conflict');
+        }
+        const nextRevision = currentRevision + 1;
+        const nextEntries = entries.map((entry) => {
+          if (entry.uid !== change.targetUid) return entry;
+          return change.note ? { ...entry, note: change.note } : (() => {
+            const withoutNote = { ...entry };
+            delete withoutNote.note;
+            return withoutNote;
+          })();
+        });
+        const result: FacilitatorCensusNoteResult = {
+          sessionId: change.sessionId,
+          targetUid: change.targetUid,
+          revision: nextRevision,
+          note: change.note,
+        };
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            {
+              kind: 'set',
+              reference: censusRef,
+              fields: {
+                type: 'loyalty-census',
+                revision: nextRevision,
+                entries: nextEntries,
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+            {
+              kind: 'set',
+              reference: auditRef,
+              fields: {
+                type: 'loyalty-census-note',
+                action: change.note ? 'set' : 'clear',
+                targetUid: change.targetUid,
+                revision: nextRevision,
+                actorUid: uid,
+                instanceId: change.instanceId,
+                createdAt: FieldValue.serverTimestamp(),
+              },
+            },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -14811,7 +14908,6 @@ export const transitionCrisis = onCall<{
   const civilUnrestResolutionRef = db.doc(`sessions/${crisis.sessionId}/civilUnrestResolutions/current`);
   const outcomeRef = db.doc(`sessions/${crisis.sessionId}/crisisOutcomes/${crisis.crisisId}`);
   const auditRef = db.doc(`sessions/${crisis.sessionId}/crisisState/current/audit/${crisis.requestId}`);
-  const receiptRef = commandReceiptRef(crisis.sessionId, crisis.requestId);
   const eventRef = db.doc(
     `sessions/${crisis.sessionId}/events/crisis-${crisis.crisisId}-${crisis.requestId}`,
   );
@@ -14843,324 +14939,333 @@ export const transitionCrisis = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CrisisTransitionResult> => {
-    const [authority, current, approachingVesselResponseSnapshot, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, crisis.sessionId, uid, crisis.instanceId),
+    const [authority, current, approachingVesselResponseSnapshot] = await Promise.all([
+      readFacilitatorActor(tx, crisis.sessionId, uid, crisis.instanceId),
       tx.get(currentRef),
       tx.get(approachingVesselResponseRef),
-      tx.get(receiptRef),
-      tx.get(auditRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, crisis.sessionId, crisis.requestId, 'crisis transition', []);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is CrisisTransitionResult => isCrisisTransitionResult(value, crisis.sessionId),
-      'crisis transition',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('crisis transition');
-    requireActiveGameplayPhase(authority.session);
-
     const currentRevision = current.exists && Number.isSafeInteger(current.get('revision')) &&
       (current.get('revision') as number) >= 0 ? current.get('revision') as number : 0;
-    if (current.exists && (
-      current.get('type') !== 'crisis-state' || current.get('sessionId') !== crisis.sessionId ||
-      typeof current.get('crisisId') !== 'string' || current.get('crisisId').length === 0 ||
-      current.get('crisisId').length > 80 || !isCrisisState(current.get('state')) ||
-      !Number.isSafeInteger(current.get('revision')) || (current.get('revision') as number) < 0 ||
-      typeof current.get('title') !== 'string' || current.get('title').length === 0 ||
-      current.get('title').length > 160 ||
-      typeof current.get('details') !== 'string' || current.get('details').length > 2_000
-    )) {
-      throw commandError('failed-precondition', 'The crisis projection is malformed; refresh before retrying.', 'malformed-input');
-    }
-    if (currentRevision !== crisis.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'The crisis changed. Refresh the facilitator projection and try again.',
-        'stale-revision',
-      );
-    }
-    const previousState = current.exists ? current.get('state') as CrisisStateName : undefined;
-    const previousCrisisId = current.exists ? current.get('crisisId') as string : undefined;
-    const replacingClosedCrisis = previousState === 'closed' && previousCrisisId !== crisis.crisisId;
-    if (replacingClosedCrisis) {
-      if (crisis.state !== 'draft') {
-        throw commandError('failed-precondition', 'A new crisis must begin in draft.', 'conflict');
-      }
-    } else {
-      if (previousCrisisId !== undefined && previousCrisisId !== crisis.crisisId) {
-        throw commandError('failed-precondition', 'Close the current crisis before starting another.', 'conflict');
-      }
-      if (!canTransitionCrisis(previousState, crisis.state)) {
-        throw commandError('failed-precondition', 'That crisis lifecycle transition is not valid.', 'invalid-phase');
-      }
-      if (current.exists && (crisis.title !== current.get('title') || crisis.details !== current.get('details'))) {
-        throw commandError('failed-precondition', 'Crisis content is fixed after draft creation.', 'conflict');
-      }
-    }
-    // Older clients omit configuration fields; continuing the same crisis must
-    // retain its private configuration rather than reclassifying its identifier.
-    const sameCrisis = current.exists && previousCrisisId === crisis.crisisId;
-    const storedKind = current.get('crisisKind');
-    const storedOverride = current.get('configurationOverride');
-    const storedDeliveryPressure = current.get('deliveryPressure');
-    if (storedDeliveryPressure !== undefined && !isCrisisDeliveryPressure(storedDeliveryPressure)) {
-      throw commandError('failed-precondition', 'The crisis delivery-pressure record is malformed; refresh before retrying.', 'malformed-input');
-    }
-    const deliveryPressure = crisis.deliveryPressure ?? (sameCrisis && isCrisisDeliveryPressure(storedDeliveryPressure)
-      ? storedDeliveryPressure : undefined);
-    if (crisis.state === 'delivered' && !deliveryPressure) {
-      throw commandError('failed-precondition', 'Choose a delivery-pressure policy before delivering a crisis.', 'conflict');
-    }
-    if (sameCrisis && storedDeliveryPressure !== undefined && crisis.deliveryPressure !== undefined &&
-        crisis.deliveryPressure !== storedDeliveryPressure) {
-      throw commandError('failed-precondition', 'Delivery pressure is fixed after delivery.', 'conflict');
-    }
-    const crisisKind = request.data?.crisisKind === undefined && sameCrisis && isCrisisKind(storedKind)
-      ? storedKind : crisis.crisisKind;
-    const configurationOverride = request.data?.configurationOverride === undefined && sameCrisis && typeof storedOverride === 'string'
-      ? storedOverride : crisis.configurationOverride;
-    if (current.exists && !replacingClosedCrisis && (
-      crisisKind !== (current.get('crisisKind') ?? (isCrisisKind(previousCrisisId) ? previousCrisisId : 'custom')) ||
-      (crisis.state !== 'delivered' && configurationOverride !== (current.get('configurationOverride') ?? ''))
-    )) throw commandError('failed-precondition', 'Crisis configuration is fixed after draft creation.', 'conflict');
-    const storedQuarantine = authority.session.get('quarantineDocking');
-    const activeQuarantine = parseQuarantineDockingState(storedQuarantine);
-    if (storedQuarantine !== undefined && !activeQuarantine) {
-      throw commandError('failed-precondition', 'The quarantine docking state is malformed.', 'conflict');
-    }
-    if (crisis.state === 'closed' && crisisKind === 'disease-outbreak' &&
-        activeQuarantine?.status === 'active' && activeQuarantine.crisisId === crisis.crisisId) {
-      throw commandError(
-        'failed-precondition',
-        'Release the active quarantine before closing this Disease Outbreak.',
-        'conflict',
-      );
-    }
-    const activeRoles = authority.session.get('activeRoleIds') ?? DEFAULT_ACTIVE_ROLE_IDS;
-    const blocker = crisisConfigurationBlocker(crisisKind, {
-      presidentEnabled: authority.session.get('dioneEnabled') !== false && Array.isArray(activeRoles) && activeRoles.includes('dione-president'),
-      universalArbourEnabled: authority.session.get('universalArbourEnabled') === true,
-      wolfCultEnabled: authority.session.get('wolfCultEnabled') === true,
-    });
-    if ((crisis.state === 'draft' || crisis.state === 'delivered') && blocker && !configurationOverride) {
-      throw commandError('failed-precondition', blocker, 'conflict');
-    }
-    if (crisis.state === 'resolved' && crisisKind === 'approaching-vessel') {
-      const vesselResponse = approachingVesselResponseSnapshot.exists
-        ? parseStoredApproachingVesselResponse(approachingVesselResponseSnapshot.data()) : null;
-      if (!vesselResponse || vesselResponse.sessionId !== crisis.sessionId || vesselResponse.crisisId !== crisis.crisisId ||
-          vesselResponse.crisisRevision !== currentRevision) {
-        throw commandError('failed-precondition',
-          'Record the response and current vessel adjudication during the debated crisis before resolving it.', 'conflict');
-      }
-    }
-    const storedDisease = sameCrisis ? current.get('diseaseOutbreak') : undefined;
-    const diseaseValue = request.data?.diseaseOutbreak === undefined ? storedDisease : crisis.diseaseOutbreak;
-    const disease = diseaseValue === undefined ? undefined : parseDiseaseOutbreak(diseaseValue);
-    if (disease === null || (disease && crisisKind !== 'disease-outbreak')) {
-      throw commandError('failed-precondition', 'The outbreak details are not valid for this crisis.', 'malformed-input');
-    }
-    if (sameCrisis && crisis.state !== 'delivered' && JSON.stringify(disease) !== JSON.stringify(storedDisease)) {
-      throw commandError('failed-precondition', 'Outbreak details are fixed after delivery.', 'conflict');
-    }
-    if (crisisKind === 'disease-outbreak' && crisis.state === 'delivered' && !disease) {
-      throw commandError('failed-precondition', 'Record affected ships, work restrictions and escalation risk before delivery.', 'conflict');
-    }
-    if (disease && (crisis.state === 'draft' || crisis.state === 'delivered')) {
-      const activeShips = activeVesselIdsForSession(authority.session);
-      if (disease.affectedShipIds.some(id => !activeShips.includes(id) || !isFleetShipId(id))) {
-        throw commandError('failed-precondition', 'Every affected ship must be active in this session.', 'conflict');
-      }
-    }
-    const revision = currentRevision + 1;
-    const result: CrisisTransitionResult = {
-      status: 'committed',
-      sessionId: crisis.sessionId,
-      crisisId: crisis.crisisId,
-      state: crisis.state,
-      revision,
-      title: crisis.title,
-      ...(deliveryPressure ? { deliveryPressure } : {}),
-    };
-    let resolvedCapitalAward: { readonly state: PoliticalCapitalState; readonly applied: boolean } | undefined;
-    if (crisis.state === 'resolved') {
-      let currentCapital: PoliticalCapitalState;
-      try {
-        currentCapital = politicalCapitalState(authority.session.get('politicalCapital'));
-      } catch {
-        throw commandError('failed-precondition',
-          'Stored political capital is invalid; recover it before resolving this crisis.', 'conflict');
-      }
-      const applied = currentCapital.balance < MAX_POLITICAL_CAPITAL;
-      let capital = currentCapital;
-      if (applied) {
-        try {
-          capital = applyPoliticalCapital({
-            current: currentCapital, expectedRevision: currentCapital.revision,
-            id: `political-capital:crisis-${crisis.crisisId}-${revision}`, action: 'gain',
-            crisisId: crisis.crisisId, crisisRevision: revision, crisisTitle: crisis.title,
-            cycle: sessionTurn(authority.session.get('currentTurn')), recordedAt: new Date().toISOString(),
-          });
-        } catch (error) {
-          throw commandError('failed-precondition', error instanceof Error ? error.message
-            : 'Political capital could not be awarded with this resolution.', 'conflict');
-        }
-      }
-      resolvedCapitalAward = { state: capital, applied };
-      const pendingTeamAnnouncements = crisis.formalAnnouncement
-        ? appendPendingTeamAnnouncement(authority.session.get('pendingTeamAnnouncements'), {
-          id: `crisis-${crisis.crisisId}-${revision}`,
-          kind: 'binding-resolution',
-          title: crisis.formalAnnouncement.title,
-          details: crisis.formalAnnouncement.details,
-          decidedCycle: sessionTurn(authority.session.get('currentTurn')),
-        })
-        : undefined;
-      if (crisis.formalAnnouncement && !pendingTeamAnnouncements) {
-        throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept another record.', 'conflict');
-      }
-      const outcome = {
-        type: 'crisis-outcome', sessionId: crisis.sessionId, crisisId: crisis.crisisId,
-        revision, title: crisis.title, capitalGranted: true, capitalApplied: applied,
-        capitalDelta: applied ? 1 : 0, capitalBalance: capital.balance, capitalRevision: capital.revision,
-        resolvedAt: FieldValue.serverTimestamp(), capitalGrantedAt: FieldValue.serverTimestamp(),
-      };
-      tx.set(outcomeRef, outcome);
-      tx.update(db.doc(`sessions/${crisis.sessionId}`), {
-        politicalCapital: capital,
-        resolvedCrisisOutcome: { crisisId: crisis.crisisId, revision, title: crisis.title,
-          capitalApplied: applied, capitalDelta: applied ? 1 : 0 },
-        ...(pendingTeamAnnouncements ? { pendingTeamAnnouncements } : {}),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-    tx.set(currentRef, {
-      type: 'crisis-state',
-      sessionId: crisis.sessionId,
-      crisisId: crisis.crisisId,
-      state: crisis.state,
-      revision,
-      title: crisis.title,
-      details: crisis.details,
-      crisisKind,
-      configurationOverride,
-      ...(deliveryPressure ? { deliveryPressure } : {}),
-      ...(crisis.formalAnnouncement ? { formalAnnouncement: crisis.formalAnnouncement } : {}),
-      ...(disease ? { diseaseOutbreak: disease } : {}),
-      actorUid: uid,
-      instanceId: crisis.instanceId,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'crisis-state',
-      action: 'transition',
-      sessionId: crisis.sessionId,
-      crisisId: crisis.crisisId,
-      state: crisis.state,
-      revision,
-      title: crisis.title,
-      details: crisis.details,
-      crisisKind,
-      configurationOverride,
-      ...(deliveryPressure ? { deliveryPressure } : {}),
-      ...(resolvedCapitalAward ? { capitalAction: 'gain', capitalAmount: 1,
-        capitalApplied: resolvedCapitalAward.applied, capitalDelta: resolvedCapitalAward.applied ? 1 : 0,
-        capitalBalance: resolvedCapitalAward.state.balance, capitalRevision: resolvedCapitalAward.state.revision } : {}),
-      ...(crisis.formalAnnouncement ? { formalAnnouncement: crisis.formalAnnouncement } : {}),
-      ...(disease ? { diseaseOutbreak: disease } : {}),
-      actorUid: uid,
-      instanceId: crisis.instanceId,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'transitionCrisis',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (current.exists && (
+            current.get('type') !== 'crisis-state' || current.get('sessionId') !== crisis.sessionId ||
+            typeof current.get('crisisId') !== 'string' || current.get('crisisId').length === 0 ||
+            current.get('crisisId').length > 80 || !isCrisisState(current.get('state')) ||
+            !Number.isSafeInteger(current.get('revision')) || (current.get('revision') as number) < 0 ||
+            typeof current.get('title') !== 'string' || current.get('title').length === 0 ||
+            current.get('title').length > 160 ||
+            typeof current.get('details') !== 'string' || current.get('details').length > 2_000
+          )) {
+            throw commandError('failed-precondition', 'The crisis projection is malformed; refresh before retrying.', 'malformed-input');
+          }
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'The crisis changed. Refresh the facilitator projection and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
+      fingerprint,
+      label: 'crisis transition',
       createdAt: FieldValue.serverTimestamp(),
-    });
-    const reportRef = db.doc(`sessions/${crisis.sessionId}/crisisReports/current`);
-    const civilUnrestPublicRef = db.doc(`sessions/${crisis.sessionId}/civilUnrestPublic/current`);
-    const civilUnrestCurrentRefs = CIVIL_UNREST_SHIP_IDS.map((shipId) =>
-      db.doc(`sessions/${crisis.sessionId}/civilUnrestGrievances/${shipId}`));
-    const civilUnrestShips = activeVesselIdsForSession(authority.session)
-      .filter((shipId) => CIVIL_UNREST_SHIP_IDS.includes(shipId as (typeof CIVIL_UNREST_SHIP_IDS)[number]))
-      .map((shipId) => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId);
-    const playerReport = crisisKind === 'approaching-vessel' ? APPROACHING_VESSEL_REPORT
-      : crisisKind === 'religious-zealotry' ? RELIGIOUS_ZEALOTRY_REPORT
-      : crisisKind === 'presidential-election' ? PRESIDENTIAL_ELECTION_REPORT
-      : crisisKind === 'civil-unrest' ? civilUnrestReport(civilUnrestShips)
-      : crisisKind === 'disease-outbreak' && disease ? diseaseOutbreakReport(disease, disease.affectedShipIds.map(id => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[id] ?? id)) : null;
-    if (crisis.state === 'draft') {
-      // A new draft must never retain the previously delivered crisis report.
-      tx.delete(reportRef);
-      // Hidden truth and facilitator rationale never bleed into a new crisis.
-      tx.delete(approachingVesselResponseRef);
-      if (replacingClosedCrisis) {
-        // The current facilitator decision belongs to the closed crisis. Keep
-        // immutable history and audit, but force a fresh decision for the new
-        // crisis rather than letting the private projection bleed across IDs.
-        tx.delete(zealotryResponseRef);
-        tx.delete(civilUnrestResolutionRef);
-      }
-      tx.delete(civilUnrestPublicRef);
-      civilUnrestCurrentRefs.forEach((ref) => tx.delete(ref));
-    } else {
-      if (crisis.state === 'closed') {
-        // Retire the current grievance projections while preserving their GM-only
-        // audit subcollections under the deleted parent documents.
-        tx.delete(civilUnrestPublicRef);
-        civilUnrestCurrentRefs.forEach((ref) => tx.delete(ref));
-        // A resolution is current only while its debated crisis is live. Its
-        // history and facilitator audit remain immutable for later review.
-        tx.delete(civilUnrestResolutionRef);
-      }
-      if (playerReport) {
-        const approachingResponse = crisisKind === 'approaching-vessel' && approachingVesselResponseSnapshot.exists
-          ? parseStoredApproachingVesselResponse(approachingVesselResponseSnapshot.data()) : null;
-        // Only this fixed player report crosses the private crisis boundary.
-        // The facilitator's reality, difficulty and override notes stay private.
-        tx.set(reportRef, {
+      isReply: (value): value is CrisisTransitionResult => isCrisisTransitionResult(value, crisis.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<CrisisTransitionResult> => {
+        const writes = recordCommandWrites();
+        const previousState = current.exists ? current.get('state') as CrisisStateName : undefined;
+        const previousCrisisId = current.exists ? current.get('crisisId') as string : undefined;
+        const replacingClosedCrisis = previousState === 'closed' && previousCrisisId !== crisis.crisisId;
+        if (replacingClosedCrisis) {
+          if (crisis.state !== 'draft') {
+            throw commandError('failed-precondition', 'A new crisis must begin in draft.', 'conflict');
+          }
+        } else {
+          if (previousCrisisId !== undefined && previousCrisisId !== crisis.crisisId) {
+            throw commandError('failed-precondition', 'Close the current crisis before starting another.', 'conflict');
+          }
+          if (!canTransitionCrisis(previousState, crisis.state)) {
+            throw commandError('failed-precondition', 'That crisis lifecycle transition is not valid.', 'invalid-phase');
+          }
+          if (current.exists && (crisis.title !== current.get('title') || crisis.details !== current.get('details'))) {
+            throw commandError('failed-precondition', 'Crisis content is fixed after draft creation.', 'conflict');
+          }
+        }
+        // Older clients omit configuration fields; continuing the same crisis must
+        // retain its private configuration rather than reclassifying its identifier.
+        const sameCrisis = current.exists && previousCrisisId === crisis.crisisId;
+        const storedKind = current.get('crisisKind');
+        const storedOverride = current.get('configurationOverride');
+        const storedDeliveryPressure = current.get('deliveryPressure');
+        if (storedDeliveryPressure !== undefined && !isCrisisDeliveryPressure(storedDeliveryPressure)) {
+          throw commandError('failed-precondition', 'The crisis delivery-pressure record is malformed; refresh before retrying.', 'malformed-input');
+        }
+        const deliveryPressure = crisis.deliveryPressure ?? (sameCrisis && isCrisisDeliveryPressure(storedDeliveryPressure)
+          ? storedDeliveryPressure : undefined);
+        if (crisis.state === 'delivered' && !deliveryPressure) {
+          throw commandError('failed-precondition', 'Choose a delivery-pressure policy before delivering a crisis.', 'conflict');
+        }
+        if (sameCrisis && storedDeliveryPressure !== undefined && crisis.deliveryPressure !== undefined &&
+            crisis.deliveryPressure !== storedDeliveryPressure) {
+          throw commandError('failed-precondition', 'Delivery pressure is fixed after delivery.', 'conflict');
+        }
+        const crisisKind = request.data?.crisisKind === undefined && sameCrisis && isCrisisKind(storedKind)
+          ? storedKind : crisis.crisisKind;
+        const configurationOverride = request.data?.configurationOverride === undefined && sameCrisis && typeof storedOverride === 'string'
+          ? storedOverride : crisis.configurationOverride;
+        if (current.exists && !replacingClosedCrisis && (
+          crisisKind !== (current.get('crisisKind') ?? (isCrisisKind(previousCrisisId) ? previousCrisisId : 'custom')) ||
+          (crisis.state !== 'delivered' && configurationOverride !== (current.get('configurationOverride') ?? ''))
+        )) throw commandError('failed-precondition', 'Crisis configuration is fixed after draft creation.', 'conflict');
+        const storedQuarantine = authority.session.get('quarantineDocking');
+        const activeQuarantine = parseQuarantineDockingState(storedQuarantine);
+        if (storedQuarantine !== undefined && !activeQuarantine) {
+          throw commandError('failed-precondition', 'The quarantine docking state is malformed.', 'conflict');
+        }
+        if (crisis.state === 'closed' && crisisKind === 'disease-outbreak' &&
+            activeQuarantine?.status === 'active' && activeQuarantine.crisisId === crisis.crisisId) {
+          throw commandError(
+            'failed-precondition',
+            'Release the active quarantine before closing this Disease Outbreak.',
+            'conflict',
+          );
+        }
+        const activeRoles = authority.session.get('activeRoleIds') ?? DEFAULT_ACTIVE_ROLE_IDS;
+        const blocker = crisisConfigurationBlocker(crisisKind, {
+          presidentEnabled: authority.session.get('dioneEnabled') !== false && Array.isArray(activeRoles) && activeRoles.includes('dione-president'),
+          universalArbourEnabled: authority.session.get('universalArbourEnabled') === true,
+          wolfCultEnabled: authority.session.get('wolfCultEnabled') === true,
+        });
+        if ((crisis.state === 'draft' || crisis.state === 'delivered') && blocker && !configurationOverride) {
+          throw commandError('failed-precondition', blocker, 'conflict');
+        }
+        if (crisis.state === 'resolved' && crisisKind === 'approaching-vessel') {
+          const vesselResponse = approachingVesselResponseSnapshot.exists
+            ? parseStoredApproachingVesselResponse(approachingVesselResponseSnapshot.data()) : null;
+          if (!vesselResponse || vesselResponse.sessionId !== crisis.sessionId || vesselResponse.crisisId !== crisis.crisisId ||
+              vesselResponse.crisisRevision !== currentRevision) {
+            throw commandError('failed-precondition',
+              'Record the response and current vessel adjudication during the debated crisis before resolving it.', 'conflict');
+          }
+        }
+        const storedDisease = sameCrisis ? current.get('diseaseOutbreak') : undefined;
+        const diseaseValue = request.data?.diseaseOutbreak === undefined ? storedDisease : crisis.diseaseOutbreak;
+        const disease = diseaseValue === undefined ? undefined : parseDiseaseOutbreak(diseaseValue);
+        if (disease === null || (disease && crisisKind !== 'disease-outbreak')) {
+          throw commandError('failed-precondition', 'The outbreak details are not valid for this crisis.', 'malformed-input');
+        }
+        if (sameCrisis && crisis.state !== 'delivered' && JSON.stringify(disease) !== JSON.stringify(storedDisease)) {
+          throw commandError('failed-precondition', 'Outbreak details are fixed after delivery.', 'conflict');
+        }
+        if (crisisKind === 'disease-outbreak' && crisis.state === 'delivered' && !disease) {
+          throw commandError('failed-precondition', 'Record affected ships, work restrictions and escalation risk before delivery.', 'conflict');
+        }
+        if (disease && (crisis.state === 'draft' || crisis.state === 'delivered')) {
+          const activeShips = activeVesselIdsForSession(authority.session);
+          if (disease.affectedShipIds.some(id => !activeShips.includes(id) || !isFleetShipId(id))) {
+            throw commandError('failed-precondition', 'Every affected ship must be active in this session.', 'conflict');
+          }
+        }
+        const revision = currentRevision + 1;
+        const result: CrisisTransitionResult = {
+          status: 'committed',
           sessionId: crisis.sessionId,
           crisisId: crisis.crisisId,
-          crisisKind,
           state: crisis.state,
           revision,
-          ...playerReport,
-          ...(deliveryPressure ? { deliveryPressure,
-            deliveryPressureLabel: deliveryPressure === 'increase' ? 'Increase urgency'
-              : deliveryPressure === 'decrease' ? 'Decrease urgency' : 'Hold steady' } : {}),
-          ...(approachingResponse && approachingResponse.crisisId === crisis.crisisId
-            ? { approachingVesselResponse: publicApproachingVesselResponse(approachingResponse) } : {}),
-          body: `${playerReport.body}${deliveryPressure ? `\n\nFacilitator delivery pressure: ${deliveryPressure === 'increase' ? 'increase urgency' : deliveryPressure === 'decrease' ? 'decrease urgency' : 'hold steady'}.` : ''}`,
-          updatedAt: FieldValue.serverTimestamp(),
-      });
-      }
-    }
-    if (crisis.state !== 'draft') {
-      tx.set(eventRef, buildPrivacySafeEventRecord({
-        type: 'crisis-state',
-        envelope: buildAuthoritativeEventEnvelope({
-          sessionId: crisis.sessionId,
-          actorUid: uid,
-          actorRoleId: null,
-          turn: sessionTurn(authority.session.get('currentTurn')),
-          phase: vesselActionPhase(authority.session),
+          title: crisis.title,
+          ...(deliveryPressure ? { deliveryPressure } : {}),
+        };
+        let resolvedCapitalAward: { readonly state: PoliticalCapitalState; readonly applied: boolean } | undefined;
+        if (crisis.state === 'resolved') {
+          let currentCapital: PoliticalCapitalState;
+          try {
+            currentCapital = politicalCapitalState(authority.session.get('politicalCapital'));
+          } catch {
+            throw commandError('failed-precondition',
+              'Stored political capital is invalid; recover it before resolving this crisis.', 'conflict');
+          }
+          const applied = currentCapital.balance < MAX_POLITICAL_CAPITAL;
+          let capital = currentCapital;
+          if (applied) {
+            try {
+              capital = applyPoliticalCapital({
+                current: currentCapital, expectedRevision: currentCapital.revision,
+                id: `political-capital:crisis-${crisis.crisisId}-${revision}`, action: 'gain',
+                crisisId: crisis.crisisId, crisisRevision: revision, crisisTitle: crisis.title,
+                cycle: sessionTurn(authority.session.get('currentTurn')), recordedAt: new Date().toISOString(),
+              });
+            } catch (error) {
+              throw commandError('failed-precondition', error instanceof Error ? error.message
+                : 'Political capital could not be awarded with this resolution.', 'conflict');
+            }
+          }
+          resolvedCapitalAward = { state: capital, applied };
+          const pendingTeamAnnouncements = crisis.formalAnnouncement
+            ? appendPendingTeamAnnouncement(authority.session.get('pendingTeamAnnouncements'), {
+              id: `crisis-${crisis.crisisId}-${revision}`,
+              kind: 'binding-resolution',
+              title: crisis.formalAnnouncement.title,
+              details: crisis.formalAnnouncement.details,
+              decidedCycle: sessionTurn(authority.session.get('currentTurn')),
+            })
+            : undefined;
+          if (crisis.formalAnnouncement && !pendingTeamAnnouncements) {
+            throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept another record.', 'conflict');
+          }
+          const outcome = {
+            type: 'crisis-outcome', sessionId: crisis.sessionId, crisisId: crisis.crisisId,
+            revision, title: crisis.title, capitalGranted: true, capitalApplied: applied,
+            capitalDelta: applied ? 1 : 0, capitalBalance: capital.balance, capitalRevision: capital.revision,
+            resolvedAt: FieldValue.serverTimestamp(), capitalGrantedAt: FieldValue.serverTimestamp(),
+          };
+          writes.set(outcomeRef, outcome);
+          writes.update(db.doc(`sessions/${crisis.sessionId}`), {
+            politicalCapital: capital,
+            resolvedCrisisOutcome: { crisisId: crisis.crisisId, revision, title: crisis.title,
+              capitalApplied: applied, capitalDelta: applied ? 1 : 0 },
+            ...(pendingTeamAnnouncements ? { pendingTeamAnnouncements } : {}),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        writes.set(currentRef, {
           type: 'crisis-state',
-          requestId: crisis.requestId,
+          sessionId: crisis.sessionId,
+          crisisId: crisis.crisisId,
+          state: crisis.state,
           revision,
-          serverTime: new Date(),
-          visibility: EventVisibility.Member,
-        }),
-      payload: {
-        crisisId: crisis.crisisId, state: crisis.state, title: crisis.title, details: crisis.details,
-        ...(deliveryPressure ? { deliveryPressure } : {}),
-        ...(resolvedCapitalAward ? { politicalCapitalAction: 'gain', politicalCapitalAmount: 1,
-          politicalCapitalApplied: resolvedCapitalAward.applied,
-          politicalCapitalDelta: resolvedCapitalAward.applied ? 1 : 0,
-          politicalCapitalBalance: resolvedCapitalAward.state.balance,
-          politicalCapitalRevision: resolvedCapitalAward.state.revision } : {}),
+          title: crisis.title,
+          details: crisis.details,
+          crisisKind,
+          configurationOverride,
+          ...(deliveryPressure ? { deliveryPressure } : {}),
+          ...(crisis.formalAnnouncement ? { formalAnnouncement: crisis.formalAnnouncement } : {}),
+          ...(disease ? { diseaseOutbreak: disease } : {}),
+          actorUid: uid,
+          instanceId: crisis.instanceId,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(auditRef, {
+          type: 'crisis-state',
+          action: 'transition',
+          sessionId: crisis.sessionId,
+          crisisId: crisis.crisisId,
+          state: crisis.state,
+          revision,
+          title: crisis.title,
+          details: crisis.details,
+          crisisKind,
+          configurationOverride,
+          ...(deliveryPressure ? { deliveryPressure } : {}),
+          ...(resolvedCapitalAward ? { capitalAction: 'gain', capitalAmount: 1,
+            capitalApplied: resolvedCapitalAward.applied, capitalDelta: resolvedCapitalAward.applied ? 1 : 0,
+            capitalBalance: resolvedCapitalAward.state.balance, capitalRevision: resolvedCapitalAward.state.revision } : {}),
+          ...(crisis.formalAnnouncement ? { formalAnnouncement: crisis.formalAnnouncement } : {}),
+          ...(disease ? { diseaseOutbreak: disease } : {}),
+          actorUid: uid,
+          instanceId: crisis.instanceId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        const reportRef = db.doc(`sessions/${crisis.sessionId}/crisisReports/current`);
+        const civilUnrestPublicRef = db.doc(`sessions/${crisis.sessionId}/civilUnrestPublic/current`);
+        const civilUnrestCurrentRefs = CIVIL_UNREST_SHIP_IDS.map((shipId) =>
+          db.doc(`sessions/${crisis.sessionId}/civilUnrestGrievances/${shipId}`));
+        const civilUnrestShips = activeVesselIdsForSession(authority.session)
+          .filter((shipId) => CIVIL_UNREST_SHIP_IDS.includes(shipId as (typeof CIVIL_UNREST_SHIP_IDS)[number]))
+          .map((shipId) => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId);
+        const playerReport = crisisKind === 'approaching-vessel' ? APPROACHING_VESSEL_REPORT
+          : crisisKind === 'religious-zealotry' ? RELIGIOUS_ZEALOTRY_REPORT
+          : crisisKind === 'presidential-election' ? PRESIDENTIAL_ELECTION_REPORT
+          : crisisKind === 'civil-unrest' ? civilUnrestReport(civilUnrestShips)
+          : crisisKind === 'disease-outbreak' && disease ? diseaseOutbreakReport(disease, disease.affectedShipIds.map(id => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[id] ?? id)) : null;
+        if (crisis.state === 'draft') {
+          // A new draft must never retain the previously delivered crisis report.
+          writes.delete(reportRef);
+          // Hidden truth and facilitator rationale never bleed into a new crisis.
+          writes.delete(approachingVesselResponseRef);
+          if (replacingClosedCrisis) {
+            // The current facilitator decision belongs to the closed crisis. Keep
+            // immutable history and audit, but force a fresh decision for the new
+            // crisis rather than letting the private projection bleed across IDs.
+            writes.delete(zealotryResponseRef);
+            writes.delete(civilUnrestResolutionRef);
+          }
+          writes.delete(civilUnrestPublicRef);
+          civilUnrestCurrentRefs.forEach((ref) => writes.delete(ref));
+        } else {
+          if (crisis.state === 'closed') {
+            // Retire the current grievance projections while preserving their GM-only
+            // audit subcollections under the deleted parent documents.
+            writes.delete(civilUnrestPublicRef);
+            civilUnrestCurrentRefs.forEach((ref) => writes.delete(ref));
+            // A resolution is current only while its debated crisis is live. Its
+            // history and facilitator audit remain immutable for later review.
+            writes.delete(civilUnrestResolutionRef);
+          }
+          if (playerReport) {
+            const approachingResponse = crisisKind === 'approaching-vessel' && approachingVesselResponseSnapshot.exists
+              ? parseStoredApproachingVesselResponse(approachingVesselResponseSnapshot.data()) : null;
+            // Only this fixed player report crosses the private crisis boundary.
+            // The facilitator's reality, difficulty and override notes stay private.
+            writes.set(reportRef, {
+              sessionId: crisis.sessionId,
+              crisisId: crisis.crisisId,
+              crisisKind,
+              state: crisis.state,
+              revision,
+              ...playerReport,
+              ...(deliveryPressure ? { deliveryPressure,
+                deliveryPressureLabel: deliveryPressure === 'increase' ? 'Increase urgency'
+                  : deliveryPressure === 'decrease' ? 'Decrease urgency' : 'Hold steady' } : {}),
+              ...(approachingResponse && approachingResponse.crisisId === crisis.crisisId
+                ? { approachingVesselResponse: publicApproachingVesselResponse(approachingResponse) } : {}),
+              body: `${playerReport.body}${deliveryPressure ? `\n\nFacilitator delivery pressure: ${deliveryPressure === 'increase' ? 'increase urgency' : deliveryPressure === 'decrease' ? 'decrease urgency' : 'hold steady'}.` : ''}`,
+              updatedAt: FieldValue.serverTimestamp(),
+          });
+          }
+        }
+        if (crisis.state !== 'draft') {
+          writes.set(eventRef, buildPrivacySafeEventRecord({
+            type: 'crisis-state',
+            envelope: buildAuthoritativeEventEnvelope({
+              sessionId: crisis.sessionId,
+              actorUid: uid,
+              actorRoleId: null,
+              turn: sessionTurn(authority.session.get('currentTurn')),
+              phase: vesselActionPhase(authority.session),
+              type: 'crisis-state',
+              requestId: crisis.requestId,
+              revision,
+              serverTime: new Date(),
+              visibility: EventVisibility.Member,
+            }),
+          payload: {
+            crisisId: crisis.crisisId, state: crisis.state, title: crisis.title, details: crisis.details,
+            ...(deliveryPressure ? { deliveryPressure } : {}),
+            ...(resolvedCapitalAward ? { politicalCapitalAction: 'gain', politicalCapitalAmount: 1,
+              politicalCapitalApplied: resolvedCapitalAward.applied,
+              politicalCapitalDelta: resolvedCapitalAward.applied ? 1 : 0,
+              politicalCapitalBalance: resolvedCapitalAward.state.balance,
+              politicalCapitalRevision: resolvedCapitalAward.state.revision } : {}),
+          },
+            createdAt: FieldValue.serverTimestamp(),
+          }));
+        }
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
-        createdAt: FieldValue.serverTimestamp(),
-      }));
-    }
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    });
+    return reply;
   });
 });
 
@@ -15233,93 +15338,104 @@ export const setDiseaseQuarantine = onCall<{
   const crisisRef = db.doc(`sessions/${data.sessionId}/crisisState/current`);
   const auditRef = db.doc(`sessions/${data.sessionId}/quarantineDockingAudit/${data.requestId}`);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/quarantine-${data.requestId}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   return db.runTransaction(async (tx): Promise<DiseaseQuarantineResult> => {
-    const [authority, crisis, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, data.sessionId, uid, data.instanceId),
-      tx.get(crisisRef), tx.get(receiptRef), tx.get(auditRef),
+    const [authority, crisis] = await Promise.all([
+      readFacilitatorActor(tx, data.sessionId, uid, data.instanceId),
+      tx.get(crisisRef),
     ]);
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is DiseaseQuarantineResult =>
-        isDiseaseQuarantineResult(value, data.sessionId),
-      'disease quarantine',
-    );
-    if (replay) return { ...replay, status: 'replayed' as const };
-    if (audit.exists) rejectLegacyEventReplay('disease quarantine');
-    requireActiveGameplayPhase(authority.session);
     const crisisState = crisis.get('state');
     const crisisRevision = crisis.get('revision');
     const crisisId = crisis.get('crisisId');
     const outbreak = parseDiseaseOutbreak(crisis.get('diseaseOutbreak'));
-    if (!crisis.exists || crisis.get('type') !== 'crisis-state' ||
-        crisis.get('crisisKind') !== 'disease-outbreak' ||
-        !isCrisisState(crisisState) || crisisState === 'draft' || crisisState === 'closed' ||
-        typeof crisisId !== 'string' || crisisId.length === 0 ||
-        crisisRevision !== data.expectedCrisisRevision || !outbreak) {
-      throw commandError(
-        'failed-precondition',
-        'A delivered current Disease Outbreak is required to change quarantine.',
-        'conflict',
-      );
-    }
     const stored = authority.session.get('quarantineDocking');
     const existing = parseQuarantineDockingState(stored);
-    if (stored !== undefined && !existing) {
-      throw commandError('failed-precondition', 'The quarantine docking state is malformed.', 'conflict');
-    }
-    if ((existing?.revision ?? 0) !== data.expectedQuarantineRevision ||
-        (data.action === 'release' &&
-          (!existing || existing.crisisId !== crisisId || existing.status !== 'active')) ||
-        (data.action === 'activate' && existing?.crisisId === crisisId && existing.status === 'active')) {
-      throw commandError(
-        'failed-precondition',
-        'The quarantine policy changed. Refresh before trying again.',
-        'stale-revision',
-      );
-    }
-    const activeShips = activeVesselIdsForSession(authority.session);
-    if (outbreak.affectedShipIds.some((shipId) => !activeShips.includes(shipId))) {
-      throw commandError(
-        'failed-precondition',
-        'Every quarantined ship must still be active in this session.',
-        'conflict',
-      );
-    }
-    const next = setQuarantineDockingPolicy({
-      existing, action: data.action, crisisId, crisisRevision,
-      affectedShipIds: outbreak.affectedShipIds,
-    });
-    const result: DiseaseQuarantineResult = {
-      status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-      action: data.action, crisisId, crisisRevision, revision: next.revision,
-      affectedShipIds: next.affectedShipIds, communications: 'allowed',
-    };
-    tx.update(sessionRef, { quarantineDocking: next, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, {
-      type: 'quarantine-docking-audit', sessionId: data.sessionId,
-      requestId: data.requestId, action: data.action, crisisId, crisisRevision,
-      revision: next.revision, affectedShipIds: next.affectedShipIds,
-      communications: 'allowed', actorUid: uid, instanceId: data.instanceId,
+    const policyChanged = () => commandError(
+      'failed-precondition',
+      'The quarantine policy changed. Refresh before trying again.',
+      'stale-revision',
+    );
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setDiseaseQuarantine',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (!crisis.exists || crisis.get('type') !== 'crisis-state' ||
+              crisis.get('crisisKind') !== 'disease-outbreak' ||
+              !isCrisisState(crisisState) || crisisState === 'draft' || crisisState === 'closed' ||
+              typeof crisisId !== 'string' || crisisId.length === 0 ||
+              crisisRevision !== data.expectedCrisisRevision || !outbreak) {
+            throw commandError(
+              'failed-precondition',
+              'A delivered current Disease Outbreak is required to change quarantine.',
+              'conflict',
+            );
+          }
+          if (stored !== undefined && !existing) {
+            throw commandError('failed-precondition', 'The quarantine docking state is malformed.', 'conflict');
+          }
+        },
+        revision: { current: existing?.revision ?? 0, stale: () => { throw policyChanged(); } },
+      },
+      fingerprint,
+      label: 'disease quarantine',
       createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'quarantine-docking',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId: null,
-        turn: sessionTurn(authority.session.get('currentTurn')),
-        phase: vesselActionPhase(authority.session), type: 'quarantine-docking',
-        requestId: data.requestId, revision: next.revision,
-        serverTime: new Date(), visibility: EventVisibility.Member,
-      }),
-      payload: {
-        status: next.status, affectedShipIds: next.affectedShipIds,
-        communications: 'allowed',
+      isReply: (value): value is DiseaseQuarantineResult => isDiseaseQuarantineResult(value, data.sessionId),
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<DiseaseQuarantineResult> => {
+        // The preconditions established a delivered outbreak with a crisis id.
+        if (typeof crisisId !== 'string' || !outbreak) throw policyChanged();
+        if ((data.action === 'release' &&
+              (!existing || existing.crisisId !== crisisId || existing.status !== 'active')) ||
+            (data.action === 'activate' && existing?.crisisId === crisisId && existing.status === 'active')) {
+          throw policyChanged();
+        }
+        const activeShips = activeVesselIdsForSession(authority.session);
+        if (outbreak.affectedShipIds.some((shipId) => !activeShips.includes(shipId))) {
+          throw commandError(
+            'failed-precondition',
+            'Every quarantined ship must still be active in this session.',
+            'conflict',
+          );
+        }
+        const next = setQuarantineDockingPolicy({
+          existing, action: data.action, crisisId, crisisRevision,
+          affectedShipIds: outbreak.affectedShipIds,
+        });
+        const result: DiseaseQuarantineResult = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          action: data.action, crisisId, crisisRevision, revision: next.revision,
+          affectedShipIds: next.affectedShipIds, communications: 'allowed',
+        };
+        const writes = recordCommandWrites();
+        writes.update(sessionRef, { quarantineDocking: next, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(auditRef, {
+          type: 'quarantine-docking-audit', sessionId: data.sessionId,
+          requestId: data.requestId, action: data.action, crisisId, crisisRevision,
+          revision: next.revision, affectedShipIds: next.affectedShipIds,
+          communications: 'allowed', actorUid: uid, instanceId: data.instanceId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'quarantine-docking',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId: data.sessionId, actorUid: uid, actorRoleId: null,
+            turn: sessionTurn(authority.session.get('currentTurn')),
+            phase: vesselActionPhase(authority.session), type: 'quarantine-docking',
+            requestId: data.requestId, revision: next.revision,
+            serverTime: new Date(), visibility: EventVisibility.Member,
+          }),
+          payload: {
+            status: next.status, affectedShipIds: next.affectedShipIds,
+            communications: 'allowed',
       },
       createdAt: FieldValue.serverTimestamp(),
     }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return { kind: 'commit', reply: result, writes: writes.writes };
+      },
+    });
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
   });
 });
 
@@ -15671,7 +15787,6 @@ export const recordApproachingVesselResponse = onCall<{
   const historyRef = db.doc(`sessions/${decision.sessionId}/approachingVesselResponses/history-${decision.requestId}`);
   const auditRef = db.doc(`sessions/${decision.sessionId}/approachingVesselResponses/audit-${decision.requestId}`);
   const reportRef = db.doc(`sessions/${decision.sessionId}/crisisReports/current`);
-  const receiptRef = commandReceiptRef(decision.sessionId, decision.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'record-approaching-vessel-response', sessionId: decision.sessionId,
     requestId: decision.requestId, actorUid: uid, instanceId: decision.instanceId,
@@ -15688,59 +15803,91 @@ export const recordApproachingVesselResponse = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ApproachingVesselResponseResult> => {
-    const [authority, crisisSnapshot, currentResponseSnapshot, reportSnapshot, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, decision.sessionId, uid, decision.instanceId),
-      tx.get(crisisRef), tx.get(responseRef), tx.get(reportRef), tx.get(receiptRef), tx.get(auditRef),
+    const [authority, crisisSnapshot, currentResponseSnapshot, reportSnapshot] = await Promise.all([
+      readFacilitatorActor(tx, decision.sessionId, uid, decision.instanceId),
+      tx.get(crisisRef), tx.get(responseRef), tx.get(reportRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, decision.sessionId, decision.requestId, 'Approaching Vessel response', []);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is ApproachingVesselResponseResult => isApproachingVesselResponseResult(value, decision.sessionId),
-      'Approaching Vessel response');
-    if (replay) return { ...replay, status: 'replayed' };
-    if (audit.exists) rejectLegacyEventReplay('Approaching Vessel response');
-    requireActiveGameplayPhase(authority.session);
-
-    if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
-        crisisSnapshot.get('sessionId') !== decision.sessionId || crisisSnapshot.get('crisisId') !== decision.crisisId ||
-        crisisSnapshot.get('crisisKind') !== 'approaching-vessel' || crisisSnapshot.get('state') !== 'debated') {
-      throw commandError('failed-precondition', 'Record the response only for the current debated Approaching Vessel crisis.', 'invalid-phase');
-    }
-    if (!Number.isSafeInteger(crisisSnapshot.get('revision')) || crisisSnapshot.get('revision') !== decision.expectedCrisisRevision) {
-      throw commandError('failed-precondition', 'The Approaching Vessel crisis changed. Refresh before recording this response.', 'stale-revision');
-    }
-    if (!reportSnapshot.exists || reportSnapshot.get('sessionId') !== decision.sessionId ||
-        reportSnapshot.get('crisisId') !== decision.crisisId || reportSnapshot.get('crisisKind') !== 'approaching-vessel') {
-      throw commandError('failed-precondition', 'The member crisis report is unavailable; refresh before recording this response.', 'conflict');
-    }
-    const prior = currentResponseSnapshot.exists
-      ? parseStoredApproachingVesselResponse(currentResponseSnapshot.data()) : null;
-    if (currentResponseSnapshot.exists && (!prior || prior.sessionId !== decision.sessionId || prior.crisisId !== decision.crisisId)) {
-      throw commandError('failed-precondition', 'The current Approaching Vessel response is malformed; refresh before retrying.', 'malformed-input');
-    }
-    const priorRevision = prior?.revision ?? 0;
-    if (priorRevision !== decision.expectedResponseRevision) {
-      throw commandError('failed-precondition', 'The facilitator response changed. Refresh and review the recorded decision.', 'stale-revision');
-    }
-    const revision = priorRevision + 1;
-    const stored: StoredApproachingVesselResponse = {
-      type: 'approaching-vessel-response', sessionId: decision.sessionId, crisisId: decision.crisisId,
-      crisisRevision: decision.expectedCrisisRevision, state: 'debated', revision,
-      ...decision.response, actorUid: uid, instanceId: decision.instanceId,
-    };
-    const result: ApproachingVesselResponseResult = {
-      status: 'committed', sessionId: decision.sessionId, crisisId: decision.crisisId,
-      crisisRevision: decision.expectedCrisisRevision, revision,
-      vesselReality: stored.vesselReality, responseChoices: stored.responseChoices,
-      coordinationActions: stored.coordinationActions,
-    };
-    tx.set(responseRef, { ...stored, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(historyRef, { ...stored, requestId: decision.requestId, createdAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { ...stored, action: 'record', requestId: decision.requestId, createdAt: FieldValue.serverTimestamp() });
-    tx.update(reportRef, {
-      approachingVesselResponse: publicApproachingVesselResponse(stored), updatedAt: FieldValue.serverTimestamp(),
+    const crisisRevision = crisisSnapshot.get('revision');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'recordApproachingVesselResponse',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
+              crisisSnapshot.get('sessionId') !== decision.sessionId || crisisSnapshot.get('crisisId') !== decision.crisisId ||
+              crisisSnapshot.get('crisisKind') !== 'approaching-vessel' || crisisSnapshot.get('state') !== 'debated') {
+            throw commandError('failed-precondition', 'Record the response only for the current debated Approaching Vessel crisis.', 'invalid-phase');
+          }
+        },
+        // A malformed stored crisis revision matches no expected revision.
+        revision: {
+          current: Number.isSafeInteger(crisisRevision) ? crisisRevision as number : -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'The Approaching Vessel crisis changed. Refresh before recording this response.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Approaching Vessel response',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ApproachingVesselResponseResult => isApproachingVesselResponseResult(value, decision.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<ApproachingVesselResponseResult> => {
+        if (!reportSnapshot.exists || reportSnapshot.get('sessionId') !== decision.sessionId ||
+            reportSnapshot.get('crisisId') !== decision.crisisId || reportSnapshot.get('crisisKind') !== 'approaching-vessel') {
+          throw commandError('failed-precondition', 'The member crisis report is unavailable; refresh before recording this response.', 'conflict');
+        }
+        const prior = currentResponseSnapshot.exists
+          ? parseStoredApproachingVesselResponse(currentResponseSnapshot.data()) : null;
+        if (currentResponseSnapshot.exists && (!prior || prior.sessionId !== decision.sessionId || prior.crisisId !== decision.crisisId)) {
+          throw commandError('failed-precondition', 'The current Approaching Vessel response is malformed; refresh before retrying.', 'malformed-input');
+        }
+        const priorRevision = prior?.revision ?? 0;
+        if (priorRevision !== decision.expectedResponseRevision) {
+          throw commandError('failed-precondition', 'The facilitator response changed. Refresh and review the recorded decision.', 'stale-revision');
+        }
+        const revision = priorRevision + 1;
+        const stored: StoredApproachingVesselResponse = {
+          type: 'approaching-vessel-response', sessionId: decision.sessionId, crisisId: decision.crisisId,
+          crisisRevision: decision.expectedCrisisRevision, state: 'debated', revision,
+          ...decision.response, actorUid: uid, instanceId: decision.instanceId,
+        };
+        const result: ApproachingVesselResponseResult = {
+          status: 'committed', sessionId: decision.sessionId, crisisId: decision.crisisId,
+          crisisRevision: decision.expectedCrisisRevision, revision,
+          vesselReality: stored.vesselReality, responseChoices: stored.responseChoices,
+          coordinationActions: stored.coordinationActions,
+        };
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: responseRef, fields: { ...stored, updatedAt: FieldValue.serverTimestamp() } },
+            {
+              kind: 'set',
+              reference: historyRef,
+              fields: { ...stored, requestId: decision.requestId, createdAt: FieldValue.serverTimestamp() },
+            },
+            {
+              kind: 'set',
+              reference: auditRef,
+              fields: { ...stored, action: 'record', requestId: decision.requestId, createdAt: FieldValue.serverTimestamp() },
+            },
+            {
+              kind: 'update',
+              reference: reportRef,
+              fields: {
+                approachingVesselResponse: publicApproachingVesselResponse(stored), updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' } : reply;
   });
 });
 
@@ -15762,7 +15909,6 @@ export const recordZealotryResponse = onCall<{
   const historyRef = db.doc(`sessions/${response.sessionId}/zealotryResponses/history-${response.requestId}`);
   const auditRef = db.doc(`sessions/${response.sessionId}/zealotryResponses/audit-${response.requestId}`);
   const censusRef = db.doc(`sessions/${response.sessionId}/loyaltyCensus/current`);
-  const receiptRef = commandReceiptRef(response.sessionId, response.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'record-zealotry-response',
     sessionId: response.sessionId,
@@ -15779,106 +15925,117 @@ export const recordZealotryResponse = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ZealotryResponseResult> => {
-    const [authority, crisisSnapshot, currentResponseSnapshot, censusSnapshot, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, response.sessionId, uid, response.instanceId),
+    const [authority, crisisSnapshot, currentResponseSnapshot, censusSnapshot] = await Promise.all([
+      readFacilitatorActor(tx, response.sessionId, uid, response.instanceId),
       tx.get(currentCrisisRef),
       tx.get(currentResponseRef),
       tx.get(censusRef),
-      tx.get(receiptRef),
-      tx.get(auditRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, response.sessionId, response.requestId, 'Zealotry response', []);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is ZealotryResponseResult => isZealotryResponseResult(value, response.sessionId),
-      'Zealotry response',
+    // A changed crisis revision and a different crisis get the same refusal.
+    const notCurrentCrisis = () => commandError(
+      'failed-precondition',
+      'Record a response only for the current debated Religious Zealotry crisis.',
+      'stale-revision',
     );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Zealotry response');
-    requireActiveGameplayPhase(authority.session);
-
-    if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
-        crisisSnapshot.get('sessionId') !== response.sessionId ||
-        crisisSnapshot.get('crisisId') !== response.crisisId ||
-        crisisSnapshot.get('crisisKind') !== 'religious-zealotry' ||
-        crisisSnapshot.get('state') !== 'debated' ||
-        crisisSnapshot.get('revision') !== response.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Record a response only for the current debated Religious Zealotry crisis.',
-        'stale-revision',
-      );
-    }
-    if (!Number.isSafeInteger(crisisSnapshot.get('revision')) ||
-        (crisisSnapshot.get('revision') as number) < 1) {
-      throw commandError('failed-precondition', 'The current crisis projection is malformed.', 'malformed-input');
-    }
-
-    const priorResponse = currentResponseSnapshot.exists
-      ? parseStoredZealotryResponse(currentResponseSnapshot.data())
-      : null;
-    if (currentResponseSnapshot.exists && (!priorResponse || priorResponse.sessionId !== response.sessionId)) {
-      throw commandError('failed-precondition', 'The current Zealotry response projection is malformed.', 'malformed-input');
-    }
-    const censusRevision = censusSnapshot.exists
-      ? Number.isSafeInteger(censusSnapshot.get('revision')) && (censusSnapshot.get('revision') as number) >= 0 &&
-        storedLoyaltyCensusEntries(censusSnapshot) !== null
-        ? censusSnapshot.get('revision') as number
-        : null
-      : null;
-    if (censusSnapshot.exists && censusRevision === null) {
-      throw commandError('failed-precondition', 'The social-deduction census is malformed; refresh before retrying.', 'malformed-input');
-    }
-    const revision = (priorResponse?.revision ?? 0) + 1;
-    const result: ZealotryResponseResult = {
-      status: 'committed',
-      sessionId: response.sessionId,
-      crisisId: response.crisisId,
-      crisisRevision: response.expectedRevision,
-      revision,
-      actions: response.actions,
-      ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
-      rationale: response.rationale,
-      loyaltyCensusRevision: censusRevision,
-      label: 'ZEALOTRY RESPONSE',
-    };
-    const projection = {
-      type: 'zealotry-response',
-      sessionId: response.sessionId,
-      crisisId: response.crisisId,
-      crisisRevision: response.expectedRevision,
-      state: 'debated' as const,
-      revision,
-      actions: response.actions,
-      ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
-      rationale: response.rationale,
-      loyaltyCensusRevision: censusRevision,
-      actorUid: uid,
-      instanceId: response.instanceId,
-      label: 'ZEALOTRY RESPONSE' as const,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    tx.set(currentResponseRef, projection);
-    tx.set(historyRef, { ...projection, requestId: response.requestId, createdAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, {
-      type: 'zealotry-response',
-      action: 'record',
-      sessionId: response.sessionId,
-      crisisId: response.crisisId,
-      crisisRevision: response.expectedRevision,
-      revision,
-      requestId: response.requestId,
-      actions: response.actions,
-      ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
-      rationale: response.rationale,
-      loyaltyCensusRevision: censusRevision,
-      actorUid: uid,
-      instanceId: response.instanceId,
+    const crisisRevision = crisisSnapshot.get('revision');
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'recordZealotryResponse',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireActiveGameplayPhase(authority.session),
+        // A missing or malformed stored crisis revision matches no expected revision.
+        revision: {
+          current: Number.isSafeInteger(crisisRevision) ? crisisRevision as number : -1,
+          stale: () => { throw notCurrentCrisis(); },
+        },
+      },
+      fingerprint,
+      label: 'Zealotry response',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ZealotryResponseResult => isZealotryResponseResult(value, response.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<ZealotryResponseResult> => {
+        if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
+            crisisSnapshot.get('sessionId') !== response.sessionId ||
+            crisisSnapshot.get('crisisId') !== response.crisisId ||
+            crisisSnapshot.get('crisisKind') !== 'religious-zealotry' ||
+            crisisSnapshot.get('state') !== 'debated') {
+          throw notCurrentCrisis();
+        }
+        if (!Number.isSafeInteger(crisisSnapshot.get('revision')) ||
+            (crisisSnapshot.get('revision') as number) < 1) {
+          throw commandError('failed-precondition', 'The current crisis projection is malformed.', 'malformed-input');
+        }
+
+        const priorResponse = currentResponseSnapshot.exists
+          ? parseStoredZealotryResponse(currentResponseSnapshot.data())
+          : null;
+        if (currentResponseSnapshot.exists && (!priorResponse || priorResponse.sessionId !== response.sessionId)) {
+          throw commandError('failed-precondition', 'The current Zealotry response projection is malformed.', 'malformed-input');
+        }
+        const censusRevision = censusSnapshot.exists
+          ? Number.isSafeInteger(censusSnapshot.get('revision')) && (censusSnapshot.get('revision') as number) >= 0 &&
+            storedLoyaltyCensusEntries(censusSnapshot) !== null
+            ? censusSnapshot.get('revision') as number
+            : null
+          : null;
+        if (censusSnapshot.exists && censusRevision === null) {
+          throw commandError('failed-precondition', 'The social-deduction census is malformed; refresh before retrying.', 'malformed-input');
+        }
+        const revision = (priorResponse?.revision ?? 0) + 1;
+        const result: ZealotryResponseResult = {
+          status: 'committed',
+          sessionId: response.sessionId,
+          crisisId: response.crisisId,
+          crisisRevision: response.expectedRevision,
+          revision,
+          actions: response.actions,
+          ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
+          rationale: response.rationale,
+          loyaltyCensusRevision: censusRevision,
+          label: 'ZEALOTRY RESPONSE',
+        };
+        const projection = {
+          type: 'zealotry-response',
+          sessionId: response.sessionId,
+          crisisId: response.crisisId,
+          crisisRevision: response.expectedRevision,
+          state: 'debated' as const,
+          revision,
+          actions: response.actions,
+          ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
+          rationale: response.rationale,
+          loyaltyCensusRevision: censusRevision,
+          actorUid: uid,
+          instanceId: response.instanceId,
+          label: 'ZEALOTRY RESPONSE' as const,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        const writes = recordCommandWrites();
+        writes.set(currentResponseRef, projection);
+        writes.set(historyRef, { ...projection, requestId: response.requestId, createdAt: FieldValue.serverTimestamp() });
+        writes.set(auditRef, {
+          type: 'zealotry-response',
+          action: 'record',
+          sessionId: response.sessionId,
+          crisisId: response.crisisId,
+          crisisRevision: response.expectedRevision,
+          revision,
+          requestId: response.requestId,
+          actions: response.actions,
+          ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
+          rationale: response.rationale,
+          loyaltyCensusRevision: censusRevision,
+          actorUid: uid,
+          instanceId: response.instanceId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -16223,7 +16380,6 @@ export const authorArbourVision = onCall<{
   const censusRef = db.doc(`sessions/${vision.sessionId}/loyaltyCensus/current`);
   const authorityRef = db.doc(`sessions/${vision.sessionId}/arbourVisionAuthority/current`);
   const auditRef = db.doc(`sessions/${vision.sessionId}/arbourVisions/current/audit/${vision.requestId}`);
-  const receiptRef = commandReceiptRef(vision.sessionId, vision.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'author-arbour-vision',
     sessionId: vision.sessionId,
@@ -16239,118 +16395,128 @@ export const authorArbourVision = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ArbourVisionResult> => {
-    const [authority, current, target, secret, census, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, vision.sessionId, uid, vision.instanceId),
+    const [authority, current, target, secret, census] = await Promise.all([
+      readFacilitatorActor(tx, vision.sessionId, uid, vision.instanceId),
       tx.get(currentRef),
       tx.get(targetRef),
       tx.get(secretRef),
       tx.get(censusRef),
-      tx.get(receiptRef),
-      tx.get(auditRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, vision.sessionId, vision.requestId, 'Arbour vision', []);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is ArbourVisionResult => isArbourVisionResult(value, vision.sessionId),
-      'Arbour vision',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Arbour vision');
-    requireActiveGameplayPhase(authority.session);
-    const activeRoleIds = sessionActiveRoleIds(authority.session);
-    const censusEntries = storedLoyaltyCensusEntries(census);
-    const targetRoleId = target.get('assignedRoleId');
-    if (!target.exists || isKickedPlayer(target) || target.get('role') !== 'player' ||
-        target.get('replacementStatus') != null ||
-        typeof targetRoleId !== 'string' || !activeRoleIds.includes(targetRoleId) ||
-        !censusEntries?.some((entry) => entry.uid === vision.targetUid && entry.kind === 'universal-arbour')) {
-      throw commandError(
-        'failed-precondition',
-        'The selected player is not the current canonical Universal Arbour holder.',
-        'conflict',
-      );
-    }
-    const secretPayload = secret.get('payload');
-    if (typeof secretPayload !== 'object' || secretPayload === null || Array.isArray(secretPayload) ||
-        (secretPayload as Record<string, unknown>).type !== 'loyalty' ||
-        (secretPayload as Record<string, unknown>).kind !== 'universal-arbour' ||
-        !hasExactPrivateSecretAudience(secret, vision.targetUid)) {
-      throw commandError(
-        'failed-precondition',
-        'The selected player does not have a current Universal Arbour loyalty card.',
-        'conflict',
-      );
-    }
     const currentRevision = current.exists && Number.isSafeInteger(current.get('revision')) &&
       (current.get('revision') as number) >= 0 ? current.get('revision') as number : 0;
-    if (current.exists && current.get('type') !== 'arbour-visions') {
-      throw commandError('failed-precondition', 'The Arbour vision projection is malformed.', 'malformed-input');
-    }
-    if (currentRevision !== vision.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'The Arbour vision changed. Refresh the private projection and try again.',
-        'stale-revision',
-      );
-    }
-    const revision = currentRevision + 1;
-    const result: ArbourVisionResult = {
-      status: 'committed',
-      sessionId: vision.sessionId,
-      recipientUid: vision.targetUid,
-      revision,
-      kind: vision.kind,
-      text: vision.text,
-      label: 'FACILITATOR CALL',
-    };
-    const projection = {
-      type: 'arbour-vision',
-      sessionId: vision.sessionId,
-      recipientUid: vision.targetUid,
-      visibleToUids: [vision.targetUid],
-      revision,
-      kind: vision.kind,
-      text: vision.text,
-      label: 'FACILITATOR CALL',
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    const previousRecipientUid = current.get('recipientUid');
-    tx.set(currentRef, {
-      type: 'arbour-visions',
-      sessionId: vision.sessionId,
-      recipientUid: vision.targetUid,
-      visibleToUids: [uid],
-      revision,
-      kind: vision.kind,
-      text: vision.text,
-      label: 'FACILITATOR CALL',
-      actorUid: uid,
-      instanceId: vision.instanceId,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(recipientRef, projection);
-    tx.set(authorityRef, {
-      type: 'arbour-vision-authority',
-      sessionId: vision.sessionId,
-      recipientUid: vision.targetUid,
-      revision,
-    });
-    if (typeof previousRecipientUid === 'string' && previousRecipientUid !== vision.targetUid) {
-      tx.delete(db.doc(`sessions/${vision.sessionId}/arbourVisions/${previousRecipientUid}`));
-    }
-    tx.set(auditRef, {
-      type: 'arbour-vision',
-      action: 'author',
-      recipientUid: vision.targetUid,
-      kind: vision.kind,
-      revision,
-      actorUid: uid,
-      instanceId: vision.instanceId,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'authorArbourVision',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          const activeRoleIds = sessionActiveRoleIds(authority.session);
+          const censusEntries = storedLoyaltyCensusEntries(census);
+          const targetRoleId = target.get('assignedRoleId');
+          if (!target.exists || isKickedPlayer(target) || target.get('role') !== 'player' ||
+              target.get('replacementStatus') != null ||
+              typeof targetRoleId !== 'string' || !activeRoleIds.includes(targetRoleId) ||
+              !censusEntries?.some((entry) => entry.uid === vision.targetUid && entry.kind === 'universal-arbour')) {
+            throw commandError(
+              'failed-precondition',
+              'The selected player is not the current canonical Universal Arbour holder.',
+              'conflict',
+            );
+          }
+          const secretPayload = secret.get('payload');
+          if (typeof secretPayload !== 'object' || secretPayload === null || Array.isArray(secretPayload) ||
+              (secretPayload as Record<string, unknown>).type !== 'loyalty' ||
+              (secretPayload as Record<string, unknown>).kind !== 'universal-arbour' ||
+              !hasExactPrivateSecretAudience(secret, vision.targetUid)) {
+            throw commandError(
+              'failed-precondition',
+              'The selected player does not have a current Universal Arbour loyalty card.',
+              'conflict',
+            );
+          }
+          if (current.exists && current.get('type') !== 'arbour-visions') {
+            throw commandError('failed-precondition', 'The Arbour vision projection is malformed.', 'malformed-input');
+          }
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'The Arbour vision changed. Refresh the private projection and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
+      fingerprint,
+      label: 'Arbour vision',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArbourVisionResult => isArbourVisionResult(value, vision.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<ArbourVisionResult> => {
+        const writes = recordCommandWrites();
+        const revision = currentRevision + 1;
+        const result: ArbourVisionResult = {
+          status: 'committed',
+          sessionId: vision.sessionId,
+          recipientUid: vision.targetUid,
+          revision,
+          kind: vision.kind,
+          text: vision.text,
+          label: 'FACILITATOR CALL',
+        };
+        const projection = {
+          type: 'arbour-vision',
+          sessionId: vision.sessionId,
+          recipientUid: vision.targetUid,
+          visibleToUids: [vision.targetUid],
+          revision,
+          kind: vision.kind,
+          text: vision.text,
+          label: 'FACILITATOR CALL',
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        const previousRecipientUid = current.get('recipientUid');
+        writes.set(currentRef, {
+          type: 'arbour-visions',
+          sessionId: vision.sessionId,
+          recipientUid: vision.targetUid,
+          visibleToUids: [uid],
+          revision,
+          kind: vision.kind,
+          text: vision.text,
+          label: 'FACILITATOR CALL',
+          actorUid: uid,
+          instanceId: vision.instanceId,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(recipientRef, projection);
+        writes.set(authorityRef, {
+          type: 'arbour-vision-authority',
+          sessionId: vision.sessionId,
+          recipientUid: vision.targetUid,
+          revision,
+        });
+        if (typeof previousRecipientUid === 'string' && previousRecipientUid !== vision.targetUid) {
+          writes.delete(db.doc(`sessions/${vision.sessionId}/arbourVisions/${previousRecipientUid}`));
+        }
+        writes.set(auditRef, {
+          type: 'arbour-vision',
+          action: 'author',
+          recipientUid: vision.targetUid,
+          kind: vision.kind,
+          revision,
+          actorUid: uid,
+          instanceId: vision.instanceId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -16633,7 +16799,6 @@ export const setCandidatePlanCheckpoint = onCall<{
   const uid = requireUid(request.auth);
   const change = requireCandidatePlanCheckpointRequest(request.data ?? {});
   const navigationRef = navigationStateRef(change.sessionId);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-candidate-plan-checkpoint',
     sessionId: change.sessionId,
@@ -16645,73 +16810,77 @@ export const setCandidatePlanCheckpoint = onCall<{
   };
   const checkedAt = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [authority, navigationDoc, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, change.sessionId, uid, change.instanceId),
+    const [authority, navigationDoc] = await Promise.all([
+      readFacilitatorActor(tx, change.sessionId, uid, change.instanceId),
       tx.get(navigationRef),
-      tx.get(receiptRef),
     ]);
-    const replay = replayBoundCommand(
-      receipt,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setCandidatePlanCheckpoint',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (authority.session.get('currentTurn') !== 6) {
+            throw commandError(
+              'failed-precondition',
+              'The candidate plan checkpoint is available only during Cycle 6.',
+              'invalid-phase',
+            );
+          }
+        },
+      },
       fingerprint,
-      (value): value is CandidatePlanCheckpointResult =>
-        isCandidatePlanCheckpointResult(value, change.sessionId),
-      'candidate plan checkpoint',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
-    if (authority.session.get('currentTurn') !== 6) {
-      throw commandError(
-        'failed-precondition',
-        'The candidate plan checkpoint is available only during Cycle 6.',
-        'invalid-phase',
-      );
-    }
-    const activeVesselIds = activeVesselIdsForSession(authority.session);
-    const currentNavigation = navigationStateForSession(
-      navigationDoc,
-      authority.session,
-      activeVesselIds,
-    );
-    const checkpoint = recordCandidatePlanCheckpoint(change.planExists, checkedAt);
-    if (!checkpoint) {
-      throw commandError('failed-precondition', 'The candidate plan checkpoint could not be recorded.', 'malformed-input');
-    }
-    const storedRevision = navigationDoc.exists ? navigationDoc.get('revision') : 0;
-    if (!Number.isSafeInteger(storedRevision) || (storedRevision as number) < 0) {
-      throw commandError('failed-precondition', 'Navigation authority is malformed.', 'malformed-input');
-    }
-    const revision = (storedRevision as number) + 1;
-    const nextNavigation: NavigationState = {
-      ...currentNavigation,
-      candidatePlanCheckpoint: checkpoint,
-    };
-    tx.set(navigationRef, {
-      ...navigationProjectionFields(nextNavigation),
-      revision,
-      updatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true });
-    const gmProjection = {
-      ...gmNavigationProjectionFields(nextNavigation),
-      revision,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    tx.set(gmDiscoveryProjectionRef(change.sessionId), gmProjection, {
-      mergeFields: Object.keys(gmProjection),
-    });
-    const result: CandidatePlanCheckpointResult = {
-      status: 'committed',
-      sessionId: change.sessionId,
-      cycle: 6,
-      planExists: change.planExists,
-      checkedAt,
-      revision,
-    };
-    tx.set(receiptRef, {
-      fingerprint,
-      result,
+      label: 'candidate plan checkpoint',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is CandidatePlanCheckpointResult =>
+        isCandidatePlanCheckpointResult(value, change.sessionId),
+      step: (): CommandStepResult<CandidatePlanCheckpointResult> => {
+        const writes = recordCommandWrites();
+        const activeVesselIds = activeVesselIdsForSession(authority.session);
+        const currentNavigation = navigationStateForSession(
+          navigationDoc,
+          authority.session,
+          activeVesselIds,
+        );
+        const checkpoint = recordCandidatePlanCheckpoint(change.planExists, checkedAt);
+        if (!checkpoint) {
+          throw commandError('failed-precondition', 'The candidate plan checkpoint could not be recorded.', 'malformed-input');
+        }
+        const storedRevision = navigationDoc.exists ? navigationDoc.get('revision') : 0;
+        if (!Number.isSafeInteger(storedRevision) || (storedRevision as number) < 0) {
+          throw commandError('failed-precondition', 'Navigation authority is malformed.', 'malformed-input');
+        }
+        const revision = (storedRevision as number) + 1;
+        const nextNavigation: NavigationState = {
+          ...currentNavigation,
+          candidatePlanCheckpoint: checkpoint,
+        };
+        writes.set(navigationRef, {
+          ...navigationProjectionFields(nextNavigation),
+          revision,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        const gmProjection = {
+          ...gmNavigationProjectionFields(nextNavigation),
+          revision,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        writes.set(gmDiscoveryProjectionRef(change.sessionId), gmProjection, {
+          mergeFields: Object.keys(gmProjection),
+        });
+        const result: CandidatePlanCheckpointResult = {
+          status: 'committed',
+          sessionId: change.sessionId,
+          cycle: 6,
+          planExists: change.planExists,
+          checkedAt,
+          revision,
+        };
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    return result;
+    return reply;
   });
 });
 
