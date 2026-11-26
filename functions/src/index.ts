@@ -19779,26 +19779,103 @@ export const listGmInstances = onCall<{ sessionId?: string }>(async (request) =>
   };
 });
 
-async function removeGmInstance(
-  uid: string,
-  data: unknown,
-  mayRemoveOther: boolean,
-): Promise<{ targetInstanceId: string }> {
+/**
+ * Remove one GM instance and its private ship write grant, demoting its owner
+ * to a player when it was that owner's last instance.
+ */
+async function removeGmInstanceWrites(
+  tx: Transaction,
+  writer: DomainWriter,
+  sessionId: string,
+  targetInstanceId: string,
+  target: DocumentSnapshot,
+): Promise<void> {
+  if (!target.exists) return;
+  const targetUid = target.get('uid') as string;
+  const remaining = await tx.get(db.collection(`sessions/${sessionId}/gmInstances`).where('uid', '==', targetUid));
+  writer.delete(db.collection(`sessions/${sessionId}/gmInstances`).doc(targetInstanceId));
+  writer.delete(gmShipConsoleWriteGrantRef(sessionId, targetInstanceId));
+  if (remaining.size === 1) {
+    writer.update(db.doc(`sessions/${sessionId}/players/${targetUid}`), {
+      role: 'player',
+    });
+  }
+}
+
+/** Remove another active GM instance. The caller must itself be an active instance. */
+export const kickGmInstance = onCall(async (request) => {
+  const uid = requireUid(request.auth);
+  const data: unknown = request.data;
   const action = requireGmInstanceActionRequest(
     typeof data === 'object' && data !== null ? data : {},
   );
-  if (!mayRemoveOther && action.instanceId !== action.targetInstanceId) {
+  const collection = db.collection(`sessions/${action.sessionId}/gmInstances`);
+  const callerRef = collection.doc(action.instanceId);
+  const callerPlayerRef = db.doc(`sessions/${action.sessionId}/players/${uid}`);
+  const targetRef = collection.doc(action.targetInstanceId);
+  const fingerprint: CommandFingerprint | null = action.requestId ? {
+    action: 'kick-gm-instance',
+    sessionId: action.sessionId,
+    requestId: action.requestId,
+    actorUid: uid,
+    instanceId: action.instanceId,
+    expectedRevision: null,
+    payload: { targetInstanceId: action.targetInstanceId },
+  } : null;
+  return db.runTransaction(async (tx) => {
+    const [caller, callerPlayer] = await Promise.all([tx.get(callerRef), tx.get(callerPlayerRef)]);
+    const admission = {
+      action: 'kickGmInstance' as const,
+      actor: { uid, player: callerPlayer, facilitatorInstance: caller, now: new Date() },
+      denialWording: LIVE_GM_INSTANCE_WORDING,
+    };
+    const step = async (): Promise<CommandStepResult<{ readonly targetInstanceId: string }>> => {
+      const target = action.targetInstanceId === action.instanceId
+        ? caller
+        : await tx.get(targetRef);
+      const writes = recordCommandWrites();
+      await removeGmInstanceWrites(tx, writes, action.sessionId, action.targetInstanceId, target);
+      return { kind: 'commit', reply: { targetInstanceId: action.targetInstanceId }, writes: writes.writes };
+    };
+    // A command sent without a request id has nothing to replay.
+    const { reply } = fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'GM instance kick', createdAt: FieldValue.serverTimestamp(),
+        isReply: (value): value is { readonly targetInstanceId: string } =>
+          typeof value === 'object' && value !== null &&
+          (value as Record<string, unknown>).targetInstanceId === action.targetInstanceId,
+        step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission, command: { sessionId: action.sessionId, actorUid: uid, expectedRevision: null },
+        label: 'GM instance kick', step,
+      });
+    return reply;
+  });
+});
+
+/**
+ * Release only the calling browser's own GM instance. It keeps its own receipt
+ * path (see its admission row): its original caller may replay the committed
+ * receipt after the released instance stopped being live.
+ */
+export const releaseGmInstance = onCall(async (request) => {
+  const uid = requireUid(request.auth);
+  const data: unknown = request.data;
+  const action = requireGmInstanceActionRequest(
+    typeof data === 'object' && data !== null ? data : {},
+  );
+  if (action.instanceId !== action.targetInstanceId) {
     throw new HttpsError('permission-denied', 'A browser may only release its own GM role.');
   }
   const collection = db.collection(`sessions/${action.sessionId}/gmInstances`);
   const callerRef = collection.doc(action.instanceId);
   const callerPlayerRef = db.doc(`sessions/${action.sessionId}/players/${uid}`);
-  const targetRef = collection.doc(action.targetInstanceId);
   const receiptRef = action.requestId
     ? commandReceiptRef(action.sessionId, action.requestId)
     : null;
   const fingerprint: CommandFingerprint | null = action.requestId ? {
-    action: mayRemoveOther ? 'kick-gm-instance' : 'release-gm-instance',
+    action: 'release-gm-instance',
     sessionId: action.sessionId,
     requestId: action.requestId,
     actorUid: uid,
@@ -19816,7 +19893,7 @@ async function removeGmInstance(
     // Releasing the final GM instance removes the very authority that sent
     // this command. Its still-active original member may recover only the
     // exact committed receipt; this never authorizes another mutation.
-    if (!liveCaller && (mayRemoveOther || !isActivePlayer(callerPlayer))) {
+    if (!liveCaller && !isActivePlayer(callerPlayer)) {
       throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
     }
     if (receipt && fingerprint) {
@@ -19826,27 +19903,14 @@ async function removeGmInstance(
         (value): value is { readonly targetInstanceId: string } =>
           typeof value === 'object' && value !== null &&
           (value as Record<string, unknown>).targetInstanceId === action.targetInstanceId,
-        mayRemoveOther ? 'GM instance kick' : 'GM instance release',
+        'GM instance release',
       );
       if (replay) return replay;
     }
     if (!liveCaller) {
       throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
     }
-    const target = action.targetInstanceId === action.instanceId
-      ? caller
-      : await tx.get(targetRef);
-    if (target.exists) {
-      const targetUid = target.get('uid') as string;
-      const remaining = await tx.get(collection.where('uid', '==', targetUid));
-      tx.delete(targetRef);
-      tx.delete(gmShipConsoleWriteGrantRef(action.sessionId, action.targetInstanceId));
-      if (remaining.size === 1) {
-        tx.update(db.doc(`sessions/${action.sessionId}/players/${targetUid}`), {
-          role: 'player',
-        });
-      }
-    }
+    await removeGmInstanceWrites(tx, tx, action.sessionId, action.targetInstanceId, caller);
     const committed = { targetInstanceId: action.targetInstanceId };
     if (receiptRef && fingerprint) {
       tx.set(receiptRef, { fingerprint, result: committed, createdAt: FieldValue.serverTimestamp() });
@@ -19854,20 +19918,12 @@ async function removeGmInstance(
     return committed;
   });
   return result;
-}
+});
 
-/** Remove another active GM instance. The caller must itself be an active instance. */
-export const kickGmInstance = onCall(async (request) =>
-  removeGmInstance(requireUid(request.auth), request.data, true));
-
-/** Release only the calling browser's own GM instance. */
-export const releaseGmInstance = onCall(async (request) =>
-  removeGmInstance(requireUid(request.auth), request.data, false));
-
-async function removePlayer(
-  uid: string,
-  data: unknown,
-): Promise<{ targetUid: string }> {
+/** Remove a player browser from this session and permanently deny its return. */
+export const kickPlayer = onCall(async (request) => {
+  const uid = requireUid(request.auth);
+  const data: unknown = request.data;
   const action = requirePlayerKickRequest(
     typeof data === 'object' && data !== null ? data : {},
   );
@@ -19884,9 +19940,6 @@ async function removePlayer(
   const membershipRef = db.doc(`activeMemberships/${action.targetUid}`);
   const censusRef = db.doc(`sessions/${action.sessionId}/loyaltyCensus/current`);
   const secretsRef = db.collection(`sessions/${action.sessionId}/secrets`);
-  const receiptRef = action.requestId
-    ? commandReceiptRef(action.sessionId, action.requestId)
-    : null;
   const fingerprint: CommandFingerprint | null = action.requestId ? {
     action: 'kick-player',
     sessionId: action.sessionId,
@@ -19897,8 +19950,8 @@ async function removePlayer(
     payload: { targetUid: action.targetUid },
   } : null;
 
-  const result = await db.runTransaction(async (tx) => {
-    const [session, caller, instance, target, membership, census, playersSnapshot, secrets, storedGroup, receipt] = await Promise.all([
+  return db.runTransaction(async (tx) => {
+    const [session, caller, instance, target, membership, census, playersSnapshot, secrets, storedGroup] = await Promise.all([
       tx.get(sessionRef),
       tx.get(callerRef),
       tx.get(instanceRef),
@@ -19908,96 +19961,95 @@ async function removePlayer(
       tx.get(players),
       tx.get(secretsRef),
       tx.get(groupRef),
-      receiptRef ? tx.get(receiptRef) : Promise.resolve(null),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isLiveGmInstance(instance, caller, uid)) {
-      throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
-    }
-    if (receipt && fingerprint) {
-      const replay = replayBoundCommand(
-        receipt,
-        fingerprint,
-        (value): value is { readonly targetUid: string } =>
+    const checkedAt = new Date();
+    const admission = {
+      action: 'kickPlayer' as const,
+      actor: { uid, player: caller, facilitatorInstance: instance, now: checkedAt },
+      denialWording: LIVE_GM_INSTANCE_WORDING,
+      preconditions: () => {
+        if (!playerRecordMeets(['active-player'], target, checkedAt)) {
+          throw commandError('failed-precondition', 'That player is no longer connected.', 'conflict');
+        }
+        if (target.get('role') === 'gm') {
+          throw commandError(
+            'failed-precondition',
+            'GM browsers must be removed from the GM instances panel.',
+            'conflict',
+          );
+        }
+      },
+    };
+    // The kick writes through the transaction, as the fleet-group helper does.
+    const step = async (): Promise<CommandStepResult<{ readonly targetUid: string }>> => {
+      const storedSeatId = target.get('seatId');
+      const seatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+        ? db.doc(`sessions/${action.sessionId}/seats/${storedSeatId}`)
+        : null;
+      const seat = seatRef ? await tx.get(seatRef) : null;
+
+      const survivingPlayers = playersSnapshot.docs.filter((player) => player.id !== action.targetUid);
+      if (hasFleetPartition(session)) {
+        const partitions = await tx.get(db.collection(`sessions/${action.sessionId}/fleetGroups`));
+        const groups = movementPursuitFleetGroups(activeVesselIdsForSession(session), partitions, playersSnapshot);
+        for (const group of groups) if (group.memberUids.includes(action.targetUid)) {
+          tx.update(db.doc(`sessions/${action.sessionId}/fleetGroups/${group.id}`), {
+            memberUids: group.memberUids.filter(memberUid => memberUid !== action.targetUid),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      } else {
+        ensureInitialFleetGroup(tx, action.sessionId, activeVesselIdsForSession(session),
+          activeFleetGroupMemberUids(survivingPlayers), storedGroup, survivingPlayers);
+      }
+      tx.update(targetRef, {
+        connected: false,
+        ...disconnectedRoleState(),
+        fleetGroupId: null,
+        kickedAt: FieldValue.serverTimestamp(),
+        lastSeenAt: FieldValue.serverTimestamp(),
+      });
+      if (census.exists) {
+        setLoyaltyCensusFromSecrets(
+          tx,
+          action.sessionId,
+          setupRevision(session),
+          secrets.docs ?? [],
+          playersSnapshot.docs,
+          configuredRoleIds(session),
+          new Map([[action.targetUid, null]]),
+          census,
+        );
+      }
+      if (
+        seatRef && seat?.exists && seat.get('status') === 'claimed' &&
+        seat.get('holderUid') === action.targetUid
+      ) {
+        tx.update(seatRef, { status: 'open', holderUid: null, claimedAt: null });
+      }
+      if (membership.exists && membership.get('sessionId') === action.sessionId) {
+        tx.delete(membershipRef);
+      }
+      tx.update(sessionRef, { deleteAfter: null, updatedAt: FieldValue.serverTimestamp() });
+      return { kind: 'commit', reply: { targetUid: action.targetUid }, writes: [] };
+    };
+    // A command sent without a request id has nothing to replay.
+    const { reply } = fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'player kick', createdAt: FieldValue.serverTimestamp(),
+        isReply: (value): value is { readonly targetUid: string } =>
           typeof value === 'object' && value !== null &&
           (value as Record<string, unknown>).targetUid === action.targetUid,
-        'player kick',
-      );
-      if (replay) return replay;
-    }
-    if (!isActivePlayer(target)) {
-      throw commandError('failed-precondition', 'That player is no longer connected.', 'conflict');
-    }
-    if (target.get('role') === 'gm') {
-      throw commandError(
-        'failed-precondition',
-        'GM browsers must be removed from the GM instances panel.',
-        'conflict',
-      );
-    }
-
-    const storedSeatId = target.get('seatId');
-    const seatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${action.sessionId}/seats/${storedSeatId}`)
-      : null;
-    const seat = seatRef ? await tx.get(seatRef) : null;
-
-    const survivingPlayers = playersSnapshot.docs.filter((player) => player.id !== action.targetUid);
-    if (hasFleetPartition(session)) {
-      const partitions = await tx.get(db.collection(`sessions/${action.sessionId}/fleetGroups`));
-      const groups = movementPursuitFleetGroups(activeVesselIdsForSession(session), partitions, playersSnapshot);
-      for (const group of groups) if (group.memberUids.includes(action.targetUid)) {
-        tx.update(db.doc(`sessions/${action.sessionId}/fleetGroups/${group.id}`), {
-          memberUids: group.memberUids.filter(memberUid => memberUid !== action.targetUid),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-      }
-    } else {
-      ensureInitialFleetGroup(tx, action.sessionId, activeVesselIdsForSession(session),
-        activeFleetGroupMemberUids(survivingPlayers), storedGroup, survivingPlayers);
-    }
-    tx.update(targetRef, {
-      connected: false,
-      ...disconnectedRoleState(),
-      fleetGroupId: null,
-      kickedAt: FieldValue.serverTimestamp(),
-      lastSeenAt: FieldValue.serverTimestamp(),
-    });
-    if (census.exists) {
-      setLoyaltyCensusFromSecrets(
-        tx,
-        action.sessionId,
-        setupRevision(session),
-        secrets.docs ?? [],
-        playersSnapshot.docs,
-        configuredRoleIds(session),
-        new Map([[action.targetUid, null]]),
-        census,
-      );
-    }
-    if (
-      seatRef && seat?.exists && seat.get('status') === 'claimed' &&
-      seat.get('holderUid') === action.targetUid
-    ) {
-      tx.update(seatRef, { status: 'open', holderUid: null, claimedAt: null });
-    }
-    if (membership.exists && membership.get('sessionId') === action.sessionId) {
-      tx.delete(membershipRef);
-    }
-    tx.update(sessionRef, { deleteAfter: null, updatedAt: FieldValue.serverTimestamp() });
-    const committed = { targetUid: action.targetUid };
-    if (receiptRef && fingerprint) {
-      tx.set(receiptRef, { fingerprint, result: committed, createdAt: FieldValue.serverTimestamp() });
-    }
-    return committed;
+        step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission, command: { sessionId: action.sessionId, actorUid: uid, expectedRevision: null },
+        label: 'player kick', step,
+      });
+    return reply;
   });
-
-  return result;
-}
-
-/** Remove a player browser from this session and permanently deny its return. */
-export const kickPlayer = onCall(async (request) =>
-  removePlayer(requireUid(request.auth), request.data));
+});
 
 /** Start one shared DRADIS transit from an active, named GM browser. */
 export const triggerDradisContact = onCall<{
@@ -22488,7 +22540,7 @@ function isWolfAttackTimerInterventionResult(value: unknown): value is WolfAttac
 }
 
 /** Hold or resume the live turn clock through the GM emergency interlock. */
-/** The emergency timer and cycle advance keep one refusal for every way a caller fails admission. */
+/** The emergency timer, cycle advance and GM kicks keep one refusal for every way a caller fails admission. */
 const LIVE_GM_INSTANCE_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
   (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
     .map((denial) => [denial, 'This GM instance is no longer active.']),
