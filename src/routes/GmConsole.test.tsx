@@ -229,6 +229,24 @@ function renderConsole() {
   );
 }
 
+// React.lazy caches each resolved module for the whole file, so a test that
+// reads the fleet-operations Suspense boundary synchronously passes only after
+// an earlier test has warmed it. Resolve every lazy sibling of that boundary
+// here so each small-ship test stands alone in any order or shard.
+async function renderConsoleWithFleetOperations() {
+  await act(async () => {
+    renderConsole();
+    await Promise.all([
+      import('@/components/SmallShipOperations'),
+      import('@/components/Voyage33MovementWorkspace'),
+      import('@/components/BoardingSecurityTeamWorkspace'),
+      import('@/components/GmStarmapModule'),
+      import('@/components/GmScoutRevealController'),
+      import('@/components/SameTableTradeBaselineWorkspace'),
+    ]);
+  });
+}
+
 beforeEach(() => {
   commandTransport = createInMemoryCommandTransport();
   useSessionStore.getState().reset();
@@ -1588,7 +1606,7 @@ it('gives the live GM an explicit replacement adjudication panel with keyboard a
   );
 });
 
-it('renders charged base Capybara production controls in the live GM console', () => {
+it('renders charged base Capybara production controls in the live GM console', async () => {
   useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
     phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
@@ -1603,7 +1621,7 @@ it('renders charged base Capybara production controls in the live GM console', (
   });
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);
-  renderConsole();
+  await renderConsoleWithFleetOperations();
 
   const card = screen.getByRole('region', { name: 'Capybara small-ship operations' });
   expect(within(card).getByRole('button', { name: /Run Water Reclimator/ })).toBeEnabled();
@@ -1627,7 +1645,7 @@ it('exposes the real Additional Labour consoles in the Vulcan reactor controls',
   });
   useSessionStore.getState().setGmInstance(local);
   streamInstances([local]);
-  renderConsole();
+  await renderConsoleWithFleetOperations();
 
   const card = screen.getByRole('region', { name: 'Vulcan small-ship operations' });
   expect(within(card).getByText('Additional Labour 1')).toBeVisible();
@@ -1668,7 +1686,7 @@ it('charges named base Capybara consoles before exposing their production action
     });
     return { status: 'committed' };
   });
-  renderConsole();
+  await renderConsoleWithFleetOperations();
 
   const card = screen.getByRole('region', { name: 'Capybara small-ship operations' });
   await user.click(within(card).getByRole('checkbox', { name: 'Water Reclimator' }));
@@ -1714,7 +1732,7 @@ it('charges and runs the base Capybara Fuel Processor with an explicit ore amoun
     });
     return { status: 'committed' };
   });
-  renderConsole();
+  await renderConsoleWithFleetOperations();
 
   const card = screen.getByRole('region', { name: 'Capybara small-ship operations' });
   await user.click(within(card).getByRole('checkbox', { name: 'Fuel Processor' }));
