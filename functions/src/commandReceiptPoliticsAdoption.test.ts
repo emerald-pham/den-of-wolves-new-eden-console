@@ -30,6 +30,7 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'AEGIS Wolf range choices': [
     'commitWolfRangeActionChoice', 'assignWolfRangeTargets', 'commitWolfFighterRangeActionChoice',
   ],
+  'Wolf escort range choice': ['commitWolfEscortRangeActionChoice'],
 };
 
 /**
