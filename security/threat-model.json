@@ -384,7 +384,7 @@
         {
           "file": "functions/src/index.ts",
           "contains": [
-            "const uid = requireUid(request.auth)",
+            "const uid = requireSignedInUid(request.auth)",
             "await consumeJoinCodeAttempt(uid)"
           ]
         }
