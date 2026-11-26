@@ -36,7 +36,8 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  *    has no bound receipt (an action outside the audit contract reads no audit);
  * 6. run the action's call-site preconditions, then its declared Wolf-attack
  *    hold and revision rule, then refuse a record keyed by the revision the
- *    command commits that has no bound receipt;
+ *    command commits that has no bound receipt, then run an actor rule its row
+ *    declares to check after the receipt;
  * 7. run the action's domain step, which commits or is a terminal no-op;
  * 8. write the domain writes, audit, facilitator detail and receipt together.
  *
@@ -202,6 +203,17 @@ export type CommandAdmission<R> = Readonly<{
    * Required when the row records `handlerAuthorization`.
    */
   authorize?: () => void | Promise<void>;
+  /**
+   * The actor rule the row declares as `actorAfterReceipt` (#469), such as a
+   * holder check the action has always made in its domain step. The module
+   * runs it after the receipt, once a new command has passed its call-site
+   * preconditions, Wolf-attack hold and revision rule, right before the step:
+   * an exact retry replays first, so a former holder still reads back a
+   * command they committed, and a stale command hears its stale reply. It
+   * throws the action's own refusal, so its code and wording are unchanged.
+   * Required exactly when the row declares `actorAfterReceipt`.
+   */
+  authorizeAfterReceipt?: () => void | Promise<void>;
   /**
    * The action's own wording for a shared denial its players already know,
    * such as its Wolf-attack hold. The code and denial slug stay shared.
@@ -545,6 +557,12 @@ async function admitCommand<R>(admission: CommandAdmission<R>, actorUid: string)
   if (row.handlerAuthorization !== undefined && !admission.authorize) {
     throw new Error(`${admission.action} authorizes more than its actor paths express but supplied no authorize.`);
   }
+  // An after-receipt actor rule is declared in the row, never supplied silently.
+  if ((row.actorAfterReceipt !== undefined) !== (admission.authorizeAfterReceipt !== undefined)) {
+    throw new Error(row.actorAfterReceipt !== undefined
+      ? `${admission.action} checks its actor after the receipt but supplied no authorizeAfterReceipt.`
+      : `${admission.action} supplied authorizeAfterReceipt but its row declares no actorAfterReceipt.`);
+  }
   await admission.authorize?.();
   return row;
 }
@@ -566,8 +584,8 @@ function checkDeclared<R>(
 }
 
 /**
- * A new command's declared checks, then its domain step: the order every
- * action shares, with or without a receipt.
+ * A new command's declared checks, then its declared after-receipt actor rule,
+ * then its domain step: the order every action shares, with or without a receipt.
  */
 async function runDeclaredStep<R>(
   row: ActionAdmissionDeclaration,
@@ -581,6 +599,7 @@ async function runDeclaredStep<R>(
   const stale = checkDeclared(row, admission, attack, label, expectedRevision);
   if (stale) return stale;
   refuseUnbound(revisionKeyedUnbound, label);
+  await admission.authorizeAfterReceipt?.();
   return step();
 }
 
@@ -759,6 +778,7 @@ async function runEnvelope<R>(
   if (!writer) {
     if (input.checkNew && !checkDeclared(row, input.admission, attack, label, fingerprint.expectedRevision)) {
       refuseUnbound(revisionKeyedUnbound, label);
+      await input.admission.authorizeAfterReceipt?.();
     }
     return undefined;
   }

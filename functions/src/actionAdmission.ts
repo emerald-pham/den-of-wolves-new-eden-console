@@ -43,6 +43,14 @@ import type { ActorRequirement } from './actor';
  * `authorize`, which the module runs right after the actor paths and requires
  * for a row with `handlerAuthorization`. It never belongs in `preconditions`:
  * a replay skips those, so a caller who fails it could read back a reply.
+ *
+ * - `actorAfterReceipt` (#469) records an actor rule that has always run after
+ *   the receipt, such as a holder check in the domain step: an exact retry
+ *   replays before it, so a former holder still reads back their own command,
+ *   while a new command is refused by it with the action's own code and
+ *   wording. The module runs it, as the admission's `authorizeAfterReceipt`,
+ *   after the call-site preconditions, Wolf-attack hold and revision rule and
+ *   right before the domain step, and requires it exactly for such a row.
  */
 
 export type AdmissionPath = readonly ActorRequirement[];
@@ -61,6 +69,8 @@ export type ActionAdmissionDeclaration = Readonly<{
   callSite: string;
   /** Authorization the handler applies that `actor` cannot express; see the header. */
   handlerAuthorization?: string;
+  /** An actor rule the module runs after the receipt, in one plain sentence; see the header. */
+  actorAfterReceipt?: string;
   /** How Firebase runs a server task handler; absent for a callable. */
   trigger?: 'document-write' | 'task-queue' | 'schedule';
   /** A disagreement with same-kind actions, left for a rules decision. */
@@ -1956,9 +1966,6 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
   },
   requestShuttleDeparture: {
-    // The shuttle holder is checked by the domain step of a new command, with
-    // the failed-precondition conflict it always gave; a former holder still
-    // reads back a command they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
     revision: 'required',
@@ -1967,6 +1974,8 @@ export const ACTION_ADMISSION = {
       'SNN Press shuttle refused when Press is disabled; open airspace or Press access; ' +
       'expectedCycle also compared.',
     handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
+    actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict its domain step ' +
+      'always gave; a former holder still reads back a command they committed.',
   },
   rerollHostedShipMaintenance: {
     actor: [

@@ -9860,6 +9860,13 @@ export const requestShuttleDeparture = onCall<{
           ),
           'wolf-attack-hold': 'Normal shuttle movement is blocked until the Wolf attack is resolved.',
         },
+        // The declared holder rule, with the refusal the domain step always gave.
+        authorizeAfterReceipt: () => {
+          const entry = control?.[data.shuttleId];
+          if (!entry || entry.shuttleId !== data.shuttleId || entry.holderUid !== uid) {
+            throw commandError('failed-precondition', 'Only the current shuttle holder may request departure.', 'conflict');
+          }
+        },
         preconditions: () => {
           requireMissionMovementAvailable(session, [data.shuttleId]);
           requireActiveGameplayPhase(session);
