@@ -39,6 +39,7 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'facilitator records': [
     'setFacilitatorCensusNote', 'recordApproachingVesselResponse', 'recordZealotryResponse', 'setDiseaseQuarantine',
   ],
+  'facilitator authoring': ['authorArbourVision', 'transitionCrisis', 'setCandidatePlanCheckpoint'],
 };
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
