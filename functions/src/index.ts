@@ -27896,22 +27896,12 @@ function requireWolfFighterLaunchCurrentBerth(
 }
 
 /**
- * The admission an AEGIS console's Wolf range action declares. The caller
- * holds the console bound to their own role (the declared console-holder
- * path); beyond the path, a pending replacement is refused and the caller
- * must hold a current berth aboard AEGIS. Players keep the console refusal
- * they already know; the shared escape refusal is unchanged.
+ * The declared console-holder admission for a player bound to one core
+ * console: the caller holds the console while it is active and bound to their
+ * own assigned role or seat. Players keep the console refusal they already
+ * know; the shared escape refusal is unchanged.
  */
-function aegisWolfRangeConsoleAdmission(
-  tx: Transaction,
-  sessionId: string,
-  uid: string,
-  player: DocumentSnapshot,
-  roleId: 'executive-officer' | 'wing-commander',
-) {
-  const refusal = roleId === 'executive-officer'
-    ? 'The active AEGIS Executive Officer console is required.'
-    : 'The active AEGIS Wing Commander console is required.';
+function boundConsoleAdmission(uid: string, player: DocumentSnapshot, roleId: string, refusal: string) {
   return {
     actor: {
       uid,
@@ -27920,12 +27910,31 @@ function aegisWolfRangeConsoleAdmission(
         boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === roleId ? uid : undefined,
       now: new Date(),
     },
+    denialWording: politicsActorWording(refusal, POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
+  };
+}
+
+/**
+ * The admission an AEGIS console's Wolf range action declares: its bound
+ * console and, beyond the path, no pending replacement and a current berth
+ * aboard AEGIS.
+ */
+function aegisWolfRangeConsoleAdmission(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  player: DocumentSnapshot,
+  roleId: 'executive-officer' | 'wing-commander',
+) {
+  return {
+    ...boundConsoleAdmission(uid, player, roleId, roleId === 'executive-officer'
+      ? 'The active AEGIS Executive Officer console is required.'
+      : 'The active AEGIS Wing Commander console is required.'),
     authorize: async () => {
       requirePlayerReplacementSettled(player);
       const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
       requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
     },
-    denialWording: politicsActorWording(refusal, POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
   };
 }
 
@@ -30981,9 +30990,19 @@ function wolfEscortSourceId(value: unknown): WolfEscortSourceId | null {
 
 function requireWolfEscortActor(session: DocumentSnapshot, player: DocumentSnapshot, uid: string,
   groupSnapshot: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
+  if (sourceId === 'maliades') requireDioneEngineer(player); else requirePdfColonel(player);
+  requireWolfEscortOwnerAuthority(session, player, uid, groupSnapshot, sourceId);
+}
+
+/**
+ * The escort owner's authority beyond its bound console: the role is active
+ * in this session, the owner is aboard the current host ship, holds Maliades
+ * when it is the source, and the host is usable.
+ */
+function requireWolfEscortOwnerAuthority(session: DocumentSnapshot, player: DocumentSnapshot, uid: string,
+  groupSnapshot: DocumentSnapshot, sourceId: WolfEscortSourceId): void {
   const roleId = sourceId === 'maliades' ? 'dione-engineer' : 'refinery-124-pdf-colonel';
   const shipId = sourceId === 'maliades' ? 'dione' : 'refinery-124';
-  if (sourceId === 'maliades') requireDioneEngineer(player); else requirePdfColonel(player);
   if (player.id !== uid || !sessionActiveRoleIds(session).includes(roleId)) {
     throw new HttpsError('permission-denied', 'The current printed escort owner is required.');
   }
@@ -31120,63 +31139,88 @@ export const commitWolfEscortRangeActionChoice = onCall<{
     payload: { expectedTurn: raw.expectedTurn as number, range, choice: JSON.stringify(choices) } };
   const result = await db.runTransaction(async (tx: Transaction): Promise<WolfEscortRangeActionResult> => {
     const attackRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
-    const receiptRef = commandReceiptRef(sessionId, requestId);
     const auditRef = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/${requestId}`);
-    const [session, player, attack, pdfWing, receipt, audit] = await Promise.all([
+    const [session, player, attack, pdfWing] = await Promise.all([
       tx.get(db.doc(`sessions/${sessionId}`)), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)), tx.get(attackRef),
-      tx.get(db.doc(`sessions/${sessionId}/serverState/pdfEscortWing`)), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(db.doc(`sessions/${sessionId}/serverState/pdfEscortWing`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
-    requireWolfEscortActor(session, player, uid, group, sourceId);
-    const replay = replayBoundCommand(receipt, fingerprint, (value): value is WolfEscortRangeActionResult =>
-      isRecord(value) && JSON.stringify(Object.keys(value).sort()) === JSON.stringify([
-        'type', 'status', 'sessionId', 'requestId', 'attackId', 'turn', 'revision', 'range', 'sourceId', 'choiceStatus', 'actionCount',
-      ].sort()) && value.type === 'wolf-escort-range-action-choice' && value.status === 'committed' && value.sessionId === sessionId &&
-      value.requestId === requestId && value.sourceId === sourceId && value.range === range &&
-      value.attackId === attack.get('attackId') && value.turn === sessionTurn(session.get('currentTurn')) &&
-      value.turn === raw.expectedTurn && value.revision === (raw.expectedRevision as number) + 1 &&
-      value.actionCount === choices.length && value.choiceStatus === 'pending-resolution', 'Escort range choice');
-    if (replay) return { ...replay, status: 'replayed' };
-    if (audit.exists) rejectLegacyEventReplay('Escort range choice');
-    const inputs = requireWolfRangeState(session, attack, range);
-    if (raw.expectedTurn !== inputs.turn || raw.expectedRevision !== inputs.revision) throw commandError('failed-precondition', 'The escort range choice is stale.', 'stale-revision');
-    const state = wolfEscortRangeState(session, attack, pdfWing, sourceId, inputs.turn);
-    const resolved = sourceId === 'maliades' ? (range === 'medium-range' ? state.maliades.medium !== null : state.maliades.short !== null)
-      : (range === 'medium-range' ? state.pdf.mediumResolved : state.pdf.shortResolved);
-    if (!state.launched || resolved || (sourceId === 'maliades' ? state.maliades.destroyed : state.pdf.fighters < 1) ||
-        wolfEscortChoice(attack, range, sourceId) !== undefined) throw commandError('failed-precondition', 'This escort cannot make another action at this range.', 'conflict');
-    const legal = new Set(wolfRangeFixedTargetInstanceIds(range, inputs.roster).map((instanceId) => wolfRangeContactId(inputs.roster.findIndex((ship) => ship.instanceId === instanceId))));
-    const target = (id: string) => {
-      if (!legal.has(id)) throw commandError('failed-precondition', 'The escort target is no longer available.', 'conflict');
-      return inputs.roster[Number(id.slice('contact-'.length)) - 1]!;
-    };
-    let persisted: WolfEscortFields;
-    if (range === 'medium-range') {
-      persisted = { actions: (choices as WolfEscortFields[]).map((action) => {
-        if (sourceId !== 'maliades' && ((action.fighterIndex as number) >= state.pdf.fighters ||
-            action.fighterIndex === fighterAceReservedIndex(attack, sourceId, range))) throw commandError('failed-precondition', 'The selected PDF fighter is no longer available.', 'conflict');
-        const ship = target(action.targetContactId as string);
-        return { ...(sourceId === 'maliades' ? {} : { fighterIndex: action.fighterIndex }), kind: action.kind, targetInstanceId: ship.instanceId,
-          ...(action.kind === 'target-shift' ? { shift: action.shift, targetNumber: wolfTargetNumberForRangeSource(sourceId === 'maliades' ? 'maliades' : 'pdf-escort-wing', ship.target, inputs.receipt.ring) } : {}) };
-      }) };
-    } else if (sourceId === 'maliades') persisted = { targetInstanceIds: (choices as string[]).map((id) => target(id).instanceId) };
-    else {
-      if ((choices as number[]).some((index) => index >= state.pdf.fighters || index === fighterAceReservedIndex(attack, sourceId, range))) throw commandError('failed-precondition', 'The selected PDF fighter is no longer available.', 'conflict');
-      persisted = { fighterIndexes: [...choices as number[]].sort((a, b) => a - b) };
-    }
-    const nextRevision = inputs.revision + 1;
-    const all = isRecord(attack.get('escortRangeChoices')) ? attack.get('escortRangeChoices') as WolfEscortFields : {};
-    const byRange = isRecord(all[range]) ? all[range] : {};
-    const choice = { type: 'wolf-escort-range-action-choice', status: 'committed', sourceId, range,
-      attackId: state.attackId, turn: inputs.turn, revision: nextRevision, actorUid: uid,
-      actorRoleId: sourceId === 'maliades' ? 'dione-engineer' : 'refinery-124-pdf-colonel', requestId, ...persisted };
-    const result: WolfEscortRangeActionResult = { type: 'wolf-escort-range-action-choice', status: 'committed', sessionId, requestId,
-      attackId: state.attackId, turn: inputs.turn, revision: nextRevision, range, sourceId, choiceStatus: 'pending-resolution', actionCount: choices.length };
-    tx.update(attackRef, { revision: nextRevision, escortRangeChoices: { ...all, [range]: { ...(byRange as WolfEscortFields), [sourceId]: choice } }, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { ...choice, deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    const rangeInputs = () => requireWolfRangeState(session, attack, range);
+    const staleChoice = () => commandError('failed-precondition', 'The escort range choice is stale.', 'stale-revision');
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'commitWolfEscortRangeActionChoice',
+        ...(sourceId === 'maliades'
+          ? boundConsoleAdmission(uid, player, 'dione-engineer', 'The active Dione Engineer console is required.')
+          : boundConsoleAdmission(uid, player, 'refinery-124-pdf-colonel', 'The active P.D.F. Colonel console is required.')),
+        authorize: async () => {
+          requirePlayerReplacementSettled(player);
+          const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+          requireWolfEscortOwnerAuthority(session, player, uid, group, sourceId);
+        },
+        // The declared attack at the requested range step; the step checks the escort launched.
+        wolfAttackException: () => { rangeInputs(); },
+        revision: {
+          get current() { return rangeInputs().revision; },
+          stale: (): never => { throw staleChoice(); },
+        },
+      },
+      fingerprint,
+      label: 'Escort range choice',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is WolfEscortRangeActionResult =>
+        isRecord(value) && JSON.stringify(Object.keys(value).sort()) === JSON.stringify([
+          'type', 'status', 'sessionId', 'requestId', 'attackId', 'turn', 'revision', 'range', 'sourceId', 'choiceStatus', 'actionCount',
+        ].sort()) && value.type === 'wolf-escort-range-action-choice' && value.status === 'committed' && value.sessionId === sessionId &&
+        value.requestId === requestId && value.sourceId === sourceId && value.range === range &&
+        value.attackId === attack.get('attackId') && value.turn === sessionTurn(session.get('currentTurn')) &&
+        value.turn === raw.expectedTurn && value.revision === (raw.expectedRevision as number) + 1 &&
+        value.actionCount === choices.length && value.choiceStatus === 'pending-resolution',
+      replayed: (value) => ({ ...value, status: 'replayed' as const }),
+      // A legacy audit without its receipt is an unbound command.
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<WolfEscortRangeActionResult> => {
+        const inputs = rangeInputs();
+        // The turn is this action's second revision field.
+        if (raw.expectedTurn !== inputs.turn) throw staleChoice();
+        const state = wolfEscortRangeState(session, attack, pdfWing, sourceId, inputs.turn);
+        const resolved = sourceId === 'maliades' ? (range === 'medium-range' ? state.maliades.medium !== null : state.maliades.short !== null)
+          : (range === 'medium-range' ? state.pdf.mediumResolved : state.pdf.shortResolved);
+        if (!state.launched || resolved || (sourceId === 'maliades' ? state.maliades.destroyed : state.pdf.fighters < 1) ||
+            wolfEscortChoice(attack, range, sourceId) !== undefined) throw commandError('failed-precondition', 'This escort cannot make another action at this range.', 'conflict');
+        const legal = new Set(wolfRangeFixedTargetInstanceIds(range, inputs.roster).map((instanceId) => wolfRangeContactId(inputs.roster.findIndex((ship) => ship.instanceId === instanceId))));
+        const target = (id: string) => {
+          if (!legal.has(id)) throw commandError('failed-precondition', 'The escort target is no longer available.', 'conflict');
+          return inputs.roster[Number(id.slice('contact-'.length)) - 1]!;
+        };
+        let persisted: WolfEscortFields;
+        if (range === 'medium-range') {
+          persisted = { actions: (choices as WolfEscortFields[]).map((action) => {
+            if (sourceId !== 'maliades' && ((action.fighterIndex as number) >= state.pdf.fighters ||
+                action.fighterIndex === fighterAceReservedIndex(attack, sourceId, range))) throw commandError('failed-precondition', 'The selected PDF fighter is no longer available.', 'conflict');
+            const ship = target(action.targetContactId as string);
+            return { ...(sourceId === 'maliades' ? {} : { fighterIndex: action.fighterIndex }), kind: action.kind, targetInstanceId: ship.instanceId,
+              ...(action.kind === 'target-shift' ? { shift: action.shift, targetNumber: wolfTargetNumberForRangeSource(sourceId === 'maliades' ? 'maliades' : 'pdf-escort-wing', ship.target, inputs.receipt.ring) } : {}) };
+          }) };
+        } else if (sourceId === 'maliades') persisted = { targetInstanceIds: (choices as string[]).map((id) => target(id).instanceId) };
+        else {
+          if ((choices as number[]).some((index) => index >= state.pdf.fighters || index === fighterAceReservedIndex(attack, sourceId, range))) throw commandError('failed-precondition', 'The selected PDF fighter is no longer available.', 'conflict');
+          persisted = { fighterIndexes: [...choices as number[]].sort((a, b) => a - b) };
+        }
+        const nextRevision = inputs.revision + 1;
+        const all = isRecord(attack.get('escortRangeChoices')) ? attack.get('escortRangeChoices') as WolfEscortFields : {};
+        const byRange = isRecord(all[range]) ? all[range] : {};
+        const choice = { type: 'wolf-escort-range-action-choice', status: 'committed', sourceId, range,
+          attackId: state.attackId, turn: inputs.turn, revision: nextRevision, actorUid: uid,
+          actorRoleId: sourceId === 'maliades' ? 'dione-engineer' : 'refinery-124-pdf-colonel', requestId, ...persisted };
+        const result: WolfEscortRangeActionResult = { type: 'wolf-escort-range-action-choice', status: 'committed', sessionId, requestId,
+          attackId: state.attackId, turn: inputs.turn, revision: nextRevision, range, sourceId, choiceStatus: 'pending-resolution', actionCount: choices.length };
+        tx.update(attackRef, { revision: nextRevision, escortRangeChoices: { ...all, [range]: { ...(byRange as WolfEscortFields), [sourceId]: choice } }, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { ...choice, deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
   await reconcileWolfAttackProgress(sessionId);
   return result;

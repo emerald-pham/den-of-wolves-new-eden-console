@@ -556,6 +556,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Active Dione Engineer or P.D.F. Colonel console, role active, berth aboard the ' +
       'host ship, and for Maliades current shuttle custody; host not in mutiny; expectedTurn must ' +
       'also match; no GM path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, the escort role ' +
+      'must be active, and the owner must be aboard the usable host ship, holding Maliades when it ' +
+      'is the source.',
   },
   commitWolfFighterRangeActionChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
