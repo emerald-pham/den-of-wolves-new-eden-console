@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 type Fields = Record<string, unknown>;
 
@@ -67,7 +67,7 @@ function request(data: Record<string, unknown> = baseData, uid = 'u1') {
   const withLegacyFixturePressure = data.state === 'delivered' && data.deliveryPressure === undefined
     ? { ...data, deliveryPressure: 'hold' }
     : data;
-  return { data: withLegacyFixturePressure, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+  return callableRequest(withLegacyFixturePressure, uid);
 }
 
 function put(path: string, fields: Fields): void {
@@ -231,9 +231,7 @@ it('rejects crisis identifiers longer than the projection bound before any write
 });
 
 it('requires a recorded delivery-pressure choice and publishes that exact facilitator framing', async () => {
-  await expect(transitionCrisis.run({
-    data: { ...baseData, state: 'delivered' }, auth: { uid: 'u1' },
-  } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({ code: 'invalid-argument' });
+  await expect(transitionCrisis.run(callableRequest({ ...baseData, state: 'delivered' }, 'u1'))).rejects.toMatchObject({ code: 'invalid-argument' });
   expect(mock.documents.has('sessions/s1/crisisState/current')).toBe(false);
 
   await transitionCrisis.run(request());

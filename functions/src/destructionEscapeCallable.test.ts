@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 const mock = vi.hoisted(() => ({
   damage: {} as Record<string, unknown>,
@@ -72,7 +72,7 @@ function snapshot(fields: Record<string, unknown>, path: string, exists = true) 
 }
 
 function request(data: Record<string, unknown>) {
-  return { data, auth: { uid: 'gm-1' } } as CallableRequest<Record<string, unknown>>;
+  return callableRequest(data, 'gm-1');
 }
 
 beforeEach(() => {
