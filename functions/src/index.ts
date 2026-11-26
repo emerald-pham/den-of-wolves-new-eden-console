@@ -12412,7 +12412,7 @@ function isBoundLoyaltyAssignmentFingerprint(
 
 /** Keep the receipt's duplicated query fields bound to its replay fingerprint. */
 function hasMatchingLoyaltyReceiptBinding(
-  receipt: DocumentSnapshot,
+  receipt: Pick<DocumentSnapshot, 'get'>,
   fingerprint: LoyaltyAssignmentFingerprint,
 ): boolean {
   return sameLoyaltyAssignmentFingerprint({
@@ -16997,7 +16997,6 @@ export const assignLoyalty = onCall<{
     ? db.doc(`sessions/${assignment.sessionId}/intelligenceInvestigations/${assignment.partnerUid}`)
     : undefined;
   const fingerprint = loyaltyAssignmentFingerprint(assignment, uid);
-  const sharedReceiptRef = commandReceiptRef(assignment.sessionId, assignment.requestId);
   const sharedFingerprint: CommandFingerprint = {
     action: fingerprint.action,
     sessionId: fingerprint.sessionId,
@@ -17014,262 +17013,264 @@ export const assignLoyalty = onCall<{
   };
   const censusRef = db.doc(`sessions/${assignment.sessionId}/loyaltyCensus/current`);
 
-  return db.runTransaction(async (tx): Promise<CastingMutationResult & { assignedUids: readonly string[] }> => {
+  type LoyaltyAssignmentResult = CastingMutationResult & { assignedUids: readonly string[] };
+  return db.runTransaction(async (tx): Promise<LoyaltyAssignmentResult> => {
     // Authorize before replay. The receipt is server-only; the public event is
     // retained only as an audit projection and never as replay state.
-    const [sharedReceipt, prior, legacyEvent, authority] = await Promise.all([
-      tx.get(sharedReceiptRef),
-      tx.get(receiptRef),
-      tx.get(eventRef),
-      requireFacilitatorInstance(tx, assignment.sessionId, uid, assignment.instanceId),
-    ]);
-    await rejectForeignLegacyM1Command(
-      tx, assignment.sessionId, assignment.requestId, 'loyalty assignment',
-      [receiptRef.path, eventRef.path],
-    );
-    const sharedReplay = replayBoundCommand(
-      sharedReceipt,
-      sharedFingerprint,
-      (value): value is CastingMutationResult & { assignedUids: readonly string[] } =>
-        isBoundLoyaltyAssignmentResult(value, fingerprint),
-      'loyalty assignment',
-    );
-    if (sharedReplay) return sharedReplay;
-    if (prior.exists) {
-      if (prior.get('fingerprint') === undefined) {
-        throw commandError('failed-precondition', 'This loyalty request has a legacy unbound receipt without a fingerprint.', 'conflict');
-      }
-      const storedFingerprint = prior.get('fingerprint');
-      if (!isBoundLoyaltyAssignmentFingerprint(storedFingerprint)) {
-        throw commandError('failed-precondition', 'This loyalty request has a malformed or legacy unbound fingerprint.', 'conflict');
-      }
-      if (storedFingerprint.actorUid !== uid) {
-        throw new HttpsError('permission-denied', 'This loyalty request belongs to a different facilitator.');
-      }
-      if (!hasMatchingLoyaltyReceiptBinding(prior, storedFingerprint)) {
-        throw commandError('failed-precondition', 'This loyalty request has a malformed receipt binding.', 'conflict');
-      }
-      if (!sameLoyaltyAssignmentFingerprint(storedFingerprint, fingerprint)) {
-        throw commandError('failed-precondition', 'This loyalty request id has a fingerprint collision with a different command or actor.', 'conflict');
-      }
-      const result = prior.get('result');
-      if (isBoundLoyaltyAssignmentResult(result, storedFingerprint)) {
-        return result;
-      }
-      throw commandError('failed-precondition', 'This loyalty request has a malformed or non-replayable result.', 'conflict');
-    }
-    if (legacyEvent.exists) rejectLegacyEventReplay('loyalty assignment');
-
-    const [target, partner, players, secrets, targetSecret, partnerSecret, census] = await Promise.all([
-      tx.get(targetRef),
-      partnerRef ? tx.get(partnerRef) : Promise.resolve(undefined),
-      tx.get(playersRef),
-      tx.get(secretsRef),
-      tx.get(targetSecretRef),
-      partnerSecretRef ? tx.get(partnerSecretRef) : Promise.resolve(undefined),
-      tx.get(censusRef),
-    ]);
-    requireCastingWindow(authority.session);
-    const activeRoleIds = configuredRoleIds(authority.session);
-    const playerDocuments = players.docs;
-    requireCanonicalLoyaltyHolder(
-      target, assignment.targetUid, playerDocuments, activeRoleIds, 'That player',
-    );
-    if (assignment.partnerUid && assignment.partnerUid === assignment.targetUid) {
-      throw new HttpsError('invalid-argument', 'A Friend partner must be another player.');
-    }
-    if (assignment.partnerUid) {
-      requireCanonicalLoyaltyHolder(
-        partner, assignment.partnerUid, playerDocuments, activeRoleIds, 'The Friend partner',
-      );
-    }
-    const kind = assignment.kind as LoyaltyKind;
-    const decision = loyaltyAssignmentDecision(kind, assignment.suspicion);
-    if (!decision.allowed) {
-      throw new HttpsError('invalid-argument', `Loyalty assignment rejected: ${decision.reason}.`);
-    }
-    const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
-    const optionalDecision = optionalLoyaltyAssignmentDecision(kind, lockedSetup);
-    if (!optionalDecision.allowed) {
-      throw commandError(
-        'failed-precondition',
-        `Loyalty assignment rejected: ${optionalDecision.reason}.`,
-        'conflict',
-      );
-    }
-    // Ordinary setup owns Wolf designation automatically. Explicit optional
-    // loyalty modes retain their separately validated printed configuration;
-    // this endpoint cannot choose or replace ordinary Wolf holders.
-    if (!lockedSetup.universalArbourEnabled && !lockedSetup.wolfCultEnabled) {
-      const changesWolf = kind === 'wolf-agent' || kind === 'wolf-cult' ||
-        [targetSecret, partnerSecret].some((secret) => {
-          const payload = secret?.get('payload');
-          return typeof payload === 'object' && payload !== null &&
-            (payload.kind === 'wolf-agent' || payload.kind === 'wolf-cult');
-        });
-      if (changesWolf) {
-        throw commandError('failed-precondition',
-          'Ordinary Wolf designation is automatic at production start.', 'conflict');
-      }
-    }
-    if (kind === 'friend' && !assignment.partnerUid) {
-      throw new HttpsError('invalid-argument', 'Friend loyalty requires a private partner.');
-    }
-    if (kind !== 'friend' && assignment.partnerUid) {
-      throw new HttpsError('invalid-argument', 'Only Friend loyalty may name a partner.');
-    }
-
-    // Read every displaced counterpart before making any write. A target and
-    // a newly chosen Friend partner can each replace an older pair. Delete a
-    // former counterpart only if both secrets form a complete reciprocal
-    // private pair; corrupt or unrelated secrets remain untouched.
-    const reassignedUids = new Set([
-      assignment.targetUid,
-      ...(assignment.partnerUid ? [assignment.partnerUid] : []),
-    ]);
-    const previousFriendLinks = [
-      { uid: assignment.targetUid, secret: targetSecret },
-      ...(assignment.partnerUid ? [{ uid: assignment.partnerUid, secret: partnerSecret }] : []),
-    ].flatMap(({ uid: holderUid, secret }) => {
-      const oldPartnerUid = privateFriendPartnerUid(secret, holderUid);
-      return oldPartnerUid && !reassignedUids.has(oldPartnerUid)
-        ? [{ holderUid, oldPartnerUid }]
-        : [];
-    });
-    const displacedPartnerRefs = new Map<string, DocumentReference>();
-    for (const { oldPartnerUid } of previousFriendLinks) {
-      displacedPartnerRefs.set(
-        oldPartnerUid,
-        db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${oldPartnerUid}`),
-      );
-    }
-    const displacedPartnerSecrets = await Promise.all([...displacedPartnerRefs.entries()].map(async ([
-      oldPartnerUid,
-      ref,
-    ]) => ({ oldPartnerUid, ref, secret: await tx.get(ref) })));
-    const reciprocalDisplacedPartnerRefs = displacedPartnerSecrets.flatMap(({ oldPartnerUid, ref, secret }) => {
-      const formerHolderUids = previousFriendLinks
-        .filter((link) => link.oldPartnerUid === oldPartnerUid)
-        .map((link) => link.holderUid);
-      const reciprocalHolderUid = privateFriendPartnerUid(secret, oldPartnerUid);
-      return reciprocalHolderUid && formerHolderUids.includes(reciprocalHolderUid) ? [ref] : [];
-    });
-
-    if (kind === 'intelligence-agent') {
-      const replacedUids = new Set([
-        assignment.targetUid,
-        ...(assignment.partnerUid ? [assignment.partnerUid] : []),
-      ]);
-      const validSecrets = secrets.docs
-        .map((secret) => canonicalLoyaltySecret(secret, playerDocuments, activeRoleIds))
-        .filter((record): record is CanonicalLoyaltySecret => record !== null)
-        .filter((record) => !replacedUids.has(record.uid));
-      const wolfCount = validSecrets.filter((record) =>
-        record.kind === 'wolf-agent' || record.kind === 'wolf-cult').length;
-      const intelligenceAgentCount = validSecrets
-        .filter((record) => record.kind === 'intelligence-agent').length;
-      if (wolfCount < 1) {
-        throw commandError('failed-precondition', 'Intelligence Agent setup requires at least one Wolf agent.', 'conflict');
-      }
-      if (intelligenceAgentCount >= 1) {
-        throw commandError('failed-precondition', 'Only one Intelligence Agent may be assigned.', 'conflict');
-      }
-    }
-    const validSuspicion = kind === 'android'
-      ? null
-      : (defaultSuspicionForLoyalty(kind).includes(decision.suspicion as number)
-        ? decision.suspicion : null);
-    const result = {
-      sessionId: assignment.sessionId,
-      setupRevision: setupRevision(authority.session) + 1,
-      assignedUids: assignment.partnerUid
-        ? [assignment.targetUid, assignment.partnerUid]
-        : [assignment.targetUid],
-    } satisfies CastingMutationResult & { assignedUids: readonly string[] };
-    tx.set(targetSecretRef, {
-      visibleToUids: [assignment.targetUid],
-      payload: {
-        type: 'loyalty',
-        kind,
-        suspicion: validSuspicion,
-        ...(assignment.partnerUid ? { partnerUid: assignment.partnerUid } : {}),
-        ...(kind === 'friend' && partner && typeof partner.get('assignedRoleId') === 'string'
-          ? { partnerRoleId: partner.get('assignedRoleId') }
-          : {}),
+    const authority = await readFacilitatorActor(tx, assignment.sessionId, uid, assignment.instanceId);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'assignLoyalty',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireCastingWindow(authority.session),
       },
+      fingerprint: sharedFingerprint,
+      label: 'loyalty assignment',
       createdAt: FieldValue.serverTimestamp(),
-    });
-    if (assignment.partnerUid && partnerSecretRef) {
-      tx.set(partnerSecretRef, {
-        visibleToUids: [assignment.partnerUid],
-        payload: {
-          type: 'loyalty', kind: 'friend', suspicion: 0, partnerUid: assignment.targetUid,
-          ...(typeof target.get('assignedRoleId') === 'string'
-            ? { partnerRoleId: target.get('assignedRoleId') }
-            : {}),
+      isReply: (value): value is LoyaltyAssignmentResult => isBoundLoyaltyAssignmentResult(value, fingerprint),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      legacyReceipt: {
+        path: receiptRef.path,
+        // The shared receipt answers first; the older loyalty receipt answers
+        // only a retry from before the shared receipt existed.
+        answers: 'without-shared-receipt',
+        replay: (prior): LoyaltyAssignmentResult => {
+          if (prior.get('fingerprint') === undefined) {
+            throw commandError('failed-precondition', 'This loyalty request has a legacy unbound receipt without a fingerprint.', 'conflict');
+          }
+          const storedFingerprint = prior.get('fingerprint');
+          if (!isBoundLoyaltyAssignmentFingerprint(storedFingerprint)) {
+            throw commandError('failed-precondition', 'This loyalty request has a malformed or legacy unbound fingerprint.', 'conflict');
+          }
+          if (storedFingerprint.actorUid !== uid) {
+            throw new HttpsError('permission-denied', 'This loyalty request belongs to a different facilitator.');
+          }
+          if (!hasMatchingLoyaltyReceiptBinding(prior, storedFingerprint)) {
+            throw commandError('failed-precondition', 'This loyalty request has a malformed receipt binding.', 'conflict');
+          }
+          if (!sameLoyaltyAssignmentFingerprint(storedFingerprint, fingerprint)) {
+            throw commandError('failed-precondition', 'This loyalty request id has a fingerprint collision with a different command or actor.', 'conflict');
+          }
+          const stored = prior.get('result');
+          if (isBoundLoyaltyAssignmentResult(stored, storedFingerprint)) return stored;
+          throw commandError('failed-precondition', 'This loyalty request has a malformed or non-replayable result.', 'conflict');
         },
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    }
-    tx.delete(targetInvestigationRef);
-    if (partnerInvestigationRef) tx.delete(partnerInvestigationRef);
-    for (const displacedPartnerRef of reciprocalDisplacedPartnerRefs) {
-      tx.delete(displacedPartnerRef);
-      const displacedUid = displacedPartnerRef.id.slice('loyalty-'.length);
-      if (displacedUid) {
-        tx.delete(db.doc(
-          `sessions/${assignment.sessionId}/intelligenceInvestigations/${displacedUid}`,
-        ));
-      }
-    }
-    const censusPatches = new Map<string, LoyaltyCensusEntry | null>([
-      [assignment.targetUid, { uid: assignment.targetUid, kind, suspicion: validSuspicion }],
-      ...(assignment.partnerUid
-        ? [[assignment.partnerUid, { uid: assignment.partnerUid, kind: 'friend', suspicion: 0 }] as const]
-        : []),
-    ]);
-    for (const displacedPartnerRef of reciprocalDisplacedPartnerRefs) {
-      const displacedUid = displacedPartnerRef.id.slice('loyalty-'.length);
-      if (displacedUid) censusPatches.set(displacedUid, null);
-    }
-    setLoyaltyCensusFromSecrets(
-      tx,
-      assignment.sessionId,
-      result.setupRevision,
-      secrets.docs ?? [],
-      playerDocuments,
-      activeRoleIds,
-      censusPatches,
-      census,
-    );
-    tx.update(sessionRef, {
-      phase: 'casting',
-      setupRevision: result.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'loyalty-assignment',
-      payload: {
-        actorUid: uid,
-        requestId: assignment.requestId,
+        record: (stored) => ({
+          action: fingerprint.action,
+          sessionId: fingerprint.sessionId,
+          actorUid: fingerprint.actorUid,
+          instanceId: fingerprint.instanceId,
+          targetUid: fingerprint.targetUid,
+          kind: fingerprint.kind,
+          suspicion: fingerprint.suspicion,
+          partnerUid: fingerprint.partnerUid,
+          fingerprint,
+          result: stored,
+          createdAt: FieldValue.serverTimestamp(),
+        }),
       },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, {
-      action: fingerprint.action,
-      sessionId: fingerprint.sessionId,
-      actorUid: fingerprint.actorUid,
-      instanceId: fingerprint.instanceId,
-      targetUid: fingerprint.targetUid,
-      kind: fingerprint.kind,
-      suspicion: fingerprint.suspicion,
-      partnerUid: fingerprint.partnerUid,
-      fingerprint,
-      result,
-      createdAt: FieldValue.serverTimestamp(),
+      step: async (): Promise<CommandStepResult<LoyaltyAssignmentResult>> => {
+        const writes = recordCommandWrites();
+        const [target, partner, players, secrets, targetSecret, partnerSecret, census] = await Promise.all([
+          tx.get(targetRef),
+          partnerRef ? tx.get(partnerRef) : Promise.resolve(undefined),
+          tx.get(playersRef),
+          tx.get(secretsRef),
+          tx.get(targetSecretRef),
+          partnerSecretRef ? tx.get(partnerSecretRef) : Promise.resolve(undefined),
+          tx.get(censusRef),
+        ]);
+        const activeRoleIds = configuredRoleIds(authority.session);
+        const playerDocuments = players.docs;
+        requireCanonicalLoyaltyHolder(
+          target, assignment.targetUid, playerDocuments, activeRoleIds, 'That player',
+        );
+        if (assignment.partnerUid && assignment.partnerUid === assignment.targetUid) {
+          throw new HttpsError('invalid-argument', 'A Friend partner must be another player.');
+        }
+        if (assignment.partnerUid) {
+          requireCanonicalLoyaltyHolder(
+            partner, assignment.partnerUid, playerDocuments, activeRoleIds, 'The Friend partner',
+          );
+        }
+        const kind = assignment.kind as LoyaltyKind;
+        const decision = loyaltyAssignmentDecision(kind, assignment.suspicion);
+        if (!decision.allowed) {
+          throw new HttpsError('invalid-argument', `Loyalty assignment rejected: ${decision.reason}.`);
+        }
+        const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
+        const optionalDecision = optionalLoyaltyAssignmentDecision(kind, lockedSetup);
+        if (!optionalDecision.allowed) {
+          throw commandError(
+            'failed-precondition',
+            `Loyalty assignment rejected: ${optionalDecision.reason}.`,
+            'conflict',
+          );
+        }
+        // Ordinary setup owns Wolf designation automatically. Explicit optional
+        // loyalty modes retain their separately validated printed configuration;
+        // this endpoint cannot choose or replace ordinary Wolf holders.
+        if (!lockedSetup.universalArbourEnabled && !lockedSetup.wolfCultEnabled) {
+          const changesWolf = kind === 'wolf-agent' || kind === 'wolf-cult' ||
+            [targetSecret, partnerSecret].some((secret) => {
+              const payload = secret?.get('payload');
+              return typeof payload === 'object' && payload !== null &&
+                (payload.kind === 'wolf-agent' || payload.kind === 'wolf-cult');
+            });
+          if (changesWolf) {
+            throw commandError('failed-precondition',
+              'Ordinary Wolf designation is automatic at production start.', 'conflict');
+          }
+        }
+        if (kind === 'friend' && !assignment.partnerUid) {
+          throw new HttpsError('invalid-argument', 'Friend loyalty requires a private partner.');
+        }
+        if (kind !== 'friend' && assignment.partnerUid) {
+          throw new HttpsError('invalid-argument', 'Only Friend loyalty may name a partner.');
+        }
+
+        // Read every displaced counterpart before making any write. A target and
+        // a newly chosen Friend partner can each replace an older pair. Delete a
+        // former counterpart only if both secrets form a complete reciprocal
+        // private pair; corrupt or unrelated secrets remain untouched.
+        const reassignedUids = new Set([
+          assignment.targetUid,
+          ...(assignment.partnerUid ? [assignment.partnerUid] : []),
+        ]);
+        const previousFriendLinks = [
+          { uid: assignment.targetUid, secret: targetSecret },
+          ...(assignment.partnerUid ? [{ uid: assignment.partnerUid, secret: partnerSecret }] : []),
+        ].flatMap(({ uid: holderUid, secret }) => {
+          const oldPartnerUid = privateFriendPartnerUid(secret, holderUid);
+          return oldPartnerUid && !reassignedUids.has(oldPartnerUid)
+            ? [{ holderUid, oldPartnerUid }]
+            : [];
+        });
+        const displacedPartnerRefs = new Map<string, DocumentReference>();
+        for (const { oldPartnerUid } of previousFriendLinks) {
+          displacedPartnerRefs.set(
+            oldPartnerUid,
+            db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${oldPartnerUid}`),
+          );
+        }
+        const displacedPartnerSecrets = await Promise.all([...displacedPartnerRefs.entries()].map(async ([
+          oldPartnerUid,
+          ref,
+        ]) => ({ oldPartnerUid, ref, secret: await tx.get(ref) })));
+        const reciprocalDisplacedPartnerRefs = displacedPartnerSecrets.flatMap(({ oldPartnerUid, ref, secret }) => {
+          const formerHolderUids = previousFriendLinks
+            .filter((link) => link.oldPartnerUid === oldPartnerUid)
+            .map((link) => link.holderUid);
+          const reciprocalHolderUid = privateFriendPartnerUid(secret, oldPartnerUid);
+          return reciprocalHolderUid && formerHolderUids.includes(reciprocalHolderUid) ? [ref] : [];
+        });
+
+        if (kind === 'intelligence-agent') {
+          const replacedUids = new Set([
+            assignment.targetUid,
+            ...(assignment.partnerUid ? [assignment.partnerUid] : []),
+          ]);
+          const validSecrets = secrets.docs
+            .map((secret) => canonicalLoyaltySecret(secret, playerDocuments, activeRoleIds))
+            .filter((record): record is CanonicalLoyaltySecret => record !== null)
+            .filter((record) => !replacedUids.has(record.uid));
+          const wolfCount = validSecrets.filter((record) =>
+            record.kind === 'wolf-agent' || record.kind === 'wolf-cult').length;
+          const intelligenceAgentCount = validSecrets
+            .filter((record) => record.kind === 'intelligence-agent').length;
+          if (wolfCount < 1) {
+            throw commandError('failed-precondition', 'Intelligence Agent setup requires at least one Wolf agent.', 'conflict');
+          }
+          if (intelligenceAgentCount >= 1) {
+            throw commandError('failed-precondition', 'Only one Intelligence Agent may be assigned.', 'conflict');
+          }
+        }
+        const validSuspicion = kind === 'android'
+          ? null
+          : (defaultSuspicionForLoyalty(kind).includes(decision.suspicion as number)
+            ? decision.suspicion : null);
+        const result = {
+          sessionId: assignment.sessionId,
+          setupRevision: setupRevision(authority.session) + 1,
+          assignedUids: assignment.partnerUid
+            ? [assignment.targetUid, assignment.partnerUid]
+            : [assignment.targetUid],
+        } satisfies CastingMutationResult & { assignedUids: readonly string[] };
+        writes.set(targetSecretRef, {
+          visibleToUids: [assignment.targetUid],
+          payload: {
+            type: 'loyalty',
+            kind,
+            suspicion: validSuspicion,
+            ...(assignment.partnerUid ? { partnerUid: assignment.partnerUid } : {}),
+            ...(kind === 'friend' && partner && typeof partner.get('assignedRoleId') === 'string'
+              ? { partnerRoleId: partner.get('assignedRoleId') }
+              : {}),
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        if (assignment.partnerUid && partnerSecretRef) {
+          writes.set(partnerSecretRef, {
+            visibleToUids: [assignment.partnerUid],
+            payload: {
+              type: 'loyalty', kind: 'friend', suspicion: 0, partnerUid: assignment.targetUid,
+              ...(typeof target.get('assignedRoleId') === 'string'
+                ? { partnerRoleId: target.get('assignedRoleId') }
+                : {}),
+            },
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
+        writes.delete(targetInvestigationRef);
+        if (partnerInvestigationRef) writes.delete(partnerInvestigationRef);
+        for (const displacedPartnerRef of reciprocalDisplacedPartnerRefs) {
+          writes.delete(displacedPartnerRef);
+          const displacedUid = displacedPartnerRef.id.slice('loyalty-'.length);
+          if (displacedUid) {
+            writes.delete(db.doc(
+              `sessions/${assignment.sessionId}/intelligenceInvestigations/${displacedUid}`,
+            ));
+          }
+        }
+        const censusPatches = new Map<string, LoyaltyCensusEntry | null>([
+          [assignment.targetUid, { uid: assignment.targetUid, kind, suspicion: validSuspicion }],
+          ...(assignment.partnerUid
+            ? [[assignment.partnerUid, { uid: assignment.partnerUid, kind: 'friend', suspicion: 0 }] as const]
+            : []),
+        ]);
+        for (const displacedPartnerRef of reciprocalDisplacedPartnerRefs) {
+          const displacedUid = displacedPartnerRef.id.slice('loyalty-'.length);
+          if (displacedUid) censusPatches.set(displacedUid, null);
+        }
+        setLoyaltyCensusFromSecrets(
+          writes,
+          assignment.sessionId,
+          result.setupRevision,
+          secrets.docs ?? [],
+          playerDocuments,
+          activeRoleIds,
+          censusPatches,
+          census,
+        );
+        writes.update(sessionRef, {
+          phase: 'casting',
+          setupRevision: result.setupRevision,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'loyalty-assignment',
+          payload: {
+            actorUid: uid,
+            requestId: assignment.requestId,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(sharedReceiptRef, { fingerprint: sharedFingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
