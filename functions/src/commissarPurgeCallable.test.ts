@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 type Fields = Record<string, unknown>;
 
@@ -94,7 +94,7 @@ const captainUid = 'captain';
 const commissarUid = 'commissar';
 
 function request(data: Record<string, unknown>, uid = commissarUid) {
-  return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+  return callableRequest(data, uid);
 }
 
 function put(path: string, fields: Fields): void {
