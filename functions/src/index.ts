@@ -22224,7 +22224,6 @@ export const setWolfAttackWindow = onCall<{
   const projectionRef = db.doc(`sessions/${change.sessionId}/wolfAttackWindow/current`);
   const attackStateRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current`);
   const auditRef = db.doc(`sessions/${change.sessionId}/wolfAttackWindow/current/audit/${change.requestId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-wolf-attack-window',
     sessionId: change.sessionId,
@@ -22241,231 +22240,224 @@ export const setWolfAttackWindow = onCall<{
   };
 
   const result = await db.runTransaction(async tx => {
-    const [session, player, instance, projection, attackState, receipt, audit] = await Promise.all([
+    const [session, player, instance, projection, attackState, audit] = await Promise.all([
       tx.get(sessionRef),
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
       tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
       tx.get(projectionRef),
       tx.get(attackStateRef),
-      tx.get(receiptRef),
       tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const liveInstance = instance.exists
-      ? {
-        id: instance.id,
-        uid: typeof instance.get('uid') === 'string' ? instance.get('uid') as string : '',
-        connected: instance.get('connected') !== false,
-        lastSeenAt: gmInstanceLeaseTimestamp(instance),
-      }
-      : null;
-    if (
-      !isActivePlayer(player) || player.get('role') !== 'gm' ||
-      liveInstance === null || liveInstance.uid !== uid || !isLiveSetupGm(liveInstance)
-    ) {
-      throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-    }
-    // This request ID is shared with the older M1 command stores. A legacy
-    // record cannot be reinterpreted as this new action, even when the GM
-    // marker itself is otherwise authorized.
-    await rejectForeignLegacyM1Command(
-      tx, change.sessionId, change.requestId, 'Wolf attack timing', [],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is WolfAttackWindow => wolfAttackWindowState(value) !== undefined,
-      'Wolf attack timing',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf attack timing');
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    if (session.get('phase') !== 'active') {
-      throw commandError(
-        'failed-precondition',
-        'The first Wolf-attack timing window is available only during the active game.',
-        'invalid-phase',
-      );
-    }
-
     const current = projection.exists ? wolfAttackWindowState(projection.data()) : undefined;
     const currentRevision = current?.revision ?? 0;
     const currentTurn = sessionTurn(session.get('currentTurn'));
-    if (change.status === 'due' && change.threatSiteCode === 'commander') {
-      const ledger = await tx.get(db.doc(
-        `sessions/${change.sessionId}/wolfCommanderCycleDials/cycle-${currentTurn}`,
-      ));
-      const savedMarker = ledger.exists && isRecord(ledger.data())
-        ? wolfCommanderCycleAttackMarker(ledger.get('commanderCycleAttack')) : undefined;
-      if (!savedMarker || ledger.get('type') !== 'wolf-commander-cycle-dial' ||
-          ledger.get('status') !== 'committed' || ledger.get('cycle') !== currentTurn ||
-          ledger.get('actorUid') !== savedMarker.commanderUid ||
-          savedMarker.cycle !== currentTurn || savedMarker.groupId !== change.targetGroupId) {
-        throw commandError(
-          'failed-precondition', 'Only the assigned Commander’s committed current-cycle dial can open this attack window.', 'conflict',
-        );
-      }
-    }
-    const sameState = current?.status === change.status &&
-      (change.status === 'deferred' ? current.turn === 2 : current.turn === currentTurn) &&
-      (change.status !== 'due' || (current?.targetGroupId === change.targetGroupId &&
-        current?.threatSiteCode === change.threatSiteCode && current?.threatSourceId === change.threatSourceId)) &&
-      !(change.status === 'due' && current?.status === 'resolved' && current.turn === currentTurn &&
-        current.threatSiteCode === 'P');
-    if (change.expectedRevision !== currentRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Wolf attack timing changed. Wait for the live facilitator marker and try again.',
-        'stale-revision',
-      );
-    }
-    if (sameState && current) {
-      tx.set(receiptRef, { fingerprint, result: current, createdAt: FieldValue.serverTimestamp() });
-      return current;
-    }
-
-    let turn: number;
-    if (change.status === 'deferred') {
-      if (currentTurn !== 1 || (current && current.status === 'resolved')) {
-        throw commandError(
-          'failed-precondition',
-          'The first Wolf-attack window can be deferred only during Cycle 1.',
-          'invalid-phase',
-        );
-      }
-      turn = 2;
-    } else if (change.status === 'due') {
-      const initialWindow = (currentTurn === 1 && current === undefined) ||
-        (currentTurn === 2 && current?.status === 'deferred' && current.turn === 2);
-      if (initialWindow && attackState.exists) {
-        throw commandError(
-          'failed-precondition',
-          'The first Wolf-attack window cannot be reopened after an attack has started.',
-          'conflict',
-        );
-      }
-      if (initialWindow) {
-        turn = current?.turn === 2 ? 2 : 1;
-      } else if (currentTurn > 1 && current?.status === 'resolved' && current.turn < currentTurn) {
-        const rawPrevious = attackState.exists ? attackState.data() : undefined;
-        if (attackState.exists && isRecord(rawPrevious) && rawPrevious.status !== 'resolved') {
-          throw commandError(
-            'failed-precondition',
-            'A previous Wolf attack must finish before another window may be selected.',
-            'conflict',
-          );
-        }
-        const previousTurn = isRecord(rawPrevious) ? rawPrevious.turn : undefined;
-        const finalizationAudit = Number.isSafeInteger(previousTurn)
-          ? await tx.get(db.doc(
-            `sessions/${change.sessionId}/wolfAttackState/current/audit/wolf-finalized-${previousTurn}`,
-          ))
-          : undefined;
-        let previous;
-        try {
-          previous = resolvedWolfAttackForCarryover(
-            rawPrevious, finalizationAudit?.exists ? finalizationAudit.data() : undefined, currentTurn,
-          );
-        } catch (error) {
-          const message = error instanceof Error
-            ? error.message : 'The previous Wolf attack is not a verifiable finalized attack.';
-          throw commandError('failed-precondition', message, 'conflict');
-        }
-        if (previous.turn !== current.turn) {
-          throw commandError(
-            'failed-precondition',
-            'The previous Wolf attack does not match the resolved timing marker.',
-            'conflict',
-          );
-        }
-        if (previous.attackNumber >= 3) {
-          throw commandError(
-            'failed-precondition',
-            'Only one or two additional Wolf attacks may be selected after the first.',
-            'invalid-phase',
-          );
-        }
-        turn = currentTurn;
-      } else {
-        throw commandError(
-          'failed-precondition',
-          'The first Wolf-attack timing marker is unavailable in this cycle.',
-          'invalid-phase',
-        );
-      }
-    } else {
-      if (
-        !current || (current.status !== 'due' && current.status !== 'deferred') ||
-        current.turn !== currentTurn || (currentTurn !== 1 && currentTurn !== 2)
-      ) {
-        throw commandError(
-          'failed-precondition',
-          'Mark the active Wolf-attack timing window before resolving it.',
-          'invalid-phase',
-        );
-      }
-      turn = currentTurn;
-    }
-
-    let selectedGroupSnapshot: DocumentSnapshot | undefined;
-    if (change.status === 'due' && change.targetGroupId) {
-      selectedGroupSnapshot = await tx.get(
-        db.doc(`sessions/${change.sessionId}/fleetGroups/${change.targetGroupId}`),
-      );
-      const selectedGroup = selectedGroupSnapshot.exists
-        ? fleetGroupRecord(selectedGroupSnapshot.data()) : undefined;
-      if (!selectedGroup || selectedGroup.id !== change.targetGroupId ||
-          selectedGroupSnapshot.id !== change.targetGroupId) {
-        throw commandError('failed-precondition', 'Select a current fleet group for this attack.', 'conflict');
-      }
-    }
-    if (change.status === 'due' &&
-        (change.threatSiteCode === 'L' || change.threatSiteCode === 'M' || change.threatSiteCode === 'P')) {
-      const sourceId = change.threatSourceId!;
-      const [schedule, pressure] = await Promise.all([
-        tx.get(db.doc(`sessions/${change.sessionId}/wolfAttackPressure/${sourceId}`)),
-        tx.get(wolfArrivalPressureStateRef(change.sessionId, change.targetGroupId!)),
-      ]);
-      requireLiveWolfThreatSource(
-        session, change.targetGroupId!, change.threatSiteCode,
-        sourceId, selectedGroupSnapshot, schedule, pressure, currentTurn,
-      );
-    }
-
-    if (change.status === 'due') requireSmallShipsDockedAtBoundary(session, 'Wolf attack');
-
-    const next: WolfAttackWindow = {
-      status: change.status,
-      turn,
-      revision: currentRevision + 1,
-      ...(change.status === 'due' && change.targetGroupId ? { targetGroupId: change.targetGroupId } : {}),
-      ...(change.status === 'due' && change.threatSiteCode ? { threatSiteCode: change.threatSiteCode } : {}),
-      ...(change.status === 'due' && change.threatSourceId ? { threatSourceId: change.threatSourceId } : {}),
-      ...(change.status === 'resolved' && current?.targetGroupId ? { targetGroupId: current.targetGroupId } : {}),
-      ...(change.status === 'resolved' && current?.threatSiteCode ? { threatSiteCode: current.threatSiteCode } : {}),
-      ...(change.status === 'resolved' && current?.threatSourceId ? { threatSourceId: current.threatSourceId } : {}),
-    };
-    tx.set(projectionRef, {
-      ...next,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    // This audit is deliberately in the GM-only projection. Players can read
-    // the session event stream, but should not learn private marker timing.
-    tx.set(auditRef, {
-      type: 'wolf-attack-window',
-      action: next.status,
-      turn: next.turn,
-      revision: next.revision,
-      ...(next.targetGroupId ? { targetGroupId: next.targetGroupId } : {}),
-      ...(next.threatSiteCode ? { threatSiteCode: next.threatSiteCode } : {}),
-      ...(next.threatSourceId ? { threatSourceId: next.threatSourceId } : {}),
-      actorUid: uid,
+    // Read before the module so the dial check keeps its place ahead of the revision.
+    const commanderLedger = change.status === 'due' && change.threatSiteCode === 'commander'
+      ? await tx.get(db.doc(`sessions/${change.sessionId}/wolfCommanderCycleDials/cycle-${currentTurn}`))
+      : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setWolfAttackWindow',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf attack timing');
+          if (session.get('phase') === 'closed') {
+            throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+          }
+          if (session.get('phase') !== 'active') {
+            throw commandError(
+              'failed-precondition',
+              'The first Wolf-attack timing window is available only during the active game.',
+              'invalid-phase',
+            );
+          }
+          if (commanderLedger) {
+            const savedMarker = commanderLedger.exists && isRecord(commanderLedger.data())
+              ? wolfCommanderCycleAttackMarker(commanderLedger.get('commanderCycleAttack')) : undefined;
+            if (!savedMarker || commanderLedger.get('type') !== 'wolf-commander-cycle-dial' ||
+                commanderLedger.get('status') !== 'committed' || commanderLedger.get('cycle') !== currentTurn ||
+                commanderLedger.get('actorUid') !== savedMarker.commanderUid ||
+                savedMarker.cycle !== currentTurn || savedMarker.groupId !== change.targetGroupId) {
+              throw commandError(
+                'failed-precondition', 'Only the assigned Commander’s committed current-cycle dial can open this attack window.', 'conflict',
+              );
+            }
+          }
+        },
+        // The declared exception reads the attack together with the timing
+        // marker it reopens or follows, after the revision, so the step applies it.
+        wolfAttackException: () => undefined,
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'Wolf attack timing changed. Wait for the live facilitator marker and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf attack timing',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is WolfAttackWindow => wolfAttackWindowState(value) !== undefined,
+      // This request ID is shared with the older M1 command stores. A legacy
+      // record cannot be reinterpreted as this new action.
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<WolfAttackWindow>> => {
+        const sameState = current?.status === change.status &&
+          (change.status === 'deferred' ? current.turn === 2 : current.turn === currentTurn) &&
+          (change.status !== 'due' || (current?.targetGroupId === change.targetGroupId &&
+            current?.threatSiteCode === change.threatSiteCode && current?.threatSourceId === change.threatSourceId)) &&
+          !(change.status === 'due' && current?.status === 'resolved' && current.turn === currentTurn &&
+            current.threatSiteCode === 'P');
+        if (sameState && current) return { kind: 'no-op', reply: current };
+
+        let turn: number;
+        if (change.status === 'deferred') {
+          if (currentTurn !== 1 || (current && current.status === 'resolved')) {
+            throw commandError(
+              'failed-precondition',
+              'The first Wolf-attack window can be deferred only during Cycle 1.',
+              'invalid-phase',
+            );
+          }
+          turn = 2;
+        } else if (change.status === 'due') {
+          const initialWindow = (currentTurn === 1 && current === undefined) ||
+            (currentTurn === 2 && current?.status === 'deferred' && current.turn === 2);
+          if (initialWindow && attackState.exists) {
+            throw commandError(
+              'failed-precondition',
+              'The first Wolf-attack window cannot be reopened after an attack has started.',
+              'conflict',
+            );
+          }
+          if (initialWindow) {
+            turn = current?.turn === 2 ? 2 : 1;
+          } else if (currentTurn > 1 && current?.status === 'resolved' && current.turn < currentTurn) {
+            const rawPrevious = attackState.exists ? attackState.data() : undefined;
+            if (attackState.exists && isRecord(rawPrevious) && rawPrevious.status !== 'resolved') {
+              throw commandError(
+                'failed-precondition',
+                'A previous Wolf attack must finish before another window may be selected.',
+                'conflict',
+              );
+            }
+            const previousTurn = isRecord(rawPrevious) ? rawPrevious.turn : undefined;
+            const finalizationAudit = Number.isSafeInteger(previousTurn)
+              ? await tx.get(db.doc(
+                `sessions/${change.sessionId}/wolfAttackState/current/audit/wolf-finalized-${previousTurn}`,
+              ))
+              : undefined;
+            let previous;
+            try {
+              previous = resolvedWolfAttackForCarryover(
+                rawPrevious, finalizationAudit?.exists ? finalizationAudit.data() : undefined, currentTurn,
+              );
+            } catch (error) {
+              const message = error instanceof Error
+                ? error.message : 'The previous Wolf attack is not a verifiable finalized attack.';
+              throw commandError('failed-precondition', message, 'conflict');
+            }
+            if (previous.turn !== current.turn) {
+              throw commandError(
+                'failed-precondition',
+                'The previous Wolf attack does not match the resolved timing marker.',
+                'conflict',
+              );
+            }
+            if (previous.attackNumber >= 3) {
+              throw commandError(
+                'failed-precondition',
+                'Only one or two additional Wolf attacks may be selected after the first.',
+                'invalid-phase',
+              );
+            }
+            turn = currentTurn;
+          } else {
+            throw commandError(
+              'failed-precondition',
+              'The first Wolf-attack timing marker is unavailable in this cycle.',
+              'invalid-phase',
+            );
+          }
+        } else {
+          if (
+            !current || (current.status !== 'due' && current.status !== 'deferred') ||
+            current.turn !== currentTurn || (currentTurn !== 1 && currentTurn !== 2)
+          ) {
+            throw commandError(
+              'failed-precondition',
+              'Mark the active Wolf-attack timing window before resolving it.',
+              'invalid-phase',
+            );
+          }
+          turn = currentTurn;
+        }
+
+        let selectedGroupSnapshot: DocumentSnapshot | undefined;
+        if (change.status === 'due' && change.targetGroupId) {
+          selectedGroupSnapshot = await tx.get(
+            db.doc(`sessions/${change.sessionId}/fleetGroups/${change.targetGroupId}`),
+          );
+          const selectedGroup = selectedGroupSnapshot.exists
+            ? fleetGroupRecord(selectedGroupSnapshot.data()) : undefined;
+          if (!selectedGroup || selectedGroup.id !== change.targetGroupId ||
+              selectedGroupSnapshot.id !== change.targetGroupId) {
+            throw commandError('failed-precondition', 'Select a current fleet group for this attack.', 'conflict');
+          }
+        }
+        if (change.status === 'due' &&
+            (change.threatSiteCode === 'L' || change.threatSiteCode === 'M' || change.threatSiteCode === 'P')) {
+          const sourceId = change.threatSourceId!;
+          const [schedule, pressure] = await Promise.all([
+            tx.get(db.doc(`sessions/${change.sessionId}/wolfAttackPressure/${sourceId}`)),
+            tx.get(wolfArrivalPressureStateRef(change.sessionId, change.targetGroupId!)),
+          ]);
+          requireLiveWolfThreatSource(
+            session, change.targetGroupId!, change.threatSiteCode,
+            sourceId, selectedGroupSnapshot, schedule, pressure, currentTurn,
+          );
+        }
+
+        if (change.status === 'due') requireSmallShipsDockedAtBoundary(session, 'Wolf attack');
+
+        const next: WolfAttackWindow = {
+          status: change.status,
+          turn,
+          revision: currentRevision + 1,
+          ...(change.status === 'due' && change.targetGroupId ? { targetGroupId: change.targetGroupId } : {}),
+          ...(change.status === 'due' && change.threatSiteCode ? { threatSiteCode: change.threatSiteCode } : {}),
+          ...(change.status === 'due' && change.threatSourceId ? { threatSourceId: change.threatSourceId } : {}),
+          ...(change.status === 'resolved' && current?.targetGroupId ? { targetGroupId: current.targetGroupId } : {}),
+          ...(change.status === 'resolved' && current?.threatSiteCode ? { threatSiteCode: current.threatSiteCode } : {}),
+          ...(change.status === 'resolved' && current?.threatSourceId ? { threatSourceId: current.threatSourceId } : {}),
+        };
+        tx.set(projectionRef, {
+          ...next,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        // This audit is deliberately in the GM-only projection. Players can read
+        // the session event stream, but should not learn private marker timing.
+        tx.set(auditRef, {
+          type: 'wolf-attack-window',
+          action: next.status,
+          turn: next.turn,
+          revision: next.revision,
+          ...(next.targetGroupId ? { targetGroupId: next.targetGroupId } : {}),
+          ...(next.threatSiteCode ? { threatSiteCode: next.threatSiteCode } : {}),
+          ...(next.threatSourceId ? { threatSourceId: next.threatSourceId } : {}),
+          actorUid: uid,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: next, writes: [] };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result: next, createdAt: FieldValue.serverTimestamp() });
-    return next;
+    return reply;
   });
 
   return result;
@@ -23308,7 +23300,6 @@ export const stageWolfAttackPreparation = onCall<{
   const fleetGroupsRef = db.collection(`sessions/${change.sessionId}/fleetGroups`);
   const playersRef = db.collection(`sessions/${change.sessionId}/players`);
   const auditRef = db.doc(`sessions/${change.sessionId}/wolfAttackPreparation/current/audit/${change.requestId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const canonicalAssignments = [...change.targetAssignments]
     .sort((left, right) => left.cardIndex - right.cardIndex)
     .map(({ cardIndex, targetShipId }) => `${cardIndex}:${targetShipId}`);
@@ -23335,184 +23326,181 @@ export const stageWolfAttackPreparation = onCall<{
   };
 
   const result = await db.runTransaction(async tx => {
-    const [session, player, instance, projection, windowProjection, attackState, receipt, audit] = await Promise.all([
+    const [session, player, instance, projection, windowProjection, attackState, audit] = await Promise.all([
       tx.get(sessionRef),
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
       tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
       tx.get(projectionRef),
       tx.get(windowRef),
       tx.get(attackStateRef),
-      tx.get(receiptRef),
       tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const liveInstance = instance.exists
-      ? {
-        id: instance.id,
-        uid: typeof instance.get('uid') === 'string' ? instance.get('uid') as string : '',
-        connected: instance.get('connected') !== false,
-        lastSeenAt: gmInstanceLeaseTimestamp(instance),
-      }
-      : null;
-    if (
-      !isActivePlayer(player) || player.get('role') !== 'gm' ||
-      liveInstance === null || liveInstance.uid !== uid || !isLiveSetupGm(liveInstance)
-    ) {
-      throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-    }
-    await rejectForeignLegacyM1Command(
-      tx, change.sessionId, change.requestId, 'Wolf attack preparation', [],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is WolfAttackPreparation => wolfAttackPreparationState(value) !== undefined,
-      'Wolf attack preparation',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf attack preparation');
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    if (session.get('phase') !== 'active') {
-      throw commandError(
-        'failed-precondition',
-        'Private Wolf-attack preparation is available only during the active game.',
-        'invalid-phase',
-      );
-    }
     const currentTurn = sessionTurn(session.get('currentTurn'));
-    if (currentTurn < 1 || change.turn !== currentTurn) {
-      throw commandError(
-        'failed-precondition',
-        'Prepare the attack for the current live cycle.',
-        'stale-revision',
-      );
-    }
     const current = projection.exists ? wolfAttackPreparationState(projection.data()) : undefined;
-    if (current && current.turn > currentTurn) {
-      throw commandError('failed-precondition', 'The private preparation belongs to a future cycle.', 'stale-revision');
-    }
     const currentRevision = current?.revision ?? 0;
-    if (change.expectedRevision !== currentRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Wolf-attack preparation changed. Wait for the live GM draft and try again.',
-        'stale-revision',
-      );
-    }
-    const activeVesselIds = authoritativeActiveVesselIdsForWolfPreparation(session);
-    const window = windowProjection.exists ? wolfAttackWindowState(windowProjection.data()) : undefined;
-    let commanderMarker: WolfAttackStageState['commanderCycleAttack'];
-    if (window?.status === 'due' && window.turn === currentTurn && window.threatSiteCode === 'commander') {
-      const ledger = await tx.get(db.doc(
-        `sessions/${change.sessionId}/wolfCommanderCycleDials/cycle-${currentTurn}`,
-      ));
-      const savedMarker = ledger.exists ? wolfCommanderCycleAttackMarker(ledger.get('commanderCycleAttack')) : undefined;
-      if (!savedMarker || ledger.get('type') !== 'wolf-commander-cycle-dial' ||
-          ledger.get('status') !== 'committed' || ledger.get('cycle') !== currentTurn ||
-          ledger.get('actorUid') !== savedMarker.commanderUid || savedMarker.cycle !== currentTurn ||
-          savedMarker.groupId !== window.targetGroupId) {
-        throw commandError('failed-precondition', 'The current Commander dial is missing or malformed.', 'conflict');
-      }
-      commanderMarker = savedMarker;
-    }
-    const priorPRepeat = pStationRepeatContextForState(
-      attackState.exists ? attackState.data() : undefined,
-      currentTurn,
-    );
-    if (window?.status === 'due' && window.turn === currentTurn && window.threatSiteCode === 'P' &&
-        priorPRepeat && window.targetGroupId === priorPRepeat.groupId &&
-        window.threatSourceId === `arrival-${priorPRepeat.sourceTransitionId}`) {
-      throw commandError(
-        'failed-precondition',
-        'The P Station repeat roster is generated from the prior finalized survivor record.',
-        'conflict',
-      );
-    }
-    let compositionRule: WolfAttackPreparationCompositionRule | undefined;
-    if (window?.status === 'due' && window.turn === currentTurn && window.threatSiteCode) {
-      if (!window.targetGroupId) {
-        throw commandError('failed-precondition', 'The threat window has no selected fleet group.', 'conflict');
-      }
-      if (window.threatSiteCode === 'L' || window.threatSiteCode === 'M' || window.threatSiteCode === 'P') {
-        if (!window.threatSourceId) {
-          throw commandError('failed-precondition', 'The base or Station window has no arrival source.', 'conflict');
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'stageWolfAttackPreparation',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf attack preparation');
+          if (session.get('phase') === 'closed') {
+            throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+          }
+          if (session.get('phase') !== 'active') {
+            throw commandError(
+              'failed-precondition',
+              'Private Wolf-attack preparation is available only during the active game.',
+              'invalid-phase',
+            );
+          }
+          // The cycle is this action's second revision field, compared first as before.
+          if (currentTurn < 1 || change.turn !== currentTurn) {
+            throw commandError(
+              'failed-precondition',
+              'Prepare the attack for the current live cycle.',
+              'stale-revision',
+            );
+          }
+          if (current && current.turn > currentTurn) {
+            throw commandError('failed-precondition', 'The private preparation belongs to a future cycle.', 'stale-revision');
+          }
+        },
+        // The declared exception reads the prior attack together with the
+        // current window, after the revision, so the step applies it.
+        wolfAttackException: () => undefined,
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'Wolf-attack preparation changed. Wait for the live GM draft and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf attack preparation',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is WolfAttackPreparation => wolfAttackPreparationState(value) !== undefined,
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<WolfAttackPreparation>> => {
+        const activeVesselIds = authoritativeActiveVesselIdsForWolfPreparation(session);
+        const window = windowProjection.exists ? wolfAttackWindowState(windowProjection.data()) : undefined;
+        let commanderMarker: WolfAttackStageState['commanderCycleAttack'];
+        if (window?.status === 'due' && window.turn === currentTurn && window.threatSiteCode === 'commander') {
+          const ledger = await tx.get(db.doc(
+            `sessions/${change.sessionId}/wolfCommanderCycleDials/cycle-${currentTurn}`,
+          ));
+          const savedMarker = ledger.exists ? wolfCommanderCycleAttackMarker(ledger.get('commanderCycleAttack')) : undefined;
+          if (!savedMarker || ledger.get('type') !== 'wolf-commander-cycle-dial' ||
+              ledger.get('status') !== 'committed' || ledger.get('cycle') !== currentTurn ||
+              ledger.get('actorUid') !== savedMarker.commanderUid || savedMarker.cycle !== currentTurn ||
+              savedMarker.groupId !== window.targetGroupId) {
+            throw commandError('failed-precondition', 'The current Commander dial is missing or malformed.', 'conflict');
+          }
+          commanderMarker = savedMarker;
         }
-        const [groupSnapshot, schedule, pressure] = await Promise.all([
-          tx.get(db.doc(`sessions/${change.sessionId}/fleetGroups/${window.targetGroupId}`)),
-          tx.get(db.doc(`sessions/${change.sessionId}/wolfAttackPressure/${window.threatSourceId}`)),
-          tx.get(wolfArrivalPressureStateRef(change.sessionId, window.targetGroupId)),
-        ]);
-        requireLiveWolfThreatSource(
-          session, window.targetGroupId, window.threatSiteCode,
-          window.threatSourceId, groupSnapshot, schedule, pressure, currentTurn,
+        const priorPRepeat = pStationRepeatContextForState(
+          attackState.exists ? attackState.data() : undefined,
+          currentTurn,
         );
-        compositionRule = { kind: window.threatSiteCode, targetGroupId: window.targetGroupId };
-      } else {
-        const [navigation, groups, players] = await Promise.all([
-          tx.get(navigationRef), tx.get(fleetGroupsRef), tx.get(playersRef),
-        ]);
-        let pursuit: WolfAttackPursuitSnapshot;
-        try {
-          pursuit = wolfAttackPursuitSnapshot(
-            session, navigation, groups, players, window.targetGroupId,
-          );
-        } catch (error) {
+        if (window?.status === 'due' && window.turn === currentTurn && window.threatSiteCode === 'P' &&
+            priorPRepeat && window.targetGroupId === priorPRepeat.groupId &&
+            window.threatSourceId === `arrival-${priorPRepeat.sourceTransitionId}`) {
           throw commandError(
             'failed-precondition',
-            error instanceof Error ? error.message : 'The Commander pursuit dial is unavailable.',
+            'The P Station repeat roster is generated from the prior finalized survivor record.',
             'conflict',
           );
         }
-        if (window.threatSiteCode === 'commander' && commanderMarker &&
-            (commanderMarker.navigationRevision !== pursuit.navigationRevision ||
-             commanderMarker.targetGroupPursuit !== pursuit.targetGroupValue)) {
-          throw commandError('failed-precondition', 'The selected group pursuit changed after the Commander dial was committed.', 'stale-revision');
+        let compositionRule: WolfAttackPreparationCompositionRule | undefined;
+        if (window?.status === 'due' && window.turn === currentTurn && window.threatSiteCode) {
+          if (!window.targetGroupId) {
+            throw commandError('failed-precondition', 'The threat window has no selected fleet group.', 'conflict');
+          }
+          if (window.threatSiteCode === 'L' || window.threatSiteCode === 'M' || window.threatSiteCode === 'P') {
+            if (!window.threatSourceId) {
+              throw commandError('failed-precondition', 'The base or Station window has no arrival source.', 'conflict');
+            }
+            const [groupSnapshot, schedule, pressure] = await Promise.all([
+              tx.get(db.doc(`sessions/${change.sessionId}/fleetGroups/${window.targetGroupId}`)),
+              tx.get(db.doc(`sessions/${change.sessionId}/wolfAttackPressure/${window.threatSourceId}`)),
+              tx.get(wolfArrivalPressureStateRef(change.sessionId, window.targetGroupId)),
+            ]);
+            requireLiveWolfThreatSource(
+              session, window.targetGroupId, window.threatSiteCode,
+              window.threatSourceId, groupSnapshot, schedule, pressure, currentTurn,
+            );
+            compositionRule = { kind: window.threatSiteCode, targetGroupId: window.targetGroupId };
+          } else {
+            const [navigation, groups, players] = await Promise.all([
+              tx.get(navigationRef), tx.get(fleetGroupsRef), tx.get(playersRef),
+            ]);
+            let pursuit: WolfAttackPursuitSnapshot;
+            try {
+              pursuit = wolfAttackPursuitSnapshot(
+                session, navigation, groups, players, window.targetGroupId,
+              );
+            } catch (error) {
+              throw commandError(
+                'failed-precondition',
+                error instanceof Error ? error.message : 'The Commander pursuit dial is unavailable.',
+                'conflict',
+              );
+            }
+            if (window.threatSiteCode === 'commander' && commanderMarker &&
+                (commanderMarker.navigationRevision !== pursuit.navigationRevision ||
+                 commanderMarker.targetGroupPursuit !== pursuit.targetGroupValue)) {
+              throw commandError('failed-precondition', 'The selected group pursuit changed after the Commander dial was committed.', 'stale-revision');
+            }
+            if (window.threatSiteCode === 'commander') {
+              requireCurrentAssignedWolfCommander(commanderMarker, players);
+            }
+            compositionRule = {
+              kind: 'commander', targetGroupId: window.targetGroupId,
+              targetGroupPursuit: pursuit.targetGroupValue,
+            };
+          }
         }
-        if (window.threatSiteCode === 'commander') {
-          requireCurrentAssignedWolfCommander(commanderMarker, players);
+        let validated: Omit<WolfAttackPreparation, 'revision'>;
+        try {
+          validated = validateWolfAttackPreparation({
+            turn: change.turn,
+            shipIds: change.shipIds,
+            targetMode: change.targetMode,
+            targetAssignments: change.targetAssignments,
+            modifiers: change.modifiers,
+            notes: change.notes,
+          }, activeVesselIds, compositionRule);
+        } catch (error) {
+          throw commandError(
+            'failed-precondition',
+            error instanceof Error ? error.message : 'The preparation is not valid for this setup.',
+            'invalid-phase',
+          );
         }
-        compositionRule = {
-          kind: 'commander', targetGroupId: window.targetGroupId,
-          targetGroupPursuit: pursuit.targetGroupValue,
-        };
-      }
-    }
-    let validated: Omit<WolfAttackPreparation, 'revision'>;
-    try {
-      validated = validateWolfAttackPreparation({
-        turn: change.turn,
-        shipIds: change.shipIds,
-        targetMode: change.targetMode,
-        targetAssignments: change.targetAssignments,
-        modifiers: change.modifiers,
-        notes: change.notes,
-      }, activeVesselIds, compositionRule);
-    } catch (error) {
-      throw commandError(
-        'failed-precondition',
-        error instanceof Error ? error.message : 'The preparation is not valid for this setup.',
-        'invalid-phase',
-      );
-    }
-    const next: WolfAttackPreparation = { ...validated, revision: currentRevision + 1 };
-    if (current && JSON.stringify({ ...current, revision: undefined }) === JSON.stringify({ ...next, revision: undefined })) {
-      tx.set(receiptRef, { fingerprint, result: current, createdAt: FieldValue.serverTimestamp() });
-      return current;
-    }
-    tx.set(projectionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, {
-      type: 'wolf-attack-preparation',
-      turn: next.turn,
-      revision: next.revision,
-      actorUid: uid,
-      ...(commanderMarker ? { commanderCycleAttack: commanderMarker } : {}),
-      ...(ignoredPlayerChoiceMarkers.length ? { ignoredPlayerChoiceMarkers } : {}),
-      createdAt: FieldValue.serverTimestamp(),
+        const next: WolfAttackPreparation = { ...validated, revision: currentRevision + 1 };
+        if (current && JSON.stringify({ ...current, revision: undefined }) === JSON.stringify({ ...next, revision: undefined })) {
+          return { kind: 'no-op', reply: current };
+        }
+        tx.set(projectionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, {
+          type: 'wolf-attack-preparation',
+          turn: next.turn,
+          revision: next.revision,
+          actorUid: uid,
+          ...(commanderMarker ? { commanderCycleAttack: commanderMarker } : {}),
+          ...(ignoredPlayerChoiceMarkers.length ? { ignoredPlayerChoiceMarkers } : {}),
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: next, writes: [] };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result: next, createdAt: FieldValue.serverTimestamp() });
-    return next;
+    return reply;
   });
 
   return result;
@@ -26976,6 +26964,17 @@ function isWolfAttackStageAdvanceResult(value: unknown): value is WolfAttackStag
 }
 
 /** Close the server-owned targeting step and enter the printed Long Range step. */
+/** A stored long-range advance reply bound to this exact request and the view it advanced from. */
+function isWolfAttackLongRangeAdvanceReply(
+  value: unknown,
+  change: Readonly<{ sessionId: string; requestId: string; expectedTurn: number; expectedRevision: number }>,
+): value is WolfAttackStageAdvanceResult {
+  return isWolfAttackStageAdvanceResult(value) && value.sessionId === change.sessionId &&
+    value.requestId === change.requestId && value.turn === change.expectedTurn &&
+    value.revision === change.expectedRevision + 1 &&
+    value.delta.from.revision === change.expectedRevision;
+}
+
 export const advanceWolfAttackToLongRange = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -27000,7 +26999,6 @@ export const advanceWolfAttackToLongRange = onCall<{
   const stateRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current`);
   const playersRef = db.collection(`sessions/${change.sessionId}/players`);
   const auditRef = db.doc(`sessions/${change.sessionId}/wolfAttackState/current/audit/${change.requestId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'advance-wolf-attack-targeting',
     sessionId: change.sessionId,
@@ -27016,147 +27014,154 @@ export const advanceWolfAttackToLongRange = onCall<{
   };
 
   return db.runTransaction(async (tx: Transaction): Promise<WolfAttackStageAdvanceResult> => {
-    const [session, player, instance, state, players, receipt, audit] = await Promise.all([
+    const [session, player, instance, state, players, audit] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(stateRef),
-      tx.get(playersRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(playersRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isLiveGmInstance(instance, player, uid)) {
-      throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-    }
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is WolfAttackStageAdvanceResult =>
-        isWolfAttackStageAdvanceResult(value) && value.sessionId === change.sessionId &&
-        value.requestId === change.requestId && value.turn === change.expectedTurn &&
-        value.revision === change.expectedRevision + 1 &&
-        value.delta.from.revision === change.expectedRevision,
-      'Wolf attack targeting advancement',
+    const targeting = () => wolfCommanderTargetingInputs(session, state);
+    const staleStage = () => commandError(
+      'failed-precondition',
+      'The Wolf targeting stage is stale. Refresh the current facilitator view before advancing.',
+      'stale-revision',
     );
-    if (replay) return replay;
-    if (audit.exists) {
-      throw commandError(
-        'failed-precondition',
-        'This Wolf attack request id is already bound to another action.',
-        'conflict',
-      );
-    }
-    requireActiveGameplayPhase(session);
-    if (session.get('phase') !== 'active') {
-      throw commandError(
-        'failed-precondition',
-        'The Wolf attack can advance only during active gameplay.',
-        'invalid-phase',
-      );
-    }
-
-    const inputs = wolfCommanderTargetingInputs(session, state);
-    if (change.expectedTurn !== inputs.turn || change.expectedRevision !== inputs.revision) {
-      throw commandError(
-        'failed-precondition',
-        'The Wolf targeting stage is stale. Refresh the current facilitator view before advancing.',
-        'stale-revision',
-      );
-    }
-    const declaredDeadlineAt = state.get('deadlineAt');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (typeof declaredDeadlineAt !== 'string' || !Number.isFinite(Date.parse(declaredDeadlineAt)) ||
-        !phase || phase.turn !== inputs.turn || !Number.isFinite(Date.parse(phase.openAirspaceEndsAt)) ||
-        phase.timerPause !== undefined ||
-        phase.airspace.state !== 'restricted') {
-      throw commandError(
-        'failed-precondition',
-        'The current targeting stage is not under a live, restricted airspace deadline.',
-        'conflict',
-      );
-    }
-    // The emergency timer can shift the session deadline while this private
-    // targeting stage remains open. The session's current server-owned phase
-    // is authoritative; do not compare it to the declaration-time deadline.
-    const deadlineAt = phase.openAirspaceEndsAt;
-    if (Date.now() >= Date.parse(deadlineAt)) {
-      throw commandError(
-        'failed-precondition',
-        'The Coordination deadline has elapsed; recovery cannot create another attack window.',
-        'stale-revision',
-      );
-    }
-
-    const commanderUids = assignedWolfCommanderUidsFromPlayers(players);
-    const completion = commanderRerollsCompletionDecision(
-      state.get('commanderRerollCompletion'), inputs.turn, inputs.revision, commanderUids,
-    );
-    if (completion === 'pending') {
-      throw commandError(
-        'failed-precondition',
-        'The assigned Wolf Commander must finish targeting before the attack can enter Long Range.',
-        'invalid-phase',
-      );
-    }
-    const warheadGroups = await tx.get(db.collection(`sessions/${change.sessionId}/fleetGroups`));
-    if (currentAegisEnrichedWarheads(state) === null &&
-        sessionActiveRoleIds(session).includes('executive-officer') &&
-        currentWolfRoleOwners(players.docs, warheadGroups.docs, 'executive-officer', 'aegis').length > 0 &&
-        aegisEnrichedWarheadAvailable(session, inputs.turn)) {
-      throw commandError('failed-precondition', 'The current Executive Officer must enrich warheads or pass before Long Range.', 'invalid-phase');
-    }
-    currentAegisCommandAndControlRedirect(
-      state.get('commandAndControl'), inputs, state.get('commanderRerollCompletion'),
-    );
-    if (inputs.revision >= Number.MAX_SAFE_INTEGER) {
-      throw commandError('failed-precondition', 'The Wolf attack revision cannot advance further.', 'conflict');
-    }
-
-    const nextRevision = inputs.revision + 1;
-    const nextStep = WOLF_ATTACK_STEPS[1];
-    const result: WolfAttackStageAdvanceResult = {
-      status: 'committed',
-      type: 'wolf-attack-stage-advance',
-      sessionId: change.sessionId,
-      requestId: change.requestId,
-      turn: inputs.turn,
-      revision: nextRevision,
-      previousStep: WOLF_ATTACK_DECLARATION_STEP,
-      currentStep: nextStep,
-      deadlineAt,
-      reason: change.reason,
-      dangerConfirmed: true,
-      delta: {
-        from: {
-          revision: inputs.revision,
-          currentStep: WOLF_ATTACK_DECLARATION_STEP,
-          deadlineAt: declaredDeadlineAt,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'advanceWolfAttackToLongRange',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          if (audit.exists) {
+            throw commandError(
+              'failed-precondition',
+              'This Wolf attack request id is already bound to another action.',
+              'conflict',
+            );
+          }
+          requireActiveGameplayPhase(session);
+          if (session.get('phase') !== 'active') {
+            throw commandError(
+              'failed-precondition',
+              'The Wolf attack can advance only during active gameplay.',
+              'invalid-phase',
+            );
+          }
         },
-        to: { revision: nextRevision, currentStep: nextStep, deadlineAt },
+        // A declared attack in its targeting step.
+        wolfAttackException: () => { targeting(); },
+        revision: {
+          get current() { return targeting().revision; },
+          stale: (): never => { throw staleStage(); },
+        },
       },
-      rollback: { allowed: false },
-    };
-    tx.update(stateRef, {
-      revision: nextRevision,
-      currentStep: nextStep,
-      deadlineAt,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'wolf-attack-stage-advance',
-      action: 'recovery',
-      fromStep: WOLF_ATTACK_DECLARATION_STEP,
-      toStep: nextStep,
-      turn: inputs.turn,
-      revision: nextRevision,
-      deadlineAt,
-      reason: change.reason,
-      dangerConfirmed: true,
-      delta: result.delta,
-      rollback: { allowed: false, reason: 'Committed targeting rolls and player choices are immutable.' },
-      actorUid: uid,
-      instanceId: change.instanceId,
-      requestId: change.requestId,
+      fingerprint,
+      label: 'Wolf attack targeting advancement',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is WolfAttackStageAdvanceResult => isWolfAttackLongRangeAdvanceReply(value, change),
+      step: async (): Promise<CommandStepResult<WolfAttackStageAdvanceResult>> => {
+        const inputs = targeting();
+        // The turn is this action's second revision field.
+        if (change.expectedTurn !== inputs.turn) throw staleStage();
+        const declaredDeadlineAt = state.get('deadlineAt');
+        const phase = turnPhaseState(session.get('turnPhase'));
+        if (typeof declaredDeadlineAt !== 'string' || !Number.isFinite(Date.parse(declaredDeadlineAt)) ||
+            !phase || phase.turn !== inputs.turn || !Number.isFinite(Date.parse(phase.openAirspaceEndsAt)) ||
+            phase.timerPause !== undefined ||
+            phase.airspace.state !== 'restricted') {
+          throw commandError(
+            'failed-precondition',
+            'The current targeting stage is not under a live, restricted airspace deadline.',
+            'conflict',
+          );
+        }
+        // The emergency timer can shift the session deadline while this private
+        // targeting stage remains open. The session's current server-owned phase
+        // is authoritative; do not compare it to the declaration-time deadline.
+        const deadlineAt = phase.openAirspaceEndsAt;
+        if (Date.now() >= Date.parse(deadlineAt)) {
+          throw commandError(
+            'failed-precondition',
+            'The Coordination deadline has elapsed; recovery cannot create another attack window.',
+            'stale-revision',
+          );
+        }
+
+        const commanderUids = assignedWolfCommanderUidsFromPlayers(players);
+        const completion = commanderRerollsCompletionDecision(
+          state.get('commanderRerollCompletion'), inputs.turn, inputs.revision, commanderUids,
+        );
+        if (completion === 'pending') {
+          throw commandError(
+            'failed-precondition',
+            'The assigned Wolf Commander must finish targeting before the attack can enter Long Range.',
+            'invalid-phase',
+          );
+        }
+        const warheadGroups = await tx.get(db.collection(`sessions/${change.sessionId}/fleetGroups`));
+        if (currentAegisEnrichedWarheads(state) === null &&
+            sessionActiveRoleIds(session).includes('executive-officer') &&
+            currentWolfRoleOwners(players.docs, warheadGroups.docs, 'executive-officer', 'aegis').length > 0 &&
+            aegisEnrichedWarheadAvailable(session, inputs.turn)) {
+          throw commandError('failed-precondition', 'The current Executive Officer must enrich warheads or pass before Long Range.', 'invalid-phase');
+        }
+        currentAegisCommandAndControlRedirect(
+          state.get('commandAndControl'), inputs, state.get('commanderRerollCompletion'),
+        );
+        if (inputs.revision >= Number.MAX_SAFE_INTEGER) {
+          throw commandError('failed-precondition', 'The Wolf attack revision cannot advance further.', 'conflict');
+        }
+
+        const nextRevision = inputs.revision + 1;
+        const nextStep = WOLF_ATTACK_STEPS[1];
+        const result: WolfAttackStageAdvanceResult = {
+          status: 'committed',
+          type: 'wolf-attack-stage-advance',
+          sessionId: change.sessionId,
+          requestId: change.requestId,
+          turn: inputs.turn,
+          revision: nextRevision,
+          previousStep: WOLF_ATTACK_DECLARATION_STEP,
+          currentStep: nextStep,
+          deadlineAt,
+          reason: change.reason,
+          dangerConfirmed: true,
+          delta: {
+            from: {
+              revision: inputs.revision,
+              currentStep: WOLF_ATTACK_DECLARATION_STEP,
+              deadlineAt: declaredDeadlineAt,
+            },
+            to: { revision: nextRevision, currentStep: nextStep, deadlineAt },
+          },
+          rollback: { allowed: false },
+        };
+        tx.update(stateRef, {
+          revision: nextRevision,
+          currentStep: nextStep,
+          deadlineAt,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          type: 'wolf-attack-stage-advance',
+          action: 'recovery',
+          fromStep: WOLF_ATTACK_DECLARATION_STEP,
+          toStep: nextStep,
+          turn: inputs.turn,
+          revision: nextRevision,
+          deadlineAt,
+          reason: change.reason,
+          dangerConfirmed: true,
+          delta: result.delta,
+          rollback: { allowed: false, reason: 'Committed targeting rolls and player choices are immutable.' },
+          actorUid: uid,
+          instanceId: change.instanceId,
+          requestId: change.requestId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
