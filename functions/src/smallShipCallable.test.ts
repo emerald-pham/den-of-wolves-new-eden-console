@@ -822,3 +822,149 @@ it('does not invent a new coordinate for an established detached craft with miss
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+it('replays a small-craft maintenance receipt as the previous release (0.5.87) stored it', async () => {
+  // Captured from release 0.5.87: the receipt at smallShipRequests/{requestId}
+  // keeps its own fingerprint, spread beside it, the reply under `reply`, and
+  // the event and dice it committed with.
+  const cycle0587 = {
+    step: 1, revision: 1, results: {}, charges: [], turn: 1, rationBonus: 0, chargingSkipped: false,
+    startedAt: '2026-11-26T12:00:00.000Z',
+  };
+  const state0587 = {
+    id: 'gorgoneion', hostShipId: 'aegis', dockingRevision: 0, population: 1000, unrest: 0, cycle: cycle0587,
+  };
+  const hostResources0587 = { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 };
+  const reply0587 = {
+    ...cycle0587,
+    status: 'committed', requestId: 'maint-1', sessionId: 's1', smallShipId: 'gorgoneion', hostShipId: 'aegis',
+    action: 'begin', expectedRevision: 0, committedRevision: 1, currentTurn: 1,
+    serverTime: '2026-11-26T12:00:00.000Z', cycle: cycle0587,
+    result: { state: state0587, hostResources: hostResources0587 },
+    actorUid: 'u1', actorRoleId: null, vesselId: 'gorgoneion', phase: 'active',
+    idempotencyKey: 'maint-1', auditId: 'small-ship-maintenance-maint-1',
+  };
+  const fingerprint0587 = {
+    kind: 'maintenance', sessionId: 's1', smallShipId: 'gorgoneion', actorUid: 'u1', instanceId: 'gm1',
+    expectedRevision: 0, action: 'begin', foodLevel: null, waterLevel: null, consoles: [],
+  };
+  const receipt0587 = {
+    ...fingerprint0587, requestId: 'maint-1', fingerprint: fingerprint0587, reply: reply0587,
+    eventId: 'small-maintenance-maint-1', serverRolls: null, createdAt: 'server-time',
+  };
+  const event0587 = {
+    sessionId: 's1', actorUid: 'u1', actorRoleId: null, turn: 1, phase: 'active', type: 'maintenance',
+    requestId: 'maint-1', revision: 1, serverTime: '2026-11-26T12:00:00.000Z', visibility: 'member',
+    createdAt: 'server-time', shipId: 'gorgoneion', shipName: 'Gorgoneion', action: 'begin', results: {},
+  };
+  const receiptPath = 'sessions/s1/smallShipRequests/maint-1';
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date('2026-11-26T12:00:00.000Z'));
+    mock.session.smallShipStates = { gorgoneion: emptySmallShipState('gorgoneion', 'aegis') };
+    await expect(runSmallShipMaintenance.run(request(maintenanceBase))).resolves.toEqual(reply0587);
+    expect(Object.fromEntries(mock.set.mock.calls)).toEqual({
+      [receiptPath]: receipt0587,
+      'sessions/s1/events/small-maintenance-maint-1': event0587,
+    });
+
+    // The session as 0.5.87's commit left it, with 0.5.87's stored receipt.
+    mock.set.mockReset();
+    mock.update.mockReset();
+    mock.session.smallShipStates = { gorgoneion: structuredClone(state0587) };
+    mock.session.shipResources = { aegis: { ...hostResources0587 } };
+    mock.receipts[receiptPath] = structuredClone(receipt0587);
+    vi.setSystemTime(new Date('2026-11-26T12:30:00.000Z'));
+    // 0.5.87's own replay reply: the stored reply, marked replayed.
+    await expect(runSmallShipMaintenance.run(request(maintenanceBase)))
+      .resolves.toEqual({ ...reply0587, status: 'replayed' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('replays a Vulcan Additional Labour receipt as the previous release (0.5.87) stored it', async () => {
+  const vulcan = {
+    ...emptySmallShipState('vulcan', 'aegis'),
+    cycle: { step: 5, revision: 0, turn: 1, results: {}, charges: ['additional-labour-1', 'additional-labour-2'] },
+  };
+  const command = {
+    sessionId: 's1', requestId: 'vulcan-labour-1', instanceId: 'gm1',
+    expectedRevision: 0, targetExpectedRevision: 0,
+    sourceConsoleId: 'additional-labour-1', targetShipId: 'dione', targetConsoleId: 'hydroponics',
+  };
+  // Captured from release 0.5.87: vulcanLabourRequests/{requestId}, with its
+  // own fingerprint spread beside it, the reply under `reply` and its event id.
+  const vulcanCycle0587 = { step: 5, revision: 1, results: {}, charges: ['additional-labour-2'], turn: 1 };
+  const reply0587 = {
+    status: 'committed', sessionId: 's1', requestId: 'vulcan-labour-1',
+    sourceConsoleId: 'additional-labour-1', targetShipId: 'dione', targetConsoleId: 'hydroponics',
+    immediate: true, message: 'Hydroponics: spent 1 water, generated 3 food.',
+    expectedRevision: 0, committedRevision: 1, targetExpectedRevision: 0, targetCommittedRevision: 1,
+    currentTurn: 1, serverTime: '2026-11-26T12:00:00.000Z', cycle: vulcanCycle0587,
+    actorUid: 'u1', actorRoleId: null, vesselId: 'vulcan', hostShipId: 'aegis', turn: 1, phase: 'active',
+    revision: 1, idempotencyKey: 'vulcan-labour-1', auditId: 'vulcan-additional-labour-vulcan-labour-1',
+  };
+  const fingerprint0587 = {
+    kind: 'additional-labour', sessionId: 's1', actorUid: 'u1', instanceId: 'gm1',
+    expectedRevision: 0, targetExpectedRevision: 0, sourceConsoleId: 'additional-labour-1',
+    targetShipId: 'dione', targetConsoleId: 'hydroponics', productionScrap: null, productionOreAmount: null,
+  };
+  const receipt0587 = {
+    ...fingerprint0587, requestId: 'vulcan-labour-1', fingerprint: fingerprint0587, reply: reply0587,
+    eventId: 'vulcan-additional-labour-vulcan-labour-1', createdAt: 'server-time',
+  };
+  const event0587 = {
+    sessionId: 's1', actorUid: 'u1', actorRoleId: null, turn: 1, phase: 'active', type: 'maintenance',
+    requestId: 'vulcan-labour-1', revision: 1, serverTime: '2026-11-26T12:00:00.000Z', visibility: 'member',
+    createdAt: 'server-time', shipId: 'vulcan', shipName: 'Vulcan', action: 'additional-labour',
+    results: { '5': 'Hydroponics: spent 1 water, generated 3 food.' },
+  };
+  const receiptPath = 'sessions/s1/vulcanLabourRequests/vulcan-labour-1';
+  const session = () => ({
+    activeVesselIds: ['aegis', 'dione'], phase: 'active', currentTurn: 1,
+    turnPhase: { turn: 1, airspace: { state: 'lifted' } },
+    shipResources: {
+      aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 2 },
+      dione: { ore: 0, fuel: 3, food: 2, water: 4, materials: 0, securityTeams: 2 },
+    },
+    shipDamage: {},
+    smallShipStates: { vulcan: structuredClone(vulcan) },
+    maintenanceCycles: { dione: { step: 0, revision: 0, results: {}, charges: [], refuelled: [] } },
+  });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date('2026-11-26T12:00:00.000Z'));
+    mock.session = session();
+    await expect(runVulcanAdditionalLabour.run(request(command))).resolves.toEqual(reply0587);
+    expect(Object.fromEntries(mock.set.mock.calls)).toEqual({
+      [receiptPath]: receipt0587,
+      'sessions/s1/events/vulcan-additional-labour-vulcan-labour-1': event0587,
+    });
+
+    // The session as 0.5.87's commit left it, with 0.5.87's stored receipt.
+    mock.set.mockReset();
+    mock.update.mockReset();
+    mock.session = session();
+    mock.session.smallShipStates = { vulcan: { ...structuredClone(vulcan), cycle: structuredClone(vulcanCycle0587) } };
+    mock.session.maintenanceCycles = {
+      dione: {
+        step: 0, revision: 1, results: { '5': 'Hydroponics: spent 1 water, generated 3 food.' },
+        charges: [], refuelled: [],
+      },
+    };
+    (mock.session.shipResources as Record<string, unknown>).dione =
+      { ore: 0, fuel: 3, food: 5, water: 3, materials: 0, securityTeams: 2 };
+    mock.receipts[receiptPath] = structuredClone(receipt0587);
+    vi.setSystemTime(new Date('2026-11-26T12:30:00.000Z'));
+    // 0.5.87's own replay reply: the stored reply, marked replayed.
+    await expect(runVulcanAdditionalLabour.run(request(command)))
+      .resolves.toEqual({ ...reply0587, status: 'replayed' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
