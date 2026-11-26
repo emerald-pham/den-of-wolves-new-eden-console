@@ -381,3 +381,86 @@ it('refuses a first Blacksmith repair request from a caller who does not hold th
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.documents.has('sessions/s1/commandReceipts/first-from-non-holder')).toBe(false);
 });
+
+it('replays a Blacksmith repair receipt as the previous release stored it, never backfilling its receipt-bound audit', async () => {
+  // Stored by the previous release (main 33e8c2f60) for this exact repair.
+  const committedReply = {
+    status: 'committed', sessionId: 's1', requestId: 'repair-previous-release', shuttleId: 'blacksmith',
+    hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'], materialsRemaining: 4, cycle: 3, repairRevision: 1,
+  };
+  const receiptPath = 'sessions/s1/commandReceipts/repair-previous-release';
+  const auditPath = 'sessions/s1/actionAudits/repair-previous-release';
+  const detailPath = 'sessions/s1/actionAuditDetails/repair-previous-release';
+  const previousRelease = {
+    reply: committedReply,
+    replayReply: { ...committedReply, status: 'replayed' },
+    session: {
+      ...mock.documents.get('sessions/s1')!,
+      shipDamage: { icebreaker: { damagedSystemIds: ['jump-drive'], destroyed: false } },
+      shipResources: { icebreaker: { ore: 0, fuel: 4, food: 11, water: 9, materials: 4, securityTeams: 2 } },
+      blacksmithRepairs: { cycle: 3, revision: 1, hosts: [{ shipId: 'icebreaker', systemIds: ['reactor', 'storage'] }] },
+      updatedAt: 'server-time',
+    },
+    event: {
+      sessionId: 's1', actorUid: 'holder', actorRoleId: 'icebreaker-engineer', turn: 3, phase: 'active',
+      type: 'blacksmith-repair', requestId: 'repair-previous-release', revision: 1,
+      serverTime: '2026-11-26T12:47:54.629Z', visibility: 'member', createdAt: 'server-time',
+      shuttleId: 'blacksmith', hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'], materialsSpent: 8,
+    },
+    receiptDocuments: {
+      [receiptPath]: {
+        fingerprint: {
+          action: 'blacksmith-repair', sessionId: 's1', requestId: 'repair-previous-release', actorUid: 'holder',
+          instanceId: null, expectedRevision: 0,
+          payload: { expectedControlRevision: 2, expectedCycle: 3, hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'] },
+        },
+        result: committedReply,
+        createdAt: 'server-time',
+      },
+      [auditPath]: {
+        schemaVersion: 1, sessionId: 's1', actorUid: 'holder', actorRoleId: 'icebreaker-engineer',
+        action: 'blacksmith-repair', phase: 'active', requestId: 'repair-previous-release', revision: 1,
+        outcome: 'committed', resolutionSource: 'server-rules', redactionPolicy: 'action-audit-metadata-only-v1',
+        createdAt: 'server-time',
+      },
+      [detailPath]: {
+        schemaVersion: 1, sessionId: 's1', actorUid: 'holder', action: 'blacksmith-repair',
+        requestId: 'repair-previous-release', revision: 1, resolutionSource: 'server-rules', audience: 'facilitator',
+        choice: { expectedControlRevision: 2, expectedCycle: 3, hostShipId: 'icebreaker', systemIds: ['reactor', 'storage'] },
+        result: committedReply,
+        redactionPolicy: 'action-audit-gm-detail-v1',
+        createdAt: 'server-time',
+      },
+    } as Record<string, Fields>,
+  };
+  const repair = request({ ...command, requestId: 'repair-previous-release' });
+
+  // A repair committed now stores the same receipt, audit and facilitator detail.
+  await expect(repairConsolesFromBlacksmith.run(repair)).resolves.toEqual(previousRelease.reply);
+  for (const [path, fields] of Object.entries(previousRelease.receiptDocuments)) {
+    expect(mock.documents.get(path)).toEqual(fields);
+  }
+
+  const seedPreviousRelease = () => {
+    put('sessions/s1', previousRelease.session);
+    put('sessions/s1/events/blacksmith-repair-repair-previous-release', previousRelease.event);
+    for (const [path, fields] of Object.entries(previousRelease.receiptDocuments)) put(path, structuredClone(fields));
+  };
+  seedPreviousRelease();
+  let stored = JSON.stringify([...mock.documents]);
+  mock.set.mockClear(); mock.update.mockClear();
+  await expect(repairConsolesFromBlacksmith.run(repair)).resolves.toEqual(previousRelease.replayReply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+
+  // Without its audit, the receipt replays and invents neither the audit nor the detail.
+  seedPreviousRelease();
+  mock.documents.delete(auditPath);
+  mock.documents.delete(detailPath);
+  stored = JSON.stringify([...mock.documents]);
+  await expect(repairConsolesFromBlacksmith.run(repair)).resolves.toEqual(previousRelease.replayReply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+});
