@@ -2,19 +2,36 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 
 export const GM_ACCESS_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
-// Keep the shared GM password out of the deployed source while still making
-// the callable authoritative. This digest is intentionally checked server-side
-// so a client cannot bypass the role gate by calling claimGmInstance directly.
-const GM_ACCESS_PASSWORD_DIGEST = Buffer.from(
-  'bd123df6ae26fbdec0b36afb632cb94769294a3ba650b7c5e2c86a77bbc1353d',
-  'hex',
-);
+/**
+ * The shared GM password lives only in this server-only Firestore document,
+ * never in the repository: `{ passwordSha256: <64 lowercase hex characters> }`.
+ * Firestore rules deny every client read and write of `serverConfig`, so only
+ * Cloud Functions can see the digest. The owner sets it in the Firebase console.
+ */
+export const GM_ACCESS_CONFIG_PATH = 'serverConfig/gmAccess';
 
-export function isGmAccessPassword(value: unknown): boolean {
-  if (typeof value !== 'string' || value.length === 0) return false;
+export type GmAccessPasswordCheck = 'accepted' | 'rejected' | 'unconfigured';
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+function configuredDigest(config: unknown): Buffer | null {
+  if (typeof config !== 'object' || config === null) return null;
+  const value = (config as { passwordSha256?: unknown }).passwordSha256;
+  return typeof value === 'string' && SHA256_HEX.test(value)
+    ? Buffer.from(value, 'hex')
+    : null;
+}
+
+/**
+ * Check a submitted GM password against the server config document's data.
+ * A missing or malformed config is `unconfigured`, so every login fails closed.
+ */
+export function checkGmAccessPassword(value: unknown, config: unknown): GmAccessPasswordCheck {
+  const expected = configuredDigest(config);
+  if (!expected) return 'unconfigured';
+  if (typeof value !== 'string' || value.length === 0) return 'rejected';
   const digest = createHash('sha256').update(value, 'utf8').digest();
-  return digest.length === GM_ACCESS_PASSWORD_DIGEST.length &&
-    timingSafeEqual(digest, GM_ACCESS_PASSWORD_DIGEST);
+  return timingSafeEqual(digest, expected) ? 'accepted' : 'rejected';
 }
 
 function timestampMillis(value: unknown): number | null {

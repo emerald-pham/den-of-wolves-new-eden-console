@@ -137,7 +137,7 @@ import {
   canSelectConsoleRole,
   disconnectedRoleState,
 } from './consoleRolePolicy';
-import { isGmAccessActive, isGmAccessPassword } from './gmAccess';
+import { GM_ACCESS_CONFIG_PATH, checkGmAccessPassword, isGmAccessActive } from './gmAccess';
 import {
   FLEET_SHIP_NAMES,
   canPopShipConfetti,
@@ -18885,7 +18885,12 @@ function gmInstanceClaimedAtToken(value: unknown): string | undefined {
 export const loginGmAccess = onCall<{ password?: string }>(async (request) => {
   const uid = requireUid(request.auth);
   const { password } = requireGmAccessLoginRequest(request.data ?? {});
-  if (!isGmAccessPassword(password)) {
+  const config = await db.doc(GM_ACCESS_CONFIG_PATH).get();
+  const check = checkGmAccessPassword(password, config.exists ? config.data() : undefined);
+  if (check === 'unconfigured') {
+    throw new HttpsError('failed-precondition', 'GM access is not set up on the server yet.');
+  }
+  if (check !== 'accepted') {
     throw new HttpsError('permission-denied', 'GM access credentials rejected.');
   }
   await db.doc(`gmAccess/${uid}`).set({
