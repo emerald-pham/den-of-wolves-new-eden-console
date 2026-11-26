@@ -196,6 +196,8 @@ type Advance = Readonly<{
   unboundRecords?: readonly string[];
   /** #482: the action refuses a mismatched revision instead of storing a stale reply. */
   refuseStale?: boolean;
+  /** #482: the action shapes a replayed reply. */
+  replayed?: (reply: CounterReply, storedAt: unknown) => CounterReply;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -254,6 +256,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           : { action: 'fighter-construction', classifyReplay: classifyCounterReplay },
         ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
         ...(options.unboundRecords ? { unboundRecords: options.unboundRecords } : {}),
+        ...(options.replayed ? { replayed: options.replayed } : {}),
         step: async (): Promise<CommandStepResult<CounterReply>> => {
           stepRuns += 1;
           const sessionRef = h.db.doc(paths().session);
@@ -335,6 +338,20 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
       expect(await h.read(paths().audit)).toEqual(audit);
+    });
+
+    it('an action may shape a replayed reply from the stored one and the time its receipt was stored', async () => {
+      const storedAt: unknown[] = [];
+      const replayed = (reply: CounterReply, at: unknown): CounterReply => {
+        storedAt.push(at);
+        return { ...reply, phase: 'replayed' };
+      };
+      await expect(advance({ replayed })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(storedAt).toEqual([]);
+
+      await expect(advance({ replayed })).resolves.toEqual({ outcome: 'replayed', reply: { ...committed, phase: 'replayed' } });
+      await advance({ replayed });
+      expect(storedAt).toEqual([expect.anything(), storedAt[0]]);
     });
 
     it('a retry that reuses the request id with a changed payload is a collision', async () => {
