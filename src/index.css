@@ -3202,7 +3202,7 @@ body {
 }
 
 .shuttle-console .ship-console__name {
-  font-size: clamp(2.4rem, 7vw, 5.5rem);
+  --ship-name-size: clamp(2.4rem, 7vw, 5.5rem);
   line-height: 0.88;
 }
 
@@ -3218,6 +3218,7 @@ body {
 }
 
 .ship-console__identity {
+  container-type: inline-size;
   min-width: 0;
   position: absolute;
   z-index: 21;
@@ -3278,11 +3279,15 @@ body {
   color: var(--ship-accent);
 }
 
+/* The title shrinks until its longest word fits the identity panel, so a ship
+   name never splits mid-word, at load or after a rotation or resize. 0.62em is a
+   monospace advance (0.6em) plus the 0.01em letter spacing, rounded up. */
 .ship-console__name {
+  --ship-name-size: clamp(3.3rem, 12vw, 8.5rem);
   overflow-wrap: anywhere;
   margin: 0;
   color: var(--cic-ink);
-  font: 400 clamp(3.3rem, 12vw, 8.5rem)/0.82 var(--cic-display);
+  font: 400 min(var(--ship-name-size), 100cqi / (0.62 * var(--ship-name-longest-word, 1)))/0.82 var(--cic-display);
   letter-spacing: 0.01em;
   text-transform: uppercase;
   text-shadow: 0 0 24px color-mix(in srgb, var(--ship-accent) 36%, transparent);
