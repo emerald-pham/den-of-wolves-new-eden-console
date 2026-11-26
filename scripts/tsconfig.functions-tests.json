@@ -18,30 +18,13 @@
   // Pre-existing failures (#529). This list only shrinks: follow-up tickets clear it.
   "exclude": [
     "../functions/src/gameSetup.test.ts",
-    "../functions/src/loyaltyCallable.test.ts",
-    "../functions/src/macawRepair.test.ts",
     "../functions/src/maintenanceCallable.test.ts",
-    "../functions/src/missionDeck.test.ts",
-    "../functions/src/missionEligibility.test.ts",
-    "../functions/src/missionRewardDelivery.test.ts",
-    "../functions/src/missionRewards.test.ts",
-    "../functions/src/pc09SpecialistMechanics.test.ts",
-    "../functions/src/requestGuards.test.ts",
-    "../functions/src/scoutCurrentAuthority.test.ts",
-    "../functions/src/shuttleMovementConflict.test.ts",
-    "../functions/src/smallShip.test.ts",
-    "../functions/src/turnStartReplayCallable.test.ts",
-    "../functions/src/voyage33Maintenance.test.ts",
-    "../functions/src/voyage33Movement.test.ts",
     "../functions/src/wolfAttackDeclarationCallable.test.ts",
     "../functions/src/wolfAttackParking.test.ts",
     "../functions/src/wolfAttackRangeCallable.test.ts",
     "../functions/src/wolfBoardingCallable.test.ts",
     "../functions/src/wolfBoardingSupport.test.ts",
     "../functions/src/wolfCombatMath.test.ts",
-    "../functions/src/wolfCommandAndControl.test.ts",
-    "../functions/src/wolfCommandAndControlCallable.test.ts",
-    "../functions/src/wolfCommanderTargetingCallable.test.ts",
     "../functions/src/wolfPreRangeReplay.test.ts"
   ]
 }

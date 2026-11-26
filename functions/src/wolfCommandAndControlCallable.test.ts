@@ -90,7 +90,7 @@ function put(path: string, fields: Fields): void {
 }
 
 function player(uid: string, fields: Fields = {}): void {
-  const record = { uid, role: 'player', connected: true, ...fields };
+  const record: Fields = { uid, role: 'player', connected: true, ...fields };
   put(`sessions/s1/players/${uid}`, record);
   const roleId = record.activeConsoleRoleId ?? record.assignedRoleId;
   if (roleId !== 'executive-officer') return;
