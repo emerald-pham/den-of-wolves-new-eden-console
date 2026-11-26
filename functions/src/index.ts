@@ -11951,20 +11951,17 @@ function receiptRecordedAt(value: unknown): string | undefined {
   return date instanceof Date && Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
-function replayReplacementMutation(
-  receipt: DocumentSnapshot,
-  fingerprint: CommandFingerprint,
-  sessionId: string,
+/**
+ * A replayed replacement decision returns its stored fields, with the actor and
+ * the decision time; receipts from releases that stored no time use the
+ * receipt's own time.
+ */
+function replayedReplacementMutation(
+  replay: ReplayableReplacementMutationResult,
+  storedAt: unknown,
+  actorUid: string,
   label: string,
-): ReplacementMutationResult | null {
-  const replay = replayBoundCommand(
-    receipt,
-    fingerprint,
-    (value): value is ReplayableReplacementMutationResult =>
-      isReplayableReplacementMutationResult(value, sessionId),
-    label,
-  );
-  if (!replay) return null;
+): ReplacementMutationResult {
   if (replay.status === 'stale') return {
     status: 'stale',
     sessionId: replay.sessionId,
@@ -11975,11 +11972,11 @@ function replayReplacementMutation(
   };
   const recordedAt = typeof replay.recordedAt === 'string' && Number.isFinite(Date.parse(replay.recordedAt))
     ? replay.recordedAt
-    : receiptRecordedAt(receipt.get('createdAt'));
+    : receiptRecordedAt(storedAt);
   if (!recordedAt) {
     throw commandError('failed-precondition', `This ${label} request has no replayable decision time.`, 'conflict');
   }
-  return { ...replay, actorUid: fingerprint.actorUid, recordedAt };
+  return { ...replay, actorUid, recordedAt };
 }
 
 function replacementRevision(snapshot: DocumentSnapshot): number {
@@ -12028,7 +12025,6 @@ export const setReplacementEligibility = onCall<{
   const sessionRef = db.doc(`sessions/${decision.sessionId}`);
   const targetRef = db.doc(`sessions/${decision.sessionId}/players/${decision.targetUid}`);
   const eligibilityRef = db.doc(`sessions/${decision.sessionId}/replacementEligibility/${decision.targetUid}`);
-  const receiptRef = commandReceiptRef(decision.sessionId, decision.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-replacement-eligibility', sessionId: decision.sessionId,
     requestId: decision.requestId, actorUid: uid, instanceId: decision.instanceId,
@@ -12039,61 +12035,105 @@ export const setReplacementEligibility = onCall<{
     },
   };
   return db.runTransaction(async (tx): Promise<ReplacementMutationResult> => {
-    const [authority, target, eligibility, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, decision.sessionId, uid, decision.instanceId),
-      tx.get(targetRef), tx.get(eligibilityRef), tx.get(receiptRef),
+    const [authority, target, eligibility] = await Promise.all([
+      readFacilitatorActor(tx, decision.sessionId, uid, decision.instanceId),
+      tx.get(targetRef), tx.get(eligibilityRef),
     ]);
-    const replay = replayReplacementMutation(
-      receipt, fingerprint, decision.sessionId, 'replacement eligibility',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
-    if (!target.exists || target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'Only a player record can receive replacement eligibility.', 'conflict');
-    }
-    if (setupRevision(authority.session) !== decision.expectedSetupRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: decision.sessionId,
-        targetUid: decision.targetUid, revision: replacementRevision(eligibility),
-        setupRevision: setupRevision(authority.session),
-      } satisfies ReplacementMutationResult;
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
     const currentRevision = replacementRevision(eligibility);
-    if (currentRevision !== decision.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: decision.sessionId,
-        targetUid: decision.targetUid, revision: currentRevision,
-        setupRevision: setupRevision(authority.session),
-      } satisfies ReplacementMutationResult;
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const result = {
-      status: 'committed' as const, sessionId: decision.sessionId,
-      targetUid: decision.targetUid, revision: currentRevision + 1,
-      setupRevision: setupRevision(authority.session) + 1,
-      actorUid: uid, recordedAt: new Date().toISOString(),
-    } satisfies ReplacementMutationResult;
-    tx.set(eligibilityRef, {
-      sessionId: decision.sessionId, targetUid: decision.targetUid,
-      reason: decision.reason, eligible: true, revision: result.revision,
-      actorUid: uid, requestId: decision.requestId,
-      recordedAt: result.recordedAt,
-      updatedAt: FieldValue.serverTimestamp(),
+    // A changed setup and a changed eligibility decision store the same stale reply.
+    const stale = (): ReplacementMutationResult => ({
+      status: 'stale', sessionId: decision.sessionId,
+      targetUid: decision.targetUid, revision: currentRevision,
+      setupRevision: setupRevision(authority.session),
     });
-    tx.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(db.doc(`sessions/${decision.sessionId}/replacementEligibility/${decision.targetUid}/audit/${decision.requestId}`), {
-      sessionId: decision.sessionId, targetUid: decision.targetUid,
-      reason: decision.reason, revision: result.revision, actorUid: uid,
-      requestId: decision.requestId, recordedAt: result.recordedAt,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setReplacementEligibility',
+        actor: authority.actor,
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (!target.exists || target.get('role') !== 'player') {
+            throw commandError('failed-precondition', 'Only a player record can receive replacement eligibility.', 'conflict');
+          }
+        },
+        revision: { current: currentRevision, stale },
+      },
+      fingerprint,
+      label: 'replacement eligibility',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ReplacementMutationResult =>
+        isReplayableReplacementMutationResult(value, decision.sessionId),
+      replayed: (stored, storedAt) => replayedReplacementMutation(stored, storedAt, uid, 'replacement eligibility'),
+      step: (): CommandStepResult<ReplacementMutationResult> => {
+    if (setupRevision(authority.session) !== decision.expectedSetupRevision) return { kind: 'stale', reply: stale() };
+        const writes = recordCommandWrites();
+        const result = {
+          status: 'committed' as const, sessionId: decision.sessionId,
+          targetUid: decision.targetUid, revision: currentRevision + 1,
+          setupRevision: setupRevision(authority.session) + 1,
+          actorUid: uid, recordedAt: new Date().toISOString(),
+        } satisfies ReplacementMutationResult;
+        writes.set(eligibilityRef, {
+          sessionId: decision.sessionId, targetUid: decision.targetUid,
+          reason: decision.reason, eligible: true, revision: result.revision,
+          actorUid: uid, requestId: decision.requestId,
+          recordedAt: result.recordedAt,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(db.doc(`sessions/${decision.sessionId}/replacementEligibility/${decision.targetUid}/audit/${decision.requestId}`), {
+          sessionId: decision.sessionId, targetUid: decision.targetUid,
+          reason: decision.reason, revision: result.revision, actorUid: uid,
+          requestId: decision.requestId, recordedAt: result.recordedAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
+
+/**
+ * The replacement role must be active in this session and the target a player
+ * record free to take it: one with no replacement role, or one replacing the
+ * holder of a destroyed ship with a role away from that ship.
+ */
+function requireReplacementCandidate(
+  session: DocumentSnapshot,
+  target: DocumentSnapshot,
+  replacementRoleId: string,
+): Readonly<{ role: ReplacementRoleDefinition; activeVesselIds: readonly string[] }> {
+  const role = replacementRoleFor(replacementRoleId);
+  const activeVesselIds = replacementVesselIds(session);
+  if (!role || !replacementRoleAvailable(replacementRoleId, {
+    activeVesselIds, expansion: String(session.get('expansion') ?? 'base'),
+    smallShipStates: session.get('smallShipStates'),
+    capybaraEnabled: session.get('capybaraEnabled'),
+  })) {
+    throw commandError('failed-precondition', 'That replacement role is not active in this session.', 'conflict');
+  }
+  if (!target.exists || target.get('role') !== 'player') {
+    throw commandError('failed-precondition', 'Only a player record can receive a replacement role.', 'conflict');
+  }
+  const existingReplacementRoleId = target.get('replacementRoleId');
+  const existingEscapeState = playerEscapeState(target);
+  const replacingDestroyedShipHolder = typeof existingReplacementRoleId === 'string' &&
+    existingEscapeState !== undefined &&
+    replacementRoleFor(existingReplacementRoleId)?.vesselId === existingEscapeState.shipId;
+  if (typeof existingReplacementRoleId === 'string' && !replacingDestroyedShipHolder) {
+    throw commandError('failed-precondition', 'This player already has an active replacement role.', 'conflict');
+  }
+  if (replacingDestroyedShipHolder && existingEscapeState && role.vesselId === existingEscapeState.shipId) {
+    throw commandError(
+      'failed-precondition',
+      'Choose a replacement role away from the destroyed ship.',
+      'conflict',
+    );
+  }
+  return { role, activeVesselIds };
+}
 
 /** Assign one source-defined replacement role after an explicit eligibility decision. */
 export const assignReplacementRole = onCall<{
@@ -12111,7 +12151,6 @@ export const assignReplacementRole = onCall<{
   const targetRef = db.doc(`sessions/${assignment.sessionId}/players/${assignment.targetUid}`);
   const targetSecretRef = db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${assignment.targetUid}`);
   const eligibilityRef = db.doc(`sessions/${assignment.sessionId}/replacementEligibility/${assignment.targetUid}`);
-  const receiptRef = commandReceiptRef(assignment.sessionId, assignment.requestId);
   const eventRef = db.doc(`sessions/${assignment.sessionId}/events/${assignment.requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'assign-replacement-role', sessionId: assignment.sessionId,
@@ -12123,166 +12162,160 @@ export const assignReplacementRole = onCall<{
     },
   };
   return db.runTransaction(async (tx): Promise<ReplacementMutationResult> => {
-    const authority = await requireFacilitatorInstance(tx, assignment.sessionId, uid, assignment.instanceId);
-    const [target, eligibility, players, fleetGroupSnapshots, storedNavigation, receipt, targetSecret] = await Promise.all([
+    const [authority, target, eligibility, players, fleetGroupSnapshots, storedNavigation, targetSecret] = await Promise.all([
+      readFacilitatorActor(tx, assignment.sessionId, uid, assignment.instanceId),
       tx.get(targetRef), tx.get(eligibilityRef),
       tx.get(db.collection(`sessions/${assignment.sessionId}/players`)),
       tx.get(db.collection(`sessions/${assignment.sessionId}/fleetGroups`)),
       tx.get(navigationStateRef(assignment.sessionId)),
-      tx.get(receiptRef),
       tx.get(targetSecretRef),
     ]);
-    const replay = replayReplacementMutation(
-      receipt, fingerprint, assignment.sessionId, 'replacement assignment',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
-    if (setupRevision(authority.session) !== assignment.expectedSetupRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: assignment.sessionId,
-        targetUid: assignment.targetUid, revision: replacementRevision(eligibility),
-        setupRevision: setupRevision(authority.session),
-      } satisfies ReplacementMutationResult;
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const role = replacementRoleFor(assignment.replacementRoleId);
-    const activeVesselIds = replacementVesselIds(authority.session);
-    if (!role || !replacementRoleAvailable(assignment.replacementRoleId, {
-      activeVesselIds, expansion: String(authority.session.get('expansion') ?? 'base'),
-      smallShipStates: authority.session.get('smallShipStates'),
-      capybaraEnabled: authority.session.get('capybaraEnabled'),
-    })) {
-      throw commandError('failed-precondition', 'That replacement role is not active in this session.', 'conflict');
-    }
-    if (!target.exists || target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'Only a player record can receive a replacement role.', 'conflict');
-    }
-    const existingReplacementRoleId = target.get('replacementRoleId');
-    const existingEscapeState = playerEscapeState(target);
-    const replacingDestroyedShipHolder = typeof existingReplacementRoleId === 'string' &&
-      existingEscapeState !== undefined &&
-      replacementRoleFor(existingReplacementRoleId)?.vesselId === existingEscapeState.shipId;
-    if (typeof existingReplacementRoleId === 'string' && !replacingDestroyedShipHolder) {
-      throw commandError('failed-precondition', 'This player already has an active replacement role.', 'conflict');
-    }
-    if (replacingDestroyedShipHolder && existingEscapeState && role.vesselId === existingEscapeState.shipId) {
-      throw commandError(
-        'failed-precondition',
-        'Choose a replacement role away from the destroyed ship.',
-        'conflict',
-      );
-    }
     const currentRevision = replacementRevision(eligibility);
-    if (eligibility.get('eligible') !== true || currentRevision !== assignment.expectedRevision) {
-      throw commandError('failed-precondition', 'The player has no matching live replacement eligibility decision.', 'stale-revision');
-    }
-    if (replacementRoleIsOccupied(players.docs, assignment.targetUid, role)) {
-      throw commandError('failed-precondition', 'That replacement role is already assigned.', 'conflict');
-    }
-    const storedSeatId = target.get('seatId');
-    const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`) : undefined;
-    const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-    if (targetSeatRef && (!targetSeat?.exists || targetSeat.get('holderUid') !== assignment.targetUid ||
-        targetSeat.get('status') !== 'claimed')) {
-      throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.', 'unavailable-service');
-    }
-    // A Friend counterpart may need the target's new replacement identity. Read
-    // and update that private secret only for a complete reciprocal pair with
-    // exact audiences; malformed or unrelated legacy records stay untouched.
-    const friendPartnerUid = privateFriendPartnerUid(targetSecret, assignment.targetUid);
-    const friendPartnerSecretRef = friendPartnerUid
-      ? db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${friendPartnerUid}`)
-      : undefined;
-    const friendPartnerSecret = friendPartnerSecretRef ? await tx.get(friendPartnerSecretRef) : undefined;
-    if (friendPartnerUid && friendPartnerSecretRef && isCompleteReciprocalFriendPair(
-      targetSecret, assignment.targetUid, target.get('assignedRoleId'),
-      friendPartnerSecret, friendPartnerUid, assignment.targetUid,
-    )) {
-      tx.update(friendPartnerSecretRef, { 'payload.partnerRoleId': assignment.replacementRoleId });
-    }
-    const result = {
-      status: 'committed' as const, sessionId: assignment.sessionId,
-      targetUid: assignment.targetUid, revision: currentRevision + 1,
-      setupRevision: setupRevision(authority.session) + 1,
-      replacementRoleId: assignment.replacementRoleId,
-      actorUid: uid, recordedAt: new Date().toISOString(),
-    } satisfies ReplacementMutationResult;
-    const privateBrief = serializedRoleBrief(
-      assignment.sessionId, assignment.targetUid, assignment.replacementRoleId,
-      result.setupRevision, {
-        capybaraExpansion: authority.session.get('expansion') === 'capybara',
-        activeRoleIds: configuredRoleIds(authority.session),
-        voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
+    const setupStale = setupRevision(authority.session) !== assignment.expectedSetupRevision;
+    const stale = (): ReplacementMutationResult => ({
+      status: 'stale', sessionId: assignment.sessionId,
+      targetUid: assignment.targetUid, revision: currentRevision,
+      setupRevision: setupRevision(authority.session),
+    });
+    const noLiveEligibility = () => commandError(
+      'failed-precondition', 'The player has no matching live replacement eligibility decision.', 'stale-revision',
+    );
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'assignReplacementRole',
+        actor: authority.actor,
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireActiveGameplayPhase(authority.session),
+        revision: {
+          current: currentRevision,
+          // A changed setup stores the stale reply first; otherwise the role and
+          // target checks come before the eligibility refusal, as they always have.
+          stale: () => {
+            if (setupStale) return stale();
+            requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
+            throw noLiveEligibility();
+          },
+        },
       },
-    );
-    if (!privateBrief) {
-      throw commandError('failed-precondition', 'Replacement role brief is unavailable.', 'malformed-input');
-    }
-    const navigation = navigationStateForSession(storedNavigation, authority.session, activeVesselIds);
-    const rawNavigationRevision = storedNavigation.get('revision');
-    const navigationRevision = typeof rawNavigationRevision === 'number' &&
-      Number.isSafeInteger(rawNavigationRevision) && rawNavigationRevision >= 0 ? rawNavigationRevision : 0;
-    const candidateReveals = currentGroupCandidateReveals(
-      assignment.sessionId,
-      authority.session,
-      storedNavigation,
-      navigation,
-      players.docs ?? [],
-      fleetGroupSnapshots.docs ?? [],
-      assignment.targetUid,
-    );
-    const targetGroupId = target.get('fleetGroupId');
-    const targetGroupSnapshot = typeof targetGroupId === 'string'
-      ? fleetGroupSnapshots.docs?.find((snapshot) => snapshot.id === targetGroupId)
-      : undefined;
-    const targetGroup = targetGroupSnapshot ? fleetGroupRecord(targetGroupSnapshot.data()) : undefined;
-    writePlayerDiscoveryProjection(
-      tx, playerDiscoveryProjectionRef(assignment.sessionId, assignment.targetUid),
-      { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId : target.get(field) },
-      navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
-      targetGroup?.memberShipIds?.[assignment.targetUid],
-    );
-    tx.update(targetRef, {
-      replacementRoleId: assignment.replacementRoleId,
-      replacementStatus: null,
-      activeConsoleRoleId: null,
-      seatId: null,
-      ...(target.get('escapeState') !== undefined ? { escapeState: null } : {}),
-    });
-    if (targetSeatRef) tx.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
-    tx.set(eligibilityRef, {
-      ...eligibility.data(), eligible: false, consumedAt: FieldValue.serverTimestamp(),
-      replacementRoleId: assignment.replacementRoleId, consumedByRequestId: assignment.requestId,
-      revision: result.revision, updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}`), {
-      sessionId: assignment.sessionId, targetUid: assignment.targetUid,
-      sourceRoleId: typeof target.get('assignedRoleId') === 'string' ? target.get('assignedRoleId') : null,
-      replacementRoleId: assignment.replacementRoleId, reason: eligibility.get('reason'),
-      previousSeatId: storedSeatId ?? null, seatReleased: targetSeatRef !== undefined,
-      loyaltyPreserved: true, actorUid: uid, requestId: assignment.requestId,
-      revision: result.revision, setupRevision: result.setupRevision,
-      recordedAt: result.recordedAt,
+      fingerprint,
+      label: 'replacement assignment',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ReplacementMutationResult =>
+        isReplayableReplacementMutationResult(value, assignment.sessionId),
+      replayed: (stored, storedAt) => replayedReplacementMutation(stored, storedAt, uid, 'replacement assignment'),
+      step: async (): Promise<CommandStepResult<ReplacementMutationResult>> => {
+    if (setupStale) return { kind: 'stale', reply: stale() };
+    const { role, activeVesselIds } = requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
+    if (eligibility.get('eligible') !== true) throw noLiveEligibility();
+        const writes = recordCommandWrites();
+        if (replacementRoleIsOccupied(players.docs, assignment.targetUid, role)) {
+          throw commandError('failed-precondition', 'That replacement role is already assigned.', 'conflict');
+        }
+        const storedSeatId = target.get('seatId');
+        const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+          ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`) : undefined;
+        const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
+        if (targetSeatRef && (!targetSeat?.exists || targetSeat.get('holderUid') !== assignment.targetUid ||
+            targetSeat.get('status') !== 'claimed')) {
+          throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.', 'unavailable-service');
+        }
+        // A Friend counterpart may need the target's new replacement identity. Read
+        // and update that private secret only for a complete reciprocal pair with
+        // exact audiences; malformed or unrelated legacy records stay untouched.
+        const friendPartnerUid = privateFriendPartnerUid(targetSecret, assignment.targetUid);
+        const friendPartnerSecretRef = friendPartnerUid
+          ? db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${friendPartnerUid}`)
+          : undefined;
+        const friendPartnerSecret = friendPartnerSecretRef ? await tx.get(friendPartnerSecretRef) : undefined;
+        if (friendPartnerUid && friendPartnerSecretRef && isCompleteReciprocalFriendPair(
+          targetSecret, assignment.targetUid, target.get('assignedRoleId'),
+          friendPartnerSecret, friendPartnerUid, assignment.targetUid,
+        )) {
+          writes.update(friendPartnerSecretRef, { 'payload.partnerRoleId': assignment.replacementRoleId });
+        }
+        const result = {
+          status: 'committed' as const, sessionId: assignment.sessionId,
+          targetUid: assignment.targetUid, revision: currentRevision + 1,
+          setupRevision: setupRevision(authority.session) + 1,
+          replacementRoleId: assignment.replacementRoleId,
+          actorUid: uid, recordedAt: new Date().toISOString(),
+        } satisfies ReplacementMutationResult;
+        const privateBrief = serializedRoleBrief(
+          assignment.sessionId, assignment.targetUid, assignment.replacementRoleId,
+          result.setupRevision, {
+            capybaraExpansion: authority.session.get('expansion') === 'capybara',
+            activeRoleIds: configuredRoleIds(authority.session),
+            voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
+          },
+        );
+        if (!privateBrief) {
+          throw commandError('failed-precondition', 'Replacement role brief is unavailable.', 'malformed-input');
+        }
+        const navigation = navigationStateForSession(storedNavigation, authority.session, activeVesselIds);
+        const rawNavigationRevision = storedNavigation.get('revision');
+        const navigationRevision = typeof rawNavigationRevision === 'number' &&
+          Number.isSafeInteger(rawNavigationRevision) && rawNavigationRevision >= 0 ? rawNavigationRevision : 0;
+        const candidateReveals = currentGroupCandidateReveals(
+          assignment.sessionId,
+          authority.session,
+          storedNavigation,
+          navigation,
+          players.docs ?? [],
+          fleetGroupSnapshots.docs ?? [],
+          assignment.targetUid,
+        );
+        const targetGroupId = target.get('fleetGroupId');
+        const targetGroupSnapshot = typeof targetGroupId === 'string'
+          ? fleetGroupSnapshots.docs?.find((snapshot) => snapshot.id === targetGroupId)
+          : undefined;
+        const targetGroup = targetGroupSnapshot ? fleetGroupRecord(targetGroupSnapshot.data()) : undefined;
+        writePlayerDiscoveryProjection(
+          writes, playerDiscoveryProjectionRef(assignment.sessionId, assignment.targetUid),
+          { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId : target.get(field) },
+          navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
+          targetGroup?.memberShipIds?.[assignment.targetUid],
+        );
+        writes.update(targetRef, {
+          replacementRoleId: assignment.replacementRoleId,
+          replacementStatus: null,
+          activeConsoleRoleId: null,
+          seatId: null,
+          ...(target.get('escapeState') !== undefined ? { escapeState: null } : {}),
+        });
+        if (targetSeatRef) writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
+        writes.set(eligibilityRef, {
+          ...eligibility.data(), eligible: false, consumedAt: FieldValue.serverTimestamp(),
+          replacementRoleId: assignment.replacementRoleId, consumedByRequestId: assignment.requestId,
+          revision: result.revision, updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}`), {
+          sessionId: assignment.sessionId, targetUid: assignment.targetUid,
+          sourceRoleId: typeof target.get('assignedRoleId') === 'string' ? target.get('assignedRoleId') : null,
+          replacementRoleId: assignment.replacementRoleId, reason: eligibility.get('reason'),
+          previousSeatId: storedSeatId ?? null, seatReleased: targetSeatRef !== undefined,
+          loyaltyPreserved: true, actorUid: uid, requestId: assignment.requestId,
+          revision: result.revision, setupRevision: result.setupRevision,
+          recordedAt: result.recordedAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}/audit/${assignment.requestId}`), {
+          sessionId: assignment.sessionId, targetUid: assignment.targetUid,
+          replacementRoleId: assignment.replacementRoleId, actorUid: uid,
+          requestId: assignment.requestId, revision: result.revision,
+          recordedAt: result.recordedAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        writes.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'replacement-assignment',
+          payload: { actorUid: uid, requestId: assignment.requestId, revision: result.revision },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}/audit/${assignment.requestId}`), {
-      sessionId: assignment.sessionId, targetUid: assignment.targetUid,
-      replacementRoleId: assignment.replacementRoleId, actorUid: uid,
-      requestId: assignment.requestId, revision: result.revision,
-      recordedAt: result.recordedAt,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'replacement-assignment',
-      payload: { actorUid: uid, requestId: assignment.requestId, revision: result.revision },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
