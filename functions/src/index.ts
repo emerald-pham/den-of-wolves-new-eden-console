@@ -6058,6 +6058,7 @@ type DomainWriter = {
   ): unknown;
   update(reference: DocumentReference, fields: FirebaseFirestore.DocumentData): unknown;
   delete(reference: DocumentReference): unknown;
+  create(reference: DocumentReference, fields: FirebaseFirestore.DocumentData): unknown;
 };
 
 /** Collect a domain step's writes for the command-receipt module to apply. */
@@ -6072,6 +6073,7 @@ function recordCommandWrites(): DomainWriter & { readonly writes: readonly Comma
     }),
     update: (reference, fields) => writes.push({ kind: 'update', reference, fields }),
     delete: (reference) => writes.push({ kind: 'delete', reference }),
+    create: (reference, fields) => writes.push({ kind: 'create', reference, fields }),
   };
 }
 

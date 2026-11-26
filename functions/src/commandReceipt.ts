@@ -76,7 +76,7 @@ export interface CommandReceiptTransaction {
   set(reference: unknown, fields: Fields, options?: { merge: boolean } | { mergeFields: string[] }): unknown;
   update(reference: unknown, fields: Fields): unknown;
   delete(reference: unknown): unknown;
-  /** Required only by an action that writes its receipt with create semantics. */
+  /** Required only by an action that writes its receipt, or a domain document, with create semantics. */
   create?(reference: unknown, fields: Fields): unknown;
 }
 
@@ -92,7 +92,9 @@ export type CommandWrite =
    */
   | Readonly<{ kind: 'set'; reference: unknown; fields: Fields; merge?: true; mergeFields?: readonly string[] }>
   | Readonly<{ kind: 'update'; reference: unknown; fields: Fields }>
-  | Readonly<{ kind: 'delete'; reference: unknown }>;
+  | Readonly<{ kind: 'delete'; reference: unknown }>
+  /** Refuses, at commit, a document another writer stored after this transaction read it. */
+  | Readonly<{ kind: 'create'; reference: unknown; fields: Fields }>;
 
 /** The committed attribution an audit records: the original revision, role and phase. */
 export type CommandAuditBinding = Readonly<{
@@ -506,7 +508,10 @@ function applyWrites(tx: CommandReceiptTransaction, writes: readonly CommandWrit
       else if (write.mergeFields) tx.set(write.reference, write.fields, { mergeFields: [...write.mergeFields] });
       else tx.set(write.reference, write.fields);
     } else if (write.kind === 'update') tx.update(write.reference, write.fields);
-    else tx.delete(write.reference);
+    else if (write.kind === 'create') {
+      if (!tx.create) throw new Error('A create write needs a transaction that can create documents.');
+      tx.create(write.reference, write.fields);
+    } else tx.delete(write.reference);
   }
 }
 
