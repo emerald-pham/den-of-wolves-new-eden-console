@@ -6183,6 +6183,11 @@ body {
     overflow-y: visible;
   }
   .console-workspace__telemetry { grid-template-columns: 1fr; }
+  /* A long word at enlarged text wraps instead of widening the clipped frame;
+     short jump-drive readings keep their width beside the wrapping labels. */
+  .console-workspace { overflow-wrap: anywhere; }
+  .jump-drive__mode,
+  .jump-drive__power-label strong { flex-shrink: 0; }
   .aegis-maintenance > ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .aegis-maintenance__checks { grid-template-columns: 1fr; }
 }
@@ -6322,6 +6327,20 @@ body {
 @media (min-width: 1400px) {
   .maintenance-systems { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
   .maintenance-systems__cycle .aegis-system-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Enlarged text on phones: nested console gutters and coordinate digits stop
+   growing past their default-text size, so larger words and controls get the
+   width. At the default 16px root each min() equals the original rem value. */
+@media (max-width: 42rem) {
+  .ship-console { padding-inline: clamp(min(1rem, 16px), 5vw, 4rem); }
+  .ship-console .ship-console__identity { padding: clamp(min(1rem, 16px), 3vw, 1.75rem); }
+  .maintenance-systems { padding: min(0.75rem, 12px); }
+  .aegis-system,
+  .aegis-craft,
+  .aegis-doctrine,
+  .jump-drive { padding: min(0.8rem, 12.8px); }
+  .jump-drive__digit-bank { grid-template-columns: repeat(4, minmax(min(2.6rem, 44px), 1fr)); }
 }
 
 .maintenance-controls {
