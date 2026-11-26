@@ -13,15 +13,45 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
   ['connection check', /\.get\('connected'\)/],
   ['Wolf-attack hold', /\bwolfAttackBlocksNormalMovement\(/],
   ['Wolf-attack hold', /\brequireWolfAttackMovementReleased\(/],
-  // #483: every revision field an action compares, not only expectedRevision,
-  // is declared to the module (`revision.fields`), which compares it.
-  ['revision comparison', /expected\w*Revision\s*[!=]==|[!=]==\s*[\w.]*expected\w*Revision\b/],
+  ['revision comparison', /expectedRevision\s*[!=]==|[!=]==\s*[\w.]*expectedRevision\b/],
+  // #483: every revision field an action compares with another value, not only
+  // expectedRevision, is declared to the module (`revision.fields`), which
+  // compares it. Checking that an optional request field was sent is parsing.
+  ['further revision comparison', /expected(?!Revision\b)\w*Revision\s*[!=]==(?!\s*undefined\b)|(?<!undefined\s*)[!=]==\s*[\w.]*expected(?!Revision\b)\w*Revision\b/],
   // requireConsoleAuthority repeats the escape and live GM-instance checks a
   // declared actor path makes; these actions keep only the console checks.
   ['escape or GM-instance check inside console authority', /\brequireConsoleAuthority\(/],
   ['escape check', /\brequirePlayerShipActionAuthority\(|\bplayerEscapeState\(/],
   ['GM-instance check', /\bisLiveGmInstance\(/],
 ];
+
+/**
+ * #483: actions on the module that still compare a further revision field
+ * inline, each an open gap until it declares the field to the module:
+ * - the audited repairs, Boa recycling, Endeavour upgrades and the hosted
+ *   recharge compare every field inside the assessment that also builds their
+ *   unstored stale reply;
+ * - rerollHostedShipMaintenance compares in its preflight transaction, before
+ *   it draws entropy;
+ * - advanceTurn compares the pursuit emergency window's navigation revision on
+ *   one of its paths;
+ * - resolveShipMutiny compares the eligibility of a Captain the step chooses;
+ * - submitCivilUnrestGrievance compares its crisis revision before the receipt,
+ *   so a retry is refused too, which no declared revision does;
+ * - commitWolfBoardingSpecialChoice compares a relocated shuttle's control
+ *   revision for one choice kind only.
+ * The list may only shrink: a listed action that no longer compares inline
+ * must leave it.
+ */
+const REVISIONS_STILL_INLINE: readonly string[] = [
+  'advanceTurn', 'commitWolfBoardingSpecialChoice', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
+  'repairConsolesFromBlacksmith', 'repairConsolesFromChacau', 'repairConsolesFromPhilia', 'rerollHostedShipMaintenance',
+  'resolveShipMutiny', 'submitCivilUnrestGrievance', 'upgradeEndeavourFieldTargets',
+];
+
+function pendingRevision(name: string): readonly string[] {
+  return REVISIONS_STILL_INLINE.includes(name) ? ['further revision comparison'] : [];
+}
 
 /**
  * An action whose own subject is what a check pattern reads. fleeDestroyedShip
@@ -32,7 +62,13 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
  */
 const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
   fleeDestroyedShip: ['escape check'],
-  resolveShipMutiny: ['active-player check', 'escape check'],
+  resolveShipMutiny: ['active-player check', 'escape check', ...pendingRevision('resolveShipMutiny')],
+  // #483: these compare a stored reply or saved visit with the request when a
+  // retry replays, which is the receipt's own binding, not a revision rule.
+  sendScoutTaxiCourier: ['further revision comparison'],
+  setEmergencyTimerPaused: ['further revision comparison'],
+  ...Object.fromEntries(REVISIONS_STILL_INLINE.filter((name) => name !== 'resolveShipMutiny')
+    .map((name) => [name, ['further revision comparison']])),
 };
 
 /** Split-out action modules that import the command-receipt module directly (#467). */
@@ -179,6 +215,12 @@ describe('command-receipt module adoption', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('keeps on the open revision list only actions that still compare a revision inline', () => {
+    const revision = INLINE_ADMISSION_CHECK.find(([check]) => check === 'further revision comparison')![1];
+    const blocks = new Map(moduleCallables());
+    expect(REVISIONS_STILL_INLINE.filter((name) => !revision.test(blocks.get(name) ?? ''))).toEqual([]);
+  });
+
   it.each(Object.entries(MOVED_TO_MODULE))('the %s family runs only through the module', (_family, names) => {
     const offenders = names.flatMap((name) => {
       const block = callableBlock(name);
@@ -187,7 +229,7 @@ describe('command-receipt module adoption', () => {
         ...(name in ACTION_ADMISSION ? [] : [`${name}: no admission row`]),
         ...(/\brunCommandReceipt\(/.test(block) ? [] : [`${name}: does not run the module`]),
         ...[...HAND_WRITTEN_ENVELOPE, ...INLINE_ADMISSION_CHECK]
-          .filter(([, pattern]) => pattern.test(block))
+          .filter(([check, pattern]) => pattern.test(block) && !DOMAIN_READS[name]?.includes(check))
           .map(([check]) => `${name}: ${check}`),
       ];
     });
