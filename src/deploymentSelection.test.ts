@@ -253,6 +253,20 @@ describe('Functions deployment selection from the import graph', () => {
     }
   });
 
+  // #553 re-review R1: a tip whose entrypoint is gone or empty would otherwise
+  // plan the deletion of every deployed Function.
+  it('refuses an automatic release whose tip entrypoint exports no Function while the baseline exported some', () => {
+    for (const [label, entrypoint] of [['missing', null], ['empty', ''], ['comment-only', '// moved to main.ts\n']] as const) {
+      const after = withChanges({ 'functions/src/index.ts': entrypoint });
+      expect(() => deploymentPlan({
+        before: 'base', after: 'candidate', targets: ['hosting', 'functions'],
+        files: changedFiles(BASE_TREE, after),
+        sourceAtRevision: (revision, file) => (revision === 'candidate' ? after : BASE_TREE)[file] ?? '',
+        isAncestor: () => false,
+      }), label).toThrow(/exports no Function/);
+    }
+  });
+
   it('fails closed with an explanation when a changed module has a shape it cannot attribute', () => {
     const lazyImport = withChanges({
       'functions/src/cargo.ts': `import { clamp } from './math';
