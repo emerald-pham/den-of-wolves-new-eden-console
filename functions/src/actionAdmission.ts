@@ -220,6 +220,17 @@ export const ACTION_ADMISSION = {
       'decision path (a missing value fails that comparison); phase timer override must be ' +
       'confirmed.',
   },
+  advanceWolfAttackLifecycle: {
+    actor: [],
+    trigger: 'document-write',
+    wolfAttack: { exception: 'It is the attack\'s own continuation: it runs only while an attack is declared ' +
+      'with airspace locked, and does nothing otherwise.' },
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Runs on each write of the session\'s Wolf attack state; re-reads the session and attack in its ' +
+      'transaction and advances a step only while the attack\'s turn and revision match the live session in its ' +
+      'restricted airspace phase with no timer pause, otherwise it changes nothing.',
+  },
   advanceWolfAttackToLongRange: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: { exception: 'Requires a declared attack in its targeting step (reasoned recovery ' +
@@ -401,6 +412,16 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Any named target must be an active player-role record.',
+  },
+  automaticallyResolveScoutRequest: {
+    actor: [],
+    trigger: 'document-write',
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Runs once when a scout request is created; resolves it only while the session is active, the ' +
+      'request\'s committed player receipt matches it exactly and its resolution plan still matches the current ' +
+      'cycle, cadence and fleet groups, otherwise it refuses and retries.',
   },
   beginOpenAirspacePhase: {
     actor: [['active-player']],
