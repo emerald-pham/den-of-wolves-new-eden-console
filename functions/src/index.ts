@@ -20025,7 +20025,7 @@ export const kickPlayer = onCall(async (request) => {
       actor: { uid, player: caller, facilitatorInstance: instance, now: checkedAt },
       denialWording: LIVE_GM_INSTANCE_WORDING,
       preconditions: () => {
-        if (!playerRecordMeets(['active-player'], target, checkedAt)) {
+        if (!isActiveSessionMember(target, checkedAt)) {
           throw commandError('failed-precondition', 'That player is no longer connected.', 'conflict');
         }
         if (target.get('role') === 'gm') {
