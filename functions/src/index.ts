@@ -31420,116 +31420,159 @@ export const commitWolfRangeSupportActionChoice = onCall<{
   };
   const result = await db.runTransaction(async (tx: Transaction): Promise<WolfRangeSupportChoiceResult> => {
     const attackRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
-    const receiptRef = commandReceiptRef(sessionId, requestId);
     const auditRef = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/${requestId}`);
-    const [session, player, attack, receipt, audit, players, fleetGroups] = await Promise.all([
+    const [session, player, attack, players, fleetGroups] = await Promise.all([
       tx.get(db.doc(`sessions/${sessionId}`)), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-      tx.get(attackRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(attackRef),
       tx.get(db.collection(`sessions/${sessionId}/players`)), tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireWolfRangeSupportActor(session, player, uid, players.docs, sourceId);
-    const actorHostShipId = wolfRangeSupportActorHost(session, uid, sourceId);
-    const actorGroupId = currentPlayerFleetGroupId(player);
-    const actorGroupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${actorGroupId}`));
-    const actorGroup = actorGroupSnapshot.exists ? fleetGroupRecord(actorGroupSnapshot.data()) : undefined;
-    if (!actorGroup || actorGroup.id !== actorGroupId || !actorGroup.vesselIds.includes(actorHostShipId) ||
-        fleetGroupMemberShipId([actorGroup], uid, actorGroupId) !== actorHostShipId) {
-      throw new HttpsError('permission-denied', 'The current support holder must remain aboard the source host.');
-    }
     const actorRoleId = sourceId === 'highwall' ? 'icebreaker-miner'
       : sourceId === 'boa' ? 'capybara-recycler' : 'gorgoneion-captain';
-    const currentControlRevision = sourceId === 'highwall' || sourceId === 'boa'
-      ? wolfRangeSupportShuttleHost(session, sourceId, actorRoleId).controlRevision : undefined;
-    const replay = replayBoundCommand(receipt, fingerprint, isWolfRangeSupportChoiceResult, 'Wolf range support choice');
-    if (replay && (sessionTurn(session.get('currentTurn')) !== replay.turn || attack.get('turn') !== replay.turn)) {
-      throw commandError('failed-precondition', 'The saved support choice belongs to an earlier attack cycle.', 'stale-revision');
-    }
-    const savedChoice = replay ? wolfRangeSupportChoiceValue(attack, range, sourceId) : undefined;
-    if (replay && (!isRecord(savedChoice) || savedChoice.type !== 'wolf-range-support-action-choice' ||
-        savedChoice.status !== 'committed' || savedChoice.sourceId !== sourceId || savedChoice.range !== range ||
-        savedChoice.attackId !== replay.attackId || savedChoice.turn !== replay.turn ||
-        savedChoice.revision !== replay.revision || savedChoice.actorUid !== uid ||
-        savedChoice.actorRoleId !== actorRoleId || savedChoice.requestId !== requestId ||
-        savedChoice.choice !== replay.choiceStatus || savedChoice.hostShipId !== actorHostShipId ||
-        savedChoice.controlRevision !== currentControlRevision)) {
-      throw commandError('failed-precondition', 'The saved support choice no longer matches current source authority.', 'stale-revision');
-    }
-    if (replay && (replay.sessionId !== sessionId || replay.requestId !== requestId ||
-        replay.attackId !== attack.get('attackId') || replay.turn !== raw.expectedTurn ||
-        replay.revision !== (raw.expectedRevision as number) + 1 || replay.range !== range ||
-        replay.sourceId !== sourceId || replay.choiceStatus !== (raw.use ? 'used' : 'passed') ||
-        replay.actionCount !== (raw.use ? 1 : 0))) {
-      throw commandError('failed-precondition', 'The saved support receipt is malformed.', 'conflict');
-    }
-    if (replay) return { ...replay, status: 'replayed' };
-    if (audit.exists) rejectLegacyEventReplay('Wolf range support choice');
-    const inputs = requireWolfRangeState(session, attack, range);
-    if (raw.expectedTurn !== inputs.turn || raw.expectedRevision !== inputs.revision) {
-      throw commandError('failed-precondition', 'The support choice is stale. Refresh the current attack.', 'stale-revision');
-    }
-    const availability = wolfRangeSupportAvailability({ session, attack, players: players.docs,
-      fleetGroups: fleetGroups.docs, range, turn: inputs.turn, roster: inputs.roster,
-      ring: inputs.receipt.ring, sourceId });
-    if (!availability.applicable || !availability.ownerUid || availability.ownerUid !== uid) {
-      throw new HttpsError('permission-denied', 'The current assigned support holder is required.');
-    }
-    if (availability.hostShipId !== actorHostShipId) {
-      throw new HttpsError('permission-denied', 'The support source changed hosts. Refresh the current range choice.');
-    }
-    const previous = wolfRangeSupportChoiceValue(attack, range, sourceId);
-    if (previous !== undefined) throw commandError('failed-precondition', 'This source has already chosen for the current range.', 'conflict');
-    if (raw.use === true && !availability.actionAvailable) {
-      throw commandError('failed-precondition', 'The selected support action is not currently available.', 'conflict');
-    }
-    let targetInstanceId: string | undefined;
-    if (sourceId === 'boa' && raw.use === true) {
-      const index = Number((targetContactId as string).slice('contact-'.length)) - 1;
-      const legal = new Set(wolfRangeFixedTargetInstanceIds(range, inputs.roster));
-      targetInstanceId = inputs.roster[index]?.instanceId;
-      if (!targetInstanceId || !legal.has(targetInstanceId)) {
-        throw commandError('failed-precondition', 'Choose an available opaque Boa target.', 'conflict');
+    const holderRefusal = 'The connected current shuttle holder is required.';
+    let actorHostShipId = '';
+    let currentControlRevision: number | undefined;
+    const rangeInputs = () => requireWolfRangeState(session, attack, range);
+    const staleChoice = () => commandError('failed-precondition', 'The support choice is stale. Refresh the current attack.', 'stale-revision');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'commitWolfRangeSupportActionChoice',
+        ...(sourceId === 'gorgoneion-missile-array'
+          ? gorgoneionCaptainAdmission(uid, player, 'The current Gorgoneion Captain replacement is required.')
+          : {
+            actor: {
+              uid,
+              player,
+              // The Gorgoneion path declares no escape refusal, so an escaping
+              // shuttle holder never holds the console through it.
+              consoleHolderUid: player.get('activeConsoleRoleId') === actorRoleId &&
+                sessionActiveRoleIds(session).includes(actorRoleId) && player.get('escapeState') == null ? uid : undefined,
+              now: new Date(),
+            },
+            denialWording: {
+              ...politicsActorWording(holderRefusal, ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role']),
+              'not-console-holder': 'Open the current source console before choosing this range action.',
+            },
+          }),
+        authorize: async () => {
+          if (sourceId === 'gorgoneion-missile-array') requireCurrentWolfForceFieldCaptain(player, uid, players);
+          else requirePlayerReplacementSettled(player);
+          actorHostShipId = wolfRangeSupportActorHost(session, uid, sourceId);
+          const actorGroupId = currentPlayerFleetGroupId(player);
+          const actorGroupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${actorGroupId}`));
+          const actorGroup = actorGroupSnapshot.exists ? fleetGroupRecord(actorGroupSnapshot.data()) : undefined;
+          if (!actorGroup || actorGroup.id !== actorGroupId || !actorGroup.vesselIds.includes(actorHostShipId) ||
+              fleetGroupMemberShipId([actorGroup], uid, actorGroupId) !== actorHostShipId) {
+            throw new HttpsError('permission-denied', 'The current support holder must remain aboard the source host.');
+          }
+          currentControlRevision = sourceId === 'highwall' || sourceId === 'boa'
+            ? wolfRangeSupportShuttleHost(session, sourceId, actorRoleId).controlRevision : undefined;
+        },
+        // The declared attack at the requested range step.
+        wolfAttackException: () => { rangeInputs(); },
+        revision: {
+          get current() { return rangeInputs().revision; },
+          stale: (): never => { throw staleChoice(); },
+        },
+      },
+      fingerprint,
+      label: 'Wolf range support choice',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isWolfRangeSupportChoiceResult,
+      // A legacy audit without its receipt is an unbound command.
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<WolfRangeSupportChoiceResult> => {
+        const inputs = rangeInputs();
+        // The turn is this action's second revision field.
+        if (raw.expectedTurn !== inputs.turn) throw staleChoice();
+        const availability = wolfRangeSupportAvailability({ session, attack, players: players.docs,
+          fleetGroups: fleetGroups.docs, range, turn: inputs.turn, roster: inputs.roster,
+          ring: inputs.receipt.ring, sourceId });
+        if (!availability.applicable || !availability.ownerUid || availability.ownerUid !== uid) {
+          throw new HttpsError('permission-denied', 'The current assigned support holder is required.');
+        }
+        if (availability.hostShipId !== actorHostShipId) {
+          throw new HttpsError('permission-denied', 'The support source changed hosts. Refresh the current range choice.');
+        }
+        const previous = wolfRangeSupportChoiceValue(attack, range, sourceId);
+        if (previous !== undefined) throw commandError('failed-precondition', 'This source has already chosen for the current range.', 'conflict');
+        if (raw.use === true && !availability.actionAvailable) {
+          throw commandError('failed-precondition', 'The selected support action is not currently available.', 'conflict');
+        }
+        let targetInstanceId: string | undefined;
+        if (sourceId === 'boa' && raw.use === true) {
+          const index = Number((targetContactId as string).slice('contact-'.length)) - 1;
+          const legal = new Set(wolfRangeFixedTargetInstanceIds(range, inputs.roster));
+          targetInstanceId = inputs.roster[index]?.instanceId;
+          if (!targetInstanceId || !legal.has(targetInstanceId)) {
+            throw commandError('failed-precondition', 'Choose an available opaque Boa target.', 'conflict');
+          }
+        }
+        const currentStep = attack.get('currentStep');
+        if (currentStep !== range || wolfRangeDecisionValue(attack, range) !== undefined) {
+          throw commandError('failed-precondition', 'The current range is already resolving.', 'invalid-phase');
+        }
+        const nextRevision = inputs.revision + 1;
+        const choice: WolfRangeSupportChoiceRecord = {
+          type: 'wolf-range-support-action-choice', status: 'committed', sourceId, range,
+          turn: inputs.turn, attackId: String(attack.get('attackId')), revision: nextRevision,
+          actorUid: uid, actorRoleId: availability.actorRoleId, requestId,
+          choice: raw.use ? 'used' : 'passed', hostShipId: availability.hostShipId!,
+          ...(availability.controlRevision === undefined ? {} : { controlRevision: availability.controlRevision }),
+          ...(targetInstanceId ? { targetInstanceId } : {}),
+          ...(sourceId === 'boa' && raw.use ? { scrapBefore: availability.scrapAvailable } : {}),
+        };
+        const allChoices = isRecord(attack.get('rangeSupportChoices')) ? attack.get('rangeSupportChoices') as Record<string, unknown> : {};
+        const rangeChoices = isRecord(allChoices[range]) ? allChoices[range] as Record<string, unknown> : {};
+        const committed: WolfRangeSupportChoiceResult = {
+          status: 'committed', type: 'wolf-range-support-action-choice', sessionId, requestId,
+          attackId: choice.attackId, turn: inputs.turn, revision: nextRevision, range, sourceId,
+          choiceStatus: choice.choice, actionCount: choice.choice === 'used' ? 1 : 0,
+        };
+        tx.update(attackRef, { revision: nextRevision,
+          rangeSupportChoices: { ...allChoices, [range]: { ...rangeChoices, [sourceId]: choice } },
+          updatedAt: FieldValue.serverTimestamp() });
+        if (sourceId === 'boa' && targetInstanceId) {
+          const cargoRoot = session.get('shuttleCargo');
+          const cargo = isRecord(cargoRoot) ? cargoRoot : {};
+          const rawBoa = cargo.boa;
+          const boaCargo = parseBoaScrapCargo(rawBoa);
+          if (!boaCargo || (boaCargo.scrap ?? 0) < 1) {
+            throw commandError('failed-precondition', 'Boa needs one Scrap for this range action.', 'conflict');
+          }
+          tx.update(db.doc(`sessions/${sessionId}`), { 'shuttleCargo.boa.scrap': (boaCargo.scrap ?? 0) - 1,
+            updatedAt: FieldValue.serverTimestamp() });
+        }
+        tx.set(auditRef, { ...choice, targetContactId: targetContactId ?? null,
+          deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: committed, writes: [] };
+      },
+    });
+    if (outcome === 'replayed') {
+      // A replay still answers only for the current attack and current source authority.
+      if (sessionTurn(session.get('currentTurn')) !== reply.turn || attack.get('turn') !== reply.turn) {
+        throw commandError('failed-precondition', 'The saved support choice belongs to an earlier attack cycle.', 'stale-revision');
       }
-    }
-    const currentStep = attack.get('currentStep');
-    if (currentStep !== range || wolfRangeDecisionValue(attack, range) !== undefined) {
-      throw commandError('failed-precondition', 'The current range is already resolving.', 'invalid-phase');
-    }
-    const nextRevision = inputs.revision + 1;
-    const choice: WolfRangeSupportChoiceRecord = {
-      type: 'wolf-range-support-action-choice', status: 'committed', sourceId, range,
-      turn: inputs.turn, attackId: String(attack.get('attackId')), revision: nextRevision,
-      actorUid: uid, actorRoleId: availability.actorRoleId, requestId,
-      choice: raw.use ? 'used' : 'passed', hostShipId: availability.hostShipId!,
-      ...(availability.controlRevision === undefined ? {} : { controlRevision: availability.controlRevision }),
-      ...(targetInstanceId ? { targetInstanceId } : {}),
-      ...(sourceId === 'boa' && raw.use ? { scrapBefore: availability.scrapAvailable } : {}),
-    };
-    const allChoices = isRecord(attack.get('rangeSupportChoices')) ? attack.get('rangeSupportChoices') as Record<string, unknown> : {};
-    const rangeChoices = isRecord(allChoices[range]) ? allChoices[range] as Record<string, unknown> : {};
-    const committed: WolfRangeSupportChoiceResult = {
-      status: 'committed', type: 'wolf-range-support-action-choice', sessionId, requestId,
-      attackId: choice.attackId, turn: inputs.turn, revision: nextRevision, range, sourceId,
-      choiceStatus: choice.choice, actionCount: choice.choice === 'used' ? 1 : 0,
-    };
-    tx.update(attackRef, { revision: nextRevision,
-      rangeSupportChoices: { ...allChoices, [range]: { ...rangeChoices, [sourceId]: choice } },
-      updatedAt: FieldValue.serverTimestamp() });
-    if (sourceId === 'boa' && targetInstanceId) {
-      const cargoRoot = session.get('shuttleCargo');
-      const cargo = isRecord(cargoRoot) ? cargoRoot : {};
-      const rawBoa = cargo.boa;
-      const boaCargo = parseBoaScrapCargo(rawBoa);
-      if (!boaCargo || (boaCargo.scrap ?? 0) < 1) {
-        throw commandError('failed-precondition', 'Boa needs one Scrap for this range action.', 'conflict');
+      const savedChoice = wolfRangeSupportChoiceValue(attack, range, sourceId);
+      if (!isRecord(savedChoice) || savedChoice.type !== 'wolf-range-support-action-choice' ||
+          savedChoice.status !== 'committed' || savedChoice.sourceId !== sourceId || savedChoice.range !== range ||
+          savedChoice.attackId !== reply.attackId || savedChoice.turn !== reply.turn ||
+          savedChoice.revision !== reply.revision || savedChoice.actorUid !== uid ||
+          savedChoice.actorRoleId !== actorRoleId || savedChoice.requestId !== requestId ||
+          savedChoice.choice !== reply.choiceStatus || savedChoice.hostShipId !== actorHostShipId ||
+          savedChoice.controlRevision !== currentControlRevision) {
+        throw commandError('failed-precondition', 'The saved support choice no longer matches current source authority.', 'stale-revision');
       }
-      tx.update(db.doc(`sessions/${sessionId}`), { 'shuttleCargo.boa.scrap': (boaCargo.scrap ?? 0) - 1,
-        updatedAt: FieldValue.serverTimestamp() });
+      if (reply.sessionId !== sessionId || reply.requestId !== requestId ||
+          reply.attackId !== attack.get('attackId') || reply.turn !== raw.expectedTurn ||
+          reply.revision !== (raw.expectedRevision as number) + 1 || reply.range !== range ||
+          reply.sourceId !== sourceId || reply.choiceStatus !== (raw.use ? 'used' : 'passed') ||
+          reply.actionCount !== (raw.use ? 1 : 0)) {
+        throw commandError('failed-precondition', 'The saved support receipt is malformed.', 'conflict');
+      }
+      return { ...reply, status: 'replayed' } as WolfRangeSupportChoiceResult;
     }
-    tx.set(auditRef, { ...choice, targetContactId: targetContactId ?? null,
-      deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result: committed, createdAt: FieldValue.serverTimestamp() });
-    return committed;
+    return reply;
   });
   await reconcileWolfAttackProgress(sessionId);
   return result;
@@ -31643,6 +31686,28 @@ function wolfForceFieldChoiceAtDeclaration(
     status: 'pending', turn, revision, configuredCaptainUid: captainUid,
     hostShipId: gorgoneion.hostShipId, dockingRevision: gorgoneion.dockingRevision,
     fleetGroupId: groupId, determinedAt,
+  };
+}
+
+/**
+ * The declared console-holder admission for the Gorgoneion Captain
+ * replacement: the caller holds the Captain replacement with none pending.
+ * Players keep the Captain refusal they already know.
+ */
+function gorgoneionCaptainAdmission(uid: string, player: DocumentSnapshot, missingPlayer: string) {
+  const refusal = 'The current Gorgoneion Captain replacement is required.';
+  return {
+    actor: {
+      uid,
+      player,
+      consoleHolderUid: player.get('replacementRoleId') === 'gorgoneion-captain' &&
+        player.get('replacementStatus') == null ? uid : undefined,
+      now: new Date(),
+    },
+    denialWording: {
+      ...politicsActorWording(refusal, POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
+      'missing-player': missingPlayer,
+    },
   };
 }
 
@@ -31839,7 +31904,6 @@ export const commitWolfForceFieldChoice = onCall<{
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
   const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
   const playersRef = db.collection(`sessions/${sessionId}/players`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/${requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'commit-wolf-force-field-choice', sessionId, requestId, actorUid: uid,
@@ -31848,61 +31912,85 @@ export const commitWolfForceFieldChoice = onCall<{
   };
   const committedAt = new Date().toISOString();
   return db.runTransaction(async (tx: Transaction): Promise<WolfForceFieldChoiceResult> => {
-    const [session, player, state, receipt, players] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(receiptRef), tx.get(playersRef),
+    const [session, player, state, players] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(playersRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!player.exists) throw new HttpsError('permission-denied', 'Join the session first.');
-    requireCurrentWolfForceFieldCaptain(player, uid, players);
-    const groupId = currentPlayerFleetGroupId(player);
-    const groupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-    const replay = replayBoundCommand(receipt, fingerprint, isWolfForceFieldChoiceResult, 'Wolf Force Field choice');
-    if (replay) {
+    let groupSnapshot: DocumentSnapshot | undefined;
+    let choiceView: WolfForceFieldChoiceView | undefined;
+    const currentView = (): WolfForceFieldChoiceView => {
+      if (choiceView) return choiceView;
+      const read = wolfForceFieldChoiceViewInputs(sessionId, session, player, uid, groupSnapshot!, state);
+      if (read.type !== 'wolf-force-field-choice-view') {
+        throw commandError('failed-precondition', 'The projector is unavailable for this attack.', 'invalid-phase');
+      }
+      return choiceView = read;
+    };
+    const staleChoice = () => commandError('failed-precondition', 'The Force Field choice is stale. Refresh the current attack.', 'stale-revision');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'commitWolfForceFieldChoice',
+        ...gorgoneionCaptainAdmission(uid, player, 'Join the session first.'),
+        authorize: async () => {
+          requireCurrentWolfForceFieldCaptain(player, uid, players);
+          groupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+        },
+        // The declared attack at its targeting step with the projector open.
+        wolfAttackException: () => { currentView(); },
+        revision: {
+          get current() { return currentView().revision; },
+          stale: (): never => { throw staleChoice(); },
+        },
+      },
+      fingerprint,
+      label: 'Wolf Force Field choice',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isWolfForceFieldChoiceResult,
+      step: (): CommandStepResult<WolfForceFieldChoiceResult> => {
+        const view = currentView();
+        // The turn is this action's second revision field.
+        if (raw.expectedTurn !== view.turn) throw staleChoice();
+        if (view.choiceStatus !== 'pending') {
+          throw commandError('failed-precondition', 'The Captain has already committed this Force Field choice.', 'conflict');
+        }
+        if (requestedTarget !== null && !view.targetShipIds.includes(requestedTarget)) {
+          throw commandError('failed-precondition', 'Choose a live target in the current Captain group.', 'conflict');
+        }
+        const choiceStatus = requestedTarget === null ? 'passed' as const : 'selected' as const;
+        const nextRevision = view.revision + 1;
+        const result: WolfForceFieldChoiceResult = {
+          status: 'committed', type: 'wolf-force-field-choice', sessionId, requestId,
+          turn: view.turn, revision: nextRevision, targetShipId: requestedTarget,
+          choiceStatus, currentStep: 'targeting',
+        };
+        tx.update(stateRef, {
+          revision: nextRevision,
+          forceFieldChoice: {
+            ...(state.get('forceFieldChoice') as Record<string, unknown>),
+            status: choiceStatus, revision: nextRevision, targetShipId: requestedTarget,
+            actorUid: uid, requestId, committedAt,
+          },
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          type: 'wolf-force-field-choice', turn: view.turn, revision: nextRevision,
+          actorUid: uid, actorRoleId: 'gorgoneion-captain', requestId,
+          hostShipId: view.hostShipId, dockingRevision: view.dockingRevision,
+          fleetGroupId: view.fleetGroupId, targetShipId: requestedTarget,
+          choiceStatus, deadlineAt: view.deadlineAt, createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    if (outcome === 'replayed') {
+      // A replay never bypasses a Captain, group, host or docking change.
       const savedChoice = state.get('forceFieldChoice');
       if (!state.exists || state.get('type') !== 'wolf-attack-state' || !isRecord(savedChoice)) {
         throw commandError('failed-precondition', 'The saved Force Field context is unavailable.', 'conflict');
       }
-      requireWolfForceFieldCaptainContext(session, player, uid, groupSnapshot, savedChoice, replay.turn);
-      return replay;
+      requireWolfForceFieldCaptainContext(session, player, uid, groupSnapshot!, savedChoice, reply.turn);
     }
-    const view = wolfForceFieldChoiceViewInputs(sessionId, session, player, uid, groupSnapshot, state);
-    if (view.type !== 'wolf-force-field-choice-view') {
-      throw commandError('failed-precondition', 'The projector is unavailable for this attack.', 'invalid-phase');
-    }
-    if (raw.expectedTurn !== view.turn || raw.expectedRevision !== view.revision) {
-      throw commandError('failed-precondition', 'The Force Field choice is stale. Refresh the current attack.', 'stale-revision');
-    }
-    if (view.choiceStatus !== 'pending') {
-      throw commandError('failed-precondition', 'The Captain has already committed this Force Field choice.', 'conflict');
-    }
-    if (requestedTarget !== null && !view.targetShipIds.includes(requestedTarget)) {
-      throw commandError('failed-precondition', 'Choose a live target in the current Captain group.', 'conflict');
-    }
-    const choiceStatus = requestedTarget === null ? 'passed' as const : 'selected' as const;
-    const nextRevision = view.revision + 1;
-    const result: WolfForceFieldChoiceResult = {
-      status: 'committed', type: 'wolf-force-field-choice', sessionId, requestId,
-      turn: view.turn, revision: nextRevision, targetShipId: requestedTarget,
-      choiceStatus, currentStep: 'targeting',
-    };
-    tx.update(stateRef, {
-      revision: nextRevision,
-      forceFieldChoice: {
-        ...(state.get('forceFieldChoice') as Record<string, unknown>),
-        status: choiceStatus, revision: nextRevision, targetShipId: requestedTarget,
-        actorUid: uid, requestId, committedAt,
-      },
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'wolf-force-field-choice', turn: view.turn, revision: nextRevision,
-      actorUid: uid, actorRoleId: 'gorgoneion-captain', requestId,
-      hostShipId: view.hostShipId, dockingRevision: view.dockingRevision,
-      fleetGroupId: view.fleetGroupId, targetShipId: requestedTarget,
-      choiceStatus, deadlineAt: view.deadlineAt, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 

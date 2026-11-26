@@ -580,6 +580,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Unique current Gorgoneion Captain replacement aboard the configured host; pending ' +
       'replacement refused; expectedTurn must also match; no GM path.',
     openQuestion: 'Escape state is not refused for the Gorgoneion Captain.',
+    handlerAuthorization: 'Before the receipt: the caller must be the unique current Gorgoneion ' +
+      'Captain with a current fleet group.',
   },
   commitWolfRangeActionChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -606,6 +608,9 @@ export const ACTION_ADMISSION = {
       'caller must be the server-derived support owner; expectedTurn must also match; no GM path.',
     openQuestion: 'As with the read, the Gorgoneion Missile Array path does not refuse an escape ' +
       'state while the Highwall/Boa shuttle paths do.',
+    handlerAuthorization: 'Before the receipt: the Gorgoneion path needs the unique current Captain; ' +
+      'a shuttle path refuses a pending replacement; every path must be aboard the ' +
+      'source host in its current fleet group.',
   },
   completeShuttleArrival: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
