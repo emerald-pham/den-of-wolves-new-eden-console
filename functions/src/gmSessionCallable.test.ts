@@ -810,6 +810,7 @@ describe('GM instance ownership', () => {
   });
 
   it('rejects a wrong login password without creating access state', async () => {
+    configureGmAccess();
     await expect(loginGmAccess.run(request({ password: 'not-the-password' })))
       .rejects.toMatchObject({ code: 'permission-denied' });
     expect(read('gmAccess/u1')).toBeUndefined();
