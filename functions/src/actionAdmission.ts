@@ -524,9 +524,6 @@ export const ACTION_ADMISSION = {
       'cycles, so a retry outside them is refused.',
   },
   chooseBoaMissionReclamationOpportunity: {
-    // An exact retry has always replayed before any actor check, even after the
-    // Recycler disconnects or the session closes; the Recycler checks below gate
-    // a new choice only, after the receipt.
     actor: [[]],
     wolfAttack: 'allowed',
     revision: 'required',
@@ -534,6 +531,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Same Boa Recycler and Boa control holder checks as the workspace read (an active, ' +
       'non-escaping player holding Boa), for a new choice only; expectedCycle must also match and ' +
       'the opportunity must belong to the caller\'s fleet group.',
+    actorAfterReceipt: 'The current active Boa Recycler holding Boa in their fleet group, refused with the ' +
+      'permission-denied (or session, disposition and vessel refusal) its preconditions always gave; an exact ' +
+      'retry still replays after the Recycler leaves, disconnects or the session closes.',
   },
   claimGmInstance: {
     actor: [['active-player']],
