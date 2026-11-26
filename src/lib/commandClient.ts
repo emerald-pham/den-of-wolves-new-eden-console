@@ -266,9 +266,10 @@ export function commandFailureMessage(cause: unknown): string {
  * normalised copy and a ClientGuardError its client-authored copy; a failure
  * that carries a transport code becomes normalised copy, so server text never
  * reaches the player; anything else (an engine TypeError, a plain Error, a
- * value that is not an Error) gets the panel's own fallback.
+ * value that is not an Error) gets the panel's own fallback, or the unknown
+ * command guidance when the panel names none.
  */
-export function caughtErrorMessage(cause: unknown, fallback: string): string {
+export function caughtErrorMessage(cause: unknown, fallback: string = commandErrorGuidance('unknown')): string {
   if (cause instanceof CommandFailure || cause instanceof ClientGuardError) return cause.message;
   if (typeof cause === 'object' && cause !== null && 'code' in cause) return normalizeCommandError(cause).message;
   return fallback;

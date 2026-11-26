@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
-import { commandErrorGuidance } from '@/lib/commandErrors';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourEcmDeviceAttempt,
@@ -143,7 +142,7 @@ export default function EndeavourEcmDevicePanel({ control }: { readonly control:
       } catch (cause) {
         // The send failed before anything was sent, for example the request id could not be minted.
         if (!retry) setPendingAttempt(null);
-        if (isCurrentScientistHolder(sessionId, uid)) setError(caughtErrorMessage(cause, commandErrorGuidance('unknown')));
+        if (isCurrentScientistHolder(sessionId, uid)) setError(caughtErrorMessage(cause));
         return;
       }
       if (outcome.kind === 'dropped' || !isCurrentScientistHolder(sessionId, uid)) return;

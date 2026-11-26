@@ -12,7 +12,6 @@ import {
 } from '@/lib/smallShipJumpService';
 import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { commandErrorGuidance } from '@/lib/commandErrors';
 import SmallShipJumpPanel from './SmallShipJumpPanel';
 
 interface SmallShipJumpWorkspaceProps {
@@ -21,8 +20,6 @@ interface SmallShipJumpWorkspaceProps {
 
 type PendingCharge = SmallShipJumpChargeCommand;
 
-/** Copy for a failure no command result normalised: client guard copy keeps its text, anything else the fallback. */
-const UNEXPECTED_FAILURE = commandErrorGuidance('unknown');
 
 function requestId(): string {
   return window.crypto.randomUUID();
@@ -43,7 +40,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
     try {
       return await commands.read(smallShipJumpWorkspaceRead(smallShipId));
     } catch (cause) {
-      return { kind: 'error' as const, error: { message: caughtErrorMessage(cause, UNEXPECTED_FAILURE) } };
+      return { kind: 'error' as const, error: { message: caughtErrorMessage(cause) } };
     }
   }, [commands, smallShipId]);
 
@@ -108,7 +105,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
         spec = smallShipJumpAction(next, command !== undefined);
       } catch (cause) {
         // Nothing was sent. Only an earlier attempt whose outcome is still unknown keeps its exact retry.
-        setError(caughtErrorMessage(cause, UNEXPECTED_FAILURE));
+        setError(caughtErrorMessage(cause));
         setPendingJump(command);
         setResultMessage(command
           ? 'The earlier result is uncertain. Retry this exact request to safely resolve its receipt.'
@@ -170,7 +167,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
       }
       await reload();
     } catch (cause) {
-      setError(caughtErrorMessage(cause, UNEXPECTED_FAILURE));
+      setError(caughtErrorMessage(cause));
       setResultMessage('The charge result is uncertain. Retry the same request to safely resolve it.');
     } finally {
       setBusy(false);
