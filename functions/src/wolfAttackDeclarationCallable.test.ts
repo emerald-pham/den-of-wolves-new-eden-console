@@ -456,6 +456,20 @@ it.each(['events/wolf-attack-wolf-declare-1', 'wolfAttackState/current/audit/wol
   },
 );
 
+it.each(['events/wolf-attack-wolf-declare-1', 'wolfAttackState/current/audit/wolf-declare-1'])(
+  'refuses a declaration whose %s record exists without its receipt before drawing any targeting dice',
+  async (record) => {
+    // #480 (risk review 3, N1): the preflight refused it before the draw, as base did.
+    put(`sessions/s1/${record}`, { type: 'wolf-attack-declared' });
+    cryptoMock.randomInt.mockClear();
+    await expect(declareWolfAttack.run(request())).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: `This Wolf attack declaration request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`,
+    });
+    expect(cryptoMock.randomInt).not.toHaveBeenCalled();
+  },
+);
+
 it('consumes only the finalized prior attack survivors once and preserves its immutable attack audit', async () => {
   const prior = resolvedPriorAttack();
   const priorSnapshot = structuredClone(prior);
