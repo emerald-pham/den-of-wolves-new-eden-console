@@ -211,7 +211,22 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Hummingbird harvest': ['rollHummingbirdHarvest', 'allocateHummingbirdHarvest'],
   'small-craft docking and maintenance': ['setSmallShipDocking', 'runSmallShipMaintenance'],
   'small-craft jump': ['jumpSmallShip'],
+  'ship maintenance and rollback': ['runMaintenance', 'rollbackMaintenance'],
+  'Voyage 33-0 maintenance and Vulcan labour': ['runVoyage33Maintenance', 'runVulcanAdditionalLabour'],
+  'shuttle control transfer': ['transferShuttleControlCommand'],
 };
+
+/**
+ * #481: actions that answer an exact retry before they draw entropy or spend a
+ * rate limit do it through the module's read-only preflight
+ * (`replayCommandReceipt`), not a hand-written receipt read and replay.
+ */
+const PREFLIGHT_THROUGH_MODULE: readonly string[] = [
+  'runMaintenance', 'rerollHostedShipMaintenance', 'runVoyage33Maintenance',
+];
+
+const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
+  .filter(([check]) => check === 'receipt reference' || check === 'receipt replay');
 
 /**
  * #483: actions whose domain step returns its writes for the command-receipt
@@ -282,6 +297,18 @@ describe('command-receipt module adoption', () => {
       if (!block) return [`${name}: not exported`];
       if (!/\brunCommandReceipt\s*[<(]/.test(block)) return [`${name}: does not run the module`];
       return DIRECT_TRANSACTION_WRITE.test(block) ? [`${name}: writes the transaction directly`] : [];
+    });
+    expect(offenders).toEqual([]);
+  });
+
+  it('answers each listed preflight retry through the module, with no hand-written receipt replay', () => {
+    const offenders = PREFLIGHT_THROUGH_MODULE.flatMap((name) => {
+      const block = callableBlock(name);
+      if (!block) return [`${name}: not exported`];
+      return [
+        ...(/\breplayCommandReceipt\s*[<(]/.test(block) ? [] : [`${name}: no module preflight`]),
+        ...HAND_WRITTEN_REPLAY.filter(([, pattern]) => pattern.test(block)).map(([check]) => `${name}: ${check}`),
+      ];
     });
     expect(offenders).toEqual([]);
   });

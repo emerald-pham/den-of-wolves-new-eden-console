@@ -1922,9 +1922,9 @@ export const ACTION_ADMISSION = {
       'role covering it), plus requireConsoleAuthority for an optional consoleRoleId; pending ' +
       'replacement refused; GM path also needs the scoped GM ship-console write grant; ' +
       'expectedCycle must equal the current turn; ship must be usable; maintenance step 4 window.',
-    handlerAuthorization: 'Before the receipt, requireMaintenanceAuthority\'s actor-admitted variant ' +
-      '(the console holder is maintenanceConsoleHolderUid): a pending replacement, the configured ' +
-      'role and replacement rules aboard the ship, the console named by consoleRoleId, a GM\'s scoped ' +
+    handlerAuthorization: 'Before the receipt, in its preflight and its commit, requireMaintenanceRoleAuthority\'s ' +
+      'actor-admitted variant (the console holder is maintenanceConsoleHolderUid): a pending replacement, the ' +
+      'configured role and replacement rules aboard the ship, the console named by consoleRoleId, a GM\'s scoped ' +
       'ship write grant and a usable ship; then expectedCycle must equal the current turn.',
   },
   rerollVipUnrest: {
@@ -2108,6 +2108,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Facilitator-only via requireFacilitatorInstance plus requireShipCounterAuthority ' +
       'gmOnly with a scoped GM ship write grant; current-turn undo entry required; Maintenance ' +
       'action phase.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.GM_SHIP_WRITE_GRANT,
   },
   rollDice: {
     actor: [['active-player']],
@@ -2155,7 +2156,11 @@ export const ACTION_ADMISSION = {
     callSite: 'Player paths: a role aboard the ship (requireShipCounterAuthority, plus ' +
       'requireConsoleAuthority for any consoleRoleId), a Joint Engineering role for that ship, or ' +
       'the Dione VIP Host replacement; GM path needs a scoped GM ship write grant; ship not in ' +
-      'mutiny; Maintenance action phase.',
+      'mutiny; Maintenance action phase. The console holder is maintenanceConsoleHolderUid. A replay ' +
+      'is answered before any die is rolled; a stale revision stores its reply with the fixed server inputs.',
+    handlerAuthorization: 'Before the receipt, requireMaintenanceRoleAuthority\'s actor-admitted variant: a ' +
+      'pending replacement, the configured role and replacement rules aboard the ship, the console named by ' +
+      'consoleRoleId, a GM\'s scoped ship write grant and a usable ship.',
   },
   runSmallShipMaintenance: {
     actor: [
@@ -2187,6 +2192,10 @@ export const ACTION_ADMISSION = {
       'action phase.',
     openQuestion: 'Player path does not require role === \'player\' (requireShipCounterAuthority ' +
       'checks only non-GM role aboard the host); escape refusal applies only when role is player.',
+    handlerAuthorization: 'Voyage 33-0\'s admission, well-formed state and docked host are checked before the ' +
+      'caller, as before. Before the receipt, the host must be a known active ship, then a crew member\'s pending ' +
+      'replacement, a usable host, the replacement rules and an active configured role aboard it; a retry is ' +
+      'admitted against the host its stored reply names. reconcileOnly admits only a verified facilitator.',
   },
   runVulcanAdditionalLabour: {
     actor: [
@@ -2199,6 +2208,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path must hold the Vulcan Captain replacement role (activeConsoleRoleId ' +
       'null; pending replacement refused by requirePlayerShipActionAuthority); GM path needs no ' +
       'scoped grant; Vulcan docked with an active host and not in mutiny; Transfer action phase.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement is refused, and Vulcan must be ' +
+      'well-formed and docked with an active fleet host.',
   },
   runWolfAgentDetectorTest: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -2589,8 +2600,11 @@ export const ACTION_ADMISSION = {
       'Coordination phase; pending replacement refused.',
   },
   transferShuttleControlCommand: {
+    // The printed owner, not the current control holder, may act; an unavailable or
+    // ambiguous owner is a failed precondition, so the handler checks the owner
+    // (handlerAuthorization) instead of a console-holder requirement.
     actor: [
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
+      ['active-player', 'player-role', 'not-escaping'],
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'allowed',
@@ -2599,8 +2613,11 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path is the shuttle\'s printed owner (owner role holder), not necessarily ' +
       'the current holder, and must not send instanceId; the target must be an active player in the ' +
       'owner\'s fleet group; Coordination phase.',
-    openQuestion: 'console-holder here means the printed owner role, not the current control ' +
-      'holder.',
+    openQuestion: 'The printed owner role, not the current control holder, is the player who may ' +
+      'transfer control.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement, a player presenting a GM ' +
+      'instance (permission-denied), an unavailable or ambiguous printed owner (failed-precondition), then a ' +
+      'player who is not that printed owner (permission-denied).',
   },
   transferVipCard: {
     actor: [['active-player', 'player-role'], ['active-player', 'verified-facilitator']],
