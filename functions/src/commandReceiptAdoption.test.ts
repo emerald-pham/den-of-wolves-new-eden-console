@@ -307,18 +307,18 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
  * listed action that no longer does either must leave it.
  */
 const STEP_WRITES_STILL_DIRECT: readonly string[] = [
-  'adjudicateFailedJump', 'admitVoyage33', 'advanceTurn', 'advanceWolfAttackToLongRange',
+  'adjudicateFailedJump', 'advanceTurn', 'advanceWolfAttackToLongRange',
   'applyWolfCommanderRangeTargetAdjustment', 'applyWolfCommanderTargetRerolls', 'assignWolfRangeTargets',
   'chooseBoaMissionReclamationOpportunity', 'clearTurnAdvanceInterstitial', 'commitPdfFighterAceCombat',
   'commitWolfBoardingDefenceChoice', 'commitWolfBoardingSpecialChoice', 'commitWolfCommanderAttackDial',
   'commitWolfEscortRangeActionChoice', 'commitWolfFighterRangeActionChoice', 'commitWolfForceFieldChoice',
-  'commitWolfRangeActionChoice', 'commitWolfRangeSupportActionChoice', 'completeShuttleArrival', 'confirmFleetPartition',
-  'confirmSetup', 'dealPrivateInitialCards', 'declareWolfAttack', 'deliverWolfCultIntelligence',
-  'evacuateShuttleSurvivorsCommand', 'finishWolfCommanderTargetingRerolls', 'fleeDestroyedShip', 'jumpShip', 'kickPlayer',
+  'commitWolfRangeActionChoice', 'commitWolfRangeSupportActionChoice', 'completeShuttleArrival',
+  'declareWolfAttack', 'deliverWolfCultIntelligence',
+  'evacuateShuttleSurvivorsCommand', 'finishWolfCommanderTargetingRerolls', 'fleeDestroyedShip', 'jumpShip',
   'moveShipToLocation', 'passWolfFighterLaunchChoice', 'resolveShipMutiny',
   'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage', 'rollHummingbirdHarvest',
   'runMaintenance', 'setEmergencyTimerPaused', 'setWolfAttackWindow',
-  'stageWolfAttackPreparation', 'startGame', 'submitCivilUnrestGrievance',
+  'stageWolfAttackPreparation', 'submitCivilUnrestGrievance',
   'submitWolfHomingBeacon', 'submitWolfIntelligence', 'submitWolfSupplySabotage', 'activateEndeavourEcmDevice',
 ];
 
