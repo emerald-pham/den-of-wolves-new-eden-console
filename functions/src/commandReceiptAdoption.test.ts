@@ -28,9 +28,8 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
 /**
  * #483: actions on the module that still compare a further revision field
  * inline, each an open gap until it declares the field to the module:
- * - the audited repairs, Boa recycling, Endeavour upgrades and the hosted
- *   recharge compare every field inside the assessment that also builds their
- *   unstored stale reply;
+ * - Boa recycling and Endeavour upgrades compare every field inside the
+ *   assessment that also builds their unstored stale reply;
  * - rerollHostedShipMaintenance compares in its preflight transaction, before
  *   it draws entropy;
  * - advanceTurn compares the pursuit emergency window's navigation revision on
@@ -44,8 +43,7 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
  * must leave it.
  */
 const REVISIONS_STILL_INLINE: readonly string[] = [
-  'advanceTurn', 'commitWolfBoardingSpecialChoice', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
-  'repairConsolesFromBlacksmith', 'repairConsolesFromChacau', 'repairConsolesFromPhilia', 'rerollHostedShipMaintenance',
+  'advanceTurn', 'commitWolfBoardingSpecialChoice', 'recycleWithBoa', 'rerollHostedShipMaintenance',
   'resolveShipMutiny', 'submitCivilUnrestGrievance', 'upgradeEndeavourFieldTargets',
 ];
 
@@ -346,9 +344,9 @@ const LEGACY_EVENT_STILL_INLINE: readonly string[] = [
   'attestVipHostVisit', 'commitPdfFighterAceCombat', 'configurePresidentialElection', 'createWolfAmnestyOffer',
   'deliverWolfCultIntelligence', 'evacuateShuttleSurvivorsCommand', 'grantPdfFighterAcePermission',
   'launchAegisFighterWing', 'launchDioneMaliades', 'launchPdfEscortWing', 'publishAdmiralDirectiveCommand',
-  'publishWolfCommanderAddress', 'rechargeHostConsoleFromShuttle', 'recordCivilUnrestResolution',
-  'recordPresidentActionCommand', 'recordPresidentialVisit', 'recordWolfAmnestyConsequence', 'repairConsolesFromBlacksmith',
-  'repairConsolesFromChacau', 'repairConsolesFromMacaw', 'repairConsolesFromPhilia', 'resolveArrestCaseDisposition',
+  'publishWolfCommanderAddress', 'recordCivilUnrestResolution',
+  'recordPresidentActionCommand', 'recordPresidentialVisit', 'recordWolfAmnestyConsequence',
+  'resolveArrestCaseDisposition',
   'resolvePresidentialElection', 'respondToWolfAmnesty', 'revealAndroidProof', 'runHighwallMining', 'setPressEnabled',
   'updatePoliticalCapital', 'validateWolfAttackDeclaration',
 ];
