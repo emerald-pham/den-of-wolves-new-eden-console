@@ -3,7 +3,8 @@ import { act, render as renderUi, screen, waitFor, within } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
-import { createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { ClientGuardError, createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { commandErrorGuidance } from '@/lib/commandErrors';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import SmallShipOperations from './SmallShipOperations';
@@ -296,4 +297,28 @@ it('sends an undock on the panel command transport for the active GM instance (#
     sessionId: 's1', smallShipId: 'gorgoneion', hostShipId: null, docked: false,
     expectedRevision: 1, requestId: expect.any(String), instanceId: 'bridge',
   } }]));
+});
+
+it('shows a client guard error\'s own instruction when a small-ship command is refused (#540)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => { throw new ClientGuardError('Reconnect before operating a small ship.'); });
+  render(<SmallShipOperations />);
+
+  const gorgoneion = screen.getByRole('region', { name: 'Gorgoneion small-ship operations' });
+  await user.click(within(gorgoneion).getByRole('button', { name: /Begin small-ship cycle/i }));
+
+  expect(await within(gorgoneion).findByRole('alert')).toHaveTextContent('Reconnect before operating a small ship.');
+});
+
+it('shows safe fallback copy, never the raw text, for an unexpected engine error (#540)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => { throw new TypeError("Cannot read properties of undefined (reading 'cycle')"); });
+  render(<SmallShipOperations />);
+
+  const gorgoneion = screen.getByRole('region', { name: 'Gorgoneion small-ship operations' });
+  await user.click(within(gorgoneion).getByRole('button', { name: /Begin small-ship cycle/i }));
+
+  const alert = await within(gorgoneion).findByRole('alert');
+  expect(alert).toHaveTextContent(commandErrorGuidance('unknown'));
+  expect(alert).not.toHaveTextContent(/Cannot read properties/);
 });

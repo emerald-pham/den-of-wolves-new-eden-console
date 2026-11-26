@@ -2,6 +2,9 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 
 const mocks = vi.hoisted(() => ({
   collection: vi.fn((...args: unknown[]) => ({ kind: 'collection', args })),
@@ -9,8 +12,6 @@ const mocks = vi.hoisted(() => ({
   onSnapshot: vi.fn(),
   query: vi.fn((source: unknown, ...constraints: unknown[]) => ({ kind: 'query', source, constraints })),
   where: vi.fn((...args: unknown[]) => ({ kind: 'where', args })),
-  callable: vi.fn(),
-  call: vi.fn(),
   requireFresh: vi.fn(),
   listeners: [] as Array<{
     target: unknown;
@@ -26,10 +27,14 @@ vi.mock('firebase/firestore', () => ({
   query: mocks.query,
   where: mocks.where,
 }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
 vi.mock('@/lib/firebase', () => ({ db: () => 'db', functions: () => 'functions' }));
 vi.mock('@/lib/firestore', () => ({ db: () => 'db' }));
-vi.mock('@/lib/sessionMutationAuthority', () => ({ requireFreshSessionAuthority: mocks.requireFresh }));
+// The workspace now reads the command client, which imports this module's
+// other exports; replace only the freshness guard.
+vi.mock('@/lib/sessionMutationAuthority', async (importOriginal) => ({
+  ...await importOriginal<Record<string, unknown>>(),
+  requireFreshSessionAuthority: mocks.requireFresh,
+}));
 
 import SameTableTradeWorkspace from './SameTableTradeWorkspace';
 
@@ -50,14 +55,22 @@ function playerSession() {
   useSessionStore.getState().setSessionSnapshotFreshness('server');
 }
 
+// #545: commands go through the command client provider to the in-memory
+// transport; no Firebase Functions SDK is involved.
+let transport: InMemoryCommandTransport;
+
 function renderWorkspace() {
-  return render(<SameTableTradeWorkspace
-    sessionId="s1"
-    currentPlayerUid="alice"
-    currentPlayerName="Alice"
-    fleetGroupId="fleet-1"
-    counterparties={[{ id: 'bob', name: 'Bob' }]}
-  />);
+  return render(
+    <CommandClientContext.Provider value={createCommandClient(transport)}>
+      <SameTableTradeWorkspace
+        sessionId="s1"
+        currentPlayerUid="alice"
+        currentPlayerName="Alice"
+        fleetGroupId="fleet-1"
+        counterparties={[{ id: 'bob', name: 'Bob' }]}
+      />
+    </CommandClientContext.Provider>,
+  );
 }
 
 function listenerFor(field: 'toUid' | 'fromUid') {
@@ -116,10 +129,8 @@ beforeEach(() => {
   mocks.where.mockClear();
   mocks.listeners = [];
   mocks.onSnapshot.mockReset();
-  mocks.callable.mockReset();
-  mocks.call.mockReset();
   mocks.requireFresh.mockReset();
-  mocks.callable.mockReturnValue(mocks.call);
+  transport = createInMemoryCommandTransport();
   mocks.onSnapshot.mockImplementation((
     target: unknown,
     _options: unknown,
@@ -135,7 +146,7 @@ beforeEach(() => {
 
 it('accepts a server-normalized incoming offer through the real workspace transition', async () => {
   const user = userEvent.setup();
-  mocks.call.mockResolvedValue({ data: {
+  transport.handle(() => ({
     status: 'committed',
     sessionId: 's1',
     offerId,
@@ -150,7 +161,7 @@ it('accepts a server-normalized incoming offer through the real workspace transi
       revision: 0,
       quantities: normalizedQuantities,
     },
-  } });
+  }));
 
   renderWorkspace();
   const inventoryListener = mocks.listeners.find(({ target }) =>
@@ -174,8 +185,10 @@ it('accepts a server-normalized incoming offer through the real workspace transi
   const accept = await screen.findByRole('button', { name: 'Accept exact offer from Bob' });
   await user.click(accept);
 
-  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith({ sessionId: 's1', offerId }));
-  expect(mocks.callable).toHaveBeenCalledWith('functions', 'acceptSameTableTradeOffer');
+  await waitFor(() => expect(transport.calls).toContainEqual({
+    callable: 'acceptSameTableTradeOffer',
+    payload: { sessionId: 's1', offerId },
+  }));
   expect(await screen.findByRole('status')).toHaveTextContent(/trade confirmed/i);
   const holdings = screen.getByLabelText('Your held tokens');
   expect(holdings).toHaveTextContent(/Ore\s+2/);
