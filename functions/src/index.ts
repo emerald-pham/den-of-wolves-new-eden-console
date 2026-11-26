@@ -7466,8 +7466,9 @@ export const transferShuttleCargoCommand = onCall<{
           !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) || !control) {
         throw commandError('failed-precondition', 'The authoritative shuttle cargo state is unavailable.', 'conflict');
       }
+      // A shuttle nobody holds; the holder itself is the declared after-receipt rule.
       const currentControl = control[data.shuttleId];
-      if (!currentControl || currentControl.holderUid !== uid) {
+      if (!currentControl) {
         throw commandError(
           'failed-precondition',
           'Only the current shuttle holder may transfer its cargo.',
@@ -7482,6 +7483,17 @@ export const transferShuttleCargoCommand = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected shuttle holder may transfer cargo.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared holder rule, after the cargo state it always followed and
+        // before the revision rule, so a former holder never hears a stale reply.
+        authorizeAfterReceipt: () => {
+          if (cargoState().currentControl.holderUid !== uid) {
+            throw commandError(
+              'failed-precondition',
+              'Only the current shuttle holder may transfer its cargo.',
+              'conflict',
+            );
+          }
+        },
         preconditions: () => requireActionPhase(session, 'transfer', 'player'),
         revision: {
           get current() { return cargoState().currentControl.revision; },

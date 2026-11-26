@@ -2679,14 +2679,14 @@ export const ACTION_ADMISSION = {
       'current base Capybara Captain replacement, hears the Captain refusal (permission-denied).',
   },
   transferShuttleCargoCommand: {
-    // The shuttle holder is a precondition of a new transfer only: a former
-    // holder still reads back a transfer they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
     callSite: 'Current shuttle control holder in a fleet group containing the docked host; ' +
       'Coordination phase; pending replacement refused.',
+    actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict a new transfer ' +
+      'always gave, before any stale reply; a former holder still reads back a transfer they committed.',
   },
   transferShuttleControlCommand: {
     // The printed owner, not the current control holder, may act; an unavailable or
