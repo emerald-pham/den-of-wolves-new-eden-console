@@ -124,6 +124,14 @@ it.each([
   expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
 });
 
+it('refuses a foreign holder with the holder conflict it always gave, not a permission denial', async () => {
+  await expect(evacuateShuttleSurvivorsCommand.run(request({ ...command, requestId: 'foreign-holder' }, 'owner')))
+    .rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Only the current shuttle holder may evacuate survivors.',
+    });
+  expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+});
+
 it.each([
   ['stale phase clock', () => { (mock.documents.get('sessions/s1')!.turnPhase as Fields).turn = 2; }],
   ['missing current cycle', () => { delete mock.documents.get('sessions/s1')!.currentTurn; }],

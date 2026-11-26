@@ -496,6 +496,13 @@ it.each([
     .toEqual(expect.arrayContaining([expect.objectContaining({ shuttleId: 'starlight' })]));
 });
 
+it('refuses a non-holder with the departure-authority conflict it always gave, not a permission denial', async () => {
+  await expect(beginShuttleTransit.run(request({ ...command, requestId: 'non-holder' }, 'owner'))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Shuttle departure authority changed; refresh before entering transit.',
+  });
+  expect(mock.documents.get('sessions/s1/shuttleDepartures/starlight')).toMatchObject({ status: 'requested' });
+});
+
 it('rejects closed airspace, changed fleet authority, and unresolved Wolf movement without writes', async () => {
   const session = mock.documents.get('sessions/s1')!;
   (session.turnPhase as Fields).airspace = { state: 'restricted', tickerActive: true, pressAccess: false };
