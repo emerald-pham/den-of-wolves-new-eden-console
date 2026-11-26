@@ -266,6 +266,8 @@ export const ACTION_ADMISSION = {
       'refused; one adjustment per range.',
     openQuestion: 'Does not check that the caller is the single assigned Commander, unlike ' +
       'commitWolfCommanderAttackDial and publishWolfCommanderAddress.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role.',
   },
   applyWolfCommanderTargetRerolls: {
     actor: [['active-player', 'player-role']],
@@ -277,6 +279,8 @@ export const ACTION_ADMISSION = {
       'refused.',
     openQuestion: 'Does not check that the caller is the single assigned Commander, unlike ' +
       'commitWolfCommanderAttackDial and publishWolfCommanderAddress.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role.',
   },
   assignLoyalty: {
     actor: [['active-player', 'verified-facilitator']],
@@ -309,6 +313,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Active AEGIS Executive Officer console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold a current berth aboard AEGIS.',
   },
   attestPlayerHeldTokenBaseline: {
     actor: [['active-player', 'verified-facilitator']],
@@ -496,7 +502,8 @@ export const ACTION_ADMISSION = {
       'requirePdfFighterAcePermission and was not traced further.',
   },
   commitWolfBoardingDefenceChoice: {
-    actor: [['active-player', 'player-role', 'not-escaping']],
+    // Escape is refused only through the stage actor set, so the path does not declare it.
+    actor: [['active-player', 'player-role']],
     wolfAttack: { exception: 'Requires the declared attack at its boarding step with restricted, ' +
       'unpaused airspace and boarding parties on the caller\'s ship.' },
     revision: 'required',
@@ -505,6 +512,8 @@ export const ACTION_ADMISSION = {
       'and the caller must be in the current defence stage\'s crew actor set (excludes escaping ' +
       'players); expectedTurn must also match; no GM path.',
     openQuestion: 'not-escaping is enforced only indirectly, through the stage actor set.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold a validated current fleet berth aboard the named target ship.',
   },
   commitWolfBoardingSpecialChoice: {
     actor: [
@@ -535,6 +544,8 @@ export const ACTION_ADMISSION = {
       'per cycle.',
     openQuestion: 'Escape state is not checked for the Wolf Commander (contrast the AEGIS ' +
       'Executive Officer actions, which call requirePlayerShipActionAuthority).',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role as the single assigned Commander.',
   },
   commitWolfEscortRangeActionChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -545,6 +556,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Active Dione Engineer or P.D.F. Colonel console, role active, berth aboard the ' +
       'host ship, and for Maliades current shuttle custody; host not in mutiny; expectedTurn must ' +
       'also match; no GM path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, the escort role ' +
+      'must be active, and the owner must be aboard the usable host ship, holding Maliades when it ' +
+      'is the source.',
   },
   commitWolfFighterRangeActionChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -554,6 +568,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Active AEGIS Wing Commander console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold a current berth aboard AEGIS.',
   },
   commitWolfForceFieldChoice: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -564,6 +580,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Unique current Gorgoneion Captain replacement aboard the configured host; pending ' +
       'replacement refused; expectedTurn must also match; no GM path.',
     openQuestion: 'Escape state is not refused for the Gorgoneion Captain.',
+    handlerAuthorization: 'Before the receipt: the caller must be the unique current Gorgoneion ' +
+      'Captain with a current fleet group.',
   },
   commitWolfRangeActionChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -573,6 +591,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Active AEGIS Executive Officer console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold a current berth aboard AEGIS.',
   },
   commitWolfRangeSupportActionChoice: {
     actor: [
@@ -588,6 +608,9 @@ export const ACTION_ADMISSION = {
       'caller must be the server-derived support owner; expectedTurn must also match; no GM path.',
     openQuestion: 'As with the read, the Gorgoneion Missile Array path does not refuse an escape ' +
       'state while the Highwall/Boa shuttle paths do.',
+    handlerAuthorization: 'Before the receipt: the Gorgoneion path needs the unique current Captain; ' +
+      'a shuttle path refuses a pending replacement; every path must be aboard the ' +
+      'source host in its current fleet group.',
   },
   completeShuttleArrival: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -841,6 +864,8 @@ export const ACTION_ADMISSION = {
       'refused.',
     openQuestion: 'Does not check that the caller is the single assigned Commander, unlike ' +
       'commitWolfCommanderAttackDial and publishWolfCommanderAddress.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role.',
   },
   fleeDestroyedShip: {
     actor: [['active-player', 'player-role']],
@@ -1356,6 +1381,9 @@ export const ACTION_ADMISSION = {
     openQuestion: 'This pass requires a berth for the PDF wing and Maliades, while ' +
       'launchPdfEscortWing and launchDioneMaliades do not; it also checks no Maliades custody, ' +
       'while the escort range choices do.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused; the source owner ' +
+      'must be aboard its host ship; the gameplay phase, host and launch view are checked before a ' +
+      'replay too.',
   },
   popShipConfetti: {
     actor: [

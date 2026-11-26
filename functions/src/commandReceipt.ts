@@ -188,7 +188,34 @@ export type CommandReceiptInput<R> = Readonly<{
    * stored receipt is never rewritten.
    */
   replayed?(reply: R, storedAt: unknown): R;
+  /**
+   * The action's own receipt store from before commandReceipts, which it keeps
+   * writing beside the shared receipt and which still answers its retries.
+   */
+  legacyReceipt?: CommandLegacyReceipt<R>;
   step(): CommandStepResult<R> | Promise<CommandStepResult<R>>;
+}>;
+
+/**
+ * An action's older domain receipt. When one exists for the request it is
+ * replayed exactly as the action always replayed it, after the shared receipt,
+ * if any, has refused a foreign actor or a changed command; nothing is migrated
+ * into the shared receipt. A shared receipt without it fails closed, unless the
+ * shared receipt answers first. Every stored reply, committed, stale or no-op,
+ * writes both.
+ */
+export type CommandLegacyReceipt<R> = Readonly<{
+  path: string;
+  /** Replay the stored record with the action's own checks; throw to refuse. */
+  replay(stored: CommandReceiptSnapshot): R;
+  /** The record stored beside the shared receipt for this reply. */
+  record(reply: R): Fields;
+  /**
+   * Which store answers a retry. By default the older receipt answers every
+   * retry. `without-shared-receipt`: the shared receipt replays as for any
+   * action, and the older one answers only a retry that has no shared receipt.
+   */
+  answers?: 'always' | 'without-shared-receipt';
 }>;
 
 export type CommandAudit<R> = Readonly<{
@@ -425,12 +452,14 @@ export async function runCommandReceipt<R>(
   const audited = input.audit;
   const unboundPaths = input.unboundRecords ?? [];
   const legacyPaths = input.legacyRequestIds ? legacyCommandPaths(sessionId, requestId) : [];
+  const ownLegacy = input.legacyReceipt;
   // An action with no standardized audit never reads one, as before the module.
-  const [[receipt, unbound, legacy], audit, attack] = await Promise.all([
+  const [[receipt, unbound, legacy, ownLegacyReceipt], audit, attack] = await Promise.all([
     Promise.all([
       tx.get(receiptRef),
       Promise.all(unboundPaths.map((path) => tx.get(db.doc(path)))),
       Promise.all(legacyPaths.map((path) => tx.get(db.doc(path)))),
+      ownLegacy ? tx.get(db.doc(ownLegacy.path)) : Promise.resolve(undefined),
     ]),
     input.audit ? tx.get(auditRef) : Promise.resolve(undefined),
     row.wolfAttack === 'allowed'
@@ -438,7 +467,9 @@ export async function runCommandReceipt<R>(
       : tx.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
   ]);
 
-  const allowedLegacy = new Set([...(input.legacyRequestIds?.allowedPaths ?? []), ...unboundPaths]);
+  const allowedLegacy = new Set([
+    ...(input.legacyRequestIds?.allowedPaths ?? []), ...unboundPaths, ...(ownLegacy ? [ownLegacy.path] : []),
+  ]);
   if (legacy.some((snapshot, index) => snapshot.exists && !allowedLegacy.has(legacyPaths[index]!))) {
     throw conflict(`This ${label} request id is already bound to a legacy command. ${REQUEST_RECOVERY_GUIDANCE}`);
   }
@@ -449,11 +480,16 @@ export async function runCommandReceipt<R>(
       throw commandError('permission-denied', `This ${label} request belongs to a different actor.`, 'unauthorized');
     }
     if (disposition.kind === 'collision') throw conflict(`This ${label} request id is bound to a different command.`);
+    if (ownLegacy && ownLegacy.answers !== 'without-shared-receipt') {
+      if (!ownLegacyReceipt?.exists) throw conflict(`This ${label} request has a marker without a replayable receipt.`);
+      return { outcome: 'replayed', reply: ownLegacy.replay(ownLegacyReceipt) };
+    }
     const reply = receipt.get('result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
     if (audited && audit) replayAudit(tx, auditRef, audit, bound, audited, label, reply, input.createdAt);
     return { outcome: 'replayed', reply: input.replayed ? input.replayed(reply, receipt.get('createdAt')) : reply };
   }
+  if (ownLegacy && ownLegacyReceipt?.exists) return { outcome: 'replayed', reply: ownLegacy.replay(ownLegacyReceipt) };
 
   if (audit?.exists) throw conflict(`This ${label} request has a standardized audit without its bound receipt.`);
   if (unbound.some((snapshot) => snapshot.exists)) {
@@ -481,6 +517,7 @@ export async function runCommandReceipt<R>(
       );
     }
   }
+  if (ownLegacy) tx.set(db.doc(ownLegacy.path), ownLegacy.record(result.reply));
   tx.set(receiptRef, { fingerprint, result: result.reply, createdAt: input.createdAt });
   return {
     outcome: result.kind === 'commit' ? 'committed' : result.kind,

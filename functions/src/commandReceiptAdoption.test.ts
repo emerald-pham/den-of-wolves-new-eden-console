@@ -56,6 +56,10 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'facilitator rule calls': ['authorFacilitatorRuleCall'],
   'Voyage 33-0 admission': ['admitVoyage33'],
   'fleet partition': ['confirmFleetPartition'],
+  seats: ['claimSeat', 'releaseSeat'],
+  'facilitator responsibility': ['setFacilitatorResponsibility'],
+  // #480's loyalty assignment, moved with the other older-receipt actions.
+  'loyalty assignment': ['assignLoyalty'],
 };
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
