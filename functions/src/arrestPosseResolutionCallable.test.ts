@@ -134,3 +134,71 @@ it('replays an exact result without changing the arrest case and rejects a diffe
   expect(mock.set).not.toHaveBeenCalled();
   await expect(resolveArrestPosse.run(request(baseData, 'u8'))).rejects.toMatchObject({ code: 'permission-denied' });
 });
+
+it('replays an arrest posse resolution receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const release0586 = {
+    reply: {
+      status: 'committed', type: 'arrest-posse-outcome', sessionId: 's1', requestId: 'arrest-0586', turn: 3,
+      revision: 1, targetUid: 'u2', requiredPlayers: 5, presentPlayers: 5, outcome: 'arrested',
+      deadlineCycle: 4,
+    },
+    replay: {
+      status: 'committed', type: 'arrest-posse-outcome', sessionId: 's1', requestId: 'arrest-0586', turn: 3,
+      revision: 1, targetUid: 'u2', requiredPlayers: 5, presentPlayers: 5, outcome: 'arrested',
+      deadlineCycle: 4,
+    },
+    documents: {
+      'sessions/s1/arrestCases/u2': {
+        type: 'arrest-case', sessionId: 's1', targetUid: 'u2', status: 'pending-resolution',
+        outcome: 'arrested', turn: 3, revision: 1, requiredPlayers: 5, presentPlayers: 5, deadlineCycle: 4,
+        createdBy: 'u1', requestId: 'arrest-0586', updatedAt: 'server-time',
+      },
+      'sessions/s1/arrestCases/u2/audit/arrest-0586': {
+        type: 'arrest-posse-attendance-audit', targetUid: 'u2', actorUid: 'u1', requestId: 'arrest-0586',
+        turn: 3, requiredPlayers: 5, presentPlayerUids: [ 'u3', 'u4', 'u5', 'u6', 'u7' ], outcome: 'arrested',
+        createdAt: 'server-time',
+      },
+      'sessions/s1/commandReceipts/arrest-0586': {
+        fingerprint: {
+          action: 'resolve-arrest-posse', sessionId: 's1', requestId: 'arrest-0586', actorUid: 'u1',
+          instanceId: 'gm-1', expectedRevision: 1,
+          payload: { expectedCycle: 3, targetUid: 'u2', presentPlayerUids: [ 'u3', 'u4', 'u5', 'u6', 'u7' ] },
+        },
+        result: {
+          status: 'committed', type: 'arrest-posse-outcome', sessionId: 's1', requestId: 'arrest-0586', turn: 3,
+          revision: 1, targetUid: 'u2', requiredPlayers: 5, presentPlayers: 5, outcome: 'arrested',
+          deadlineCycle: 4,
+        },
+        createdAt: 'server-time',
+      },
+    } as Record<string, Fields>,
+  };
+  const receiptFamily = /\/(commandReceipts|actionAudits|actionAuditDetails|events|audit)\//;
+  const family = (entries: Iterable<[string, Fields]>) =>
+    Object.fromEntries([...entries].filter(([path]) => receiptFamily.test(path)));
+  const resolution = { ...baseData, requestId: 'arrest-0586' };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-26T12:00:00.000Z'));
+  try {
+    mock.documents.clear();
+    provision();
+    const beforeCommit = new Map([...mock.documents].map(([path, fields]) => [path, structuredClone(fields)]));
+
+    // A resolution committed now stores the same receipt and attendance audit.
+    await expect(resolveArrestPosse.run(request(resolution))).resolves.toEqual(release0586.reply);
+    expect(family(mock.documents)).toEqual(family(Object.entries(release0586.documents)));
+
+    mock.documents.clear();
+    for (const [path, fields] of beforeCommit) put(path, fields);
+    for (const [path, fields] of Object.entries(release0586.documents)) put(path, fields);
+    const stored = JSON.stringify([...mock.documents]);
+    mock.set.mockClear();
+
+    await expect(resolveArrestPosse.run(request(resolution))).resolves.toEqual(release0586.replay);
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(JSON.stringify([...mock.documents])).toBe(stored);
+  } finally {
+    vi.useRealTimers();
+  }
+});

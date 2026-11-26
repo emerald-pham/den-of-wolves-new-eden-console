@@ -225,6 +225,36 @@ it.each([
   expect(mock.writes).not.toHaveBeenCalled();
 });
 
+it('refuses a non-holder\'s first taxi transfer with the taxi-authority refusal it always gave', async () => {
+  // Regression guard (#481, risk review 2 N11): the row dropped console-holder; the step still refuses a non-holder.
+  seedPlayerTaxiScenario('0000');
+  // The Wing Commander still owns Starlight but has handed its control to a fleet-mate.
+  (mock.documents.get('sessions/s1')!.shuttleControl as Record<string, Fields>).starlight!.holderUid = 'admiral';
+  const taxi = { sessionId: 's1', requestId: 'non-holder-transfer', shuttleId: 'starlight', targetShipId: 'quellon',
+    expectedCycle: 3, expectedControlRevision: 0, expectedNavigationRevision: 2,
+    expectedFleetPartitionRevision: 1, expectedGroupId: 'fleet-1', payload: { kind: 'fuel', units: 1 } };
+  const before = structuredClone([...mock.documents.entries()]);
+  await expect(calls.sendScoutTaxiTransfer.run(request(taxi, 'wing'))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'The current taxi owner, range, shuttle, or one-round-trip authority is unavailable.',
+  });
+  expect(mock.writes).not.toHaveBeenCalled();
+  expect([...mock.documents.entries()]).toEqual(before);
+});
+
+it('refuses a non-holder\'s first courier with the taxi-authority refusal it always gave', async () => {
+  // Regression guard (#481, risk review 2 N11): the row dropped console-holder; the step still refuses a non-holder.
+  // The Explorer still owns Hummingbird but its control is held by another player.
+  (mock.documents.get('sessions/s1')!.shuttleControl as Record<string, Fields>).hummingbird!.holderUid = 'wing';
+  const before = structuredClone([...mock.documents.entries()]);
+  await expect(calls.sendScoutTaxiCourier.run(request({ ...data, requestId: 'non-holder-courier' }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'The current taxi owner, route, capacity or movement authority is unavailable. Refresh before retrying.',
+  });
+  expect(mock.writes).not.toHaveBeenCalled();
+  expect([...mock.documents.entries()]).toEqual(before);
+});
+
 it('shares only scanned systems into current-group private ship projections and retries once', async () => {
   seedSplitNavigation();
   const requestData = { sessionId: 's1', requestId: 'share-1', expectedGroupId: 'fleet-2',

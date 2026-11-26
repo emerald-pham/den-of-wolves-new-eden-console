@@ -106,11 +106,12 @@ function recordDenial(
   required: ReadonlySet<ActorRequirement>,
   player: ActorRecord | undefined,
   now: Date,
+  kicked: (kickedAt: unknown) => boolean = (kickedAt) => kickedAt != null,
 ): ActorDenial | undefined {
   if (!player?.exists) return 'missing-player';
   const checksPresence = required.has('active-player');
   if (checksPresence || required.has('connected-player')) {
-    if (player.get('kickedAt') != null) return 'kicked';
+    if (kicked(player.get('kickedAt'))) return 'kicked';
     if (player.get('connected') !== true) return 'disconnected';
     if (checksPresence && !hasFreshPresence(player, now)) return 'stale-presence';
   }
@@ -159,15 +160,31 @@ export function playerRecordMeets(
 }
 
 /**
+ * As `playerRecordMeets`, under the rule the original `isActivePlayer` applied
+ * to another player's record: only a truthy `kickedAt` counts as kicked, so a
+ * falsy stored value (0, false, '') leaves the record active. The other-player
+ * checks that moved from `isActivePlayer` keep that rule (#482).
+ */
+export function playerRecordMeetsWithTruthyKick(
+  requirements: readonly PlayerRecordRequirement[],
+  player: ActorRecord | undefined,
+  now: Date,
+): boolean {
+  return recordDenial(new Set(requirements), player, now, (kickedAt) => Boolean(kickedAt)) === undefined;
+}
+
+/**
  * A session member who can still take part: the record exists, is connected,
  * is not kicked and has fresh presence (a legacy record with no last-seen time
  * passes). It asks nothing of role or escape state. This is a fact about a
  * player record (a crew member, a target, a console holder, a GM instance's
  * owner), not an admission: a callable on the command-receipt module admits
- * its caller through its declared actor paths.
+ * its caller through its declared actor paths. Every site it serves moved from
+ * `isActivePlayer`, so it keeps that rule: only a truthy `kickedAt` counts as
+ * kicked (#482), where an admitted caller's record treats any non-null one so.
  */
 export function isActiveSessionMember(player: ActorRecord, now: Date = new Date()): boolean {
-  return playerRecordMeets(['active-player'], player, now);
+  return playerRecordMeetsWithTruthyKick(['active-player'], player, now);
 }
 
 /** The sign-in wording shared by every action that names none of its own. */

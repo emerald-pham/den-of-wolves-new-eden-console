@@ -596,3 +596,52 @@ it('replays a counter batch receipt and audit as the previous release stored the
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+it('replays a counter batch receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const reply = {
+    amount: 7, appliedSteps: [1, 1, -1], alertRaised: false, sessionId: 's1', instanceId: 'gm1',
+    shipId: 'dione', counter: 'resource', resourceId: 'fuel', requestId: 'counter-0586',
+    expectedRevision: 0, actorUid: 'u1', actorRoleId: null, vesselId: 'dione', turn: 1, phase: 'active',
+    revision: 1, idempotencyKey: 'counter-0586', auditId: 'counter-batch-counter-0586',
+  };
+  const receiptPath = 'sessions/s1/commandReceipts/counter-0586';
+  const auditPath = 'sessions/s1/actionAudits/counter-0586';
+  const release0586 = {
+    reply,
+    replayReply: reply,
+    documents: {
+      [auditPath]: {
+        schemaVersion: 1, sessionId: 's1', actorUid: 'u1', actorRoleId: null, action: 'ship-counter-batch',
+        phase: 'active', requestId: 'counter-0586', revision: 1, outcome: 'committed',
+        resolutionSource: 'facilitator', redactionPolicy: 'action-audit-metadata-only-v1', createdAt: 'server-time',
+      },
+      [receiptPath]: {
+        fingerprint: {
+          action: 'counter-batch', sessionId: 's1', requestId: 'counter-0586', actorUid: 'u1',
+          instanceId: 'gm1', expectedRevision: 0,
+          payload: { shipId: 'dione', counter: 'resource', steps: '1,1,-1', resourceId: 'fuel' },
+        },
+        result: reply,
+        createdAt: 'server-time',
+      },
+    } as Record<string, Record<string, unknown>>,
+  };
+  const command = request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'resource',
+    resourceId: 'fuel', steps: [1, 1, -1], expectedRevision: 0, requestId: 'counter-0586',
+  });
+
+  // Committed now, the batch writes exactly the receipt and audit 0.5.86 wrote, and no facilitator detail.
+  await expect(applyShipCounterSteps.run(command)).resolves.toEqual(release0586.reply);
+  expect(Object.fromEntries(mock.set.mock.calls)).toEqual(release0586.documents);
+
+  // The session as 0.5.86's commit left it, holding 0.5.86's own receipt and audit.
+  mock.fuel = 7; mock.revision = 1;
+  mock.receipts = { [receiptPath]: structuredClone(release0586.documents[receiptPath]!) };
+  mock.audits = { [auditPath]: structuredClone(release0586.documents[auditPath]!) };
+  mock.set.mockClear(); mock.update.mockClear();
+  await expect(applyShipCounterSteps.run(command)).resolves.toEqual(release0586.replayReply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});

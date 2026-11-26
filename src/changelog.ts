@@ -27,6 +27,19 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
+      'A ship whose earlier jump failed can again jump to a system that opens an away-mission opportunity, instead of the jump failing with an error.',
+      'Once a cycle\'s open-airspace window ends, the fleet ticker and the console status line say AIRSPACE CLOSED instead of still showing AIRSPACE OPEN, including when a Wolf attack ended or reopened the airspace during the cycle.',
+      'Ship and shuttle names, refuelling buttons and capacity warnings stay whole and on screen on the narrowest phones, at large text sizes, after rotating the phone and after changing text size mid-session.',
+      '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    ],
+  },
+  {
+    version: '0.5.86',
+    implementationProgress: {
+      completed: 703, total: 751, percentage: '93.61%',
+      done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
+    },
+    changes: [
       'Consoles now keep titles, readouts and controls on screen when your phone uses very large text.',
       'At very large text sizes, console headings, jump-drive labels and choice menus show whole words, and the jump-drive coordinate dials fit on the narrowest phones.',
       'A single-player demo left asleep through its Cycle 1 airspace window now settles when it wakes instead of getting stuck.',

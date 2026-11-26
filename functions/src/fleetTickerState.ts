@@ -249,11 +249,20 @@ function withDraining(
     : [...state.draining.filter((entry) => entry.id !== outgoing.id), outgoing].slice(-MAX_DRAINING);
 }
 
+const WOLF_ATTACK_AIRSPACE_REOPENED = /^wolf-attack-airspace-reopened:([1-9]\d*)$/;
+
 function isAirspaceTickerMessage(entry: Pick<FleetTickerMessage, 'source' | 'sourceId'>): boolean {
   return entry.source === 'automatic' && typeof entry.sourceId === 'string' &&
     (entry.sourceId === 'turn-zero-atc' ||
       /^airspace:[1-9]\d*:(?:restricted|lifted)$/.test(entry.sourceId) ||
+      WOLF_ATTACK_AIRSPACE_REOPENED.test(entry.sourceId) ||
       /^wolf-attack:[1-9]\d*$/.test(entry.sourceId));
+}
+
+/** A Wolf attack's airspace reopening announces the same state as the cycle's lift. */
+function airspaceStateSourceId(sourceId: string | undefined): string | undefined {
+  const reopened = WOLF_ATTACK_AIRSPACE_REOPENED.exec(sourceId ?? '');
+  return reopened ? `airspace:${reopened[1]}:lifted` : sourceId;
 }
 
 /** Retire generated ATC notices, optionally retaining the current phase source. */
@@ -263,7 +272,8 @@ export function retireAirspaceFleetTicker(
   keepSourceId?: string,
 ): FleetTickerState {
   const normalized = pruneExpired(fleetTickerState(value), now);
-  const shouldRetire = (entry: FleetTickerMessage) => isAirspaceTickerMessage(entry) && entry.sourceId !== keepSourceId;
+  const shouldRetire = (entry: FleetTickerMessage) => isAirspaceTickerMessage(entry) &&
+    airspaceStateSourceId(entry.sourceId) !== keepSourceId;
   const currentTarget = normalized.current && shouldRetire(normalized.current)
     ? normalized.current : null;
   const queuedTargets = normalized.queued.filter(shouldRetire);

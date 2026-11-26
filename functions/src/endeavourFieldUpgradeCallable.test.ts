@@ -400,6 +400,24 @@ it('rejects a non-holder, a target outside the holder fleet, and a missing docki
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+it('refuses a non-holder\'s first request with the Endeavour-holder refusal it always gave', async () => {
+  // Regression guard (#481, risk review 2 N11): the row dropped console-holder; the step still refuses a non-holder.
+  // The Scientist still owns Endeavour but has handed its control to a connected fleet-mate.
+  const session = mock.documents.get('sessions/s1')!;
+  ((session.shuttleControl as Fields).endeavour as Fields).holderUid = 'borrower';
+  put('sessions/s1/players/borrower', {
+    role: 'player', connected: true, assignedRoleId: 'admiral', fleetGroupId: 'fleet-1',
+  });
+  mock.documents.get('sessions/s1/fleetGroups/fleet-1')!.memberUids = ['holder', 'borrower'];
+  await expect(upgradeEndeavourFieldTargets.run(request({ ...command, requestId: 'non-holder' })))
+    .rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the current Endeavour holder may upgrade consoles.',
+    });
+  expect(mock.documents.has('sessions/s1/commandReceipts/non-holder')).toBe(false);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('fails closed when private research or authoritative fuel state is malformed', async () => {
   const session = mock.documents.get('sessions/s1')!;
   session.shuttleFuelled = { endeavour: 'fuelled' };

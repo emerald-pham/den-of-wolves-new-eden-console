@@ -470,3 +470,70 @@ it('replays a stored stale eligibility reply as the previous release stored it, 
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+it('replays a committed eligibility receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const recordedAt = '2026-11-26T14:34:58.681Z';
+  const reply = {
+    status: 'committed', sessionId: 's1', targetUid: 'player-1', revision: 1, setupRevision: 5,
+    actorUid: 'gm-1', recordedAt,
+  };
+  const eligibility = {
+    sessionId: 's1', targetUid: 'player-1', reason: 'dead', eligible: true, revision: 1, actorUid: 'gm-1',
+    requestId: 'eligibility-0586', recordedAt, updatedAt: 'server-time',
+  };
+  const receiptPath = 'sessions/s1/commandReceipts/eligibility-0586';
+  const release0586 = {
+    sets: [
+      { path: 'sessions/s1/replacementEligibility/player-1', fields: eligibility },
+      {
+        path: 'sessions/s1/replacementEligibility/player-1/audit/eligibility-0586',
+        fields: {
+          sessionId: 's1', targetUid: 'player-1', reason: 'dead', revision: 1, actorUid: 'gm-1',
+          requestId: 'eligibility-0586', recordedAt, createdAt: 'server-time',
+        },
+      },
+      {
+        path: receiptPath,
+        fields: {
+          fingerprint: {
+            action: 'set-replacement-eligibility', sessionId: 's1', requestId: 'eligibility-0586',
+            actorUid: 'gm-1', instanceId: 'bridge', expectedRevision: 0,
+            payload: { targetUid: 'player-1', reason: 'dead', expectedSetupRevision: 4 },
+          },
+          result: reply,
+          createdAt: 'server-time',
+        },
+      },
+    ],
+    updates: [{ path: 'sessions/s1', fields: { setupRevision: 5, updatedAt: 'server-time' } }],
+  };
+  const writes = (fn: typeof mock.set) =>
+    fn.mock.calls.map(([ref, fields]) => ({ path: (ref as { path: string }).path, fields }));
+  const command = request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'eligibility-0586',
+    targetUid: 'player-1', reason: 'dead', expectedRevision: 0, expectedSetupRevision: 4,
+  });
+
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(recordedAt));
+  try {
+    // The branch writes the same receipt, audit and eligibility record 0.5.86 wrote.
+    await expect(setReplacementEligibility.run(command)).resolves.toEqual(reply);
+    expect(writes(mock.set)).toEqual(release0586.sets);
+    expect(writes(mock.update)).toEqual(release0586.updates);
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // From the state 0.5.86's commit left and its own stored receipt, the identical request replays without writing.
+  mock.session = { ...mock.session, setupRevision: 5 };
+  mock.eligibility = structuredClone(eligibility);
+  mock.receipts.clear();
+  mock.receipts.set(receiptPath, structuredClone(release0586.sets[2]!.fields));
+  mock.set.mockClear();
+  mock.update.mockClear();
+  await expect(setReplacementEligibility.run(command)).resolves.toEqual(reply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});

@@ -106,9 +106,14 @@ vi.mock('firebase-admin/firestore', () => ({
         const writes: Array<[string, Record<string, unknown>]> = [];
         const sets: Array<[string, Record<string, unknown>, Record<string, unknown>?]> = [];
         const deletes: string[] = [];
+        const attemptStart = mock.transactionOperations.length;
         result = await callback({
           get: (ref: string | { path: string }) => {
             const path = typeof ref === 'string' ? ref : ref.path;
+            // Native Firestore refuses any read after the transaction's first write.
+            if (mock.transactionOperations.slice(attemptStart).some((operation) => operation.kind === 'write')) {
+              throw new Error('Firestore transactions require all reads to be executed before all writes.');
+            }
             mock.transactionOperations.push({ kind: 'read', path });
             return mock.get(ref);
           },
@@ -954,6 +959,38 @@ it('creates the same first-arrival opportunity through an authoritative ship jum
       sourceTransitionId: 'jump-mission-jump-arrival', sourceCycle: 1,
     }),
   );
+});
+
+it('opens a mission opportunity on a jump that supersedes an unresolved failed jump, reading before writing', async () => {
+  // Regression for #561: superseding the earlier failure wrote before the mission
+  // opportunity read, which native Firestore refuses, so the jump failed as internal.
+  mock.jumpStates = { aegis: { lastFailureRequestId: 'not-charged-failure' } };
+  mock.jumpFailures = {
+    'not-charged-failure': {
+      type: 'ship-jump-failure', status: 'unresolved', adjudicable: false,
+      requestId: 'not-charged-failure', shipId: 'aegis', origin: '0000', destination: '9997',
+      failureStatus: 'not-charged', failureRevision: 0, currentTurn: 1,
+    },
+  };
+
+  await expect(jumpShip.run(request({
+    ...data, requestId: 'mission-jump-after-failure', destination: '1413',
+  }))).resolves.toMatchObject({
+    status: 'jumped',
+    destination: '1413',
+    missionOpportunityId: 'arrival-fleet-1-A-1413',
+  });
+
+  expect(mock.set).toHaveBeenCalledWith(
+    'sessions/s1/missionOpportunities/arrival-fleet-1-A-1413',
+    expect.objectContaining({
+      status: 'available', groupId: 'fleet-1', coordinate: '1413', sourceShipId: 'aegis',
+      sourceTransitionId: 'jump-mission-jump-after-failure',
+    }),
+  );
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1/jumpFailures/not-charged-failure', expect.objectContaining({
+    status: 'resolved', resolution: 'superseded-by-new-attempt',
+  }));
 });
 
 it('does not create another opportunity for a system already reached by the group', async () => {

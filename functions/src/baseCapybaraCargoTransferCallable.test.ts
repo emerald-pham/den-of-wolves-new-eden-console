@@ -414,3 +414,19 @@ it.each([
   });
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });
+
+it('refuses a non-holder\'s first request with the base Capybara Captain refusal it always gave', async () => {
+  // Regression guard (#481, risk review 2 N11): the row dropped console-holder; authorize/the step still refuses a non-holder.
+  put('sessions/s1/players/doctor-holder', {
+    sessionId: 's1', role: 'player', connected: true, lastSeenAt: Timestamp.fromDate(new Date()),
+    assignedRoleId: 'doctor', replacementRoleId: null, seatId: 'doctor', activeConsoleRoleId: 'doctor',
+  });
+
+  await expect(transferBaseCapybaraCargo.run(request({ ...command, requestId: 'non-holder-first' }, 'doctor-holder')))
+    .rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the connected current base Capybara Captain may transfer cargo.',
+    });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.documents.has('sessions/s1/commandReceipts/non-holder-first')).toBe(false);
+});

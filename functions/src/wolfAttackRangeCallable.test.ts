@@ -1749,6 +1749,43 @@ it('reads casualty alert audiences before any final boarding write under Firesto
   });
 });
 
+async function resolveBoardingWithOpenWindowEndingIn(milliseconds: number): Promise<Fields> {
+  openBoardingFixture();
+  entropy.randomInt.mockReturnValue(0);
+  await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'boarding-window',
+    expectedTurn: 1, expectedRevision: 10, targetShipId: 'aegis', securityTeams: 0 }));
+  // Automatic resolution continues after the crew's last choice, so it can
+  // finish on either side of the open window's deadline.
+  const session = testState.documents.get('sessions/s1')!;
+  const openAirspaceEndsAt = Date.now() + milliseconds;
+  put('sessions/s1', { ...session, turnPhase: { ...session.turnPhase as Fields,
+    teamPhaseEndsAt: new Date(openAirspaceEndsAt - 600000).toISOString(),
+    openAirspaceEndsAt: new Date(openAirspaceEndsAt).toISOString() } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current'))
+    .toMatchObject({ status: 'resolved', airspaceLocked: false });
+  return testState.documents.get('sessions/s1')!;
+}
+
+it('announces AIRSPACE OPEN when a Wolf attack resolves inside the open window', async () => {
+  const session = await resolveBoardingWithOpenWindowEndingIn(300000);
+  expect(session).toMatchObject({
+    turnPhase: { airspace: { state: 'lifted' } },
+    fleetTicker: { current: { sourceId: 'wolf-attack-airspace-reopened:1', text: 'AIRSPACE CONTROL // AIRSPACE OPEN' } },
+  });
+});
+
+it('keeps AIRSPACE CLOSED when a Wolf attack resolves after the open window has ended', async () => {
+  const session = await resolveBoardingWithOpenWindowEndingIn(-60000);
+  expect(session).toMatchObject({
+    turnPhase: { airspace: { state: 'lifted' } },
+    fleetTicker: { current: { sourceId: 'airspace:1:restricted', text: 'AIRSPACE CONTROL // AIRSPACE CLOSED' } },
+  });
+  const { queued } = session.fleetTicker as { queued: Array<{ text: string }> };
+  expect(queued.map(({ text }) => text)).not.toContain('AIRSPACE CONTROL // AIRSPACE OPEN');
+});
+
 it('bounds the boarding choice by current resources and holds it during a session pause', async () => {
   openBoardingFixture();
   await expect(commitWolfBoardingDefenceChoice.run(request({
@@ -3053,6 +3090,42 @@ it.each([
     activeConsoleRoleId: null, fleetGroupId: 'fleet-1', escapeState: escaping });
   const saved = structuredClone([...testState.documents]);
   await expect(handler().run(request(data, 'escaper'))).rejects.toMatchObject({ code: 'permission-denied', message });
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('refuses an escaping non-Captain the Gorgoneion support choice with the Captain refusal, as before the module', async () => {
+  // Escape never applied to the Gorgoneion Missile Array source (#480 risk review 2, S1).
+  admitRangeSupportChoices();
+  const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1',
+    sourceId: 'gorgoneion-missile-array', range: 'short-range' }, 'gorg-captain-1'));
+  const payload = { sessionId: 's1', requestId: 'escaping-gorg-support', expectedTurn: 1,
+    expectedRevision: view.revision, sourceId: 'gorgoneion-missile-array', range: 'short-range', use: false };
+  const miner = testState.documents.get('sessions/s1/players/miner-1')!;
+  put('sessions/s1/players/miner-1', { ...miner, escapeState: escaping });
+  const captain = testState.documents.get('sessions/s1/players/gorg-captain-1')!;
+  put('sessions/s1/players/gorg-captain-1', { ...captain, escapeState: escaping, replacementStatus: 'awaiting-role' });
+  const saved = structuredClone([...testState.documents]);
+
+  for (const uid of ['miner-1', 'gorg-captain-1']) {
+    await expect(commitWolfRangeSupportActionChoice.run(request(payload, uid))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'The current Gorgoneion Captain replacement is required.',
+    });
+  }
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('still refuses an escaping shuttle holder the support choice with the escape refusal', async () => {
+  admitRangeSupportChoices();
+  const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall',
+    range: 'short-range' }, 'miner-1'));
+  const miner = testState.documents.get('sessions/s1/players/miner-1')!;
+  put('sessions/s1/players/miner-1', { ...miner, escapeState: escaping });
+  const saved = structuredClone([...testState.documents]);
+  await expect(commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall',
+    range: 'short-range', requestId: 'escaping-highwall-support', expectedTurn: 1,
+    expectedRevision: view.revision, use: false }, 'miner-1'))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
+  });
   expect([...testState.documents]).toEqual(saved);
 });
 
