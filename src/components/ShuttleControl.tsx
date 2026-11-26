@@ -1085,7 +1085,7 @@ export default function ShuttleControl({ control }: Props) {
       <label htmlFor={`shuttle-recipient-${control.shuttleId}`}>Hand off to</label>
       <select className="shuttle-control__touch-target" id={`shuttle-recipient-${control.shuttleId}`} value={targetUid}
         disabled={busy} onChange={(event) => setTargetUid(event.target.value)}>
-        <option value="">Choose connected player</option>
+        <option value="">Choose player</option>
         {targets.map((player) => <option value={player.uid} key={player.uid}>{player.displayName}</option>)}
       </select>
       <div className="console-workspace__actions">
@@ -1145,7 +1145,7 @@ export default function ShuttleControl({ control }: Props) {
         <select className="shuttle-control__touch-target" id={`shuttle-destination-${control.shuttleId}`} value={destinationShipId}
           disabled={busy || !departureWindowOpen}
           onChange={(event) => setDestinationShipId(event.target.value)}>
-          <option value="">Choose local ship</option>
+          <option value="">Choose ship</option>
           {destinations.map((shipId) => <option value={shipId} key={shipId}>
             {findShip(shipId)?.name ?? shipId}
           </option>)}
@@ -1171,7 +1171,7 @@ export default function ShuttleControl({ control }: Props) {
           setCargoStatus(null);
           setStatus('');
         }}>
-        <option value="">Choose permitted cargo</option>
+        <option value="">Choose cargo</option>
         {cargoTypes.map((resourceId) => <option value={resourceId} key={resourceId}>
           {RESOURCE_DEFINITIONS.find((resource) => resource.id === resourceId)?.label ?? resourceId}
         </option>)}
@@ -1370,7 +1370,7 @@ export default function ShuttleControl({ control }: Props) {
           setEvacuationDestinationShipId(event.target.value);
           setEvacuationAmount(0);
         }}>
-        <option value="">Choose fleet ship</option>
+        <option value="">Choose ship</option>
         {evacuationDestinations.map((shipId) => <option value={shipId} key={shipId}>
           {findShip(shipId)?.name ?? shipId}
         </option>)}
@@ -1380,7 +1380,7 @@ export default function ShuttleControl({ control }: Props) {
         value={evacuationAmount || ''}
         disabled={busy || !evacuationAvailable || evacuationAmounts.length === 0}
         onChange={(event) => setEvacuationAmount(Number(event.target.value))}>
-        <option value="">Choose a printed-track transfer</option>
+        <option value="">Choose amount</option>
         {evacuationAmounts.map((amount) => <option value={amount} key={amount}>
           {amount.toLocaleString()}
         </option>)}

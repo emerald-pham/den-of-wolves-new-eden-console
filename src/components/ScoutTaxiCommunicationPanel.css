@@ -21,6 +21,15 @@
   resize: vertical;
 }
 
+/* The browser's default control text (13.333px) as a root-relative size, so it
+   grows with enlarged text. */
+.scout-taxi-courier .scout-request__submit { font-size: calc(5rem / 6); }
+
+@media (max-width: 42rem) {
+  .scout-taxi-courier select,
+  .scout-taxi-courier textarea { padding-inline: min(0.7rem, 11.2px); }
+}
+
 .scout-taxi-courier select:focus-visible,
 .scout-taxi-courier textarea:focus-visible {
   outline: 2px solid var(--cic-amber);

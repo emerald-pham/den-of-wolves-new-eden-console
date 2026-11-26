@@ -6388,6 +6388,44 @@ body {
   opacity: 0.65;
 }
 
+/* The drive measures its own width in root-text units, so these rules apply
+   only when enlarged text no longer fits: stage labels stack in place along
+   the rail, status readouts take one column and the title takes its own line.
+   The four 44px digit steppers wrap two by two when a narrow phone has no room. */
+.jump-drive { container: jump-drive / inline-size; }
+@container jump-drive (width < 9.5rem) {
+  .jump-drive__header { flex-wrap: wrap; }
+  .jump-drive__power-scale { display: grid; }
+  .jump-drive__power-scale span:nth-child(2) { justify-self: center; }
+  .jump-drive__power-scale span:nth-child(3) { justify-self: end; }
+  .jump-drive__telemetry { grid-template-columns: minmax(0, 1fr); }
+}
+@container jump-drive (width < calc(176px + 0.9rem)) {
+  .jump-drive__digit-bank { grid-template-columns: repeat(2, minmax(44px, 1fr)); }
+}
+
+/* Enlarged text on phones, after the console and maintenance rules it narrows:
+   more nested gutters stop at their default-text size (each min() equals the
+   rem value at a 16px root). */
+@media (max-width: 42rem) {
+  .console-workspace__section,
+  .maintenance-controls { padding: min(0.75rem, 12px); }
+  .maintenance-systems__cycle > ol > li { padding-left: min(0.75rem, 12px); }
+  .maintenance-controls .cic-action-button,
+  .jump-drive__lock { padding-inline: min(1rem, 16px); }
+  /* Uppercase display words are never hyphenated by the engine, so long
+     headings stop growing at a width-relative size where a whole word fits.
+     Each vw value equals the rem size at 320px, so default text is unchanged. */
+  .console-workspace h2 { font-size: clamp(min(1.6rem, 8vw), 4vw, 2.75rem); }
+  .aegis-system h3,
+  .aegis-craft h3,
+  .aegis-doctrine h3 { font-size: min(1.15rem, 7vw); }
+  /* A closed select shows one line: its text stops growing where the current
+     choice still fits. The ration table keeps whole words and scrolls instead. */
+  .maintenance-controls select { font-size: min(1em, 6vw); }
+  .aegis-ration-table th { overflow-wrap: normal; }
+}
+
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }
 .dione-vip-cards p { max-width: 72ch; }
 .dione-vip-cards ul { margin: 0.75rem 0; padding-left: 1.25rem; }
