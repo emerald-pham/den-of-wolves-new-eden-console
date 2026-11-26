@@ -26,19 +26,6 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 
 /**
- * #483: actions on the module that still compare a further revision field
- * inline, each an open gap until it declares the field to the module. None is
- * left. The list may only shrink: a listed action that no longer compares inline
- * must leave it.
- */
-const REVISIONS_STILL_INLINE: readonly string[] = [
-];
-
-function pendingRevision(name: string): readonly string[] {
-  return REVISIONS_STILL_INLINE.includes(name) ? ['further revision comparison'] : [];
-}
-
-/**
  * An action whose own subject is what a check pattern reads. fleeDestroyedShip
  * resolves the caller's destroyed-ship escape, so reading that escape state is
  * its domain step; its declared row, not the handler, admits the caller.
@@ -47,7 +34,7 @@ function pendingRevision(name: string): readonly string[] {
  */
 const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
   fleeDestroyedShip: ['escape check'],
-  resolveShipMutiny: ['active-player check', 'escape check', ...pendingRevision('resolveShipMutiny')],
+  resolveShipMutiny: ['active-player check', 'escape check'],
   // #483: these compare a stored reply or saved visit with the request when a
   // retry replays, which is the receipt's own binding, not a revision rule.
   sendScoutTaxiCourier: ['further revision comparison'],
@@ -56,8 +43,6 @@ const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
   // Gorgoneion Missile Array, which shares the row, so the row cannot declare
   // it; `authorize` refuses it for a shuttle source only (#480, risk review 2 S1).
   commitWolfRangeSupportActionChoice: ['escape check'],
-  ...Object.fromEntries(REVISIONS_STILL_INLINE.filter((name) => name !== 'resolveShipMutiny')
-    .map((name) => [name, ['further revision comparison']])),
 };
 
 /**
@@ -577,10 +562,16 @@ describe('command-receipt module adoption', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('keeps on the open revision list only actions that still compare a revision inline', () => {
+  it('finds no action on the module comparing a further revision field inline, and would find one', () => {
+    // #483: every further revision field is declared to the module, which compares it.
     const revision = INLINE_ADMISSION_CHECK.find(([check]) => check === 'further revision comparison')![1];
-    const blocks = new Map(moduleCallables());
-    expect(REVISIONS_STILL_INLINE.filter((name) => !revision.test(blocks.get(name) ?? ''))).toEqual([]);
+    expect(moduleCallables()
+      .filter(([name, block]) => revision.test(block) && !DOMAIN_READS[name]?.includes('further revision comparison'))
+      .map(([name]) => name)).toEqual([]);
+    expect(revision.test('if (data.expectedControlRevision !== control.revision) throw stale();')).toBe(true);
+    expect(revision.test('if (control.revision !== data.expectedNavigationRevision) throw stale();')).toBe(true);
+    // Parsing whether an optional field was sent is not a comparison.
+    expect(revision.test('if (data.expectedControlRevision !== undefined) parse(data);')).toBe(false);
   });
 
   it('lists, without growing, the declared module actions whose holder or actor check runs after the receipt', () => {
