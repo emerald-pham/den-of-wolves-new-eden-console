@@ -2323,8 +2323,6 @@ export const ACTION_ADMISSION = {
       'are not checked.',
   },
   sendScoutTaxiCourier: {
-    // The shuttle holder is checked by the courier's plan, which a replay also
-    // re-runs; reconciling a prior courier checks its saved audience instead.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: { exception: 'A delivery, and the replay of one, waits until the attack releases the ' +
       'fleet; reconcileOnly delivers nothing and is never held.' },
@@ -2336,10 +2334,11 @@ export const ACTION_ADMISSION = {
       'reconcileOnly path skips phase and attack checks but delivers nothing.',
     handlerAuthorization: 'Before the receipt: a pending replacement, the scout rosters and fleet ' +
       'groups, and the locked navigation authority are refused.',
+    actorAfterReceipt: 'The shuttle\'s printed owner who owns and holds its control, for a delivery, refused ' +
+      'with the failed-precondition its courier plan always gave; a replay re-runs that plan, and reconciling ' +
+      'a prior courier checks its saved audience instead.',
   },
   sendScoutTaxiTransfer: {
-    // The shuttle holder is a precondition of a new taxi only (its planner
-    // checks it): a former holder still reads back a taxi they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
     revision: 'required',
@@ -2353,6 +2352,8 @@ export const ACTION_ADMISSION = {
       'expectedCycle must match; Coordination with airspace lifted.',
     handlerAuthorization: 'Before the receipt: a pending replacement and an unlocked or missing ' +
       'navigation authority are refused.',
+    actorAfterReceipt: 'The shuttle\'s printed owner who owns and holds its control, refused with the ' +
+      'failed-precondition its taxi plan always gave; a former holder still reads back a taxi they committed.',
   },
   setActiveRoleConfiguration: {
     actor: [[]],

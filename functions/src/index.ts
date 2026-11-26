@@ -860,7 +860,7 @@ import {
 } from './scoutEntitlements';
 import { neighborsForCoordinate, STAR_CHART_COORDINATES } from './starChartGraph';
 import { authorizeCurrentScoutScan, parseScoutCadence, type AuthorizedScoutScan } from './scoutRequestCadence';
-import { planScoutTaxiCommunication } from './scoutTaxiCommunication';
+import { isScoutTaxiOwnerAndHolder, planScoutTaxiCommunication } from './scoutTaxiCommunication';
 import {
   parseHighwallMiningState,
   resolveHighwallMining,
@@ -18324,6 +18324,14 @@ export const sendScoutTaxiCourier = onCall(async request => {
           },
           unstored: true,
         },
+        // The declared owner and holder rule of a delivery, with its plan's own refusal;
+        // reconciling delivers nothing and never planned, so it is not checked.
+        authorizeAfterReceipt: () => {
+          if (!reconcileOnly && !isScoutTaxiOwnerAndHolder({ shuttleId: data.shuttleId, actorUid: uid,
+            actor: scoutActorFields(actor), shuttleControl: controls })) {
+            throw scoutTaxiCourierPlanUnavailable();
+          }
+        },
       },
       fingerprint,
       label: 'scout taxi courier',
@@ -18554,6 +18562,13 @@ export const sendScoutTaxiTransfer = onCall(async request => {
             },
           },
         },
+        // The declared owner and holder rule, with the taxi plan's own refusal.
+        authorizeAfterReceipt: () => {
+          if (!isScoutTaxiOwnerAndHolder({ shuttleId: data.shuttleId, actorUid: uid, actor: scoutActorFields(actor),
+            shuttleControl: session.get('shuttleControl') })) {
+            throw scoutTaxiTransferPlanUnavailable();
+          }
+        },
       },
       fingerprint,
       label: 'scout taxi transfer',
@@ -18596,7 +18611,7 @@ export const sendScoutTaxiTransfer = onCall(async request => {
             maintenanceCycles: session.get('maintenanceCycles'), shuttleFuelled: session.get('shuttleFuelled'),
           });
         } catch {
-          throw new HttpsError('failed-precondition', 'The current taxi owner, range, shuttle, or one-round-trip authority is unavailable.');
+          throw scoutTaxiTransferPlanUnavailable();
         }
         requireNavigableShip(session, route.anchorShipId);
         requireNavigableShip(session, route.target.shipId);
@@ -18711,6 +18726,10 @@ export const sendScoutTaxiTransfer = onCall(async request => {
     return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
+
+function scoutTaxiTransferPlanUnavailable(): HttpsError {
+  return new HttpsError('failed-precondition', 'The current taxi owner, range, shuttle, or one-round-trip authority is unavailable.');
+}
 
 function scoutTaxiMembershipChanged() {
   return commandError('failed-precondition', 'Fleet membership or navigation changed; refresh before sending the taxi.', 'conflict');
