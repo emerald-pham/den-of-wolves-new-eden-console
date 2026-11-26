@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
-import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown, sendCommand } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourScienceDeviceAttempt,
@@ -66,13 +66,10 @@ export default function EndeavourScienceDevicePanel({ workspace, liveTeamPhase, 
     setBusy(true);
     setFeedback({ identityKey, notice: '', error: '' });
     try {
-      let outcome;
-      try {
-        outcome = await commands.send(spec);
-      } catch (cause) {
-        // The send failed before anything was sent, for example the request id could not be minted.
+      const outcome = await sendCommand(commands, spec, SCIENCE_DEVICE_FALLBACK);
+      if (outcome.kind === 'unsent') {
         if (!attempt) setPending(null);
-        if (current()) setFeedback({ identityKey, notice: '', error: caughtErrorMessage(cause, SCIENCE_DEVICE_FALLBACK) });
+        if (current()) setFeedback({ identityKey, notice: '', error: outcome.message });
         return;
       }
       if (outcome.kind === 'dropped' || !current()) return;

@@ -276,7 +276,7 @@ describe('Endeavour ECM Device writer', () => {
     expect(mock.update).not.toHaveBeenCalled();
   });
 
-  it.each([
+  it.each<[string, () => void, string?]>([
     ['incomplete research', () => { put('sessions/s1/serverState/endeavourResearch', { 'ecm-device': 4 }); }],
     ['a different actor', () => {}, 'intruder'],
     ['a changed control revision', () => { put('sessions/s1', {

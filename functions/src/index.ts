@@ -325,6 +325,7 @@ import {
   validateExplicitLoyaltySetup,
   vesselModeForConfiguration,
   type LoyaltyKind,
+  type SetupGmInstance,
 } from './gameSetup';
 import { liveLoyaltySuspicionDecision } from './loyaltySuspicion';
 import { calculateArrestPosseSize } from './arrestPosse';
@@ -3885,12 +3886,12 @@ function isCanonicalAndroidPayload(value: unknown): value is Record<string, unkn
 }
 
 /** A GM browser owns its own lease; legacy records use their immutable claim time. */
-function gmInstanceLeaseTimestamp(instance: Pick<DocumentSnapshot, 'get'>): string | number | Date | null | undefined {
+function gmInstanceLeaseTimestamp(instance: Pick<DocumentSnapshot, 'get'>): SetupGmInstance['lastSeenAt'] {
   // An absent timestamp is an old, unverifiable claim. The empty sentinel is
   // intentional: isLiveSetupGm treats undefined as a legacy-live value, so a
   // malformed/missing lease must reach its invalid-timestamp path instead.
-  const value = instance.get('lastSeenAt') ?? instance.get('claimedAt');
-  return (value === undefined ? '' : value) as string | number | Date | null | undefined;
+  const value: SetupGmInstance['lastSeenAt'] = instance.get('lastSeenAt') ?? instance.get('claimedAt');
+  return value === undefined ? '' : value;
 }
 
 /** Only a finite, past lease can establish natural expiry; malformed authority cannot recover. */
@@ -22248,7 +22249,8 @@ export const beginOpenAirspacePhase = onCall<{
     }
     // A demo never reaches phase 'active', so no airspace-closure task settles its
     // deadline. A demo whose device slept through the window is lifted here, already
-    // closed, instead of rejecting the handoff its client would retry every 5 s.
+    // closed, instead of rejecting the handoff its client would retry every 5 s. It
+    // announces like any other lift: the ATC baseline follows the 'lifted' state.
     const demoWindowLapsed = publicSinglePlayerDemoState(session.get('singlePlayerDemo')) !== null &&
       phase.airspace.state === 'restricted' && Date.now() >= Date.parse(phase.openAirspaceEndsAt);
     if (!demoWindowLapsed) requireLiveAirspaceWindow(phase);
@@ -22268,11 +22270,10 @@ export const beginOpenAirspacePhase = onCall<{
     }
     const turnPhase = {
       ...phase,
-      // The ATC never announces an already-closed window as open.
-      airspace: { ...phase.airspace, state: 'lifted' as const, tickerActive: !demoWindowLapsed },
+      airspace: { ...phase.airspace, state: 'lifted' as const, tickerActive: true },
     };
     const turnState = phaseTransitionTurnState(session, turnPhase);
-    const fleetTicker = demoWindowLapsed ? undefined : publishSessionFleetTicker(requestData.sessionId, session, {
+    const fleetTicker = publishSessionFleetTicker(requestData.sessionId, session, {
       source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
       text: FLEET_TICKER_COPY.airspaceOpen, tone: 'normal', gap: 'long',
       sourceId: `airspace:${turnPhase.turn}:lifted`,
@@ -22280,7 +22281,7 @@ export const beginOpenAirspacePhase = onCall<{
     tx.update(sessionRef, {
       turnPhase,
       ...(turnState ? { turnState } : {}),
-      ...(fleetTicker ? { fleetTicker } : {}),
+      fleetTicker,
       updatedAt: FieldValue.serverTimestamp(),
     });
     writeAirspaceOpenedEvent(tx, requestData.sessionId, phase, transitionServerTime);
@@ -45533,7 +45534,7 @@ export const castPresidentialBallot = onCall<{
         // still allowing an authorized retry after another transaction advances
         // the election revision.
         authorize: () => {
-          if (player.get('replacementStatus') != null) {
+          if (player.get('replacementStatus') != null || player.get('escapeState') != null) {
             throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
           }
           if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');

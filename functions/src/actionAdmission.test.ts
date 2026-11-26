@@ -66,6 +66,18 @@ describe('action admission declarations', () => {
     }
   });
 
+  it('never refuses a verified facilitator for an escape state left on their record from playing', () => {
+    // A player who escaped a destroyed ship and later became a GM keeps that
+    // state; only a player record is escape-checked on a facilitator path.
+    for (const [name, row] of Object.entries(ACTION_ADMISSION)) {
+      for (const path of row.actor) {
+        const requirements: readonly string[] = path;
+        expect(requirements.includes('verified-facilitator') && requirements.includes('not-escaping'),
+          `${name} escape-checks the facilitator on ${JSON.stringify(path)}`).toBe(false);
+      }
+    }
+  });
+
   it('gives every row an actor path, a Wolf attack hold and a revision rule', () => {
     for (const [name, declared] of Object.entries(ACTION_ADMISSION)) {
       const row: typeof declared & { trigger?: string } = declared;

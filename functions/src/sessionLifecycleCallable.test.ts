@@ -91,6 +91,14 @@ const mock = vi.hoisted(() => {
       ? (value as { toMillis: () => number }).toMillis()
       : value;
 
+  const atOrBefore = (received: unknown, expected: unknown): boolean => {
+    const left = valueForComparison(received);
+    const right = valueForComparison(expected);
+    if (typeof left === 'number' && typeof right === 'number') return left <= right;
+    if (typeof left === 'string' && typeof right === 'string') return left <= right;
+    return false;
+  };
+
   const snapshot = (ref: Ref) => {
     const fields = documents.get(ref.path);
     return {
@@ -117,9 +125,7 @@ const mock = vi.hoisted(() => {
       .filter((candidate) => query.filters.every(([field, operator, expected]) => {
         const received = snapshot(candidate).get(field);
         if (operator === '==') return received === expected;
-        if (operator === '<=') {
-          return valueForComparison(received) <= valueForComparison(expected);
-        }
+        if (operator === '<=') return atOrBefore(received, expected);
         throw new Error('Unsupported query operator: ' + operator);
       }))
       .map(snapshot);

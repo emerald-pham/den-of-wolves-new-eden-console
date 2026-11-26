@@ -5,7 +5,7 @@ import {
   resolveWolfAttackShuttleParking,
 } from './wolfAttackParking';
 import type { ShuttleTransitState } from './shuttleTransit';
-import { retainShuttlesFromDestroyedHost } from './retainedShuttles';
+import { retainShuttlesFromDestroyedHost, type RetainedShuttleState } from './retainedShuttles';
 
 const departedAt = '2026-09-21T18:00:00.000Z';
 const arrivesAt = '2026-09-21T18:01:00.000Z';
@@ -206,6 +206,11 @@ it.each([
   })).toThrow();
 });
 
+// The stored retention map, copied so a case can forge an entry the way a corrupted document would.
+function forgeableEntries(state: RetainedShuttleState): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(Object.entries(state).map(([id, entry]) => [id, { ...entry }]));
+}
+
 function retainedQuellonParking() {
   const control = {
     hummingbird: { shuttleId: 'hummingbird', ownerRoleId: 'quellon-explorer', ownerUid: 'explorer',
@@ -224,7 +229,7 @@ function retainedQuellonParking() {
     dockings: [...retained.dockings], transits: [] as ShuttleTransitState[],
     fleetGroups: [{ id: 'fleet-1', vesselIds: ['aegis', 'quellon'] }],
     cycle: 3, parkedAt: '2026-09-21T18:00:30.000Z',
-    retention: { entries: retained.retained, control,
+    retention: { entries: forgeableEntries(retained.retained), control,
       activeRoleIds: ['wing-commander', 'quellon-explorer', 'quellon-engineer'],
       destroyedHostShipIds: ['quellon'] },
   };
@@ -244,7 +249,7 @@ it.each(['missing-retention', 'duplicate-docking', 'duplicate-transit', 'wrong-h
   'wrong-owner', 'live-host', 'unknown-host', 'future-retention', 'malformed-retention', 'unknown-field'])(
   'rejects %s instead of treating retained custody as a parking source', kind => {
     const input = retainedQuellonParking();
-    const entries = input.retention.entries as Record<string, Record<string, unknown>>;
+    const entries = input.retention.entries;
     if (kind === 'missing-retention') delete entries.condor;
     if (kind === 'duplicate-docking') input.dockings.push({ shuttleId: 'condor', shipId: 'aegis', dockedAt: 'earlier' });
     if (kind === 'duplicate-transit') input.transits.push(transit({ shuttleId: 'condor' }));

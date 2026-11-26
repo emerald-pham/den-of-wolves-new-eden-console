@@ -476,7 +476,10 @@ describe('start readiness', () => {
       assignments,
       loyaltyUids: [...corePlayers, pressUid],
       facilitatorResponsibilities: { main: true, assistant: true },
-      gmInstances: ['gm-main', 'gm-assistant'],
+      gmInstances: [
+        { id: 'gm-main', uid: 'gm-main', connected: true, responsibilities: ['main'] },
+        { id: 'gm-assistant', uid: 'gm-assistant', connected: true, responsibilities: ['assistant'] },
+      ],
       activeRoleIds: coreRoleIds,
       activeVesselIds: activeVesselIdsForRoles(coreRoleIds),
       pressPlayerUids: [pressUid],

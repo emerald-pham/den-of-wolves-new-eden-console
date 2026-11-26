@@ -616,8 +616,9 @@ it('records the current authoritative docking when migrating a legacy manifest',
 });
 
 it('normalizes a legacy unresolved Union placeholder without activating absent craft', async () => {
-  mock.session.shuttleDockings = initialShuttleDockingsForRoles(roleIds);
-  const expected = craftStartingManifestForSetup(roleIds, 'base-capybara', mock.session.shuttleDockings);
+  const dockings = initialShuttleDockingsForRoles(roleIds);
+  mock.session.shuttleDockings = dockings;
+  const expected = craftStartingManifestForSetup(roleIds, 'base-capybara', dockings);
   const legacyStartingCraft = {
     ...expected,
     entries: [
@@ -868,15 +869,15 @@ it.each([19, 20] as const)('casts distinct private Capybara briefs once at %i pl
   ] as const) {
     const holders = mock.playerDocs.filter(player => player.fields.assignedRoleId === roleId);
     expect(holders).toHaveLength(1);
-    const uid = holders[0].id;
+    const uid = holders[0]!.id;
     const writes = mock.set.mock.calls.filter(([ref]) => ref.path === `sessions/s1/roleBriefs/${uid}`);
     expect(writes).toHaveLength(1);
-    expect(writes[0][1]).toMatchObject({
+    expect(writes[0]![1]).toMatchObject({
       roleId, assignmentUid: uid, visibleToUids: [uid], ownedCraftIds: [craftId],
     });
-    expect(writes[0][1].text).toContain(duty);
-    expect(writes[0][1].text).toContain('Protect the Capybara and the S.A.N. survivors');
-    expect(writes[0][1].text).toContain('make sure the S.A.N. is heard in fleet decisions');
+    expect(writes[0]![1].text).toContain(duty);
+    expect(writes[0]![1].text).toContain('Protect the Capybara and the S.A.N. survivors');
+    expect(writes[0]![1].text).toContain('make sure the S.A.N. is heard in fleet decisions');
   }
   const briefs = mock.set.mock.calls.filter(([ref]) => ref.path.includes('/roleBriefs/'));
   expect(briefs.filter(([, brief]) => brief.roleId === 'capybara-captain')).toHaveLength(1);
@@ -1147,14 +1148,15 @@ it('blocks a stale claimed seat without writing and replays a completed start re
 
   mock.update.mockClear();
   mock.set.mockClear();
-  mock.priorReply = { sessionId: 's1', currentTurn: 1, setupRevision: 1 };
+  const priorReply = { sessionId: 's1', currentTurn: 1, setupRevision: 1 };
+  mock.priorReply = priorReply;
   mock.priorFingerprint = {
     sessionId: 's1', requestId: 'start-1', actorUid: 'u1', instanceId: 'bridge',
     expectedSetupRevision: 0,
   };
   await expect(startGame.run(request({
     sessionId: 's1', instanceId: 'bridge', requestId: 'start-1', expectedSetupRevision: 0,
-  }))).resolves.toEqual({ ...mock.priorReply, status: 'replayed' });
+  }))).resolves.toEqual({ ...priorReply, status: 'replayed' });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
@@ -1349,7 +1351,7 @@ it('records a fresh start in the authenticated rate bucket before roster scans',
 
 it('reuses a valid persisted mission deck without replacing its immutable order', async () => {
   const existing = missionDeckStateFromCards([...missionDeck()].reverse());
-  mock.missionDeckState = existing;
+  mock.missionDeckState = { ...existing };
 
   const reply = await startGame.run(request({
     sessionId: 's1', instanceId: 'bridge', requestId: 'start-existing-deck', expectedSetupRevision: 0,

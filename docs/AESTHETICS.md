@@ -401,6 +401,15 @@ Check both states of toggles, disabled controls, and longer labels on narrow,
 wide, and short landscape screens. Inspect the rendered boxes: correct DOM
 order alone does not establish equal heights or visual alignment.
 
+Corner notices (the Wolf Communications Interception error, the airspace
+handoff notices) use the shared `CicNotice` component and its `.cic-notice`
+frame: a mono heading in danger red (`alert`) or amber (`caution`), body lines
+and a 44px dismiss control. Every notice renders into the one fixed
+`.cic-notice-region` at the bottom right, inset for safe areas, so notices raised by
+unrelated parts of the console stack in arrival order with a gap and never
+overlap; the region scrolls on its own on short screens. Add a new corner notice
+through `CicNotice`, not its own fixed position.
+
 Fleet broadcasts share the measured top chrome row with the session-code
 instrument. They use the same ruled border, near-black ground, compact height,
 and monospaced readout scale; they never attach to the viewport bottom or cover
@@ -1098,8 +1107,30 @@ its own.
 Enlarged text gets the width on phones. Inside console pages, nested gutters
 stop growing past their default-text size (`min(1rem, 16px)`, which equals the
 rem value at the default root) and long words wrap inside the
-`.console-workspace` frame. `npm run test:console-text:browser` checks a
-shuttle and a ship console at 390x844 with a 32px root font.
+`.console-workspace` frame. The engine never hyphenates uppercase words, so
+whole words are kept rather than relying on `hyphens: auto`: on phones, display
+headings and maintenance select text stop growing at a `vw` size that equals
+their rem size at 320px, so they never shrink at default text. Maintenance
+action button text stops at 6vw, so words such as REFUELLING stay whole on a
+320px phone at 200% text. The jump drive is
+a `jump-drive` inline-size container measured in rem: when enlarged text no
+longer fits, its stage labels stack in place along the rail, its status readouts
+take one column and its title takes its own line. When a narrow phone cannot
+hold four 44px digit steppers in a row, they wrap two by two. The ration table
+keeps whole header words and scrolls inside its own frame. Select placeholders
+stay short (`Choose ship`, `Choose player`) so a closed select shows the whole
+choice. Where a value still cannot fit at enlarged text, its existing readout
+carries it: the ration table for ration levels, and for refuelling a readout
+that repeats the chosen ship's full name below its select, wrapping at spaces,
+only while that select is too narrow to show it, at any text size (such as
+`SNN Independent Press Shuttle` on a 320px phone). The readout measures its
+select rather than using a container query, because Chromium does not
+re-evaluate a container query on a `fieldset` when the text size changes after
+load. `npm run test:console-text:browser` checks two shuttle consoles and a
+ship console at 390x844 with a 32px root font, select choices, whole words and
+the digit bank at default text on 390px and 320px phones, the refuelling
+controls at 320px with a 32px root, and that a text-size change after load lays
+out the jump drive and refuelling choice as loading at that size does.
 
 ### Mobile session ticket occupancy
 

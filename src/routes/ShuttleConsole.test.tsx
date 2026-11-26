@@ -2264,7 +2264,7 @@ it('lets the Colonel open Chepu from the workspace, move only security teams, an
   expect(cargo).toHaveTextContent('Docked at Refinery 124');
   const resource = within(cargo).getByLabelText('Resource');
   expect(within(resource).getAllByRole('option').map((option) => option.textContent))
-    .toEqual(['Choose permitted cargo', 'Security Teams']);
+    .toEqual(['Choose cargo', 'Security Teams']);
   await user.selectOptions(resource, 'securityTeams');
   expect(cargo).toHaveTextContent('Host // 4 // Shuttle // 1');
   await user.clear(within(cargo).getByLabelText('Amount'));

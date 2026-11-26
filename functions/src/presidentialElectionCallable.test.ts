@@ -447,3 +447,22 @@ it.each(['success', 'failure', 'debrief', 'closed'])('rejects new election mutat
   expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(before);
 });
+
+it('refuses an escaping electorate member as no longer a current player, without writing a ballot', async () => {
+  await configurePresidentialElection.run(request({
+    sessionId: 's1', instanceId: 'gm-instance', requestId: 'configure-election', expectedRevision: 0,
+    policy: { ...policy, openCycle: 2, closeCycle: 3, vicePresidentEnabled: false },
+  }));
+  put('sessions/s1/players/u2', {
+    uid: 'u2', role: 'player', connected: true, assignedRoleId: 'dione-president',
+    escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'damage-destroyed-dione', revision: 4 },
+  });
+
+  // A retry cannot succeed, so the refusal stays an authority one rather than a conflict.
+  await expect(castPresidentialBallot.run(request({
+    sessionId: 's1', requestId: 'escaping-ballot', expectedRevision: 1, presidentUid: 'u3',
+  }, 'u2'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Only a current connected player may submit a ballot.',
+  });
+  expect(mock.documents.has('sessions/s1/presidentialElections/current/ballots/u2')).toBe(false);
+});

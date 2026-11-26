@@ -18,7 +18,7 @@ describe('authoritative mission deck', () => {
     expect(deck).toHaveLength(33);
     expect(new Set(deck.map((card) => card.suit))).toEqual(new Set(MISSION_DECK_SUITS));
     expect(new Set(deck.map((card) => card.rank))).toEqual(new Set(MISSION_DECK_RANKS));
-    expect(deck.some((card) => card.rank === '2' || card.rank === '3')).toBe(false);
+    expect(deck.some((card) => ['2', '3'].includes(card.rank))).toBe(false);
     expect(deck.filter((card) => card.rank === 'A').every((card) => card.value === 10)).toBe(true);
     expect(deck.filter((card) => /^\d+$/.test(card.rank)).every((card) => card.value === Number(card.rank))).toBe(true);
     expect(deck.filter((card) => ['J', 'Q', 'K'].includes(card.rank)).every((card) => card.value === -5)).toBe(true);

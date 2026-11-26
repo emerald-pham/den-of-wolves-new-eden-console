@@ -161,7 +161,8 @@ export function subscribeSameTableTradeInventory(
   onError: () => void = () => undefined,
 ): Unsubscribe {
   let active = true;
-  onInventory(null);
+  // Report nothing until the first live server snapshot: `null` means the
+  // server says no baseline is recorded, never "still checking".
   const unsubscribe = onSnapshot(
     doc(db(), `sessions/${sessionId}/playerHeldResourceInventories/${uid}`),
     { includeMetadataChanges: true },
