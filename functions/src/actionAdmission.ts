@@ -2165,14 +2165,19 @@ export const ACTION_ADMISSION = {
       'are not checked.',
   },
   sendScoutTaxiCourier: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
-    wolfAttack: 'holds',
+    // The shuttle holder is checked by the courier's plan, which a replay also
+    // re-runs; reconciling a prior courier checks its saved audience instead.
+    actor: [['active-player', 'player-role', 'not-escaping']],
+    wolfAttack: { exception: 'A delivery, and the replay of one, waits until the attack releases the ' +
+      'fleet; reconcileOnly delivers nothing and is never held.' },
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedNavigationRevision'],
     callSite: 'Console is Starlight or Hummingbird shuttle control (holderUid and ownerUid are ' +
       'the caller, printed owner role, no replacement role); pending replacement refused; ' +
       'expectedCycle must match; Coordination with airspace lifted; mission craft not committed; ' +
       'reconcileOnly path skips phase and attack checks but delivers nothing.',
+    handlerAuthorization: 'Before the receipt: a pending replacement, the scout rosters and fleet ' +
+      'groups, and the locked navigation authority are refused.',
   },
   sendScoutTaxiTransfer: {
     // The shuttle holder is a precondition of a new taxi only (its planner

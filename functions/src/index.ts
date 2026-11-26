@@ -18166,113 +18166,191 @@ export const sendScoutTaxiCourier = onCall(async request => {
     requestId: data.requestId, actorUid: uid, instanceId: null, expectedRevision: data.expectedControlRevision,
     payload: { shuttleId: data.shuttleId, targetShipId: data.targetShipId, text: data.text.trim(),
       expectedCycle: data.expectedCycle, expectedNavigationRevision: data.expectedNavigationRevision } };
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/scoutTaxiCourierAudits/${data.requestId}`);
   const cadenceRef = scoutCadenceRef(data.sessionId, data.expectedCycle, data.shuttleId);
+  type CourierReply = { status: 'committed'; requestId: string; shuttleId: string; targetShipId: string; cycle: number };
+  type NotDelivered = Omit<CourierReply, 'status'> & { status: 'not-delivered' };
   return db.runTransaction(async tx => {
-    const [session, actor, navigation, players, groups, receipt, audit, cadenceSnapshot, departure, attack] = await Promise.all([
+    const [session, actor, navigation, players, groups, audit, cadenceSnapshot, departure, attack] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(navigationStateRef(data.sessionId)), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
-      tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(receiptRef), tx.get(auditRef), tx.get(cadenceRef),
+      tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)), tx.get(auditRef), tx.get(cadenceRef),
       tx.get(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`)),
       tx.get(db.doc(`sessions/${data.sessionId}/wolfAttackState/current`)),
     ]);
-    if (!session.exists || !isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'A connected scout owner is required.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
-    const parsedGroups = movementPursuitFleetGroups(activeVesselIds, groups, players);
-    if ((session.get('chartSelectionLocked') !== true && session.get('configurationLocked') !== true) || !navigation.exists) {
-      throw new HttpsError('failed-precondition', 'The locked navigation authority is unavailable.');
-    }
-    const isReply = (value: unknown): value is { status: 'committed'; requestId: string; shuttleId: string; targetShipId: string; cycle: number } =>
+    const ownerRequired = 'A connected scout owner is required.';
+    if (!session.exists) throw new HttpsError('permission-denied', ownerRequired);
+    const reconcileOnly = data.reconcileOnly === true;
+    let rosters: ReturnType<typeof strictScoutRosters> | undefined;
+    let parsedGroups: ReturnType<typeof movementPursuitFleetGroups> | undefined;
+    const isReply = (value: unknown): value is CourierReply =>
       isRecord(value) && Object.keys(value).length === 5 && value.status === 'committed' && value.requestId === data.requestId &&
       value.shuttleId === data.shuttleId && value.targetShipId === data.targetShipId && value.cycle === data.expectedCycle;
-    const replay = replayBoundCommand(receipt, fingerprint, isReply, 'scout taxi courier');
-    let cadence;
-    try { cadence = parseScoutCadence(cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
-      data.sessionId, data.shuttleId, data.expectedCycle); }
-    catch { throw new HttpsError('failed-precondition', 'The current scout capacity is unavailable.'); }
-    const savedIndex = cadence.scans.findIndex(entry => entry.requestId === data.requestId);
-    if (replay && (savedIndex < 0 || !audit.exists)) throw new HttpsError('failed-precondition', 'The courier receipt is incomplete.');
-    if (!replay && (savedIndex >= 0 || audit.exists)) throw new HttpsError('failed-precondition', 'The courier has no matching receipt.');
-    if (data.reconcileOnly === true) {
-      // No delivery is allowed here. Monotonic authority changes make an
-      // uncommitted old request impossible to commit, including a transaction
-      // racing this read (both transactions read the session/navigation).
-      if (replay) {
-        const visit = audit.get('visit');
-        const scan = cadence.scans[savedIndex];
-        if (!isRecord(visit) || !isRecord(visit.origin) || !isRecord(visit.target) ||
-            visit.authorityPath !== 'scout-taxi-authority' || visit.sessionId !== data.sessionId ||
-            visit.requestId !== data.requestId || visit.actorUid !== uid || visit.cycle !== data.expectedCycle ||
-            visit.shuttleId !== data.shuttleId || visit.controlRevision !== data.expectedControlRevision ||
-            visit.navigationRevision !== data.expectedNavigationRevision || visit.text !== data.text.trim() ||
-            visit.target.shipId !== data.targetShipId || visit.origin.groupId !== actor.get('fleetGroupId') ||
-            scan?.actorUid !== uid || scan?.requestId !== data.requestId) {
-          throw new HttpsError('failed-precondition', 'The prior courier cannot be reconciled in this audience.');
-        }
-        return { ...replay, status: 'replayed' as const };
+    const currentCadence = () => {
+      try {
+        return parseScoutCadence(cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
+          data.sessionId, data.shuttleId, data.expectedCycle);
+      } catch { throw new HttpsError('failed-precondition', 'The current scout capacity is unavailable.'); }
+    };
+    const savedIndexIn = (cadence: ReturnType<typeof currentCadence>) =>
+      cadence.scans.findIndex(entry => entry.requestId === data.requestId);
+    // A courier plans against the current state, for a new delivery and to confirm a replay alike.
+    const planCourier = (cadence: unknown) => {
+      try {
+        return planScoutTaxiCommunication({ request: Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'reconcileOnly')), sessionId: data.sessionId, actorUid: uid,
+          actor: { uid, active: true, ...scoutActorFields(actor), fleetGroupId: actor.get('fleetGroupId') },
+          currentCycle: session.get('currentTurn'), sessionPhase: session.get('phase'), turnPhase: session.get('turnPhase'), now: Date.now(),
+          chartId: session.get('chartId'), shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
+          pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
+          activeRoleIds: rosters!.activeRoleIds, activeVesselIds: rosters!.activeVesselIds, fleetGroups: parsedGroups!,
+          shipGalacticCoordinates: navigation.get('shipGalacticCoordinates'),
+          navigationRevision: navigation.get('revision'), cadence,
+          maintenanceCycles: session.get('maintenanceCycles'), shuttleFuelled: session.get('shuttleFuelled') });
+      } catch {
+        throw scoutTaxiCourierPlanUnavailable();
       }
-      const controls = session.get('shuttleControl');
-      const control = isRecord(controls) ? controls[data.shuttleId] : undefined;
+    };
+    const requireLiveScoutingWindow = () => {
+      requireActiveGameplayPhase(session);
+      requireActionPhase(session, 'scouting', 'player');
+      requireMissionMovementAvailable(session, [data.shuttleId]);
+    };
+    const controls = session.get('shuttleControl');
+    const control = isRecord(controls) ? controls[data.shuttleId] : undefined;
+    // An uncommitted request is obsolete once its cycle, navigation or control moved past it.
+    const notDelivered = (): NotDelivered => {
       const advanced = (value: unknown, expected: number) => Number.isSafeInteger(value) && (value as number) > expected;
       const obsolete = advanced(session.get('currentTurn'), data.expectedCycle) ||
         advanced(navigation.get('revision'), data.expectedNavigationRevision) ||
         (isRecord(control) && advanced(control.revision, data.expectedControlRevision));
       if (!obsolete) throw new HttpsError('failed-precondition', 'The original courier may still finish. Retry its exact request.');
-      return { status: 'not-delivered' as const, requestId: data.requestId, shuttleId: data.shuttleId,
+      return { status: 'not-delivered', requestId: data.requestId, shuttleId: data.shuttleId,
         targetShipId: data.targetShipId, cycle: data.expectedCycle };
-    }
-    requireActiveGameplayPhase(session);
-    requireActionPhase(session, 'scouting', 'player');
-    requireMissionMovementAvailable(session, [data.shuttleId]);
-    if (attack.exists && wolfAttackBlocksNormalMovement(attack.data())) {
-      throw new HttpsError('failed-precondition', 'Wait until the Wolf attack is resolved.');
-    }
-    let plan;
-    try {
-      plan = planScoutTaxiCommunication({ request: Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'reconcileOnly')), sessionId: data.sessionId, actorUid: uid,
-        actor: { uid, active: true, playerRole: actor.get('role'), connected: actor.get('connected'),
-          assignedRoleId: actor.get('assignedRoleId'), seatId: actor.get('seatId'), replacementRoleId: actor.get('replacementRoleId'),
-          fleetGroupId: actor.get('fleetGroupId') },
-        currentCycle: session.get('currentTurn'), sessionPhase: session.get('phase'), turnPhase: session.get('turnPhase'), now: Date.now(),
-        chartId: session.get('chartId'), shuttleControl: session.get('shuttleControl'), shuttleDockings: session.get('shuttleDockings'),
-        pendingDeparture: departure.exists ? departure.data() : undefined, transit: undefined,
-        activeRoleIds, activeVesselIds, fleetGroups: parsedGroups, shipGalacticCoordinates: navigation.get('shipGalacticCoordinates'),
-        navigationRevision: navigation.get('revision'), cadence: replay
-          ? (savedIndex === 0 ? undefined : { ...cadence, scans: cadence.scans.slice(0, savedIndex) }) : cadenceSnapshot.data(),
-        maintenanceCycles: session.get('maintenanceCycles'), shuttleFuelled: session.get('shuttleFuelled') });
-    } catch {
-      throw new HttpsError('failed-precondition', 'The current taxi owner, route, capacity or movement authority is unavailable. Refresh before retrying.');
-    }
-    requireNavigableShip(session, plan.anchorShipId);
-    requireNavigableShip(session, plan.target.shipId);
-    const { nextCadence, ...boundVisit } = plan;
-    const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${plan.target.groupId}`);
-    const notes = await tx.get(notesRef);
-    const currentNotes = storedGroupNotes(notes, plan.target.groupId);
-    if (replay) {
-      const savedAudit = audit.data();
-      if (!isRecord(savedAudit) || !isDeepStrictEqual(savedAudit.visit, boundVisit) ||
-          !isDeepStrictEqual(cadence.scans[savedIndex], nextCadence.scans.at(-1))) {
-        throw new HttpsError('failed-precondition', 'The saved courier visit is incomplete or conflicts with current authority.');
-      }
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (currentNotes.some(note => note.id === data.requestId)) throw new HttpsError('failed-precondition', 'The courier note has no matching receipt.');
-    const message: FleetGroupNote = { id: data.requestId, actorUid: uid,
-      text: `Scout taxi from ${plan.anchorShipId}: ${plan.text}`, sentAt: new Date().toISOString() };
-    const result = { status: 'committed' as const, requestId: data.requestId, shuttleId: data.shuttleId,
-      targetShipId: data.targetShipId, cycle: data.expectedCycle };
-    tx.set(notesRef, { groupId: plan.target.groupId, messages: [...currentNotes.slice(-19), message], updatedAt: FieldValue.serverTimestamp() });
-    tx.set(cadenceRef, nextCadence);
-    tx.create(auditRef, { visit: boundVisit, createdAt: FieldValue.serverTimestamp() });
-    tx.create(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    };
+    const outcome = await runCommandReceipt<CourierReply | NotDelivered>(tx, db, {
+      admission: {
+        action: 'sendScoutTaxiCourier',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: playerDenials(ownerRequired),
+        // Before the receipt, as before: a pending replacement, the scout rosters and
+        // fleet groups, and the locked navigation authority.
+        authorize: () => {
+          requirePlayerReplacementSettled(actor);
+          rosters = strictScoutRosters(session);
+          parsedGroups = movementPursuitFleetGroups(rosters.activeVesselIds, groups, players);
+          if ((session.get('chartSelectionLocked') !== true && session.get('configurationLocked') !== true) || !navigation.exists) {
+            throw new HttpsError('failed-precondition', 'The locked navigation authority is unavailable.');
+          }
+        },
+        preconditions: () => {
+          const cadence = currentCadence();
+          if (savedIndexIn(cadence) >= 0 || audit.exists) {
+            throw new HttpsError('failed-precondition', 'The courier has no matching receipt.');
+          }
+          // Reconciling delivers nothing, so it skips the live window and the attack hold.
+          if (!reconcileOnly) requireLiveScoutingWindow();
+        },
+        wolfAttackException: (state) => { if (!reconcileOnly) requireScoutTaxiCourierAttackReleased(state); },
+        // A changed control revision never delivers: reconciling reports an
+        // obsolete request as not delivered, and a delivery fails its plan.
+        revision: {
+          current: isRecord(control) && Number.isSafeInteger(control.revision) ? control.revision as number : -1,
+          // The courier's plan compares the same revision and refuses it with its own wording.
+          stale: () => {
+            if (reconcileOnly) return notDelivered();
+            throw scoutTaxiCourierPlanUnavailable();
+          },
+          unstored: true,
+        },
+      },
+      fingerprint,
+      label: 'scout taxi courier',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply,
+      receiptWrite: 'create',
+      // A replay is confirmed against the current state and its saved visit, as before.
+      receiptFields: {
+        record: () => ({}),
+        replay: async () => {
+          const cadence = currentCadence();
+          const savedIndex = savedIndexIn(cadence);
+          if (savedIndex < 0 || !audit.exists) throw new HttpsError('failed-precondition', 'The courier receipt is incomplete.');
+          if (reconcileOnly) {
+            const visit = audit.get('visit');
+            const scan = cadence.scans[savedIndex];
+            if (!isRecord(visit) || !isRecord(visit.origin) || !isRecord(visit.target) ||
+                visit.authorityPath !== 'scout-taxi-authority' || visit.sessionId !== data.sessionId ||
+                visit.requestId !== data.requestId || visit.actorUid !== uid || visit.cycle !== data.expectedCycle ||
+                visit.shuttleId !== data.shuttleId || visit.controlRevision !== data.expectedControlRevision ||
+                visit.navigationRevision !== data.expectedNavigationRevision || visit.text !== data.text.trim() ||
+                visit.target.shipId !== data.targetShipId || visit.origin.groupId !== actor.get('fleetGroupId') ||
+                scan?.actorUid !== uid || scan?.requestId !== data.requestId) {
+              throw new HttpsError('failed-precondition', 'The prior courier cannot be reconciled in this audience.');
+            }
+            return;
+          }
+          requireLiveScoutingWindow();
+          requireScoutTaxiCourierAttackReleased(attack.exists ? attack.data() : undefined);
+          const plan = planCourier(savedIndex === 0 ? undefined : { ...cadence, scans: cadence.scans.slice(0, savedIndex) });
+          requireNavigableShipsOf(plan, session);
+          const { nextCadence, ...boundVisit } = plan;
+          storedGroupNotes(await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${plan.target.groupId}`)),
+            plan.target.groupId);
+          const savedAudit = audit.data();
+          if (!isRecord(savedAudit) || !isDeepStrictEqual(savedAudit.visit, boundVisit) ||
+              !isDeepStrictEqual(cadence.scans[savedIndex], nextCadence.scans.at(-1))) {
+            throw new HttpsError('failed-precondition', 'The saved courier visit is incomplete or conflicts with current authority.');
+          }
+        },
+      },
+      step: async (): Promise<CommandStepResult<CourierReply | NotDelivered>> => {
+        if (reconcileOnly) return { kind: 'stale-unstored', reply: notDelivered() };
+        const plan = planCourier(cadenceSnapshot.data());
+        requireNavigableShipsOf(plan, session);
+        const { nextCadence, ...boundVisit } = plan;
+        const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${plan.target.groupId}`);
+        const currentNotes = storedGroupNotes(await tx.get(notesRef), plan.target.groupId);
+        if (currentNotes.some(note => note.id === data.requestId)) throw new HttpsError('failed-precondition', 'The courier note has no matching receipt.');
+        const message: FleetGroupNote = { id: data.requestId, actorUid: uid,
+          text: `Scout taxi from ${plan.anchorShipId}: ${plan.text}`, sentAt: new Date().toISOString() };
+        // The visit audit is created with the receipt and never overwritten, as before.
+        tx.create(auditRef, { visit: boundVisit, createdAt: FieldValue.serverTimestamp() });
+        return {
+          kind: 'commit',
+          reply: { status: 'committed', requestId: data.requestId, shuttleId: data.shuttleId,
+            targetShipId: data.targetShipId, cycle: data.expectedCycle },
+          writes: [
+            { kind: 'set', reference: notesRef, fields: {
+              groupId: plan.target.groupId, messages: [...currentNotes.slice(-19), message], updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: cadenceRef, fields: nextCadence as unknown as Record<string, unknown> },
+          ],
+        };
+      },
+    });
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
+
+function scoutTaxiCourierPlanUnavailable(): HttpsError {
+  return new HttpsError('failed-precondition',
+    'The current taxi owner, route, capacity or movement authority is unavailable. Refresh before retrying.');
+}
+
+/** A courier refuses to deliver, or to confirm a delivery, while a Wolf attack holds the fleet. */
+function requireScoutTaxiCourierAttackReleased(attack: unknown): void {
+  if (attack !== undefined && wolfAttackBlocksNormalMovement(attack)) {
+    throw new HttpsError('failed-precondition', 'Wait until the Wolf attack is resolved.');
+  }
+}
+
+/** Both ends of a planned courier route must still be navigable ships. */
+function requireNavigableShipsOf(
+  plan: Readonly<{ anchorShipId: string; target: Readonly<{ shipId: string }> }>, session: DocumentSnapshot,
+): void {
+  requireNavigableShip(session, plan.anchorShipId);
+  requireNavigableShip(session, plan.target.shipId);
+}
 
 interface FleetTaxiTransferRequest {
   readonly sessionId: string; readonly requestId: string; readonly shuttleId: 'starlight' | 'hummingbird';
