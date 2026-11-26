@@ -8709,10 +8709,13 @@ export const recycleWithBoa = onCall<{
     const [session, actor] = await Promise.all([tx.get(sessionRef), tx.get(actorRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new recycling checks, through its compare-and-set, in the order it always ran.
-    const assessed = readOnce((): UnstoredStaleAssessment<BoaRecyclingCallableStaleReply, Readonly<{
-      fresh: ReturnType<typeof resolveBoaRecycling>; currentCycle: number;
-    }>> => {
+    const recyclingRejected = (cause: unknown) => commandError(
+      'failed-precondition',
+      cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
+      'conflict',
+    );
+    // Everything a new recycling checks before its compare-and-set, in the order it always ran.
+    const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Boa recycling is available only during active gameplay.', 'invalid-phase');
       }
@@ -8767,59 +8770,83 @@ export const recycleWithBoa = onCall<{
         if (!resources || !isRecord(cargoRoot) && cargoRoot !== undefined) {
           throw new Error('The authoritative docked host or Boa cargo inventory is malformed.');
         }
-        const stale = data.expectedControlRevision !== control.boa.revision ||
-          data.expectedRecyclingRevision !== ledger.revision || data.expectedCycle !== currentCycle;
-        const monotonic = data.expectedControlRevision <= control.boa.revision &&
-          data.expectedRecyclingRevision <= ledger.revision && data.expectedCycle <= currentCycle;
-        // Only disclose CAS progress after validating the current actor, host,
-        // phase, quota, recipe and balances against the live transaction state.
-        const fresh = resolveBoaRecycling({
-          actorUid: uid,
-          actorRoleId,
-          currentCycle: currentCycle as number,
-          expectedCycle: stale && monotonic ? currentCycle as number : data.expectedCycle,
-          expectedControlRevision: stale && monotonic ? control.boa.revision : data.expectedControlRevision,
-          expectedLedgerRevision: stale && monotonic ? ledger.revision : data.expectedRecyclingRevision,
-          expectedHostShipId: data.expectedHostShipId,
-          fleetGroupVesselIds: group.vesselIds,
-          control: control.boa,
-          dockings: rawDockings as AuthoritativeShuttleDocking[],
-          phase: 'coordination',
-          fuelled: fuelled.boa === true,
-          recipeId: data.recipeId,
-          resources,
-          boaCargo,
-          ledger,
-        });
-        if (stale) {
-          return { current: ledger.revision, stale: {
-            status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-            shuttleId: 'boa', recipeId: data.recipeId,
-            expectedHostShipId: data.expectedHostShipId,
-            expectedControlRevision: data.expectedControlRevision,
-            currentControlRevision: control.boa.revision,
-            expectedRecyclingRevision: data.expectedRecyclingRevision,
-            currentRecyclingRevision: ledger.revision,
-            expectedCycle: data.expectedCycle,
-            currentCycle: currentCycle as number,
-          } };
-        }
-        return { current: ledger.revision, fresh, currentCycle: currentCycle as number };
+        return {
+          currentCycle: currentCycle as number, actorRoleId, group, control: control.boa, rawDockings, fuelled,
+          resources, boaCargo, ledger,
+        };
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
-          'conflict',
-        );
+        throw recyclingRejected(cause);
       }
     });
+    // The recycling against the given compare-and-set values. Only disclose CAS
+    // progress after validating the current actor, host, phase, quota, recipe
+    // and balances against the live transaction state.
+    const resolve = (cas: Readonly<{ cycle: number; control: number; ledger: number }>) => {
+      const current = read();
+      try {
+        return resolveBoaRecycling({
+          actorUid: uid,
+          actorRoleId: current.actorRoleId,
+          currentCycle: current.currentCycle,
+          expectedCycle: cas.cycle,
+          expectedControlRevision: cas.control,
+          expectedLedgerRevision: cas.ledger,
+          expectedHostShipId: data.expectedHostShipId,
+          fleetGroupVesselIds: current.group.vesselIds,
+          control: current.control,
+          dockings: current.rawDockings as AuthoritativeShuttleDocking[],
+          phase: 'coordination',
+          fuelled: current.fuelled.boa === true,
+          recipeId: data.recipeId,
+          resources: current.resources,
+          boaCargo: current.boaCargo,
+          ledger: current.ledger,
+        });
+      } catch (cause) {
+        throw recyclingRejected(cause);
+      }
+    };
+    const requested = {
+      cycle: data.expectedCycle, control: data.expectedControlRevision, ledger: data.expectedRecyclingRevision,
+    };
+    // The unstored stale reply, once the module finds the recycling, control or cycle moved on.
+    const staleReply = (): BoaRecyclingCallableStaleReply => {
+      const { currentCycle, control, ledger } = read();
+      const monotonic = data.expectedControlRevision <= control.revision &&
+        data.expectedRecyclingRevision <= ledger.revision && data.expectedCycle <= currentCycle;
+      resolve(monotonic ? { cycle: currentCycle, control: control.revision, ledger: ledger.revision } : requested);
+      return {
+        status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+        shuttleId: 'boa', recipeId: data.recipeId,
+        expectedHostShipId: data.expectedHostShipId,
+        expectedControlRevision: data.expectedControlRevision,
+        currentControlRevision: control.revision,
+        expectedRecyclingRevision: data.expectedRecyclingRevision,
+        currentRecyclingRevision: ledger.revision,
+        expectedCycle: data.expectedCycle,
+        currentCycle,
+      };
+    };
     const outcome = await runCommandReceipt<BoaRecyclingCallableReply | BoaRecyclingCallableStaleReply>(tx, db, {
       admission: {
         action: 'recycleWithBoa',
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Capybara Recycler may use Boa recycling.'),
         authorize: () => requirePlayerReplacementSettled(actor),
-        revision: unstoredStaleRevision(assessed),
+        // The recycling revision, then the control revision and cycle: any moved
+        // on gives the unstored stale reply.
+        revision: {
+          get current() { return read().ledger.revision; },
+          stale: staleReply,
+          unstored: true,
+          fields: {
+            expectedControlRevision: {
+              expected: data.expectedControlRevision,
+              get current() { return read().control.revision; },
+            },
+            expectedCycle: { expected: data.expectedCycle, get current() { return read().currentCycle; } },
+          },
+        },
       },
       fingerprint,
       label: 'Boa recycling',
@@ -8828,9 +8855,8 @@ export const recycleWithBoa = onCall<{
       legacyRequestIds: { allowedPaths: [] },
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<BoaRecyclingCallableReply | BoaRecyclingCallableStaleReply> => {
-        const assessment = assessed();
-        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
-        const { fresh: result, currentCycle } = assessment;
+        const { currentCycle } = read();
+        const result = resolve(requested);
         const reply: BoaRecyclingCallableReply = {
           status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
           shuttleId: 'boa', hostShipId: result.hostShipId, recipeId: result.recipeId,
@@ -9249,13 +9275,8 @@ export const upgradeEndeavourFieldTargets = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new upgrade checks, through its compare-and-set, in the order it always ran.
-    const assessed = readOnce((): UnstoredStaleAssessment<EndeavourFieldUpgradeStaleReply, Readonly<{
-      result: ReturnType<typeof resolveEndeavourFieldUpgrades>;
-      currentCycle: number;
-      targetShipIds: readonly string[];
-      shipUpgradesByShip: Readonly<Record<string, readonly string[]>>;
-    }>> => {
+    // Everything a new upgrade checks before its compare-and-set, in the order it always ran.
+    const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Endeavour upgrades are available only during active gameplay.', 'invalid-phase');
       }
@@ -9355,24 +9376,9 @@ export const upgradeEndeavourFieldTargets = onCall<{
             data.expectedUpgradeRevision > currentUpgradeRevision) {
           throw commandError('failed-precondition', 'The requested Endeavour revision is ahead of current authority.', 'conflict');
         }
-        if (data.expectedCycle !== currentCycle ||
-            data.expectedControlRevision !== control.endeavour.revision ||
-            data.expectedUpgradeRevision !== currentUpgradeRevision) {
-          return { current: currentUpgradeRevision, stale: {
-            status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-            shuttleId: 'endeavour',
-            targets: canonicalTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
-            expectedControlRevision: data.expectedControlRevision,
-            currentControlRevision: control.endeavour.revision,
-            expectedUpgradeRevision: data.expectedUpgradeRevision,
-            currentUpgradeRevision,
-            expectedCycle: data.expectedCycle,
-            currentCycle: currentCycle as number,
-          } };
-        }
         return {
-          current: currentUpgradeRevision, result, currentCycle: currentCycle as number,
-          targetShipIds, shipUpgradesByShip,
+          currentUpgradeRevision, currentControlRevision: control.endeavour.revision, result,
+          currentCycle: currentCycle as number, targetShipIds, shipUpgradesByShip,
         };
       } catch (cause) {
         throw commandError(
@@ -9388,7 +9394,33 @@ export const upgradeEndeavourFieldTargets = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Endeavour holder may upgrade consoles.'),
         authorize: () => requirePlayerReplacementSettled(actor),
-        revision: unstoredStaleRevision(assessed),
+        // The upgrade revision, then the control revision and cycle: any moved on
+        // gives the unstored stale reply.
+        revision: {
+          get current() { return read().currentUpgradeRevision; },
+          stale: (): EndeavourFieldUpgradeStaleReply => {
+            const { currentUpgradeRevision, currentControlRevision, currentCycle } = read();
+            return {
+              status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+              shuttleId: 'endeavour',
+              targets: canonicalTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
+              expectedControlRevision: data.expectedControlRevision,
+              currentControlRevision,
+              expectedUpgradeRevision: data.expectedUpgradeRevision,
+              currentUpgradeRevision,
+              expectedCycle: data.expectedCycle,
+              currentCycle,
+            };
+          },
+          unstored: true,
+          fields: {
+            expectedControlRevision: {
+              expected: data.expectedControlRevision,
+              get current() { return read().currentControlRevision; },
+            },
+            expectedCycle: { expected: data.expectedCycle, get current() { return read().currentCycle; } },
+          },
+        },
       },
       fingerprint,
       label: 'Endeavour upgrade',
@@ -9397,9 +9429,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
       legacyRequestIds: { allowedPaths: [] },
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<EndeavourFieldUpgradeReply | EndeavourFieldUpgradeStaleReply> => {
-        const assessment = assessed();
-        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
-        const { result, currentCycle, targetShipIds, shipUpgradesByShip } = assessment;
+        const { result, currentCycle, targetShipIds, shipUpgradesByShip } = read();
         const reply: EndeavourFieldUpgradeReply = {
           status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
           shuttleId: 'endeavour', cycle: currentCycle,

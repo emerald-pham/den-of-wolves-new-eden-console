@@ -1734,7 +1734,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedRecyclingRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedRecyclingRevision', 'expectedCycle'],
     callSite: 'Assigned Capybara Recycler holding Boa control, fleet group membership, Capybara ' +
       'enabled, live Coordination window; expectedCycle also compared.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
@@ -2708,7 +2708,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedUpgradeRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedUpgradeRevision', 'expectedCycle'],
     callSite: 'Shepherd Scientist bound assignment with no replacement role, holding Endeavour ' +
       'control, Endeavour docked in the holder\'s fleet group and targets on ships in that group, ' +
       'live Coordination window.',
