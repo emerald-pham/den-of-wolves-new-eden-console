@@ -9577,6 +9577,13 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
           'Only a connected shuttle holder may evacuate survivors.',
           'Only the current shuttle holder may evacuate survivors.',
         ),
+        // The declared holder rule, with the refusal the domain step always gave.
+        authorizeAfterReceipt: () => {
+          const entry = control?.[data.shuttleId];
+          if (!entry || entry.shuttleId !== data.shuttleId || entry.holderUid !== uid) {
+            throw commandError('failed-precondition', 'Only the current shuttle holder may evacuate survivors.', 'conflict');
+          }
+        },
         preconditions: () => {
           requireActionPhase(session, 'transfer', 'player');
           if (!phase || session.get('phase') !== 'active' ||
@@ -10055,6 +10062,18 @@ export const beginShuttleTransit = onCall<{
           ),
           'wolf-attack-hold': 'Normal shuttle movement is blocked until the Wolf attack is resolved.',
         },
+        // The declared holder rule: the shuttle and its pending departure, with
+        // the refusal the domain step always gave.
+        authorizeAfterReceipt: () => {
+          const departure = departures?.[data.shuttleId];
+          if (!departure || departure.holderUid !== uid || control?.[data.shuttleId]?.holderUid !== uid) {
+            throw commandError(
+              'failed-precondition',
+              'Shuttle departure authority changed; refresh before entering transit.',
+              'conflict',
+            );
+          }
+        },
         preconditions: () => {
           requireMissionMovementAvailable(session, [data.shuttleId]);
           requireActiveGameplayPhase(session);
@@ -10261,6 +10280,18 @@ export const retargetShuttleTransit = onCall<{
         denialWording: {
           'missing-player': connected, 'kicked': connected, 'disconnected': connected, 'stale-presence': connected,
           'wolf-attack-hold': 'Normal shuttle movement is blocked until the Wolf attack is resolved.',
+        },
+        // The declared holder rule: the shuttle control and, when one is stored,
+        // the transit, with the refusal the domain step always gave.
+        authorizeAfterReceipt: () => {
+          const transit = authorityOf()?.transit;
+          if (controls?.[data.shuttleId]?.holderUid !== uid || (transit && transit.holderUid !== uid)) {
+            throw commandError(
+              'failed-precondition',
+              'The shuttle transit authority changed; refresh before retargeting.',
+              'conflict',
+            );
+          }
         },
         preconditions: () => {
           if (proposedEvent.exists) {
