@@ -44031,6 +44031,12 @@ export const drawVipCard = onCall<{
 });
 
 /** Transfer one unspent VIP card during the printed Coordination window. */
+/** VIP card transfer refusals keep the wording players already see. */
+const VIP_TRANSFER_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
+    .map((denial) => [denial, 'Join the session before transferring a VIP card.']),
+);
+
 export const transferVipCard = onCall<{
   sessionId?: unknown; requestId?: unknown; cardId?: unknown; targetUid?: unknown;
   expectedRevision?: unknown; instanceId?: unknown;
@@ -44048,73 +44054,91 @@ export const transferVipCard = onCall<{
   }
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const deckRef = vipDeckRef(data.sessionId);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const fingerprint = vesselActionFingerprint(
     'transfer-vip-card', data.sessionId, data.requestId, uid, data.instanceId ?? null,
     data.expectedRevision, { cardId: data.cardId, targetUid: data.targetUid },
   );
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [player, target, snapshot, deckSnapshot, prior] = await Promise.all([
+    const [player, target, snapshot, deckSnapshot, facilitatorInstance] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(db.doc(`sessions/${data.sessionId}/players/${data.targetUid}`)),
       tx.get(sessionRef),
       tx.get(deckRef),
-      tx.get(receiptRef),
+      readPresentedGmInstance(tx, data.sessionId, data.instanceId),
     ]);
     if (!snapshot.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-      throw new HttpsError('permission-denied', 'Join the session before transferring a VIP card.');
-    }
-    if (player.get('role') === 'gm') {
-      await requireShipCounterAuthority(
-        tx, data.sessionId, uid, 'dione', data.instanceId, false, true,
-      );
-    }
-    const replay = replayBoundCommand(prior, fingerprint, isVesselActionResult, 'VIP card transfer');
-    if (replay) return replay.status === 'committed' ? { ...replay, status: 'replayed' } : replay;
-    if (!isActivePlayer(target) || target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'The target player is not connected.', 'conflict');
-    }
-    requireTurnOneForGameplay(snapshot);
-    requireActionPhase(snapshot, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player');
-
-    if (snapshot.get('dioneEnabled') === false || !activeVesselIdsForSession(snapshot).includes('dione')) {
-      throw commandError('failed-precondition', 'Dione is not available in this session.', 'conflict');
-    }
-    const deck = vipDeckState(deckSnapshot);
-    if (deck.revision !== data.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: data.sessionId, action: 'vip-card-transfer',
-        cardId: data.cardId, targetUid: data.targetUid, expectedRevision: data.expectedRevision,
-        currentRevision: deck.revision,
-        ...vesselActionEnvelope(snapshot, player, uid, 'dione', deck.revision,
-          data.requestId, 'transfer-vip-card'),
-      };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const transferred = transferVipCardState(deck, uid, data.targetUid, data.cardId);
-    if (!transferred) {
-      throw commandError('failed-precondition', 'Only the current owner may transfer an unspent VIP card.', 'conflict');
-    }
-    tx.set(deckRef, {
-      revision: transferred.revision,
-      cards: transferred.cards.map((card) => ({ ...card })),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    writeVipHand(tx, data.sessionId, transferred, uid);
-    writeVipHand(tx, data.sessionId, transferred, data.targetUid);
-    const reply = {
-      status: 'committed' as const, sessionId: data.sessionId, action: 'vip-card-transfer',
-      cardId: data.cardId, targetUid: data.targetUid, requestId: data.requestId,
-      expectedRevision: data.expectedRevision, committedRevision: transferred.revision,
-      currentTurn: sessionTurn(snapshot.get('currentTurn')), serverTime,
-      ...vesselActionEnvelope(snapshot, player, uid, 'dione', transferred.revision,
-        data.requestId, 'transfer-vip-card'),
+    // The deck is read before the transfer and parsed only once a new command
+    // reaches its revision, so a malformed deck never blocks a replay.
+    let deck: VipDeckState | undefined;
+    const currentDeck = (): VipDeckState => {
+      if (!deck) throw new Error('The VIP deck revision is read only after the transfer preconditions.');
+      return deck;
     };
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    vipCardEvent(tx, data.sessionId, data.requestId, player, uid, snapshot, transferred.revision, serverTime, 'transferred');
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'transferVipCard',
+        actor: { uid, player, facilitatorInstance, now: new Date() },
+        authorize: async () => {
+          if (player.get('role') !== 'gm') return;
+          if (!activeVesselIdsForSession(snapshot).includes('dione')) {
+            throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
+          }
+          await requireShipCrewAuthority(tx, data.sessionId, uid, { session: snapshot, player, facilitatorInstance },
+            'dione', { instanceId: data.instanceId, scopedGmGrant: true });
+        },
+        denialWording: VIP_TRANSFER_DENIAL_WORDING,
+        preconditions: () => {
+          if (!playerRecordMeets(['active-player', 'player-role'], target, new Date())) {
+            throw commandError('failed-precondition', 'The target player is not connected.', 'conflict');
+          }
+          requireTurnOneForGameplay(snapshot);
+          requireActionPhase(snapshot, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          if (snapshot.get('dioneEnabled') === false || !activeVesselIdsForSession(snapshot).includes('dione')) {
+            throw commandError('failed-precondition', 'Dione is not available in this session.', 'conflict');
+          }
+          deck = vipDeckState(deckSnapshot);
+        },
+        revision: {
+          get current() { return currentDeck().revision; },
+          stale: () => ({
+            status: 'stale' as const, sessionId: data.sessionId, action: 'vip-card-transfer',
+            cardId: data.cardId, targetUid: data.targetUid, expectedRevision: data.expectedRevision,
+            currentRevision: currentDeck().revision,
+            ...vesselActionEnvelope(snapshot, player, uid, 'dione', currentDeck().revision,
+              data.requestId, 'transfer-vip-card'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'VIP card transfer',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      replayed: (stored) => stored.status === 'committed' ? { ...stored, status: 'replayed' } : stored,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const transferred = transferVipCardState(currentDeck(), uid, data.targetUid, data.cardId);
+        if (!transferred) {
+          throw commandError('failed-precondition', 'Only the current owner may transfer an unspent VIP card.', 'conflict');
+        }
+        tx.set(deckRef, {
+          revision: transferred.revision,
+          cards: transferred.cards.map((card) => ({ ...card })),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writeVipHand(tx, data.sessionId, transferred, uid);
+        writeVipHand(tx, data.sessionId, transferred, data.targetUid);
+        const result = {
+          status: 'committed' as const, sessionId: data.sessionId, action: 'vip-card-transfer',
+          cardId: data.cardId, targetUid: data.targetUid, requestId: data.requestId,
+          expectedRevision: data.expectedRevision, committedRevision: transferred.revision,
+          currentTurn: sessionTurn(snapshot.get('currentTurn')), serverTime,
+          ...vesselActionEnvelope(snapshot, player, uid, 'dione', transferred.revision,
+            data.requestId, 'transfer-vip-card'),
+        };
+        vipCardEvent(tx, data.sessionId, data.requestId, player, uid, snapshot, transferred.revision, serverTime, 'transferred');
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
     return reply;
   });
 });

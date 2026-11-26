@@ -2445,6 +2445,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path checks only that the caller currently owns the unspent card (no ' +
       'console, ship or replacement check); GM path needs a scoped Dione write grant; target must ' +
       'be an active player; Transfer action phase.',
+    handlerAuthorization: 'Before the receipt, for a facilitator only: Dione is active in the ' +
+      'session and the presented GM instance holds a scoped Dione write grant.',
     openQuestion: 'The player path does not refuse escaping players or a pending replacement, ' +
       'while drawVipCard and rerollVipUnrest (requireMaintenanceAuthority) refuse both; the GM path ' +
       'likely cannot succeed because the card owner must be the caller.',
