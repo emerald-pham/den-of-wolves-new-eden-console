@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ACTION_ADMISSION } from './actionAdmission';
 
 /**
  * #479: an action that runs through the command-receipt module has its declared
@@ -20,12 +21,52 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
   ['GM-instance check', /\bisLiveGmInstance\(/],
 ];
 
+/**
+ * An action whose own subject is what a check pattern reads. fleeDestroyedShip
+ * resolves the caller's destroyed-ship escape, so reading that escape state is
+ * its domain step; its declared row, not the handler, admits the caller.
+ */
+const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
+  fleeDestroyedShip: ['escape check'],
+};
+
 /** Each exported callable in the main callables file that runs the command-receipt module. */
 function moduleCallables(): ReadonlyArray<readonly [string, string]> {
   const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
-  return source.split(/\n(?=export const )/)
-    .filter((block) => /\brunCommandReceipt\(/.test(block))
+  // Each block ends at the next top-level declaration, so a helper declared
+  // after a callable is not read as part of it.
+  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    .filter((block) => block.startsWith('export const ') && /\brunCommandReceipt\(/.test(block))
     .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const);
+}
+
+/**
+ * #482: session, seat, setup and facilitator actions moved onto the module, one
+ * family at a time. Each must be declared, run the module, and keep none of the
+ * hand-written receipt, replay, legacy request-id or facilitator checks.
+ */
+const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
+  casting: ['setShipPreference', 'assignRole', 'releaseRole'],
+  'facilitator records': [
+    'setFacilitatorCensusNote', 'recordApproachingVesselResponse', 'recordZealotryResponse', 'setDiseaseQuarantine',
+  ],
+  'facilitator authoring': ['authorArbourVision', 'transitionCrisis', 'setCandidatePlanCheckpoint'],
+  replacement: ['setReplacementEligibility', 'assignReplacementRole'],
+  'away-mission discards': ['openPrivateMissionDiscards', 'discardPrivateMissionCard'],
+};
+
+const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
+  ['receipt reference', /\bcommandReceiptRef\(/],
+  ['receipt replay', /\breplayBoundCommand\(|\bvesselActionReceiptReply\(/],
+  ['legacy request-id check', /\brejectForeignLegacyM1Command(BeforeReplay)?\(|\brejectLegacyEventReplay\(/],
+  ['facilitator instance check', /\brequireFacilitatorInstance\(/],
+];
+
+/** One callable's own source, up to the next top-level declaration. */
+function callableBlock(name: string): string | undefined {
+  const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
+  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    .find((block) => block.startsWith(`export const ${name} `));
 }
 
 /**
@@ -37,6 +78,15 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'adjustShipResource', 'adjustShipUnrest', 'adjustShipPopulation', 'applyShipCounterSteps',
   ],
   'ship damage and stores': ['addShipDamage', 'repairAllShipDamage', 'scavengeDestroyedShipStores'],
+  'ship console lock and facilitator movement': [
+    'setShipConsoleLock', 'moveShipToLocation', 'adjudicateFailedJump',
+  ],
+  'crew ship jumps': ['jumpShip'],
+  'shuttle departure, transit and evacuation': [
+    'requestShuttleDeparture', 'beginShuttleTransit', 'evacuateShuttleSurvivorsCommand',
+  ],
+  'known-system sharing': ['shareKnownSystemDetails'],
+  'destroyed-ship escape and fleet red alert': ['fleeDestroyedShip', 'setFleetRedAlert'],
 };
 
 describe('command-receipt module adoption', () => {
@@ -47,8 +97,23 @@ describe('command-receipt module adoption', () => {
 
   it('leaves no inline actor, hold or revision check in those actions', () => {
     const offenders = moduleCallables().flatMap(([name, block]) => INLINE_ADMISSION_CHECK
-      .filter(([, pattern]) => pattern.test(block))
+      .filter(([check, pattern]) => pattern.test(block) && !DOMAIN_READS[name]?.includes(check))
       .map(([check]) => `${name}: ${check}`));
+    expect(offenders).toEqual([]);
+  });
+
+  it.each(Object.entries(MOVED_TO_MODULE))('the %s family runs only through the module', (_family, names) => {
+    const offenders = names.flatMap((name) => {
+      const block = callableBlock(name);
+      if (!block) return [`${name}: not exported`];
+      return [
+        ...(name in ACTION_ADMISSION ? [] : [`${name}: no admission row`]),
+        ...(/\brunCommandReceipt\(/.test(block) ? [] : [`${name}: does not run the module`]),
+        ...[...HAND_WRITTEN_ENVELOPE, ...INLINE_ADMISSION_CHECK]
+          .filter(([, pattern]) => pattern.test(block))
+          .map(([check]) => `${name}: ${check}`),
+      ];
+    });
     expect(offenders).toEqual([]);
   });
 

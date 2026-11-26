@@ -15,7 +15,7 @@ import {
   type DeclaredActionName,
 } from './actionAdmission';
 import { admitActor, type ActorDenial, type ActorSnapshots } from './actor';
-import { commandError, type CommandErrorKind } from './commandErrors';
+import { commandError, REQUEST_RECOVERY_GUIDANCE, type CommandErrorKind } from './commandErrors';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 
@@ -28,7 +28,8 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * 2. read the command receipt and its standardized audit;
  * 3. recognise a retry, refusing a foreign actor or a changed command;
  * 4. on replay, validate the audit or backfill a missing one;
- * 5. refuse an audit that has no bound receipt;
+ * 5. refuse an audit, or a record the action writes beside its receipt, that
+ *    has no bound receipt (an action outside the audit contract reads no audit);
  * 6. run the action's call-site preconditions, then its declared Wolf-attack
  *    hold and revision rule;
  * 7. run the action's domain step, which commits or is a terminal no-op;
@@ -64,8 +65,9 @@ export interface CommandReceiptSnapshot {
 /** The subset of a Firestore transaction the envelope uses. */
 export interface CommandReceiptTransaction {
   get(reference: unknown): Promise<CommandReceiptSnapshot>;
-  set(reference: unknown, fields: Fields): unknown;
+  set(reference: unknown, fields: Fields, options?: { merge: boolean } | { mergeFields: string[] }): unknown;
   update(reference: unknown, fields: Fields): unknown;
+  delete(reference: unknown): unknown;
 }
 
 export interface CommandReceiptDatabase {
@@ -74,8 +76,13 @@ export interface CommandReceiptDatabase {
 
 /** One domain write, applied by the envelope after its reads. */
 export type CommandWrite =
-  | Readonly<{ kind: 'set'; reference: unknown; fields: Fields }>
-  | Readonly<{ kind: 'update'; reference: unknown; fields: Fields }>;
+  /**
+   * `merge` deep-merges into the document and `mergeFields` replaces only the
+   * named fields; both create a missing document.
+   */
+  | Readonly<{ kind: 'set'; reference: unknown; fields: Fields; merge?: true; mergeFields?: readonly string[] }>
+  | Readonly<{ kind: 'update'; reference: unknown; fields: Fields }>
+  | Readonly<{ kind: 'delete'; reference: unknown }>;
 
 /** The committed attribution an audit records: the original revision, role and phase. */
 export type CommandAuditBinding = Readonly<{
@@ -173,16 +180,30 @@ export type CommandReceiptInput<R> = Readonly<{
    * module then neither reads nor writes an audit, since adding audit coverage
    * to such an action is not the envelope's decision.
    */
-  audit?: Readonly<{
-    action: ActionAuditAction;
-    classifyReplay(reply: R): CommandReplayAudit;
-  }>;
+  audit?: CommandAudit<R>;
   /**
    * Refuse a request id already bound to a command from before
    * commandReceipts existed, except the action's own legacy paths.
    */
   legacyRequestIds?: Readonly<{ allowedPaths: readonly string[] }>;
+  /**
+   * Documents the action writes together with its receipt, such as its public
+   * event. One found without the receipt is a legacy unbound command and is
+   * refused; none is ever a foreign legacy command.
+   */
+  unboundRecords?: readonly string[];
+  /**
+   * Shape a replayed reply from the stored one and the stored receipt's
+   * `createdAt`, such as filling a time older releases did not store. The
+   * stored receipt is never rewritten.
+   */
+  replayed?(reply: R, storedAt: unknown): R;
   step(): CommandStepResult<R> | Promise<CommandStepResult<R>>;
+}>;
+
+export type CommandAudit<R> = Readonly<{
+  action: ActionAuditAction;
+  classifyReplay(reply: R): CommandReplayAudit;
 }>;
 
 export type CommandReceiptOutcome<R> = Readonly<{
@@ -353,8 +374,12 @@ async function admitCommand<R>(admission: CommandAdmission<R>, actorUid: string)
 
 function applyWrites(tx: CommandReceiptTransaction, writes: readonly CommandWrite[]): void {
   for (const write of writes) {
-    if (write.kind === 'set') tx.set(write.reference, write.fields);
-    else tx.update(write.reference, write.fields);
+    if (write.kind === 'set') {
+      if (write.merge) tx.set(write.reference, write.fields, { merge: true });
+      else if (write.mergeFields) tx.set(write.reference, write.fields, { mergeFields: [...write.mergeFields] });
+      else tx.set(write.reference, write.fields);
+    } else if (write.kind === 'update') tx.update(write.reference, write.fields);
+    else tx.delete(write.reference);
   }
 }
 
@@ -408,12 +433,15 @@ export async function runCommandReceipt<R>(
   const bound = { ...fingerprint, sessionId };
   const receiptRef = db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
+  const audited = input.audit;
+  const unboundPaths = input.unboundRecords ?? [];
   const legacyPaths = input.legacyRequestIds ? legacyCommandPaths(sessionId, requestId) : [];
   // An action with no standardized audit never reads one, as before the module.
-  const [[receipt, ...legacy], audit, attack] = await Promise.all([
+  const [[receipt, unbound, legacy], audit, attack] = await Promise.all([
     Promise.all([
       tx.get(receiptRef),
-      ...legacyPaths.map((path) => tx.get(db.doc(path))),
+      Promise.all(unboundPaths.map((path) => tx.get(db.doc(path)))),
+      Promise.all(legacyPaths.map((path) => tx.get(db.doc(path)))),
     ]),
     input.audit ? tx.get(auditRef) : Promise.resolve(undefined),
     row.wolfAttack === 'allowed'
@@ -421,9 +449,9 @@ export async function runCommandReceipt<R>(
       : tx.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
   ]);
 
-  const allowedLegacy = new Set(input.legacyRequestIds?.allowedPaths ?? []);
-  if (legacy.some((snapshot, index) => snapshot?.exists && !allowedLegacy.has(legacyPaths[index]!))) {
-    throw conflict(`This ${label} request id is already bound to a legacy command.`);
+  const allowedLegacy = new Set([...(input.legacyRequestIds?.allowedPaths ?? []), ...unboundPaths]);
+  if (legacy.some((snapshot, index) => snapshot.exists && !allowedLegacy.has(legacyPaths[index]!))) {
+    throw conflict(`This ${label} request id is already bound to a legacy command. ${REQUEST_RECOVERY_GUIDANCE}`);
   }
 
   if (receipt.exists) {
@@ -434,11 +462,14 @@ export async function runCommandReceipt<R>(
     if (disposition.kind === 'collision') throw conflict(`This ${label} request id is bound to a different command.`);
     const reply = receipt.get('result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
-    if (input.audit && audit) replayAudit(tx, auditRef, audit, bound, input.audit, label, input.createdAt, reply);
-    return { outcome: 'replayed', reply };
+    if (audited && audit) replayAudit(tx, auditRef, audit, bound, audited, label, reply, input.createdAt);
+    return { outcome: 'replayed', reply: input.replayed ? input.replayed(reply, receipt.get('createdAt')) : reply };
   }
 
   if (audit?.exists) throw conflict(`This ${label} request has a standardized audit without its bound receipt.`);
+  if (unbound.some((snapshot) => snapshot.exists)) {
+    throw conflict(`This ${label} request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`);
+  }
 
   input.admission.preconditions?.();
   enforceDeclaredHold(row, input.admission, attack, label);
@@ -473,12 +504,12 @@ function replayAudit<R>(
   auditRef: unknown,
   audit: CommandReceiptSnapshot,
   fingerprint: CommandFingerprint & { sessionId: string },
-  declared: NonNullable<CommandReceiptInput<R>['audit']>,
+  audited: CommandAudit<R>,
   label: string,
-  createdAt: unknown,
   reply: R,
+  createdAt: unknown,
 ): void {
-  const classification = declared.classifyReplay(reply);
+  const classification = audited.classifyReplay(reply);
   if (classification.kind === 'mismatch') {
     throw conflict(`This ${label} receipt does not match its standardized audit request.`);
   }
@@ -490,7 +521,7 @@ function replayAudit<R>(
   if (classification.kind === 'committed-if-audited' && !audit.exists) return;
   let expected: ActionAuditRecord;
   try {
-    expected = auditRecord(fingerprint, declared.action, classification, createdAt);
+    expected = auditRecord(fingerprint, audited.action, classification, createdAt);
   } catch {
     throw conflict(`This ${label} receipt has no valid committed attribution for its audit.`);
   }
