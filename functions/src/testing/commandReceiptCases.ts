@@ -1233,8 +1233,8 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     });
 
     it('a revision field the action\'s row does not declare fails closed before anything is written', async () => {
-      const { field: _declared, ...picked } = actionWithSecondRevisionField();
-      await expect(advance({ ...picked, moreRevisions: { expectedUndeclaredRevision: { expected: 1, current: 1 } } }))
+      const { action, authorize } = actionWithSecondRevisionField();
+      await expect(advance({ action, ...(authorize ? { authorize } : {}), moreRevisions: { expectedUndeclaredRevision: { expected: 1, current: 1 } } }))
         .rejects.toThrow(/expectedUndeclaredRevision/);
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().receipt)).toBeUndefined();
