@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest';
-import type { GameSession, GmInstance, Player } from '@/types/game';
+import { describe, expect, it } from 'vitest';
+import type { GameSession, GmInstance, Player, TurnPhase } from '@/types/game';
 import type { CommunicationError } from '@/store/useSessionStore';
 import { primaryStatusModel, type PrimaryStatusContext } from './primaryStatusModel';
 
@@ -138,4 +138,47 @@ it('shows the reported command failure or authoritative game outcome as the fail
   } as GameSession;
   expect(primaryStatusModel(context({ session })).failureState)
     .toBe('GAME FAILURE // PURSUIT LIMIT // CYCLE 5');
+});
+
+describe('the coordination phase line after a lifted window', () => {
+  const OPEN_WINDOW_ENDS_AT = '2026-09-22T14:20:00.000Z';
+  function liftedSession(timerPause?: TurnPhase['timerPause']): GameSession {
+    return {
+      id: 's1',
+      name: 'Table one',
+      joinCode: '4821',
+      phase: 'active',
+      currentTurn: 3,
+      turnPhase: {
+        turn: 3,
+        teamPhaseEndsAt: '2026-09-22T14:05:00.000Z',
+        openAirspaceEndsAt: OPEN_WINDOW_ENDS_AT,
+        airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+        ...(timerPause ? { timerPause } : {}),
+      },
+    } as GameSession;
+  }
+
+  it('reports the airspace closed, as the fleet ticker does, once the open window has passed its deadline', () => {
+    const afterDeadline = Date.parse('2026-09-22T14:30:00.000Z');
+    expect(primaryStatusModel(context({ session: liftedSession() }), afterDeadline).phase)
+      .toBe('ACTIVE // COORDINATION PHASE COMPLETE // AIRSPACE CLOSED');
+  });
+
+  it('keeps reporting the airspace open inside the open window', () => {
+    const insideWindow = Date.parse('2026-09-22T14:10:00.000Z');
+    expect(primaryStatusModel(context({ session: liftedSession() }), insideWindow).phase)
+      .toBe('ACTIVE // COORDINATION PHASE // AIRSPACE OPEN');
+  });
+
+  it('keeps reporting the airspace open while the cycle clock is paused, even past the stored deadline', () => {
+    const paused = liftedSession({
+      window: 'open',
+      remainingMs: 300_000,
+      pausedAt: '2026-09-22T14:15:00.000Z',
+    });
+    const afterStoredDeadline = Date.parse('2026-09-22T14:30:00.000Z');
+    expect(primaryStatusModel(context({ session: paused }), afterStoredDeadline).phase)
+      .toBe('ACTIVE // COORDINATION PHASE // AIRSPACE OPEN');
+  });
 });
