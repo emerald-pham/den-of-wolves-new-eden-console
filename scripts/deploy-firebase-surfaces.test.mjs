@@ -112,13 +112,41 @@ test('deletion of Functions missing from source needs a plan that names the sour
   assert.deepEqual([listed, calls], [0, 0]);
 });
 
-test('an automatic release never lists or deletes production Functions', async () => {
+// #553 narrowed this from every automatic release to one that removes nothing.
+test('an automatic release that removes no Function never lists or deletes production Functions', async () => {
   const calls = [];
   await deployFirebaseSurfaces({ project, deployOnly: sourceFunctions,
     listDeployedFunctions: async () => { throw new Error('an automatic release listed production'); },
     run: async (command, args) => { calls.push(args); }, log: () => {} });
   assert.ok(calls.every(args => !args.includes('functions:delete')));
   assert.equal(calls.length, 2);
+});
+
+// #553: the pinned CLI refuses `--only functions:<name>` once the name is gone
+// from source, so an automatic release deletes its removed Functions by name first.
+test('an automatic release deletes the Functions its range removed before its named batches, never naming them', async () => {
+  const calls = [];
+  await deployFirebaseSurfaces({ project, deployOnly: sourceFunctions, deleteFunctions: ['retiredCallable', 'neverDeployed'],
+    listDeployedFunctions: async () => ['callable0', 'callable1', 'retiredCallable', 'olderOrphan'],
+    run: async (command, args) => { calls.push([command, ...args]); }, log: () => {} });
+  assert.deepEqual(calls[0], ['npx', '--yes', 'firebase-tools@15.29.0', 'functions:delete', 'retiredCallable',
+    '--region', 'us-central1', '--project', project, '--force']);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.slice(1).every(call => !call[call.indexOf('--only') + 1].includes('retiredCallable')));
+});
+
+test('an automatic deletion plan that cannot list production, or contradicts its own batches, deploys nothing', async () => {
+  for (const [label, options, error] of [
+    ['a failed listing', { deleteFunctions: ['retiredCallable'],
+      listDeployedFunctions: async () => { throw new Error('gcloud functions list failed'); } }, /gcloud functions list failed/],
+    ['an empty plan', { deleteFunctions: [], listDeployedFunctions: async () => ['retiredCallable'] }, /names no Function/],
+    ['a name it also deploys', { deleteFunctions: ['callable0'], listDeployedFunctions: async () => ['callable0'] }, /callable0/],
+  ]) {
+    let calls = 0;
+    await assert.rejects(deployFirebaseSurfaces({ project, deployOnly: sourceFunctions, ...options,
+      run: async () => { calls += 1; }, log: () => {} }), error, label);
+    assert.equal(calls, 0, label);
+  }
 });
 
 test('only Functions the Firebase CLI deployed count as deployed, as its own unnamed deploy deletes', async () => {

@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { classifyChangedFiles, classifyDeploymentRange, deploymentSelector } from '../scripts/deployment-targets.mjs';
+import {
+  classifyChangedFiles, classifyDeploymentRange, deploymentPlan, deploymentSelector, formatGitHubOutputs,
+} from '../scripts/deployment-targets.mjs';
 
 // The selector reads every source through its source-at-revision seam. These
 // tests feed it small synthetic Functions trees, so no case depends on a
@@ -128,17 +130,53 @@ describe('Functions deployment selection from the import graph', () => {
     expect(reasons.get('stowCargo')).toEqual(['added to the entrypoint']);
   });
 
-  it('selects a callable deleted from the entrypoint so the deploy removes it', () => {
+  // #553: the pinned CLI refuses `--only functions:<name>` for a Function gone
+  // from source, so a removed callable is planned for deletion, never named.
+  it('plans the deletion of a callable removed from the entrypoint and never names it for deployment', () => {
     const index = BASE_TREE['functions/src/index.ts'] ?? '';
-    const { functions, reasons } = select(withChanges({
+    const after = withChanges({
       'functions/src/index.ts': index
         .replace("import { rollDie } from './dice';\n", '')
         .replace('export const rollDice = onCall(async () => rollDie());\n', ''),
       'functions/src/dice.ts': null,
-    }));
+    });
+    const reasons = new Map<string, string[]>();
+    const plan = deploymentPlan({
+      before: 'base',
+      after: 'candidate',
+      targets: ['hosting', 'functions'],
+      files: changedFiles(BASE_TREE, after),
+      sourceAtRevision: (revision, file) => (revision === 'base' ? BASE_TREE : after)[file] ?? '',
+      isAncestor: () => false,
+      explain: (name, reason) => reasons.set(name, [...(reasons.get(name) ?? []), reason]),
+    });
 
-    expect(functions).toEqual(['rollDice']);
+    expect(plan).toEqual({ deployOnly: 'hosting', deleteFunctions: ['rollDice'] });
     expect(reasons.get('rollDice')).toEqual(['removed from the entrypoint']);
+  });
+
+  it('hands Deploy a release that only removes a callable as a Functions release with a deletion and no named Function', () => {
+    const index = BASE_TREE['functions/src/index.ts'] ?? '';
+    const after = withChanges({
+      'functions/src/index.ts': index.replace('export const rollDice = onCall(async () => rollDie());\n', ''),
+    });
+    const files = changedFiles(BASE_TREE, after);
+    const result = classifyDeploymentRange({
+      before: 'base',
+      after: 'candidate',
+      currentMainTip: 'candidate',
+      changedFiles: files,
+      verificationChangedFiles: files,
+      versionMetadataOnly: false,
+      verificationVersionMetadataOnly: false,
+      isAncestor: (ancestor: string, descendant: string) => ancestor === 'base' && descendant === 'candidate',
+      sourceAtRevision: (revision, file) => (revision === 'base' ? BASE_TREE : after)[file] ?? '',
+    });
+    const outputs = formatGitHubOutputs(result).split('\n');
+
+    expect(outputs).toEqual(expect.arrayContaining([
+      'targets=hosting,functions', 'deploy_only=hosting', 'function_names=', 'delete_functions=rollDice', 'has_targets=true',
+    ]));
   });
 
   it('selects no Functions for a rules-only or a Hosting-only range', () => {

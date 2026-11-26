@@ -385,6 +385,18 @@ test('Deploy treats an automerge dispatch like a push to main, not a manual full
     // #551: only an owner's full deployment deletes Functions missing from source.
     assert.ok(calls.every((call) => !call.includes('--delete-functions-missing-from-source')));
   });
+  // #553: an automerge release whose range removed a Function deletes it by name.
+  await t.test('an automerge dispatch deletes the Functions its range removed, and only those', () => {
+    assert.equal(deploy.jobs['determine-targets'].outputs.delete_functions, '${{ steps.targets.outputs.delete_functions }}');
+    assert.equal(deployStep.env.DELETE_FUNCTIONS, '${{ needs.determine-targets.outputs.delete_functions }}');
+    const run = (manual, deleteFunctions) => runWithStubs(deployStep.run, {
+      env: { MANUAL_DEPLOY: String(manual), DEPLOY_ONLY: 'hosting', DELETE_FUNCTIONS: deleteFunctions, FIREBASE_PROJECT_ID: 'project' },
+      stubs: ['npx', 'node'],
+    }).calls;
+    assert.deepEqual(run(false, 'retiredCallable'),
+      [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', 'hosting', '--delete-functions', 'retiredCallable']]);
+    assert.deepEqual(run(false, ''), [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', 'hosting']]);
+  });
   // #521: an owner's full deployment takes the helper's Hosting dist checks
   // and ten-Function batches too; no direct CLI call goes around them.
   await t.test('an owner dispatch deploys through the batching helper, never the CLI directly', () => {
