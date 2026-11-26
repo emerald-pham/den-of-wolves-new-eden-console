@@ -809,7 +809,7 @@ import {
   type CommandStepResult,
   type CommandWrite,
 } from './commandReceipt';
-import { runCommandWithoutReceipt } from './commandReceipt';
+import { replayCommandReceipt, runCommandWithoutReceipt } from './commandReceipt';
 import { admitActor, playerRecordMeets } from './actor';
 import {
   dismissFleetTickerSource,
@@ -6367,6 +6367,9 @@ const JOIN_SESSION_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> =
   (['missing-player', 'kicked', 'disconnected', 'stale-presence'] as const)
     .map((denial) => [denial, 'Join the session first.']),
 );
+
+/** Plain document reads for a command-receipt preflight, outside any transaction. */
+const plainReads = { get: (reference: unknown) => (reference as DocumentReference).get() };
 
 /** The writes a domain helper makes, to a transaction or to a command-write recorder. */
 type DomainWriter = {
@@ -39686,46 +39689,70 @@ export const rollDice = onCall<{ sessionId: string; requestId: string; sides: nu
   async (request) => {
     const uid = requireUid(request.auth);
     const { sessionId, requestId, sides, count } = requireDiceRequest(request.data ?? {});
-    const receiptRef = commandReceiptRef(sessionId, requestId);
     const fingerprint: CommandFingerprint = {
       action: 'roll-dice', sessionId, requestId, actorUid: uid, instanceId: null,
       expectedRevision: null, payload: { sides, count },
     };
+    const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
+    const sessionRef = db.doc(`sessions/${sessionId}`);
+    const command = (player: DocumentSnapshot, session: DocumentSnapshot) => {
+      const preconditions = () => {
+        if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+        requireActiveGameplayPhase(session);
+      };
+      return {
+        preconditions,
+        input: {
+          admission: {
+            action: 'rollDice' as const,
+            actor: { uid, player, now: new Date() },
+            denialWording: JOIN_SESSION_WORDING,
+            preconditions,
+          },
+          fingerprint,
+          label: 'dice roll',
+          createdAt: FieldValue.serverTimestamp(),
+          isReply: isDiceRollResult,
+        },
+      };
+    };
 
-    const [player, session, prior] = await Promise.all([
-      db.doc(`sessions/${sessionId}/players/${uid}`).get(),
-      db.doc(`sessions/${sessionId}`).get(),
-      receiptRef.get(),
-    ]);
-    if (!isActivePlayer(player)) {
-      throw new HttpsError('permission-denied', 'Join the session first.');
-    }
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = replayBoundCommand(prior, fingerprint, isDiceRollResult, 'dice roll');
-    if (replay) return replay;
-    requireActiveGameplayPhase(session);
+    // An exact retry is answered before the rate limit, and never re-rolled.
+    const [player, session] = await Promise.all([playerRef.get(), sessionRef.get()]);
+    const preflight = command(player, session);
+    const replay = await replayCommandReceipt(plainReads, db, preflight.input);
+    if (replay) return replay.reply;
+    preflight.preconditions();
 
     await enforceExpensiveCallableRateLimit(db, { callableName: 'rollDice', sessionId, uid });
 
     const rolls = Array.from({ length: count }, () => randomInt(1, sides + 1));
     const id = randomUUID();
     return db.runTransaction(async (tx): Promise<DiceRollResult> => {
-      const committed = replayBoundCommand(await tx.get(receiptRef), fingerprint, isDiceRollResult, 'dice roll');
-      if (committed) return committed;
-      const result: DiceRollResult = { id, rolls };
-      tx.set(db.doc(`sessions/${sessionId}/events/${id}`), buildPrivacySafeEventRecord({
-        type: 'roll',
-        payload: {
-          byUid: uid,
-          sides,
-          count,
-          rolls,
-          total: rolls.reduce((a, b) => a + b, 0),
-        },
-        createdAt: FieldValue.serverTimestamp(),
-      }));
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
+      const [currentPlayer, currentSession] = await Promise.all([tx.get(playerRef), tx.get(sessionRef)]);
+      const { reply } = await runCommandReceipt(tx, db, {
+        ...command(currentPlayer, currentSession).input,
+        step: (): CommandStepResult<DiceRollResult> => ({
+          kind: 'commit',
+          reply: { id, rolls },
+          writes: [{
+            kind: 'set',
+            reference: db.doc(`sessions/${sessionId}/events/${id}`),
+            fields: buildPrivacySafeEventRecord({
+              type: 'roll',
+              payload: {
+                byUid: uid,
+                sides,
+                count,
+                rolls,
+                total: rolls.reduce((a, b) => a + b, 0),
+              },
+              createdAt: FieldValue.serverTimestamp(),
+            }),
+          }],
+        }),
+      });
+      return reply;
     });
   },
 );
