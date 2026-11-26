@@ -124,6 +124,11 @@ describe('an active session member', () => {
     // Membership is a fact about the record, not an admission: role and escape state are not asked.
     ['a facilitator record', gm()],
     ['an escaping crew member', player({ escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'e1', revision: 1 } })],
+    // #482: only a truthy kickedAt counts as kicked on another member's record,
+    // the rule the original isActivePlayer applied.
+    ['a record whose stored kickedAt is 0', player({ kickedAt: 0 })],
+    ['a record whose stored kickedAt is false', player({ kickedAt: false })],
+    ['a record whose stored kickedAt is empty', player({ kickedAt: '' })],
   ])('includes %s', (_label, member) => {
     expect(isActiveSessionMember(member, NOW)).toBe(true);
   });
