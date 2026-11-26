@@ -2025,7 +2025,9 @@ export const ACTION_ADMISSION = {
       'disposition; Quellon and host not in mutiny; Scouting action phase; no GM path.',
   },
   runHighwallMining: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The holder, dock and group are checked before the receipt by the handler,
+    // in their original order after a pending replacement and an escape.
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedControlRevision', 'expectedCycle'],
@@ -2035,6 +2037,9 @@ export const ACTION_ADMISSION = {
       'path.',
     openQuestion: 'No Wolf attack-state read; the lifted-airspace requirement may indirectly ' +
       'block mining during an attack because attack state keeps airspace restricted.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement, an escape ' +
+      '(failed-precondition), then the Highwall configuration, holder (permission-denied), dock, fleet ' +
+      'group, fuel and mining state.',
   },
   runMaintenance: {
     actor: [

@@ -613,8 +613,8 @@ import {
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import {
   ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION, actionAuditActorRoleId,
-  actionAuditRecordMatches, buildActionAuditDetailRecord, buildActionAuditRecord,
-  type ActionAuditAction, type ActionAuditDetail,
+  actionAuditRecordMatches, buildActionAuditRecord,
+  type ActionAuditAction,
   type ReceiptBoundActionAudit,
 } from './actionAudit';
 import {
@@ -4879,17 +4879,6 @@ function writeVesselActionAudit(
  * beside its metadata audit, in the same transaction and only when that audit
  * is created. Replays and stale or denied requests never write it.
  */
-function writeActionAuditDetail(
-  tx: Transaction,
-  binding: ReceiptBoundActionAudit,
-  detail: ActionAuditDetail,
-): void {
-  tx.set(
-    db.doc(`sessions/${binding.sessionId}/actionAuditDetails/${binding.requestId}`),
-    buildActionAuditDetailRecord(binding, detail, FieldValue.serverTimestamp()),
-  );
-}
-
 function ensureVesselActionAuditForReplay(
   tx: Transaction,
   auditSnapshot: DocumentSnapshot,
@@ -41109,21 +41098,6 @@ function isHighwallMiningReply(value: unknown, fingerprint: HighwallMiningFinger
     Number.isSafeInteger(cargo.materials) && (cargo.materials as number) >= 0;
 }
 
-function highwallMiningReplay(
-  prior: DocumentSnapshot,
-  fingerprint: HighwallMiningFingerprint,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  if (!sameHighwallMiningFingerprint(prior.get('fingerprint'), fingerprint)) {
-    throw commandError('failed-precondition', 'This request id was already used for a different Highwall operation.', 'conflict');
-  }
-  const result = prior.get('result');
-  if (!isHighwallMiningReply(result, fingerprint)) {
-    throw commandError('failed-precondition', 'This Highwall request has no replayable result.', 'conflict');
-  }
-  return { ...result, status: 'replayed' };
-}
-
 function requireLiveHighwallMiningWindow(session: DocumentSnapshot): number {
   const currentCycle = session.get('currentTurn');
   const phase = turnPhaseState(session.get('turnPhase'));
@@ -41171,26 +41145,27 @@ function highwallMiningStaleCas(input: Parameters<typeof resolveHighwallMiningSt
   }
 }
 
+type HighwallMiningAuthority = Readonly<{
+  session: DocumentSnapshot;
+  player: DocumentSnapshot;
+  hostShipId: string;
+  fuelled: boolean;
+  state: HighwallMiningState;
+  controlRevision: number;
+}>;
+
+/**
+ * Highwall's authority after its declared actor row admitted a connected
+ * player, as before and before the receipt: a pending replacement, an escape,
+ * the Highwall holder, its dock, fleet group, fuel and mining state.
+ */
 async function requireHighwallMiningAuthority(
   tx: Transaction,
   sessionId: string,
   uid: string,
-): Promise<{
-  readonly session: DocumentSnapshot;
-  readonly player: DocumentSnapshot;
-  readonly hostShipId: string;
-  readonly fuelled: boolean;
-  readonly state: HighwallMiningState;
-  readonly controlRevision: number;
-}> {
-  const [session, player] = await Promise.all([
-    tx.get(db.doc(`sessions/${sessionId}`)),
-    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-  ]);
-  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isActivePlayer(player) || player.get('role') !== 'player') {
-    throw new HttpsError('permission-denied', 'Only the connected Highwall holder may mine.');
-  }
+  session: DocumentSnapshot,
+  player: DocumentSnapshot,
+): Promise<HighwallMiningAuthority> {
   requirePlayerShipActionAuthority(player);
   if (!configuredRoleIds(session).includes('icebreaker-miner') ||
       !activeVesselIdsForSession(session).includes('icebreaker')) {
@@ -41259,166 +41234,184 @@ export const runHighwallMining = onCall<{
     sessionId: string; requestId: string; resource: HighwallMiningResource;
     expectedRevision: number; expectedControlRevision: number; expectedCycle: number;
   };
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
+  const sessionRef = db.doc(`sessions/${data.sessionId}`);
+  const playerRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/highwall-mining-${data.requestId}`);
   const actionAuditRef = db.doc(`sessions/${data.sessionId}/actionAudits/${data.requestId}`);
-  const preflight = await db.runTransaction(async tx => {
-    const authority = await requireHighwallMiningAuthority(
-      tx, data.sessionId, uid,
-    );
-    const fingerprint: HighwallMiningFingerprint = {
-      kind: 'highwall-mining', sessionId: data.sessionId, actorUid: uid,
-      requestId: data.requestId, resource: data.resource,
-      expectedRevision: data.expectedRevision,
-      expectedControlRevision: data.expectedControlRevision,
-      hostShipId: authority.hostShipId,
-      cycle: data.expectedCycle,
-    };
-    const [prior, event, actionAudit] = await Promise.all([
-      tx.get(receiptRef), tx.get(eventRef), tx.get(actionAuditRef),
+  const commandFingerprint: CommandFingerprint = {
+    action: 'highwall-mining', sessionId: data.sessionId, requestId: data.requestId, actorUid: uid,
+    instanceId: null, expectedRevision: data.expectedRevision,
+    payload: {
+      resource: data.resource, expectedControlRevision: data.expectedControlRevision, cycle: data.expectedCycle,
+    },
+  };
+  type HighwallMiningResult = HighwallMiningReply | NonNullable<ReturnType<typeof resolveHighwallMiningStaleCas>>;
+  /**
+   * One pass through the command envelope. The preflight pass (no rolls)
+   * stops once a new command is valid, so a refusal, a replay or a stale view
+   * never draws dice; the dice are then drawn outside any transaction and the
+   * committing pass uses them, as before.
+   */
+  const attempt = (rolls?: readonly number[]) => db.runTransaction(async (tx: Transaction) => {
+    const [session, player, event, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(eventRef), tx.get(actionAuditRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'Highwall mining', []);
-    const replay = highwallMiningReplay(prior, fingerprint);
-    if (replay) return { replay, stale: undefined, fingerprint, authority };
-    requireUsableShip(authority.session, authority.hostShipId);
-    if (event.exists) rejectLegacyEventReplay('Highwall mining');
-    if (actionAudit.exists) rejectLegacyEventReplay('Highwall mining audit');
-    const cycle = requireLiveHighwallMiningWindow(authority.session);
-    const stale = highwallMiningStaleCas({
-      sessionId: data.sessionId, requestId: data.requestId, resource: data.resource,
-      expectedRevision: data.expectedRevision,
-      expectedControlRevision: data.expectedControlRevision,
-      expectedCycle: data.expectedCycle,
-      state: authority.state,
-      currentControlRevision: authority.controlRevision,
-      currentCycle: cycle,
-      hostShipId: authority.hostShipId,
-    });
-    if (stale) return { replay: undefined, stale, fingerprint, authority };
-    try {
-      resolveHighwallMining({
-        state: authority.state, currentCycle: cycle,
-        expectedRevision: data.expectedRevision, fuelled: authority.fuelled,
-        resource: data.resource, requestId: data.requestId,
-        rolls: data.resource === 'materials' ? [1] : [1, 1, 1],
-        cargo: highwallCargo(authority.session),
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    let authority: HighwallMiningAuthority | undefined;
+    let fingerprint: HighwallMiningFingerprint | undefined;
+    const assess = readOnce((): UnstoredStaleAssessment<HighwallMiningResult, { cycle: number }> => {
+      const current = authority!;
+      requireUsableShip(current.session, current.hostShipId);
+      if (event.exists) rejectLegacyEventReplay('Highwall mining');
+      const cycle = requireLiveHighwallMiningWindow(current.session);
+      const stale = highwallMiningStaleCas({
+        sessionId: data.sessionId, requestId: data.requestId, resource: data.resource,
+        expectedRevision: data.expectedRevision,
+        expectedControlRevision: data.expectedControlRevision,
+        expectedCycle: data.expectedCycle,
+        state: current.state,
+        currentControlRevision: current.controlRevision,
+        currentCycle: cycle,
+        hostShipId: current.hostShipId,
       });
-    } catch (cause) {
-      throw commandError('failed-precondition',
-        cause instanceof Error ? cause.message : 'Highwall mining was rejected.', 'conflict');
-    }
-    return { replay: undefined, stale: undefined, fingerprint, authority };
+      if (stale) {
+        // Dice were already drawn; only preflight may report the no-roll stale envelope.
+        if (rolls) {
+          throw commandError('failed-precondition',
+            'Highwall changed while mining; refresh before retrying.', 'stale-revision');
+        }
+        return { current: current.state.revision, stale };
+      }
+      return { current: current.state.revision, cycle };
+    });
+    const resolve = (cycle: number, drawn: readonly number[]) => {
+      try {
+        return resolveHighwallMining({
+          state: authority!.state, currentCycle: cycle,
+          expectedRevision: data.expectedRevision, fuelled: authority!.fuelled,
+          resource: data.resource, requestId: data.requestId, rolls: drawn,
+          cargo: highwallCargo(authority!.session),
+        });
+      } catch (cause) {
+        throw commandError('failed-precondition',
+          cause instanceof Error ? cause.message : 'Highwall mining was rejected.', 'conflict');
+      }
+    };
+    return runCommandReceipt<HighwallMiningResult>(tx, db, {
+      admission: {
+        action: 'runHighwallMining',
+        actor: { uid, player, now: new Date() },
+        denialWording: playerDenials('Only the connected Highwall holder may mine.'),
+        authorize: async () => {
+          authority = await requireHighwallMiningAuthority(tx, data.sessionId, uid, session, player);
+          fingerprint = {
+            kind: 'highwall-mining', sessionId: data.sessionId, actorUid: uid,
+            requestId: data.requestId, resource: data.resource,
+            expectedRevision: data.expectedRevision,
+            expectedControlRevision: data.expectedControlRevision,
+            hostShipId: authority.hostShipId,
+            cycle: data.expectedCycle,
+          };
+        },
+        revision: unstoredStaleRevision(assess),
+      },
+      fingerprint: commandFingerprint,
+      // Highwall receipts keep their own fingerprint, and any reuse that is not
+      // this exact operation is a collision, as before.
+      storedFingerprint: {
+        get value() { return { ...fingerprint! }; },
+        disposition: (stored) => (sameHighwallMiningFingerprint(stored, fingerprint!)
+          ? { kind: 'replay' } : { kind: 'collision' }),
+      },
+      label: 'Highwall mining',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is HighwallMiningReply => isHighwallMiningReply(value, fingerprint!),
+      replayed: (reply) => ({ ...reply, status: 'replayed' }) as HighwallMiningResult,
+      audit: {
+        action: 'highwall-mining',
+        classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as HighwallMiningReply).revision),
+      },
+      legacyRequestIds: { allowedPaths: [] },
+      receiptFields: {
+        record: () => ({ serverRolls: [...rolls!] }),
+        replay: () => undefined,
+      },
+      step: (): CommandStepResult<HighwallMiningResult> => {
+        const assessed = assess();
+        if (assessed.stale) return { kind: 'stale-unstored', reply: assessed.stale };
+        const { cycle } = assessed;
+        if (!rolls) {
+          resolve(cycle, data.resource === 'materials' ? [1] : [1, 1, 1]);
+          throw new HighwallMiningPreflightPassed();
+        }
+        const current = authority!;
+        const result = resolve(cycle, rolls);
+        const reply: HighwallMiningReply = {
+          status: 'committed' as const, sessionId: data.sessionId, requestId: data.requestId,
+          cycle,
+          operation: result.operation, cargo: result.cargo,
+          ...vesselActionEnvelope(current.session, current.player, uid, 'highwall',
+            result.state.revision, data.requestId, 'highwall-mining', current.hostShipId),
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            {
+              kind: 'update', reference: sessionRef, fields: {
+                highwallMining: result.state,
+                'shuttleCargo.highwall': result.cargo,
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+            {
+              kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+                type: 'highwall-mining',
+                envelope: buildAuthoritativeEventEnvelope({
+                  sessionId: data.sessionId, actorUid: uid,
+                  actorRoleId: current.player.get('activeConsoleRoleId'),
+                  turn: cycle, phase: 'active', type: 'highwall-mining',
+                  requestId: data.requestId, revision: result.state.revision,
+                  serverTime: new Date(), visibility: EventVisibility.Member,
+                }),
+                payload: {
+                  shuttleId: 'highwall', resource: result.operation.resource,
+                  rolls: result.operation.rolls, amount: result.operation.amount,
+                  operation: result.state.operations.length,
+                },
+                createdAt: FieldValue.serverTimestamp(),
+              }) as Record<string, unknown>,
+            },
+          ],
+          audit: {
+            revision: result.state.revision,
+            actorRoleId: typeof current.player.get('activeConsoleRoleId') === 'string'
+              ? current.player.get('activeConsoleRoleId')
+              : null,
+            phase: current.session.get('phase'),
+            detail: {
+              choice: { resource: data.resource, hostShipId: current.hostShipId, cycle: data.expectedCycle },
+              result: reply,
+            },
+          },
+        };
+      },
+    });
   });
-  if (preflight.replay) return preflight.replay;
-  if (preflight.stale) return preflight.stale;
+  try {
+    const preflight = await attempt();
+    return preflight.reply;
+  } catch (error) {
+    if (!(error instanceof HighwallMiningPreflightPassed)) throw error;
+  }
   const rolls = data.resource === 'materials'
     ? [randomInt(1, 7)]
     : [randomInt(1, 7), randomInt(1, 7), randomInt(1, 7)];
-  return db.runTransaction(async tx => {
-    const authority = await requireHighwallMiningAuthority(
-      tx, data.sessionId, uid,
-    );
-    const fingerprint: HighwallMiningFingerprint = {
-      kind: 'highwall-mining', sessionId: data.sessionId, actorUid: uid,
-      requestId: data.requestId, resource: data.resource,
-      expectedRevision: data.expectedRevision,
-      expectedControlRevision: data.expectedControlRevision,
-      hostShipId: authority.hostShipId,
-      cycle: data.expectedCycle,
-    };
-    const [prior, event, actionAudit] = await Promise.all([
-      tx.get(receiptRef), tx.get(eventRef), tx.get(actionAuditRef),
-    ]);
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'Highwall mining', []);
-    const replay = highwallMiningReplay(prior, fingerprint);
-    if (replay) return replay;
-    requireUsableShip(authority.session, authority.hostShipId);
-    if (event.exists) rejectLegacyEventReplay('Highwall mining');
-    if (actionAudit.exists) rejectLegacyEventReplay('Highwall mining audit');
-    const cycle = requireLiveHighwallMiningWindow(authority.session);
-    const stale = highwallMiningStaleCas({
-      sessionId: data.sessionId, requestId: data.requestId, resource: data.resource,
-      expectedRevision: data.expectedRevision,
-      expectedControlRevision: data.expectedControlRevision,
-      expectedCycle: data.expectedCycle,
-      state: authority.state,
-      currentControlRevision: authority.controlRevision,
-      currentCycle: cycle,
-      hostShipId: authority.hostShipId,
-    });
-    if (stale) {
-      // Dice were already drawn; only preflight may report the no-roll stale envelope.
-      throw commandError('failed-precondition',
-        'Highwall changed while mining; refresh before retrying.', 'stale-revision');
-    }
-    let result: ReturnType<typeof resolveHighwallMining>;
-    try {
-      result = resolveHighwallMining({
-        state: authority.state, currentCycle: cycle,
-        expectedRevision: data.expectedRevision, fuelled: authority.fuelled,
-        resource: data.resource, requestId: data.requestId, rolls,
-        cargo: highwallCargo(authority.session),
-      });
-    } catch (cause) {
-      throw commandError('failed-precondition',
-        cause instanceof Error ? cause.message : 'Highwall mining was rejected.', 'conflict');
-    }
-    const reply = {
-      status: 'committed' as const, sessionId: data.sessionId, requestId: data.requestId,
-      cycle,
-      operation: result.operation, cargo: result.cargo,
-      ...vesselActionEnvelope(authority.session, authority.player, uid, 'highwall',
-        result.state.revision, data.requestId, 'highwall-mining', authority.hostShipId),
-    };
-    tx.update(db.doc(`sessions/${data.sessionId}`), {
-      highwallMining: result.state,
-      'shuttleCargo.highwall': result.cargo,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef,
-      buildPrivacySafeEventRecord({
-        type: 'highwall-mining',
-        envelope: buildAuthoritativeEventEnvelope({
-          sessionId: data.sessionId, actorUid: uid,
-          actorRoleId: authority.player.get('activeConsoleRoleId'),
-          turn: cycle, phase: 'active', type: 'highwall-mining',
-          requestId: data.requestId, revision: result.state.revision,
-          serverTime: new Date(), visibility: EventVisibility.Member,
-        }),
-        payload: {
-          shuttleId: 'highwall', resource: result.operation.resource,
-          rolls: result.operation.rolls, amount: result.operation.amount,
-          operation: result.state.operations.length,
-        },
-        createdAt: FieldValue.serverTimestamp(),
-      }));
-    tx.set(actionAuditRef, buildActionAuditRecord({
-      sessionId: data.sessionId,
-      actorUid: uid,
-      actorRoleId: typeof authority.player.get('activeConsoleRoleId') === 'string'
-        ? authority.player.get('activeConsoleRoleId')
-        : null,
-      action: 'highwall-mining',
-      phase: authority.session.get('phase'),
-      requestId: data.requestId,
-      revision: result.state.revision,
-      outcome: 'committed',
-      resolutionSource: 'server-random',
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    writeActionAuditDetail(tx, {
-      sessionId: data.sessionId, actorUid: uid, action: 'highwall-mining',
-      requestId: data.requestId, revision: result.state.revision,
-    }, {
-      choice: { resource: data.resource, hostShipId: authority.hostShipId, cycle: data.expectedCycle },
-      result: reply,
-    });
-    tx.set(receiptRef, {
-      fingerprint, result: reply, serverRolls: rolls, createdAt: FieldValue.serverTimestamp(),
-    });
-    return reply;
-  });
+  return (await attempt(rolls)).reply;
 });
+
+/** Thrown by Highwall mining's preflight pass once a new command is valid, so dice are drawn outside it. */
+class HighwallMiningPreflightPassed extends Error {}
 
 function hummingbirdHarvestRef(sessionId: string, uid: string): DocumentReference {
   return db.doc(`sessions/${sessionId}/hummingbirdHarvests/${uid}`);
