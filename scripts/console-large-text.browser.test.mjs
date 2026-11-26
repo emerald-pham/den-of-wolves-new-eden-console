@@ -1,5 +1,6 @@
-// Rendered 200% text check for the shared console workspace frame (#450) and
-// the readability of what it wraps (#546). It loads the built app with a
+// Rendered 200% text check for the shared console workspace frame (#450), the
+// readability of what it wraps (#546), and narrow phones and text-size changes
+// made after the page has loaded (#555). It loads the built app with a
 // prepared, offline session (no authentication, no Firebase traffic) and
 // measures real layout boxes in Chromium.
 import assert from 'node:assert/strict';
@@ -16,7 +17,7 @@ const UID = 'console-text-player';
 const PHONE = {width: 390, height: 844};
 const NARROW_PHONE = {width: 320, height: 844};
 
-function preparedSession(roleId, {shuttleControl} = {}) {
+function preparedSession(roleId, {shuttleControl, shuttleDockings} = {}) {
   return {
     session: {
       id: 'console-text', name: 'Console text review', phase: 'active', currentTurn: 3,
@@ -24,6 +25,7 @@ function preparedSession(roleId, {shuttleControl} = {}) {
       activeRoleIds: ['admiral', 'shepherd-scientist', 'quellon-captain', 'quellon-explorer'],
       activeVesselIds: ['aegis', 'shepherd', 'quellon'],
       ...(shuttleControl ? {shuttleControl} : {}),
+      ...(shuttleDockings ? {shuttleDockings} : {}),
     },
     me: {uid: UID, sessionId: 'console-text', displayName: 'Text reviewer', role: 'player',
       seatId: roleId, assignedRoleId: roleId, activeConsoleRoleId: roleId, joinedAt: STAMP},
@@ -514,4 +516,86 @@ test('at 320x844 with default text, the coordinate digit bank fits inside the ju
     await page.locator('.jump-drive').first().screenshot({path: `${EVIDENCE}/shepherd-jump-drive-320x844-root16.png`});
     assert.deepEqual(await measureDigitBank(page), [], 'digit bank at 320x844, 16px root');
   });
+});
+
+// The Shepherd with the SNN press shuttle docked beside its two starting shuttles,
+// so the longest shuttle name can be chosen for refuelling.
+const SHEPHERD_WITH_PRESS_SHUTTLE = {
+  ...PAGES.find(({name}) => name === 'shepherd-scientist-ship'),
+  name: 'shepherd-scientist-ship-with-press-shuttle',
+  state: preparedSession('shepherd-scientist', {shuttleDockings: [
+    {shuttleId: 'endeavour', shipId: 'shepherd', dockedAt: 'SESSION START'},
+    {shuttleId: 'black-sheep', shipId: 'shepherd', dockedAt: 'SESSION START'},
+    {shuttleId: 'snn-press-shuttle', shipId: 'shepherd', dockedAt: 'SESSION START'},
+  ]}),
+};
+
+test('at 320x844 with default text, the press-shuttle name chosen for refuelling reads in full on screen', async () => {
+  const choice = 'SNN Independent Press Shuttle';
+  await withConsolePage(SHEPHERD_WITH_PRESS_SHUTTLE, NARROW_PHONE, async (page) => {
+    await setRootFontSize(page, '16px');
+    const found = await chooseAndFindChoice(page, LONGEST_REFUEL_CHOICE.select, choice);
+    assert.equal(found.error, undefined, found.error);
+    assert.equal(found.chosen, choice, 'the refuelling select holds the press shuttle');
+    assert.ok(found.needed <= found.shown + 0.5 || found.readouts.some(({drawn}) => drawn),
+      `"${choice}" needs ${found.needed}px in a ${found.shown}px select and no other ` +
+      `text beside it shows it in full (${JSON.stringify(found.readouts)})`);
+  });
+});
+
+test('at 320x844 with 200% text, the refuelling controls keep whole words', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  await withConsolePage(shepherd, NARROW_PHONE, async (page) => {
+    await setRootFontSize(page, '32px');
+    assert.ok(await page.getByRole('button', {name: 'Proceed with refuelling'}).isVisible(),
+      'the Shepherd shows its refuelling button');
+    const split = (await measureWordBreaks(page, HEADINGS_CONTROLS_AND_LABELS))
+      .filter(({word, breaks}) => /refuel/i.test(word) && breaks.some((at) => !/[-\u2010\u00ad]/.test(word[at - 1])));
+    assert.deepEqual(split.map(shownSplit), [], 'refuelling words split at 320x844, 32px root');
+  });
+});
+
+// Every visible box inside the jump drive and the refuelling controls, relative to
+// its own frame, with the refuelling choice made after the text size is set.
+async function textSizeLayout(page) {
+  await chooseAndFindChoice(page, LONGEST_REFUEL_CHOICE.select, LONGEST_REFUEL_CHOICE.choice);
+  return page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const refuel = document.querySelector('.console-workspace select[aria-label="Shuttle Bay refuelling"]')?.closest('fieldset');
+    const frames = {'jump drive': document.querySelector('.console-workspace .jump-drive'), refuelling: refuel};
+    const boxes = [];
+    for (const [name, frame] of Object.entries(frames)) {
+      if (!frame) { boxes.push(`${name}: missing`); continue; }
+      const origin = frame.getBoundingClientRect();
+      boxes.push(`${name}: ${Math.round(origin.width)}x${Math.round(origin.height)}`);
+      for (const element of frame.querySelectorAll('*')) {
+        const box = element.getBoundingClientRect();
+        if (box.width === 0 && box.height === 0) continue;
+        const text = element.children.length === 0 ? ` "${element.textContent.trim().slice(0, 24)}"` : '';
+        boxes.push(`${name} ${element.tagName.toLowerCase()}${text} at ${Math.round(box.left - origin.left)},` +
+          `${Math.round(box.top - origin.top)} ${Math.round(box.width)}x${Math.round(box.height)}`);
+      }
+    }
+    return boxes;
+  });
+}
+
+test('at 390x844, enlarging the text after load lays out the jump drive and refuelling choice as loading at 200% does', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  let loaded;
+  await withConsolePage(shepherd, PHONE, async (page) => {
+    await setRootFontSize(page, '32px');
+    loaded = await textSizeLayout(page);
+  }, {rootFontSize: '32px'});
+  let changed;
+  await withConsolePage(shepherd, PHONE, async (page) => {
+    await setRootFontSize(page, '16px');
+    await setRootFontSize(page, '32px');
+    changed = await textSizeLayout(page);
+  });
+  const onlyLoaded = loaded.filter((box) => !changed.includes(box));
+  const onlyChanged = changed.filter((box) => !loaded.includes(box));
+  assert.deepEqual({onlyChanged, onlyLoaded}, {onlyChanged: [], onlyLoaded: []},
+    'boxes that differ between a text-size change after load and loading at that size');
 });
