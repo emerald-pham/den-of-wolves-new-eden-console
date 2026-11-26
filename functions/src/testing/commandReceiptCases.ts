@@ -250,6 +250,8 @@ type Advance = Readonly<{
   mergeMarker?: boolean;
   /** #482: the step also replaces only the named fields of the marker document. */
   mergeMarkerFields?: boolean;
+  /** #483: the step also creates the marker document, refusing one stored by then. */
+  createMarker?: boolean;
   /** #482: records the action writes beside its receipt. */
   unboundRecords?: readonly string[];
   /** #482: the action refuses a mismatched revision instead of storing a stale reply. */
@@ -429,6 +431,9 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
                 kind: 'set' as const, reference: h.db.doc(paths().marker),
                 fields: { note: { text: 'x' }, ignored: 1 }, mergeFields: ['note'],
               }]
+              : []),
+            ...(options.createMarker
+              ? [{ kind: 'create' as const, reference: h.db.doc(paths().marker), fields: { note: 'created' } }]
               : []),
           ];
           if (options.unreceiptedCommit) return { kind: 'commit', reply, writes, receipt: 'none' };
@@ -998,6 +1003,21 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
 
       await h.remove(paths().receipt);
       await expect(advance({ createReceipt: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
+    });
+
+    it('a step may create a document, never overwriting one another writer stored after its read', async () => {
+      const other = { note: 'other-writer' };
+      await h.seed(paths().marker, other);
+
+      await expect(advance({ createMarker: true, unseen: paths().marker })).rejects.toThrow();
+      expect(await h.read(paths().marker)).toEqual(other);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+
+      await h.remove(paths().marker);
+      await expect(advance({ createMarker: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().marker)).toEqual({ note: 'created' });
       expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
     });
 
