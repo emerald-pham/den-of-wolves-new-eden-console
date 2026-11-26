@@ -806,6 +806,9 @@ import {
   type CommandReplayAudit,
   type CommandStepResult,
 } from './commandReceipt';
+// #480: fleet politics actions on the command-receipt module.
+import type { AdmissionDenial } from './commandReceipt';
+import { playerRecordMeets } from './actor';
 import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
@@ -22948,85 +22951,98 @@ export const createWolfAmnestyOffer = onCall<{
   const addressRef = db.doc(`sessions/${sessionId}/wolfCommanderAddresses/cycle-${cycle}`);
   const offerRef = db.doc(`sessions/${sessionId}/wolfCommanderAmnesty/current`);
   const auditRef = db.doc(`sessions/${sessionId}/wolfCommanderAmnesty/current/audit/${raw.requestId}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'create-wolf-amnesty-offer', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: null, expectedRevision: cycle,
     payload: { expectedCycle: cycle, targetShipId, responseDeadlineMinutes: deadlineMinutes },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, players, address, current, receipt, audit] = await Promise.all([
+    const [session, player, players, address, current, audit] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(addressRef),
-      tx.get(offerRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(offerRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireWolfCommanderPlayer(player, uid);
-    const assigned = assignedWolfCommanderUidsFromPlayers(players);
-    if (assigned.length !== 1 || assigned[0] !== uid) {
-      throw new HttpsError('permission-denied', 'A single currently assigned Wolf Commander is required.');
-    }
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
-        value.sessionId === sessionId && value.commanderUid === uid,
-      'Wolf amnesty offer',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf amnesty offer');
-    requireActiveGameplayPhase(session);
-    if (sessionTurn(session.get('currentTurn')) !== cycle) {
-      throw commandError('failed-precondition', 'The cycle changed. Refresh the amnesty offer.', 'stale-revision');
-    }
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || Date.now() >= Date.parse(phase.openAirspaceEndsAt)) {
-      throw commandError('failed-precondition', 'Offer amnesty during the current live cycle.', 'invalid-phase');
-    }
-    if (!address.exists || address.get('type') !== 'wolf-commander-address' ||
-        address.get('status') !== 'committed' || address.get('actorUid') !== uid || address.get('cycle') !== cycle) {
-      throw commandError('failed-precondition', 'The Commander must address the fleet before offering amnesty.', 'conflict');
-    }
-    if (!activeVesselIdsForSession(session).includes(targetShipId)) {
-      throw commandError('failed-precondition', 'Choose a currently active ship for the amnesty offer.', 'conflict');
-    }
-    const targetCaptainRole = targetShipId === 'aegis' ? 'admiral' : `${targetShipId}-captain`;
-    const targetCaptains = players.docs.filter((candidate) =>
-      isActivePlayer(candidate) && candidate.get('role') === 'player' &&
-      candidate.get('replacementStatus') == null && currentRoleForAmnestyShip(candidate, targetShipId) === targetCaptainRole);
-    if (targetCaptains.length !== 1) {
-      throw commandError('failed-precondition', 'The target ship has no unique current captain to receive this offer.', 'conflict');
-    }
-    const previous = current.exists ? wolfAmnestyStoredOffer(current.data()) : undefined;
-    if (current.exists && !previous) {
-      throw commandError('failed-precondition', 'The private amnesty record is malformed.', 'conflict');
-    }
-    if (previous && (previous.status === 'offered' || previous.status === 'accepted-pending-facilitator')) {
-      throw commandError('failed-precondition', 'Resolve the existing private amnesty offer before making another.', 'conflict');
-    }
-    const now = Date.now();
-    const offerId = `amnesty-${cycle}-${raw.requestId}`;
-    const responseDeadline = new Date(now + deadlineMinutes * 60_000).toISOString();
-    const revision = (previous?.revision ?? 0) + 1;
-    const offer = {
-      type: 'wolf-amnesty-offer', sessionId, offerId, cycle, revision,
-      commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
-      condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
-      status: 'offered', createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
-    } as const;
-    const result = {
-      type: offer.type, sessionId, offerId, cycle, revision, commanderUid: uid,
-      targetShipId, targetUid: targetCaptains[0]!.id,
-      condition: offer.condition, responseDeadline, status: offer.status,
-    } as const;
-    tx.set(offerRef, offer);
-    tx.set(auditRef, {
-      type: 'wolf-amnesty-audit', action: 'offered', sessionId, offerId, cycle, revision,
-      commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
-      condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
-      actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'createWolfAmnestyOffer',
+        actor: { uid, player, now: new Date() },
+        authorize: () => requireAssignedWolfCommander(player, uid, players),
+        denialWording: politicsActorWording('Only the active Wolf Commander player may use this action.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty offer');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: sessionTurn(session.get('currentTurn')),
+          stale: () => {
+            throw commandError('failed-precondition', 'The cycle changed. Refresh the amnesty offer.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf amnesty offer',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
+        value.sessionId === sessionId && value.commanderUid === uid,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const phase = turnPhaseState(session.get('turnPhase'));
+        if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || Date.now() >= Date.parse(phase.openAirspaceEndsAt)) {
+          throw commandError('failed-precondition', 'Offer amnesty during the current live cycle.', 'invalid-phase');
+        }
+        if (!address.exists || address.get('type') !== 'wolf-commander-address' ||
+            address.get('status') !== 'committed' || address.get('actorUid') !== uid || address.get('cycle') !== cycle) {
+          throw commandError('failed-precondition', 'The Commander must address the fleet before offering amnesty.', 'conflict');
+        }
+        if (!activeVesselIdsForSession(session).includes(targetShipId)) {
+          throw commandError('failed-precondition', 'Choose a currently active ship for the amnesty offer.', 'conflict');
+        }
+        const targetCaptainRole = targetShipId === 'aegis' ? 'admiral' : `${targetShipId}-captain`;
+        const checkedAt = new Date();
+        const targetCaptains = players.docs.filter((candidate) =>
+          playerRecordMeets(['active-player', 'player-role'], candidate, checkedAt) &&
+          candidate.get('replacementStatus') == null && currentRoleForAmnestyShip(candidate, targetShipId) === targetCaptainRole);
+        if (targetCaptains.length !== 1) {
+          throw commandError('failed-precondition', 'The target ship has no unique current captain to receive this offer.', 'conflict');
+        }
+        const previous = current.exists ? wolfAmnestyStoredOffer(current.data()) : undefined;
+        if (current.exists && !previous) {
+          throw commandError('failed-precondition', 'The private amnesty record is malformed.', 'conflict');
+        }
+        if (previous && (previous.status === 'offered' || previous.status === 'accepted-pending-facilitator')) {
+          throw commandError('failed-precondition', 'Resolve the existing private amnesty offer before making another.', 'conflict');
+        }
+        const now = Date.now();
+        const offerId = `amnesty-${cycle}-${raw.requestId}`;
+        const responseDeadline = new Date(now + deadlineMinutes * 60_000).toISOString();
+        const revision = (previous?.revision ?? 0) + 1;
+        const offer = {
+          type: 'wolf-amnesty-offer', sessionId, offerId, cycle, revision,
+          commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
+          condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
+          status: 'offered', createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+        } as const;
+        const result = {
+          type: offer.type, sessionId, offerId, cycle, revision, commanderUid: uid,
+          targetShipId, targetUid: targetCaptains[0]!.id,
+          condition: offer.condition, responseDeadline, status: offer.status,
+        } as const;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: offerRef, fields: offer },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'wolf-amnesty-audit', action: 'offered', sessionId, offerId, cycle, revision,
+              commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
+              condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
+              actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+              createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -23053,71 +23069,100 @@ export const respondToWolfAmnesty = onCall<{
   const auditRef = db.doc(`sessions/${sessionId}/wolfCommanderAmnesty/current/audit/${raw.requestId}`);
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'respond-to-wolf-amnesty', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: null, expectedRevision: raw.expectedRevision as number,
     payload: { answer },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, offerSnapshot, receipt, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(offerRef), tx.get(receiptRef), tx.get(auditRef),
+    const [session, player, offerSnapshot, audit] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(offerRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player) || player.get('role') !== 'player' || player.get('replacementStatus') != null) {
-      throw new HttpsError('permission-denied', 'An active ship captain is required to respond to amnesty.');
-    }
     const current = offerSnapshot.exists ? wolfAmnestyStoredOffer(offerSnapshot.data()) : undefined;
-    if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to answer.', 'invalid-phase');
-    if (current.targetUid !== uid || currentRoleForAmnestyShip(player, current.targetShipId) !==
-        (current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`)) {
-      throw new HttpsError('permission-denied', 'Only the current captain of the offered ship may respond.');
-    }
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
-        value.sessionId === sessionId && value.offerId === current.offerId && value.response === answer,
-      'Wolf amnesty response',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf amnesty response');
-    requireActiveGameplayPhase(session);
-    const expectedRevision = raw.expectedRevision as number;
-    if (current.revision !== expectedRevision) {
-      throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before responding.', 'stale-revision');
-    }
-    let resolved: WolfAmnestyOffer;
-    try {
-      resolved = resolveWolfAmnestyDecision(
-        current, { kind: 'response', answer }, current.cycle, new Date().toISOString(),
-      );
-    } catch (error) {
-      throw commandError(
-        'failed-precondition', error instanceof Error ? error.message : 'The amnesty response is no longer available.', 'invalid-phase',
-      );
-    }
-    const revision = expectedRevision + 1;
-    const nextRecord = {
-      ...offerSnapshot.data(), status: resolved.status, response: resolved.response,
-      responseActorUid: uid, revision, updatedAt: FieldValue.serverTimestamp(),
-    };
-    const result = {
-      type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
-      cycle: current.cycle, revision, commanderUid: current.commanderUid,
-      targetShipId: current.targetShipId, targetUid: current.targetUid,
-      condition: current.condition, responseDeadline: current.responseDeadline,
-      status: resolved.status, response: resolved.response,
-    } as const;
-    tx.set(offerRef, nextRecord);
-    tx.set(auditRef, {
-      type: 'wolf-amnesty-audit', action: `response-${answer}`, sessionId,
-      offerId: current.offerId, cycle: current.cycle, revision,
-      targetShipId: current.targetShipId, targetUid: uid, response: answer,
-      actorUid: uid, actorRoleId: current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`,
-      requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+    const captainRole = current && (current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'respondToWolfAmnesty',
+        actor: {
+          uid,
+          player,
+          // The console is the offered ship's captaincy. With no current offer
+          // there is none to hold; authorize refuses that case as before.
+          consoleHolderUid: !current || currentRoleForAmnestyShip(player, current.targetShipId) === captainRole
+            ? uid : undefined,
+          now: new Date(),
+        },
+        authorize: () => {
+          if (player.get('replacementStatus') != null) {
+            throw new HttpsError('permission-denied', 'An active ship captain is required to respond to amnesty.');
+          }
+          if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to answer.', 'invalid-phase');
+          if (current.targetUid !== uid) {
+            throw new HttpsError('permission-denied', 'Only the current captain of the offered ship may respond.');
+          }
+        },
+        denialWording: {
+          ...politicsActorWording('An active ship captain is required to respond to amnesty.'),
+          'not-console-holder': 'Only the current captain of the offered ship may respond.',
+        },
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty response');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: current?.revision ?? 0,
+          stale: () => {
+            throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before responding.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf amnesty response',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
+        value.sessionId === sessionId && value.offerId === current?.offerId && value.response === answer,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to answer.', 'invalid-phase');
+        let resolved: WolfAmnestyOffer;
+        try {
+          resolved = resolveWolfAmnestyDecision(
+            current, { kind: 'response', answer }, current.cycle, new Date().toISOString(),
+          );
+        } catch (error) {
+          throw commandError(
+            'failed-precondition', error instanceof Error ? error.message : 'The amnesty response is no longer available.', 'invalid-phase',
+          );
+        }
+        const revision = current.revision + 1;
+        const nextRecord = {
+          ...offerSnapshot.data(), status: resolved.status, response: resolved.response,
+          responseActorUid: uid, revision, updatedAt: FieldValue.serverTimestamp(),
+        };
+        const result = {
+          type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
+          cycle: current.cycle, revision, commanderUid: current.commanderUid,
+          targetShipId: current.targetShipId, targetUid: current.targetUid,
+          condition: current.condition, responseDeadline: current.responseDeadline,
+          status: resolved.status, response: resolved.response,
+        } as const;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: offerRef, fields: nextRecord },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'wolf-amnesty-audit', action: `response-${answer}`, sessionId,
+              offerId: current.offerId, cycle: current.cycle, revision,
+              targetShipId: current.targetShipId, targetUid: uid, response: answer,
+              actorUid: uid, actorRoleId: captainRole,
+              requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -23147,70 +23192,86 @@ export const recordWolfAmnestyConsequence = onCall<{
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
   const instanceRef = db.doc(`sessions/${sessionId}/gmInstances/${raw.instanceId}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'record-wolf-amnesty-consequence', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: raw.instanceId, expectedRevision: raw.expectedRevision as number,
     payload: { text },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, instance, offerSnapshot, receipt, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(offerRef), tx.get(receiptRef), tx.get(auditRef),
+    const [session, player, instance, offerSnapshot, audit] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(offerRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isLiveGmInstance(instance, player, uid)) {
-      throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-    }
     const current = offerSnapshot.exists ? wolfAmnestyStoredOffer(offerSnapshot.data()) : undefined;
-    if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to adjudicate.', 'invalid-phase');
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
-        value.sessionId === sessionId && value.offerId === current.offerId && value.status === 'facilitator-ruled',
-      'Wolf amnesty consequence',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf amnesty consequence');
-    requireActiveGameplayPhase(session);
-    const expectedRevision = raw.expectedRevision as number;
-    if (current.revision !== expectedRevision) {
-      throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before adjudicating.', 'stale-revision');
-    }
-    let resolved: WolfAmnestyOffer;
-    try {
-      resolved = resolveWolfAmnestyDecision(
-        current, { kind: 'facilitator-consequence', text }, current.cycle, new Date().toISOString(),
-      );
-    } catch (error) {
-      throw commandError(
-        'failed-precondition', error instanceof Error ? error.message : 'The amnesty offer is not ready for facilitator ruling.', 'invalid-phase',
-      );
-    }
-    const revision = expectedRevision + 1;
-    const nextRecord = {
-      ...offerSnapshot.data(), status: resolved.status, ruling: resolved.ruling,
-      facilitatorConsequence: resolved.facilitatorConsequence, rulingActorUid: uid,
-      revision, updatedAt: FieldValue.serverTimestamp(),
-    };
-    const result = {
-      type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
-      cycle: current.cycle, revision, commanderUid: current.commanderUid,
-      targetShipId: current.targetShipId, targetUid: current.targetUid,
-      condition: current.condition, responseDeadline: current.responseDeadline,
-      status: resolved.status, ...(current.response ? { response: current.response } : {}),
-      ruling: resolved.ruling,
-    } as const;
-    tx.set(offerRef, nextRecord);
-    tx.set(auditRef, {
-      type: 'wolf-amnesty-audit', action: 'facilitator-consequence', sessionId,
-      offerId: current.offerId, cycle: current.cycle, revision,
-      targetShipId: current.targetShipId, targetUid: current.targetUid,
-      ...(current.response ? { response: current.response } : {}),
-      ruling: resolved.ruling, actorUid: uid, actorRoleId: 'gm',
-      requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'recordWolfAmnestyConsequence',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        // Before the receipt, as before: a replay needs the current offer it answers.
+        authorize: () => {
+          if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to adjudicate.', 'invalid-phase');
+        },
+        denialWording: politicsActorWording('An active facilitator instance is required.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty consequence');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: current?.revision ?? 0,
+          stale: () => {
+            throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before adjudicating.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf amnesty consequence',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
+        value.sessionId === sessionId && value.offerId === current?.offerId && value.status === 'facilitator-ruled',
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to adjudicate.', 'invalid-phase');
+        let resolved: WolfAmnestyOffer;
+        try {
+          resolved = resolveWolfAmnestyDecision(
+            current, { kind: 'facilitator-consequence', text }, current.cycle, new Date().toISOString(),
+          );
+        } catch (error) {
+          throw commandError(
+            'failed-precondition', error instanceof Error ? error.message : 'The amnesty offer is not ready for facilitator ruling.', 'invalid-phase',
+          );
+        }
+        const revision = current.revision + 1;
+        const nextRecord = {
+          ...offerSnapshot.data(), status: resolved.status, ruling: resolved.ruling,
+          facilitatorConsequence: resolved.facilitatorConsequence, rulingActorUid: uid,
+          revision, updatedAt: FieldValue.serverTimestamp(),
+        };
+        const result = {
+          type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
+          cycle: current.cycle, revision, commanderUid: current.commanderUid,
+          targetShipId: current.targetShipId, targetUid: current.targetUid,
+          condition: current.condition, responseDeadline: current.responseDeadline,
+          status: resolved.status, ...(current.response ? { response: current.response } : {}),
+          ruling: resolved.ruling,
+        } as const;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: offerRef, fields: nextRecord },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'wolf-amnesty-audit', action: 'facilitator-consequence', sessionId,
+              offerId: current.offerId, cycle: current.cycle, revision,
+              targetShipId: current.targetShipId, targetUid: current.targetUid,
+              ...(current.response ? { response: current.response } : {}),
+              ruling: resolved.ruling, actorUid: uid, actorRoleId: 'gm',
+              requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -27306,6 +27367,44 @@ function requireWolfCommanderPlayer(player: DocumentSnapshot, uid: string): void
   }
   if (player.get('replacementRoleId') !== 'wolf-commander') {
     throw new HttpsError('permission-denied', 'The historical role does not grant Wolf Commander authority.');
+  }
+}
+
+const POLITICS_ACTOR_DENIALS = [
+  'missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role',
+  'not-gm-role', 'escaping', 'not-console-holder', 'not-verified-facilitator',
+] as const satisfies readonly AdmissionDenial[];
+
+/**
+ * One existing refusal for every actor denial a politics action's row can
+ * produce, so a command-receipt move keeps the wording its players know.
+ */
+function politicsActorWording(
+  message: string,
+  denials: readonly AdmissionDenial[] = POLITICS_ACTOR_DENIALS,
+): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  return Object.fromEntries(denials.map((denial) => [denial, message]));
+}
+
+/**
+ * The Wolf Commander authority a declared active player-role path cannot
+ * express: the caller's own record, no pending replacement, the Wolf Commander
+ * replacement role, and the single currently assigned Commander.
+ */
+function requireAssignedWolfCommander(
+  player: DocumentSnapshot,
+  uid: string,
+  players: QuerySnapshot,
+): void {
+  if (player.id !== uid || player.get('replacementStatus') != null) {
+    throw new HttpsError('permission-denied', 'Only the active Wolf Commander player may use this action.');
+  }
+  if (player.get('replacementRoleId') !== 'wolf-commander') {
+    throw new HttpsError('permission-denied', 'The historical role does not grant Wolf Commander authority.');
+  }
+  const assigned = assignedWolfCommanderUidsFromPlayers(players);
+  if (assigned.length !== 1 || assigned[0] !== uid) {
+    throw new HttpsError('permission-denied', 'A single currently assigned Wolf Commander is required.');
   }
 }
 
