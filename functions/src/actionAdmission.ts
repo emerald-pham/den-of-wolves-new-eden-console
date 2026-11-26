@@ -1842,8 +1842,10 @@ export const ACTION_ADMISSION = {
       'shuttle while Press is disabled.',
   },
   rerollHostedShipMaintenance: {
+    // The officer's ship role, Joint Engineering role or console is checked by
+    // its handler authorization, which also covers the GM write grant.
     actor: [
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
+      ['active-player', 'player-role', 'not-escaping'],
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: 'allowed',
@@ -1853,6 +1855,10 @@ export const ACTION_ADMISSION = {
       'role covering it), plus requireConsoleAuthority for an optional consoleRoleId; pending ' +
       'replacement refused; GM path also needs the scoped GM ship-console write grant; ' +
       'expectedCycle must equal the current turn; ship must be usable; maintenance step 4 window.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement, an active role ' +
+      'aboard the target ship (or its Joint Engineering role or the VIP Host lounge), the optional ' +
+      'console, a GM\'s scoped ship write grant, a usable ship and expectedCycle equal to the ' +
+      'current turn.',
   },
   rerollVipUnrest: {
     actor: [

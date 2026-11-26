@@ -13749,62 +13749,98 @@ export const rerollHostedShipMaintenance = onCall<{
   if (preflight.replay) return preflight.replay;
   const rolledDie = randomInt(1, 7);
   return db.runTransaction(async (tx) => {
-    const authority = await validateCurrentActorAndCycle(tx);
-    const prior = await tx.get(receiptRef);
-    const replay = replayBoundCommand(prior, fingerprint,
-      (value): value is HostedShipMaintenanceRerollResult => isHostedShipMaintenanceRerollResult(value, sessionId),
-      'hosted maintenance reroll');
-    if (replay) return { ...replay, status: 'replayed' as const };
-    const current = await validate(tx, authority);
-    if (!current.cycle.unrestRolls) throw commandError('failed-precondition', 'The unrest dice are unavailable.', 'conflict');
-    let result: ReturnType<typeof rerollMaintenanceUnrest>;
-    let grant;
-    try {
-      result = rerollMaintenanceUnrest(current.cycle, current.unrest, dieIndex, rolledDie);
-      grant = consumeHostedMaintenanceGrant(current.grantValue, { sessionId, shipId, cycle: expectedCycle });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The hosted reroll is unavailable.', 'conflict');
-    }
-    const serverTime = new Date().toISOString();
-    const unrestAlerts = { ...(current.authority.snapshot.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
-    if (current.unrest >= 8 && result.unrest < 8) delete unrestAlerts[shipId];
-    if (current.unrest < 8 && result.unrest >= 8) {
-      const instances = await tx.get(db.collection(`sessions/${sessionId}/gmInstances`));
-      const targetGmInstanceIds = (instances.docs ?? []).map((instance) => instance.id);
-      if (targetGmInstanceIds.length) unrestAlerts[shipId] = {
-        shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId,
-        targetGmInstanceIds, createdAt: serverTime,
-      };
-    }
-    const nextBenefitRevision = (grant.revision as number) + 1;
-    const reply: HostedShipMaintenanceRerollResult = {
-      status: 'committed', type: 'vip-host-maintenance-reroll', sessionId, requestId, shipId,
-      cycle: expectedCycle, grantRevision: nextBenefitRevision,
-      maintenanceRevision: result.cycle.revision, unrest: result.unrest,
+    const [player, facilitatorInstance] = await Promise.all([
+      tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+      instanceId === undefined ? Promise.resolve(undefined) : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+    ]);
+    let authority: MaintenanceAuthority | undefined;
+    const currentCycleRecord = () => {
+      const session = authority!.snapshot;
+      const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
+      return parseMaintenanceCycle(cycles[shipId]);
     };
-    tx.update(sessionRef, {
-      [`maintenanceCycles.${shipId}`]: result.cycle,
-      [`shipUnrest.${shipId}`]: result.unrest,
-      unrestAlerts,
-      ...shipMutinyTransitionPatch(current.authority.snapshot, shipId, current.unrest, result.unrest, serverTime),
-      updatedAt: FieldValue.serverTimestamp(),
+    const { outcome, reply } = await runCommandReceipt<HostedShipMaintenanceRerollResult>(tx, db, {
+      admission: {
+        action: 'rerollHostedShipMaintenance',
+        actor: { uid, player, facilitatorInstance, now: new Date() },
+        denialWording: playerDenials('An active ship officer or GM is required.'),
+        // Before the receipt, as before: the ship officer, console or scoped GM
+        // grant, a usable ship and the grant's cycle.
+        authorize: async () => { authority = await validateCurrentActorAndCycle(tx); },
+        preconditions: () => requireActionPhase(
+          authority!.snapshot, 'maintenance', authority!.player.get('role') === 'gm' ? 'facilitator' : 'player',
+        ),
+        // A moved maintenance cycle closes this reroll window; it is refused, never stored.
+        revision: {
+          get current() { return currentCycleRecord()?.revision ?? -1; },
+          stale: (): never => {
+            throw commandError('failed-precondition', 'The current maintenance unrest reroll window is unavailable.', 'invalid-phase');
+          },
+        },
+      },
+      fingerprint,
+      label: 'hosted maintenance reroll',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is HostedShipMaintenanceRerollResult => isHostedShipMaintenanceRerollResult(value, sessionId),
+      step: async (): Promise<CommandStepResult<HostedShipMaintenanceRerollResult>> => {
+        const current = await validate(tx, authority);
+        if (!current.cycle.unrestRolls) throw commandError('failed-precondition', 'The unrest dice are unavailable.', 'conflict');
+        let result: ReturnType<typeof rerollMaintenanceUnrest>;
+        let grant;
+        try {
+          result = rerollMaintenanceUnrest(current.cycle, current.unrest, dieIndex, rolledDie);
+          grant = consumeHostedMaintenanceGrant(current.grantValue, { sessionId, shipId, cycle: expectedCycle });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The hosted reroll is unavailable.', 'conflict');
+        }
+        const serverTime = new Date().toISOString();
+        const unrestAlerts = { ...(current.authority.snapshot.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
+        if (current.unrest >= 8 && result.unrest < 8) delete unrestAlerts[shipId];
+        if (current.unrest < 8 && result.unrest >= 8) {
+          const instances = await tx.get(db.collection(`sessions/${sessionId}/gmInstances`));
+          const targetGmInstanceIds = (instances.docs ?? []).map((instance) => instance.id);
+          if (targetGmInstanceIds.length) unrestAlerts[shipId] = {
+            shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId,
+            targetGmInstanceIds, createdAt: serverTime,
+          };
+        }
+        const nextBenefitRevision = (grant.revision as number) + 1;
+        return {
+          kind: 'commit',
+          reply: {
+            status: 'committed', type: 'vip-host-maintenance-reroll', sessionId, requestId, shipId,
+            cycle: expectedCycle, grantRevision: nextBenefitRevision,
+            maintenanceRevision: result.cycle.revision, unrest: result.unrest,
+          },
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: {
+              [`maintenanceCycles.${shipId}`]: result.cycle,
+              [`shipUnrest.${shipId}`]: result.unrest,
+              unrestAlerts,
+              ...shipMutinyTransitionPatch(current.authority.snapshot, shipId, current.unrest, result.unrest, serverTime),
+              updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: grantRef, fields: {
+              ...current.grantValue, status: 'consumed', revision: nextBenefitRevision,
+              consumedByUid: uid, consumedByRequestId: requestId, consumedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: benefitRef, fields: {
+              type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: expectedCycle,
+              status: 'consumed', revision: nextBenefitRevision,
+              requestId: current.grantValue.grantRequestId,
+              consumedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'vip-host-maintenance-reroll-audit', sessionId, shipId, cycle: expectedCycle,
+              requestId, actorUid: uid, dieIndex, rolledDie,
+              grantRequestId: current.grantValue.grantRequestId, grantRevision: nextBenefitRevision,
+              maintenanceRevision: result.cycle.revision, unrest: result.unrest, createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(grantRef, { ...current.grantValue, status: 'consumed', revision: nextBenefitRevision,
-      consumedByUid: uid, consumedByRequestId: requestId, consumedAt: FieldValue.serverTimestamp() });
-    tx.set(benefitRef, {
-      type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: expectedCycle,
-      status: 'consumed', revision: nextBenefitRevision,
-      requestId: current.grantValue.grantRequestId,
-      consumedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'vip-host-maintenance-reroll-audit', sessionId, shipId, cycle: expectedCycle,
-      requestId, actorUid: uid, dieIndex, rolledDie,
-      grantRequestId: current.grantValue.grantRequestId, grantRevision: nextBenefitRevision,
-      maintenanceRevision: result.cycle.revision, unrest: result.unrest, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    return reply;
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
   });
 });
 
