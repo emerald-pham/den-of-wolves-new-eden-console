@@ -16,8 +16,8 @@ it('renders all six named fields for an authenticated active GM', () => {
     currentTurn: 2,
     turnPhase: {
       turn: 2,
-      teamPhaseEndsAt: '2026-09-22T14:05:00.000Z',
-      openAirspaceEndsAt: '2026-09-22T14:20:00.000Z',
+      teamPhaseEndsAt: '2099-09-22T14:05:00.000Z',
+      openAirspaceEndsAt: '2099-09-22T14:20:00.000Z',
       airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
     },
   } as GameSession, {
