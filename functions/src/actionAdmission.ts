@@ -107,6 +107,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Only the intended recipient; sender must still be active at the offer\'s table and ' +
       'fleet group; the offer\'s stored trade-state revision is compared server-side with the ' +
       'current one (not a client field); escape state is not checked.',
+    ownReceipt: 'Its retry key is a domain record, not a request id: the offer and its trade receipt at sameTableTradeReceipts/{offerId}, which stores no fingerprint or reply; the trade policy re-derives the reply. No command receipt, stored ' +
+      'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
+      'onto the module would add a commandReceipts document and change stored shapes (#481).',
   },
   acknowledgeWolfHackingAlert: {
     actor: [['active-player', 'verified-facilitator']],
@@ -287,6 +290,10 @@ export const ACTION_ADMISSION = {
       '(requirePursuitEmergencyWindowAbsent), while repairConsolesFromMacaw has no explicit pursuit ' +
       'check (only the timerPause/live-window check). A target-revision mismatch returns a stale ' +
       'reply rather than throwing.',
+    ownReceipt: 'Its receipt at permissionedDismantlingReceipts/{requestId} is a typed domain record ' +
+      '(type, ids, actorUid and a string requestFingerprint, no fingerprint object) that replays only while the ' +
+      'consumed proposal, consent and inbox reward still match it; the module always stores a fingerprint object ' +
+      'and checks no consumed domain state, so moving it needs a decision on that shape (#481).',
   },
   applyRolePreset: {
     actor: [[]],
@@ -369,6 +376,9 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Target must be an active player-role record; session must be nonterminal; one ' +
       'baseline per target, exact replay allowed.',
+    ownReceipt: 'Its retry key is a domain record, not a request id: the target\'s inventory baseline, replayed for the same attestation id, facilitator and balances. No command receipt, stored ' +
+      'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
+      'onto the module would add a commandReceipts document and change stored shapes (#481).',
   },
   attestVipHostVisit: {
     actor: [['active-player', 'verified-facilitator']],
@@ -742,6 +752,9 @@ export const ACTION_ADMISSION = {
       'replacement-assigned) to the target ship with no pending replacement; the proposer\'s craft ' +
       'control, Macaw fleet authority and target fingerprint are rechecked.',
     openQuestion: 'Target-ship crew membership is recorded in callSite, not as console-holder.',
+    ownReceipt: 'Its retry key is a domain record, not a request id: the consent document at its consentId, replayed for the same consenting player. No command receipt, stored ' +
+      'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
+      'onto the module would add a commandReceipts document and change stored shapes (#481).',
   },
   createSameTableTradeOffer: {
     actor: [['active-player', 'player-role']],
@@ -752,6 +765,9 @@ export const ACTION_ADMISSION = {
       'current ship table and fleet group, at the same table and in the same fleet group; ' +
       'nonterminal session; escape state is not checked.',
     openQuestion: 'Neither trade callable refuses an escaping player.',
+    ownReceipt: 'Its retry key is a domain record, not a request id: the offer document at its offerId, replayed for the same sender, recipient and quantities. No command receipt, stored ' +
+      'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
+      'onto the module would add a commandReceipts document and change stored shapes (#481).',
   },
   createSession: {
     actor: [[]],
@@ -800,6 +816,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must be a different player from the proposer and currently assigned (or ' +
       'replacement-assigned) to the target ship with no pending replacement; the proposal must ' +
       'still be pending in the target inbox.',
+    ownReceipt: 'Its retry key is a domain record, not a request id: the proposal\'s declined status, replayed for the same decliner. No command receipt, stored ' +
+      'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
+      'onto the module would add a commandReceipts document and change stored shapes (#481).',
   },
   deliverWolfCultIntelligence: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1520,6 +1539,9 @@ export const ACTION_ADMISSION = {
       'emergency window; non-Macaw crafts do not refuse a pending replacement.',
     openQuestion: 'expectedControlRevision is required but expectedTargetRevision is optional on ' +
       'propose (compared only when sent); a mismatch returns a stale reply without writing.',
+    ownReceipt: 'Its retry key is a domain record, not a request id: the proposal document at its proposalId, replayed while still pending for the same exact request. No command receipt, stored ' +
+      'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
+      'onto the module would add a commandReceipts document and change stored shapes (#481).',
   },
   publishAdmiralDirectiveCommand: {
     actor: [
@@ -2099,6 +2121,9 @@ export const ACTION_ADMISSION = {
       'player record is never read.',
     openQuestion: 'No active-player, role or escape check on revoke, unlike consent and decline: ' +
       'a disconnected, kicked or escaping consenter can still revoke.',
+    ownReceipt: 'Its retry key is a domain record, not a request id: the consent\'s revoked status, replayed for the uid that granted it. No command receipt, stored ' +
+      'fingerprint or stored reply exists to replay; the reply is rebuilt from that record, so moving it ' +
+      'onto the module would add a commandReceipts document and change stored shapes (#481).',
   },
   rollbackMaintenance: {
     actor: [['active-player', 'verified-facilitator']],
