@@ -124,7 +124,17 @@ export type CommandAdmission<R> = Readonly<{
    * and the reply stored when they differ. Required unless the row's revision
    * rule is `not-applicable`.
    */
-  revision?: Readonly<{ current: number; stale(): R }>;
+  revision?: Readonly<{
+    current: number;
+    stale(): R;
+    /**
+     * The expected revision to compare when it is not the fingerprint's, such
+     * as an action whose stored fingerprints keep `expectedRevision` null and
+     * carry the revision in their payload. The fingerprint is never changed,
+     * so its stored receipts still replay.
+     */
+    expected?: number | null;
+  }>;
   /**
    * The action's own attack predicate, required when its row names a Wolf
    * attack exception. It receives the attack state (undefined when none) and
@@ -290,12 +300,13 @@ function enforceDeclaredHold<R>(
 function enforceDeclaredRevision<R>(
   row: ActionAdmissionDeclaration,
   admission: CommandAdmission<R>,
-  expected: unknown,
+  fingerprintExpected: unknown,
 ): CommandStepResult<R> | undefined {
   if (row.revision === 'not-applicable') return undefined;
   if (!admission.revision) {
     throw new Error(`${admission.action} declares a ${row.revision} revision but supplied no current revision.`);
   }
+  const expected = admission.revision.expected === undefined ? fingerprintExpected : admission.revision.expected;
   if (expected === null && row.revision === 'legacy-optional') return undefined;
   if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
     throw admissionDenied('missing-revision');
