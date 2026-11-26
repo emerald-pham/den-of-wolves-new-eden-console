@@ -2163,6 +2163,10 @@ export const ACTION_ADMISSION = {
       'action phase.',
     openQuestion: 'Player path does not require role === \'player\' (requireShipCounterAuthority ' +
       'checks only non-GM role aboard the host); escape refusal applies only when role is player.',
+    handlerAuthorization: 'Voyage 33-0\'s admission, well-formed state and docked host are checked before the ' +
+      'caller, as before. Before the receipt, the host must be a known active ship, then a crew member\'s pending ' +
+      'replacement, a usable host, the replacement rules and an active configured role aboard it; a retry is ' +
+      'admitted against the host its stored reply names. reconcileOnly admits only a verified facilitator.',
   },
   runVulcanAdditionalLabour: {
     actor: [
@@ -2175,6 +2179,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Player path must hold the Vulcan Captain replacement role (activeConsoleRoleId ' +
       'null; pending replacement refused by requirePlayerShipActionAuthority); GM path needs no ' +
       'scoped grant; Vulcan docked with an active host and not in mutiny; Transfer action phase.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement is refused, and Vulcan must be ' +
+      'well-formed and docked with an active fleet host.',
   },
   runWolfAgentDetectorTest: {
     actor: [['active-player', 'player-role', 'console-holder']],

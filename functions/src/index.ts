@@ -43147,38 +43147,60 @@ function sameVoyage33MaintenanceFingerprint(
     consoles.every((item, index) => item === expected.consoles[index]);
 }
 
-function voyage33MaintenanceReceiptReply(
-  prior: DocumentSnapshot,
-  fingerprint: Voyage33MaintenanceCommandFingerprint,
+/**
+ * Voyage 33-0's maintenance receipt, `voyage33MaintenanceRequests/{requestId}`,
+ * which keeps its reply under `reply` with its own fingerprint and the actor
+ * beside it. Any reuse that is not this exact command, a different actor
+ * included, is refused as a collision, as before.
+ */
+function voyage33MaintenanceReceipt(
+  parsed: ReturnType<typeof requireSmallShipMaintenanceRequest>,
   uid: string,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  if (prior.get('actorUid') !== uid || !sameVoyage33MaintenanceFingerprint(prior.get('fingerprint'), fingerprint)) {
-    throw commandError('failed-precondition', 'This request id was already used for a different Voyage 33-0 maintenance command or actor.', 'conflict');
-  }
-  const stored = prior.get('reply');
-  if (!isRecord(stored) || !isVesselActionResult(stored)) {
-    throw commandError('failed-precondition', 'This Voyage 33-0 maintenance request has no replayable result.', 'conflict');
-  }
-  return stored.status === 'stale' ? stored : { ...stored, status: 'replayed' };
+  fingerprint: Voyage33MaintenanceCommandFingerprint,
+  record: (reply: Record<string, unknown>) => Record<string, unknown>,
+) {
+  const command: CommandFingerprint = {
+    action: 'voyage-33-maintenance', sessionId: parsed.sessionId, requestId: parsed.requestId, actorUid: uid,
+    instanceId: parsed.instanceId ?? null, expectedRevision: parsed.expectedRevision,
+    payload: { action: parsed.action },
+  };
+  return {
+    fingerprint: command,
+    storedFingerprint: {
+      value: fingerprint,
+      disposition: (stored: unknown) => sameVoyage33MaintenanceFingerprint(stored, fingerprint)
+        ? { kind: 'replay' } as const : { kind: 'collision' } as const,
+    },
+    receiptPath: `sessions/${parsed.sessionId}/voyage33MaintenanceRequests/${parsed.requestId}`,
+    resultField: 'reply' as const,
+    label: 'Voyage 33-0 maintenance',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isVesselActionResult,
+    replayed: (stored: Record<string, unknown>) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+    receiptFields: {
+      record,
+      replay: (stored: Readonly<{ get(field: string): unknown }>) => {
+        if (stored.get('actorUid') !== uid) {
+          throw commandError('failed-precondition', 'This request id was already used for a different Voyage 33-0 maintenance command or actor.', 'conflict');
+        }
+      },
+    },
+  };
 }
 
 function storedVoyage33MaintenanceState(session: DocumentSnapshot): Voyage33MaintenanceState | undefined {
   return parseVoyage33MaintenanceState(session.get('voyage33Maintenance'));
 }
 
-async function requireVoyage33MaintenanceAuthority(
-  tx: Transaction,
+/**
+ * Voyage 33-0's admitted, well-formed maintenance state with its docked host,
+ * checked before the caller, as before, since the host names the ship whose
+ * crew may operate it.
+ */
+function requireVoyage33MaintenanceState(
   sessionId: string,
-  uid: string,
-  instanceId: string | undefined,
-): Promise<{ player: DocumentSnapshot; session: DocumentSnapshot; state: Voyage33MaintenanceState }> {
-  const sessionRef = db.doc(`sessions/${sessionId}`);
-  const [player, session] = await Promise.all([
-    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-    tx.get(sessionRef),
-  ]);
-  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  session: DocumentSnapshot,
+): Voyage33MaintenanceState & Readonly<{ hostShipId: string }> {
   if (!parseVoyage33Admission(session.get('voyage33Admission'), sessionId)) {
     throw commandError('failed-precondition', 'Voyage 33-0 must be admitted before maintenance can run.', 'conflict');
   }
@@ -43190,9 +43212,48 @@ async function requireVoyage33MaintenanceAuthority(
   if (!state || !state.hostShipId) {
     throw commandError('failed-precondition', 'Dock Voyage 33-0 with an active fleet host before maintenance.', 'conflict');
   }
-  await requireShipCounterAuthority(tx, sessionId, uid, state.hostShipId, instanceId, false);
-  return { player, session, state };
+  return { ...state, hostShipId: state.hostShipId };
 }
+
+/**
+ * The host a stored Voyage 33-0 maintenance reply was committed against. An
+ * exact retry is admitted against that host, so it still replays after Voyage
+ * 33-0 docked elsewhere, as before.
+ */
+async function voyage33ReceiptHost(tx: Transaction, sessionId: string, requestId: string): Promise<string | undefined> {
+  const prior = await tx.get(db.doc(`sessions/${sessionId}/voyage33MaintenanceRequests/${requestId}`));
+  const reply = prior.get('reply');
+  return isRecord(reply) && typeof reply.hostShipId === 'string' ? reply.hostShipId : undefined;
+}
+
+/**
+ * Voyage 33-0 maintenance is admitted against its host ship: a crew role
+ * aboard the host or a verified facilitator, then the ship-crew rules
+ * requireShipCounterAuthority applied there, with no scoped GM grant.
+ */
+function voyage33MaintenanceAdmission(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  instanceId: string | undefined,
+  command: ShipCounterCommand,
+  hostShipId: string,
+) {
+  return {
+    action: 'runVoyage33Maintenance' as const,
+    actor: shipCrewActor(uid, command, hostShipId),
+    denialWording: SHIP_CREW_DENIAL_WORDING,
+    authorize: async () => {
+      if (!isResourceShipId(hostShipId)) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
+      if (!activeVesselIdsForSession(command.session).includes(hostShipId)) {
+        throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
+      }
+      await requireShipCrewAuthority(tx, sessionId, uid, command, hostShipId, { instanceId, scopedGmGrant: false });
+    },
+  };
+}
+
+const VOYAGE_33_RECONCILE_REQUIRED = 'An active GM instance is required to reconcile maintenance.';
 
 /** Run Voyage 33-0's four-step host-funded maintenance lane. Docking remains P251. */
 export const runVoyage33Maintenance = onCall<{
@@ -43229,23 +43290,29 @@ export const runVoyage33Maintenance = onCall<{
     waterLevel: raw.waterLevel === undefined ? null : raw.waterLevel as number,
     consoles: [...(consoles ?? [])],
   };
-  const requestRef = db.doc(`sessions/${parsed.sessionId}/voyage33MaintenanceRequests/${parsed.requestId}`);
   const sessionRef = db.doc(`sessions/${parsed.sessionId}`);
+  const eventId = `voyage33-maintenance-${parsed.requestId}`;
+  const rollCount = parsed.action === 'unrest' ? 2 : parsed.action === 'riot' ? 1 : 0;
   // Reconciliation is read-only. Once the captured cycle is obsolete the final
   // mutation guard below makes an absent request incapable of committing late.
   if (raw.reconcileOnly === true) return db.runTransaction(async tx => {
-    const [prior, session, player] = await Promise.all([
-      tx.get(requestRef), tx.get(sessionRef), tx.get(db.doc(`sessions/${parsed.sessionId}/players/${uid}`)),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player) || player.get('role') !== 'gm' || !parsed.instanceId) {
-      throw new HttpsError('permission-denied', 'An active GM instance is required to reconcile maintenance.');
-    }
-    requirePlayerShipActionAuthority(player);
-    const instance = await tx.get(db.doc(`sessions/${parsed.sessionId}/gmInstances/${parsed.instanceId}`));
-    if (!isLiveGmInstance(instance, player, uid)) throw new HttpsError('permission-denied', 'Active GM instance required.');
-    const replay = voyage33MaintenanceReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
+    const command = await readFacilitatorActor(tx, parsed.sessionId, uid, parsed.instanceId);
+    const { session } = command;
+    // Only a verified facilitator reconciles: no crew path holds this read.
+    const replay = await replayCommandReceipt(tx, db, {
+      ...voyage33MaintenanceReceipt(parsed, uid, fingerprint, () => ({})),
+      admission: {
+        action: 'runVoyage33Maintenance',
+        actor: facilitatorAdmissionActor(uid, command),
+        authorize: () => undefined,
+        denialWording: {
+          ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-console-holder'] as const)
+            .map((denial) => [denial, VOYAGE_33_RECONCILE_REQUIRED])),
+          'not-verified-facilitator': parsed.instanceId ? 'Active GM instance required.' : VOYAGE_33_RECONCILE_REQUIRED,
+        },
+      },
+    });
+    if (replay) return replay.reply;
     const currentCycle = sessionTurn(session.get('currentTurn'));
     const state = storedVoyage33MaintenanceState(session);
     if (session.get('phase') !== 'active' || currentCycle <= expectedCycle || !state ||
@@ -43257,128 +43324,121 @@ export const runVoyage33Maintenance = onCall<{
       shipId: VOYAGE_33_ID, actorUid: uid, instanceId: parsed.instanceId, action: parsed.action,
       expectedRevision: parsed.expectedRevision, expectedDockingRevision, expectedCycle, currentCycle };
   });
+  // A retry replays against the host its reply was committed on, before any die is rolled.
   const preflight = await db.runTransaction(async tx => {
-    const prior = await tx.get(requestRef);
-    const priorReply = isRecord(prior.get('reply')) ? prior.get('reply') : undefined;
-    const priorHost = typeof priorReply?.hostShipId === 'string' ? priorReply.hostShipId : undefined;
-    if (priorHost) {
-      await requireShipCounterAuthority(tx, parsed.sessionId, uid, priorHost, parsed.instanceId, false);
-      const replay = voyage33MaintenanceReceiptReply(prior, fingerprint, uid);
-      if (replay) return { replay, player: undefined, state: undefined };
-    }
-    const authority = await requireVoyage33MaintenanceAuthority(tx, parsed.sessionId, uid, parsed.instanceId);
-    const replay = voyage33MaintenanceReceiptReply(prior, fingerprint, uid);
-    if (replay) return { replay, player: undefined, state: undefined };
-    return { replay: undefined, player: authority.player, state: authority.state };
+    const command = await readFacilitatorActor(tx, parsed.sessionId, uid, parsed.instanceId);
+    const hostShipId = await voyage33ReceiptHost(tx, parsed.sessionId, parsed.requestId) ??
+      requireVoyage33MaintenanceState(parsed.sessionId, command.session).hostShipId;
+    return replayCommandReceipt(tx, db, {
+      ...voyage33MaintenanceReceipt(parsed, uid, fingerprint, () => ({})),
+      admission: voyage33MaintenanceAdmission(tx, parsed.sessionId, uid, parsed.instanceId, command, hostShipId),
+    });
   });
-  if (preflight.replay) return preflight.replay;
-  const rollCount = parsed.action === 'unrest' ? 2 : parsed.action === 'riot' ? 1 : 0;
+  if (preflight) return preflight.reply;
   const stableRolls = Array.from({ length: rollCount }, () => randomInt(1, 7));
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const authority = await requireVoyage33MaintenanceAuthority(tx, parsed.sessionId, uid, parsed.instanceId);
-    const prior = await tx.get(requestRef);
-    const replay = voyage33MaintenanceReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
-    if (sessionTurn(authority.session.get('currentTurn')) !== expectedCycle) {
-      throw commandError('failed-precondition', 'The captured cycle changed before maintenance committed; reconcile the original request.', 'conflict');
-    }
-    if (isVoyage33InMutiny(authority.state)) {
-      throw commandError(
-        'failed-precondition',
-        'Voyage 33-0 is in mutiny; crew captain replacement is required.',
-        'conflict',
-      );
-    }
-    requireTurnOneForGameplay(authority.session);
-    requireActionPhase(authority.session, 'maintenance', authority.player.get('role') === 'gm' ? 'facilitator' : 'player');
-    if (authority.state.dockingRevision !== expectedDockingRevision) {
-      const stale = {
-        status: 'stale' as const, requestId: parsed.requestId, sessionId: parsed.sessionId,
-        shipId: VOYAGE_33_ID, action: parsed.action, expectedRevision: parsed.expectedRevision,
-        currentRevision: authority.state.cycle.revision,
-        expectedDockingRevision, currentDockingRevision: authority.state.dockingRevision,
-        ...vesselActionEnvelope(authority.session, authority.player, uid, VOYAGE_33_ID,
-          authority.state.cycle.revision, parsed.requestId, 'voyage-33-maintenance', authority.state.hostShipId ?? undefined),
-      };
-      tx.set(requestRef, { ...fingerprint, requestId: parsed.requestId, actorUid: uid, fingerprint, reply: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    if (authority.state.cycle.revision !== parsed.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, requestId: parsed.requestId, sessionId: parsed.sessionId,
-        shipId: VOYAGE_33_ID, action: parsed.action, expectedRevision: parsed.expectedRevision,
-        currentRevision: authority.state.cycle.revision,
-        expectedDockingRevision, currentDockingRevision: authority.state.dockingRevision,
-        ...vesselActionEnvelope(authority.session, authority.player, uid, VOYAGE_33_ID,
-          authority.state.cycle.revision, parsed.requestId, 'voyage-33-maintenance', authority.state.hostShipId ?? undefined),
-      };
-      tx.set(requestRef, { ...fingerprint, requestId: parsed.requestId, actorUid: uid, fingerprint, reply: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const hostShipId = authority.state.hostShipId;
-    if (!hostShipId) throw commandError('failed-precondition', 'Dock Voyage 33-0 with an active fleet host before maintenance.', 'conflict');
-    const hostResources = shipResources(authority.session.get('shipResources'))[hostShipId];
-    if (!hostResources) throw commandError('failed-precondition', 'The docked host resource store is unavailable.', 'conflict');
-    let result: ReturnType<typeof advanceVoyage33Maintenance>;
-    try {
-      result = advanceVoyage33Maintenance({
-        state: authority.state, action: parsed.action, expectedRevision: parsed.expectedRevision,
-        currentTurn: sessionTurn(authority.session.get('currentTurn')), hostResources,
-        rolls: stableRolls, foodLevel: raw.foodLevel as number | undefined,
-        waterLevel: raw.waterLevel as number | undefined, consoles, now: serverTime,
-      });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Invalid Voyage 33-0 maintenance action.', 'conflict');
-    }
-    const eventId = `voyage33-maintenance-${parsed.requestId}`;
-    const actorRoleId = typeof authority.player.get('activeConsoleRoleId') === 'string'
-      ? authority.player.get('activeConsoleRoleId') as string : null;
-    const reply = {
-      ...result.state.cycle,
-      status: 'committed' as const, requestId: parsed.requestId, sessionId: parsed.sessionId,
-      shipId: VOYAGE_33_ID, hostShipId: result.state.hostShipId, action: parsed.action,
-      expectedRevision: parsed.expectedRevision, committedRevision: result.state.cycle.revision,
-      expectedDockingRevision, currentDockingRevision: result.state.dockingRevision,
-      currentTurn: sessionTurn(authority.session.get('currentTurn')), serverTime,
-      cycle: result.state.cycle, result: { state: result.state, hostResources: result.hostResources },
-      ...vesselActionEnvelope(authority.session, authority.player, uid, VOYAGE_33_ID,
-        result.state.cycle.revision, parsed.requestId, 'voyage-33-maintenance', result.state.hostShipId ?? undefined),
-    };
-    tx.update(sessionRef, {
-      voyage33Maintenance: result.state,
-      [`shipResources.${hostShipId}`]: result.hostResources,
-      updatedAt: FieldValue.serverTimestamp(),
+    const command = await readFacilitatorActor(tx, parsed.sessionId, uid, parsed.instanceId);
+    const { session, player } = command;
+    const state = requireVoyage33MaintenanceState(parsed.sessionId, session);
+    const { reply: committedReply } = await runCommandReceipt(tx, db, {
+      ...voyage33MaintenanceReceipt(parsed, uid, fingerprint, (stored) => ({
+        ...fingerprint, requestId: parsed.requestId, actorUid: uid,
+        ...(stored.status === 'stale' ? {} : { eventId, serverRolls: rollCount > 0 ? stableRolls : null }),
+      })),
+      admission: {
+        ...voyage33MaintenanceAdmission(tx, parsed.sessionId, uid, parsed.instanceId, command, state.hostShipId),
+        preconditions: () => {
+          if (sessionTurn(session.get('currentTurn')) !== expectedCycle) {
+            throw commandError('failed-precondition', 'The captured cycle changed before maintenance committed; reconcile the original request.', 'conflict');
+          }
+          if (isVoyage33InMutiny(state)) {
+            throw commandError(
+              'failed-precondition',
+              'Voyage 33-0 is in mutiny; crew captain replacement is required.',
+              'conflict',
+            );
+          }
+          requireTurnOneForGameplay(session);
+          requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
+        },
+        // A moved cycle or docking stores the same stale reply, before the host ledger is read.
+        revision: {
+          current: state.cycle.revision,
+          stale: () => ({
+            status: 'stale' as const, requestId: parsed.requestId, sessionId: parsed.sessionId,
+            shipId: VOYAGE_33_ID, action: parsed.action, expectedRevision: parsed.expectedRevision,
+            currentRevision: state.cycle.revision,
+            expectedDockingRevision, currentDockingRevision: state.dockingRevision,
+            ...vesselActionEnvelope(session, player, uid, VOYAGE_33_ID,
+              state.cycle.revision, parsed.requestId, 'voyage-33-maintenance', state.hostShipId),
+          }),
+          fields: { expectedDockingRevision: { expected: expectedDockingRevision, current: state.dockingRevision } },
+        },
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const { hostShipId } = state;
+        const hostResources = shipResources(session.get('shipResources'))[hostShipId];
+        if (!hostResources) throw commandError('failed-precondition', 'The docked host resource store is unavailable.', 'conflict');
+        let result: ReturnType<typeof advanceVoyage33Maintenance>;
+        try {
+          result = advanceVoyage33Maintenance({
+            state, action: parsed.action, expectedRevision: parsed.expectedRevision,
+            currentTurn: sessionTurn(session.get('currentTurn')), hostResources,
+            rolls: stableRolls, foodLevel: raw.foodLevel as number | undefined,
+            waterLevel: raw.waterLevel as number | undefined, consoles, now: serverTime,
+          });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Invalid Voyage 33-0 maintenance action.', 'conflict');
+        }
+        const actorRoleId = typeof player.get('activeConsoleRoleId') === 'string'
+          ? player.get('activeConsoleRoleId') as string : null;
+        const reply = {
+          ...result.state.cycle,
+          status: 'committed' as const, requestId: parsed.requestId, sessionId: parsed.sessionId,
+          shipId: VOYAGE_33_ID, hostShipId: result.state.hostShipId, action: parsed.action,
+          expectedRevision: parsed.expectedRevision, committedRevision: result.state.cycle.revision,
+          expectedDockingRevision, currentDockingRevision: result.state.dockingRevision,
+          currentTurn: sessionTurn(session.get('currentTurn')), serverTime,
+          cycle: result.state.cycle, result: { state: result.state, hostResources: result.hostResources },
+          ...vesselActionEnvelope(session, player, uid, VOYAGE_33_ID,
+            result.state.cycle.revision, parsed.requestId, 'voyage-33-maintenance', result.state.hostShipId ?? undefined),
+        };
+        const writes = recordCommandWrites();
+        writes.update(sessionRef, {
+          voyage33Maintenance: result.state,
+          [`shipResources.${hostShipId}`]: result.hostResources,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (result.state.population !== state.population) {
+          writePressLogEvent(writes, parsed.sessionId, buildSurvivorChangePressLogEntry({
+            sourceId: `voyage-33-maintenance:${parsed.requestId}`,
+            cause: 'voyage-33-maintenance',
+            vesselId: VOYAGE_33_ID,
+            cycle: sessionTurn(session.get('currentTurn')),
+            recordedAt: serverTime,
+            fromPopulation: state.population,
+            toPopulation: result.state.population,
+          }));
+        }
+        writes.set(db.doc(`sessions/${parsed.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
+          type: 'maintenance',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId: parsed.sessionId, actorUid: uid, actorRoleId,
+            turn: sessionTurn(session.get('currentTurn')), phase: 'active', type: 'maintenance',
+            requestId: parsed.requestId, revision: result.state.cycle.revision,
+            serverTime, visibility: EventVisibility.Member,
+          }),
+          payload: projectMaintenanceEvent({
+            shipId: VOYAGE_33_ID, shipName: 'Voyage 33-0', action: parsed.action,
+            results: result.state.cycle.results,
+          }),
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply, writes: writes.writes };
+      },
     });
-    if (result.state.population !== authority.state.population) {
-      writePressLogEvent(tx, parsed.sessionId, buildSurvivorChangePressLogEntry({
-        sourceId: `voyage-33-maintenance:${parsed.requestId}`,
-        cause: 'voyage-33-maintenance',
-        vesselId: VOYAGE_33_ID,
-        cycle: sessionTurn(authority.session.get('currentTurn')),
-        recordedAt: serverTime,
-        fromPopulation: authority.state.population,
-        toPopulation: result.state.population,
-      }));
-    }
-    tx.set(db.doc(`sessions/${parsed.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
-      type: 'maintenance',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: parsed.sessionId, actorUid: uid, actorRoleId,
-        turn: sessionTurn(authority.session.get('currentTurn')), phase: 'active', type: 'maintenance',
-        requestId: parsed.requestId, revision: result.state.cycle.revision,
-        serverTime, visibility: EventVisibility.Member,
-      }),
-      payload: projectMaintenanceEvent({
-        shipId: VOYAGE_33_ID, shipName: 'Voyage 33-0', action: parsed.action,
-        results: result.state.cycle.results,
-      }),
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(requestRef, { ...fingerprint, requestId: parsed.requestId, actorUid: uid,
-      fingerprint, reply, eventId, serverRolls: rollCount > 0 ? stableRolls : null,
-      createdAt: FieldValue.serverTimestamp() });
-    return reply;
+    return committedReply;
   });
 });
 
@@ -43411,48 +43471,73 @@ function sameVulcanLabourFingerprint(
     (value.productionOreAmount ?? null) === expected.productionOreAmount;
 }
 
-function vulcanLabourReceiptReply(
-  prior: DocumentSnapshot,
-  fingerprint: VulcanLabourCommandFingerprint,
+/**
+ * Vulcan's Additional Labour receipt, `vulcanLabourRequests/{requestId}`, which
+ * keeps its reply under `reply` with its own fingerprint and the actor beside
+ * it. Any reuse that is not this exact command, a different actor included, is
+ * refused as a collision, as before.
+ */
+function vulcanLabourReceipt(
+  data: ReturnType<typeof requireVulcanAdditionalLabourRequest>,
   uid: string,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  if (prior.get('actorUid') !== uid || !sameVulcanLabourFingerprint(prior.get('fingerprint'), fingerprint)) {
-    throw commandError('failed-precondition', 'This request id was already used for a different Additional Labour command or actor.', 'conflict');
-  }
-  const stored = prior.get('reply');
-  if (!isRecord(stored) || !isVesselActionResult(stored)) {
-    throw commandError('failed-precondition', 'This Additional Labour request has no replayable result.', 'conflict');
-  }
-  return stored.status === 'stale' ? stored : { ...stored, status: 'replayed' };
+  fingerprint: VulcanLabourCommandFingerprint,
+  eventId: string,
+) {
+  const command: CommandFingerprint = {
+    action: 'vulcan-additional-labour', sessionId: data.sessionId, requestId: data.requestId, actorUid: uid,
+    instanceId: data.instanceId ?? null, expectedRevision: data.expectedRevision,
+    payload: {
+      sourceConsoleId: data.sourceConsoleId, targetShipId: data.targetShipId, targetConsoleId: data.targetConsoleId,
+    },
+  };
+  return {
+    fingerprint: command,
+    storedFingerprint: {
+      value: fingerprint,
+      disposition: (stored: unknown) => sameVulcanLabourFingerprint(stored, fingerprint)
+        ? { kind: 'replay' } as const : { kind: 'collision' } as const,
+    },
+    receiptPath: `sessions/${data.sessionId}/vulcanLabourRequests/${data.requestId}`,
+    resultField: 'reply' as const,
+    label: 'Additional Labour',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isVesselActionResult,
+    replayed: (stored: Record<string, unknown>) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+    receiptFields: {
+      record: (reply: Record<string, unknown>) => ({
+        ...fingerprint, requestId: data.requestId, actorUid: uid, ...(reply.status === 'stale' ? {} : { eventId }),
+      }),
+      replay: (stored: Readonly<{ get(field: string): unknown }>) => {
+        if (stored.get('actorUid') !== uid) {
+          throw commandError('failed-precondition', 'This request id was already used for a different Additional Labour command or actor.', 'conflict');
+        }
+      },
+    },
+  };
 }
 
-async function requireVulcanLabourAuthority(
-  tx: Transaction,
-  sessionId: string,
-  uid: string,
-  instanceId: string | undefined,
-): Promise<{ player: DocumentSnapshot; session: DocumentSnapshot; state: SmallShipState }> {
-  const sessionRef = db.doc(`sessions/${sessionId}`);
-  const [player, session] = await Promise.all([
-    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-    tx.get(sessionRef),
-  ]);
-  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-    throw new HttpsError('permission-denied', 'An active Vulcan Captain or GM is required.');
-  }
-  requirePlayerShipActionAuthority(player);
-  if (player.get('role') === 'gm') {
-    if (!instanceId || !isLiveGmInstance(
-      await tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)), player, uid,
-    )) {
-      throw new HttpsError('permission-denied', 'Active GM instance required.');
-    }
-  } else if (!isActivePlayer(player) || player.get('replacementRoleId') !== 'vulcan-captain' ||
-    player.get('activeConsoleRoleId') !== null) {
-    throw new HttpsError('permission-denied', 'An active Vulcan Captain replacement role is required.');
-  }
+/** The Vulcan Captain replacement, who runs Additional Labour with no console of its own. */
+function vulcanCaptainHolderUid(player: DocumentSnapshot, uid: string): string | undefined {
+  return player.get('role') === 'player' && player.get('replacementRoleId') === 'vulcan-captain' &&
+    player.get('activeConsoleRoleId') === null ? uid : undefined;
+}
+
+const VULCAN_CAPTAIN_OR_GM_REQUIRED = 'An active Vulcan Captain or GM is required.';
+
+/** Additional Labour refusals keep the wording its players already see. */
+const VULCAN_LABOUR_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = {
+  ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
+    .map((denial) => [denial, VULCAN_CAPTAIN_OR_GM_REQUIRED])),
+  'not-console-holder': 'An active Vulcan Captain replacement role is required.',
+};
+
+/**
+ * The Additional Labour authority its declared row cannot express, run after
+ * the row admitted the Vulcan Captain or a verified facilitator: a pending
+ * replacement is refused, and Vulcan must be docked with an active fleet host.
+ */
+function requireVulcanLabourAuthority(player: DocumentSnapshot, session: DocumentSnapshot): SmallShipState {
+  requirePlayerReplacementSettled(player);
   const state = storedSmallShipState(session, 'vulcan');
   if (hasStoredSmallShipState(session, 'vulcan') && !state) {
     throw commandError('failed-precondition', 'The stored Vulcan state is malformed. Refresh the session before operating it.', 'conflict');
@@ -43461,7 +43546,7 @@ async function requireVulcanLabourAuthority(
       !activeVesselIdsForSession(session).includes(state.hostShipId)) {
     throw commandError('failed-precondition', 'Vulcan must remain docked with an active fleet host.', 'conflict');
   }
-  return { player, session, state: state ?? emptySmallShipState('vulcan') };
+  return state;
 }
 
 /** Resolve one of Vulcan's two Coordination-phase Additional Labour charges. */
@@ -43496,119 +43581,137 @@ export const runVulcanAdditionalLabour = onCall<{
     productionOreAmount: data.productionOreAmount ?? null,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const requestRef = db.doc(`sessions/${data.sessionId}/vulcanLabourRequests/${data.requestId}`);
-  const preflight = await db.runTransaction(async tx => {
-    const { player, session, state } = await requireVulcanLabourAuthority(
-      tx, data.sessionId, uid, data.instanceId,
-    );
-    const prior = await tx.get(requestRef);
-    const replay = vulcanLabourReceiptReply(prior, fingerprint, uid);
-    return { player, session, state, replay };
-  });
-  if (preflight.replay) return preflight.replay;
+  const eventId = `vulcan-additional-labour-${data.requestId}`;
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const { player, session, state } = await requireVulcanLabourAuthority(
-      tx, data.sessionId, uid, data.instanceId,
-    );
-    const prior = await tx.get(requestRef);
-    const replay = vulcanLabourReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
-    if (isSmallShipInMutiny(state)) {
-      throw commandError(
-        'failed-precondition',
-        'Vulcan is in mutiny and cannot be used until a new captain is installed.',
-        'conflict',
-      );
-    }
-    requireTurnOneForGameplay(session);
-    requireActionPhase(session, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player');
-
-    if (!isResourceShipId(data.targetShipId) || data.targetShipId === 'vulcan' ||
-        !activeVesselIdsForSession(session).includes(data.targetShipId)) {
-      throw commandError('failed-precondition', 'Choose another active fleet ship.', 'conflict');
-    }
-    const currentSourceCycle = state.cycle;
-    const currentTargetRaw = isRecord(session.get('maintenanceCycles'))
-      ? (session.get('maintenanceCycles') as Record<string, unknown>)[data.targetShipId]
-      : undefined;
-    if (currentTargetRaw !== undefined && !parseMaintenanceCycle(currentTargetRaw)) {
-      throw commandError('failed-precondition', 'The target maintenance cycle is malformed. Refresh the session before operating it.', 'conflict');
-    }
-    const currentTarget = parseMaintenanceCycle(currentTargetRaw) ?? emptyTargetMaintenanceCycle();
-    if (currentSourceCycle.revision !== data.expectedRevision ||
-        currentTarget.revision !== data.targetExpectedRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: data.sessionId, requestId: data.requestId,
-        expectedRevision: data.expectedRevision, currentRevision: currentSourceCycle.revision,
-        targetExpectedRevision: data.targetExpectedRevision, targetCurrentRevision: currentTarget.revision,
-        targetShipId: data.targetShipId, targetConsoleId: data.targetConsoleId,
-        ...vesselActionEnvelope(session, player, uid, 'vulcan', currentSourceCycle.revision,
-          data.requestId, 'vulcan-additional-labour', state.hostShipId ?? undefined),
-      };
-      tx.set(requestRef, { ...fingerprint, requestId: data.requestId, actorUid: uid, fingerprint,
-        reply: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const resources = shipResources(session.get('shipResources'))[data.targetShipId];
-    if (!resources) throw commandError('failed-precondition', 'The target resource ledger is unavailable.', 'conflict');
-    const damages = shipDamage(session.get('shipDamage'))[data.targetShipId] ?? { damagedSystemIds: [], destroyed: false };
-    const unrest = shipUnrest(session.get('shipUnrest'))[data.targetShipId] ?? 0;
-    const population = populationForShip(data.targetShipId, session.get('shipSurvivors')) ?? 0;
-    const upgrades = isRecord(session.get('shipUpgrades')) && Array.isArray(
-      (session.get('shipUpgrades') as Record<string, unknown>)[data.targetShipId],
-    ) ? (session.get('shipUpgrades') as Record<string, unknown>)[data.targetShipId] as string[] : [];
-    let result: ReturnType<typeof applyVulcanAdditionalLabour>;
-    try {
-      result = applyVulcanAdditionalLabour({
-        sourceCycle: currentSourceCycle, sourceConsoleId: data.sourceConsoleId as VulcanAdditionalLabourConsole,
-        currentTurn: sessionTurn(session.get('currentTurn')), targetShipId: data.targetShipId,
-        targetConsoleId: data.targetConsoleId, targetCycle: currentTarget, targetResources: resources,
-        targetDamage: damages, targetUnrest: unrest, targetPopulation: population,
-        targetDockings: Array.isArray(session.get('shuttleDockings')) ? session.get('shuttleDockings') as { shipId: string; shuttleId: string }[] : [],
-        targetCargo: isRecord(session.get('shuttleCargo')) ? session.get('shuttleCargo') as Record<string, Record<string, number>> : {},
-        targetFuelled: isRecord(session.get('shuttleFuelled')) ? session.get('shuttleFuelled') as Record<string, boolean> : {},
-        targetUpgrades: upgrades, now: serverTime, productionScrap: data.productionScrap,
-        productionOreAmount: data.productionOreAmount,
-      });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Additional Labour failed.', 'conflict');
-    }
-    const eventId = `vulcan-additional-labour-${data.requestId}`;
-    const actorRoleId = typeof player.get('activeConsoleRoleId') === 'string'
-      ? player.get('activeConsoleRoleId') as string : null;
-    const reply = {
-      status: 'committed' as const, sessionId: data.sessionId, requestId: data.requestId,
-      sourceConsoleId: data.sourceConsoleId, targetShipId: data.targetShipId,
-      targetConsoleId: data.targetConsoleId, immediate: result.immediate, message: result.message,
-      expectedRevision: data.expectedRevision, committedRevision: result.sourceCycle.revision,
-      targetExpectedRevision: data.targetExpectedRevision, targetCommittedRevision: result.targetCycle.revision,
-      currentTurn: sessionTurn(session.get('currentTurn')), serverTime, cycle: result.sourceCycle,
-      ...vesselActionEnvelope(session, player, uid, 'vulcan', result.sourceCycle.revision,
-        data.requestId, 'vulcan-additional-labour', state.hostShipId ?? undefined),
+    const [player, session, facilitatorInstance] = await Promise.all([
+      tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
+      tx.get(sessionRef),
+      readPresentedGmInstance(tx, data.sessionId, data.instanceId),
+    ]);
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    // Vulcan is read before the receipt and the target cycle only for a new command.
+    let state: SmallShipState | undefined;
+    let currentTarget: MaintenanceCycle | undefined;
+    const vulcan = (): SmallShipState => {
+      if (!state) throw new Error('Vulcan is read only after its Additional Labour authority.');
+      return state;
     };
-    tx.update(sessionRef, {
-      [`smallShipStates.vulcan.cycle`]: result.sourceCycle,
-      [`maintenanceCycles.${data.targetShipId}`]: result.targetCycle,
-      [`shipResources.${data.targetShipId}`]: result.targetResources,
-      updatedAt: FieldValue.serverTimestamp(),
+    const target = (): MaintenanceCycle => {
+      if (!currentTarget) throw new Error('The target maintenance cycle is read only after the labour preconditions.');
+      return currentTarget;
+    };
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...vulcanLabourReceipt(data, uid, fingerprint, eventId),
+      admission: {
+        action: 'runVulcanAdditionalLabour',
+        actor: {
+          uid, player, facilitatorInstance, consoleHolderUid: vulcanCaptainHolderUid(player, uid), now: new Date(),
+        },
+        denialWording: VULCAN_LABOUR_DENIAL_WORDING,
+        authorize: () => { state = requireVulcanLabourAuthority(player, session); },
+        preconditions: () => {
+          if (isSmallShipInMutiny(vulcan())) {
+            throw commandError(
+              'failed-precondition',
+              'Vulcan is in mutiny and cannot be used until a new captain is installed.',
+              'conflict',
+            );
+          }
+          requireTurnOneForGameplay(session);
+          requireActionPhase(session, 'transfer', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          if (!isResourceShipId(data.targetShipId) || data.targetShipId === 'vulcan' ||
+              !activeVesselIdsForSession(session).includes(data.targetShipId)) {
+            throw commandError('failed-precondition', 'Choose another active fleet ship.', 'conflict');
+          }
+          const currentTargetRaw = isRecord(session.get('maintenanceCycles'))
+            ? (session.get('maintenanceCycles') as Record<string, unknown>)[data.targetShipId]
+            : undefined;
+          if (currentTargetRaw !== undefined && !parseMaintenanceCycle(currentTargetRaw)) {
+            throw commandError('failed-precondition', 'The target maintenance cycle is malformed. Refresh the session before operating it.', 'conflict');
+          }
+          currentTarget = parseMaintenanceCycle(currentTargetRaw) ?? emptyTargetMaintenanceCycle();
+        },
+        // Vulcan's cycle, then the target ship's cycle; either moved stores the same stale reply.
+        revision: {
+          get current() { return vulcan().cycle.revision; },
+          stale: () => ({
+            status: 'stale' as const, sessionId: data.sessionId, requestId: data.requestId,
+            expectedRevision: data.expectedRevision, currentRevision: vulcan().cycle.revision,
+            targetExpectedRevision: data.targetExpectedRevision, targetCurrentRevision: target().revision,
+            targetShipId: data.targetShipId, targetConsoleId: data.targetConsoleId,
+            ...vesselActionEnvelope(session, player, uid, 'vulcan', vulcan().cycle.revision,
+              data.requestId, 'vulcan-additional-labour', vulcan().hostShipId ?? undefined),
+          }),
+          fields: {
+            targetExpectedRevision: {
+              expected: data.targetExpectedRevision,
+              get current() { return target().revision; },
+            },
+          },
+        },
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const resources = shipResources(session.get('shipResources'))[data.targetShipId];
+        if (!resources) throw commandError('failed-precondition', 'The target resource ledger is unavailable.', 'conflict');
+        const damages = shipDamage(session.get('shipDamage'))[data.targetShipId] ?? { damagedSystemIds: [], destroyed: false };
+        const unrest = shipUnrest(session.get('shipUnrest'))[data.targetShipId] ?? 0;
+        const population = populationForShip(data.targetShipId, session.get('shipSurvivors')) ?? 0;
+        const upgrades = isRecord(session.get('shipUpgrades')) && Array.isArray(
+          (session.get('shipUpgrades') as Record<string, unknown>)[data.targetShipId],
+        ) ? (session.get('shipUpgrades') as Record<string, unknown>)[data.targetShipId] as string[] : [];
+        let result: ReturnType<typeof applyVulcanAdditionalLabour>;
+        try {
+          result = applyVulcanAdditionalLabour({
+            sourceCycle: vulcan().cycle, sourceConsoleId: data.sourceConsoleId as VulcanAdditionalLabourConsole,
+            currentTurn: sessionTurn(session.get('currentTurn')), targetShipId: data.targetShipId,
+            targetConsoleId: data.targetConsoleId, targetCycle: target(), targetResources: resources,
+            targetDamage: damages, targetUnrest: unrest, targetPopulation: population,
+            targetDockings: Array.isArray(session.get('shuttleDockings')) ? session.get('shuttleDockings') as { shipId: string; shuttleId: string }[] : [],
+            targetCargo: isRecord(session.get('shuttleCargo')) ? session.get('shuttleCargo') as Record<string, Record<string, number>> : {},
+            targetFuelled: isRecord(session.get('shuttleFuelled')) ? session.get('shuttleFuelled') as Record<string, boolean> : {},
+            targetUpgrades: upgrades, now: serverTime, productionScrap: data.productionScrap,
+            productionOreAmount: data.productionOreAmount,
+          });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Additional Labour failed.', 'conflict');
+        }
+        const actorRoleId = typeof player.get('activeConsoleRoleId') === 'string'
+          ? player.get('activeConsoleRoleId') as string : null;
+        const reply = {
+          status: 'committed' as const, sessionId: data.sessionId, requestId: data.requestId,
+          sourceConsoleId: data.sourceConsoleId, targetShipId: data.targetShipId,
+          targetConsoleId: data.targetConsoleId, immediate: result.immediate, message: result.message,
+          expectedRevision: data.expectedRevision, committedRevision: result.sourceCycle.revision,
+          targetExpectedRevision: data.targetExpectedRevision, targetCommittedRevision: result.targetCycle.revision,
+          currentTurn: sessionTurn(session.get('currentTurn')), serverTime, cycle: result.sourceCycle,
+          ...vesselActionEnvelope(session, player, uid, 'vulcan', result.sourceCycle.revision,
+            data.requestId, 'vulcan-additional-labour', vulcan().hostShipId ?? undefined),
+        };
+        const writes = recordCommandWrites();
+        writes.update(sessionRef, {
+          [`smallShipStates.vulcan.cycle`]: result.sourceCycle,
+          [`maintenanceCycles.${data.targetShipId}`]: result.targetCycle,
+          [`shipResources.${data.targetShipId}`]: result.targetResources,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
+          type: 'maintenance',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId: data.sessionId, actorUid: uid, actorRoleId,
+            turn: sessionTurn(session.get('currentTurn')), phase: 'active', type: 'maintenance',
+            requestId: data.requestId, revision: result.sourceCycle.revision,
+            serverTime, visibility: EventVisibility.Member,
+          }),
+          payload: projectMaintenanceEvent({
+            shipId: 'vulcan', shipName: SMALL_SHIP_RULES.vulcan.name, action: 'additional-labour',
+            results: { '5': result.message },
+          }),
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply, writes: writes.writes };
+      },
     });
-    tx.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
-      type: 'maintenance',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId,
-        turn: sessionTurn(session.get('currentTurn')), phase: 'active', type: 'maintenance',
-        requestId: data.requestId, revision: result.sourceCycle.revision,
-        serverTime, visibility: EventVisibility.Member,
-      }),
-      payload: projectMaintenanceEvent({
-        shipId: 'vulcan', shipName: SMALL_SHIP_RULES.vulcan.name, action: 'additional-labour',
-        results: { '5': result.message },
-      }),
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(requestRef, { ...fingerprint, requestId: data.requestId, actorUid: uid,
-      fingerprint, reply, eventId, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
