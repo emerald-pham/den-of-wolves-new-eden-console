@@ -13690,26 +13690,27 @@ export const rerollHostedShipMaintenance = onCall<{
   if (preflight.replay) return preflight.replay;
   const rolledDie = randomInt(1, 7);
   return db.runTransaction(async (tx) => {
-    const [player, facilitatorInstance] = await Promise.all([
-      tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-      instanceId === undefined ? Promise.resolve(undefined) : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
-    ]);
-    let authority: MaintenanceAuthority | undefined;
+    const command = await readMaintenanceCommand(tx, sessionId, uid, instanceId);
+    const authority: MaintenanceAuthority = command;
+    const declared = maintenanceAdmission(tx, 'rerollHostedShipMaintenance', command,
+      { sessionId, shipId, instanceId, consoleRoleId }, uid, false);
     const currentCycleRecord = () => {
-      const session = authority!.snapshot;
-      const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
+      const cycles = isRecord(command.snapshot.get('maintenanceCycles')) ? command.snapshot.get('maintenanceCycles') : {};
       return parseMaintenanceCycle(cycles[shipId]);
     };
     const { outcome, reply } = await runCommandReceipt<HostedShipMaintenanceRerollResult>(tx, db, {
       admission: {
-        action: 'rerollHostedShipMaintenance',
-        actor: { uid, player, facilitatorInstance, now: new Date() },
-        denialWording: playerDenials('An active ship officer or GM is required.'),
-        // Before the receipt, as before: the ship officer, console or scoped GM
-        // grant, a usable ship and the grant's cycle.
-        authorize: async () => { authority = await validateCurrentActorAndCycle(tx); },
+        ...declared,
+        // Before the receipt, as before: the maintenance authority, then the grant's cycle.
+        authorize: async () => {
+          await declared.authorize();
+          if (command.snapshot.get('phase') !== 'active' ||
+              sessionTurn(command.snapshot.get('currentTurn')) !== expectedCycle) {
+            throw commandError('failed-precondition', 'The hosted maintenance grant belongs to another cycle.', 'stale-revision');
+          }
+        },
         preconditions: () => requireActionPhase(
-          authority!.snapshot, 'maintenance', authority!.player.get('role') === 'gm' ? 'facilitator' : 'player',
+          command.snapshot, 'maintenance', command.player.get('role') === 'gm' ? 'facilitator' : 'player',
         ),
         // A moved maintenance cycle closes this reroll window; it is refused, never stored.
         revision: {
@@ -43780,7 +43781,7 @@ async function readMaintenanceCommand(
  */
 function maintenanceAdmission(
   tx: Transaction,
-  action: 'drawVipCard' | 'rerollVipUnrest',
+  action: 'drawVipCard' | 'rerollVipUnrest' | 'rerollHostedShipMaintenance',
   command: MaintenanceActorCommand,
   request: Readonly<{ sessionId: string; shipId: string; instanceId?: string; consoleRoleId?: string }>,
   uid: string,
