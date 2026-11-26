@@ -837,9 +837,13 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Dione only, through requireMaintenanceAuthority (Dione role, Joint Engineering or ' +
-      'VIP Host replacement; GM needs a scoped Dione write grant); VIP Lounge charged at ' +
-      'maintenance step 5; Maintenance action phase.',
+    callSite: 'Dione only. The console holder is a role aboard Dione, a Joint Engineering role for ' +
+      'it or the Dione VIP Host replacement (maintenanceConsoleHolderUid); VIP Lounge charged at ' +
+      'maintenance step 5; Maintenance action phase. A replay is answered before any card is ' +
+      'selected; a stale revision selects nothing and the command transaction stores its reply.',
+    handlerAuthorization: 'Before the receipt, requireMaintenanceAuthority\'s actor-admitted variant: ' +
+      'a pending replacement, the configured role and replacement rules aboard the ship, the console ' +
+      'named by consoleRoleId, a usable ship, and a GM\'s scoped Dione write grant.',
   },
   elevateToGm: {
     actor: [['active-player'], ['active-player', 'verified-facilitator']],
@@ -1858,9 +1862,14 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Through requireMaintenanceAuthority with mutiny allowed (ship role, Joint ' +
-      'Engineering or VIP Host; GM needs a scoped grant), and the caller must own the unspent VIP ' +
-      'card; unrest-check reroll window at step 4; Maintenance action phase.',
+    callSite: 'The console holder is a role aboard the ship, a Joint Engineering role for it or the ' +
+      'Dione VIP Host replacement (maintenanceConsoleHolderUid); the caller must own the unspent VIP ' +
+      'card; unrest-check reroll window at step 4; Maintenance action phase. A replay is answered ' +
+      'before any die is rolled; a stale revision rolls nothing and the command transaction stores ' +
+      'its reply.',
+    handlerAuthorization: 'Before the receipt, requireMaintenanceAuthority\'s actor-admitted variant ' +
+      'with mutiny allowed: a pending replacement, the configured role and replacement rules aboard ' +
+      'the ship, the console named by consoleRoleId, and a GM\'s scoped ship write grant.',
   },
   resolveArrestCaseDisposition: {
     actor: [['active-player', 'verified-facilitator']],

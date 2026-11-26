@@ -43425,23 +43425,54 @@ async function requireMaintenanceAuthority(
     tx.get(sessionRef),
   ]);
   if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-    throw new HttpsError('permission-denied', 'An active ship officer or GM is required.');
+    throw new HttpsError('permission-denied', MAINTENANCE_OFFICER_REQUIRED);
   }
   if (!snapshot.exists) throw new HttpsError('not-found', 'No such session.');
-  requirePlayerShipActionAuthority(player);
+  await requireMaintenanceRoleAuthority(tx, sessionId, shipId, instanceId, consoleRoleId, uid,
+    { player, snapshot }, allowMutinyResolution, false);
+  return { player, snapshot };
+}
+
+const MAINTENANCE_OFFICER_REQUIRED = 'An active ship officer or GM is required.';
+
+/**
+ * The maintenance rules for a caller already known to be an active ship
+ * officer or GM: a ship role aboard the ship, a Joint Engineering role for it
+ * or the Dione VIP Host replacement, the console it names, and a usable ship.
+ * `actorAdmitted`: a declared row already refused an escaping player and
+ * verified a GM instance, so those checks are not repeated.
+ */
+async function requireMaintenanceRoleAuthority(
+  tx: Transaction,
+  sessionId: string,
+  shipId: string,
+  instanceId: string | undefined,
+  consoleRoleId: string | undefined,
+  uid: string,
+  { player, snapshot }: MaintenanceAuthority,
+  allowMutinyResolution: boolean,
+  actorAdmitted: boolean,
+): Promise<void> {
+  if (actorAdmitted) requirePlayerReplacementSettled(player);
+  else requirePlayerShipActionAuthority(player);
   const ownRoleId = String(player.get('activeConsoleRoleId') ?? '');
-  const replacementVipHost = player.get('role') === 'player' && shipId === 'dione' &&
-    player.get('replacementRoleId') === 'vip-host' && player.get('activeConsoleRoleId') === null;
-  const activeRoleIds = (snapshot.get('activeRoleIds') as string[] | undefined) ??
-    DEFAULT_ACTIVE_ROLE_IDS;
-  const joint = player.get('role') === 'player' &&
-    isJointEngineeringRoleAvailable(activeRoleIds, ownRoleId) &&
-    jointEngineeringShipsForRole(ownRoleId).includes(shipId);
+  const replacementVipHost = isMaintenanceVipHost(player, shipId);
+  const joint = isMaintenanceJointEngineer(player, shipId, snapshot);
   if (!joint && !replacementVipHost) {
-    await requireShipCounterAuthority(
-      tx, sessionId, uid, shipId, instanceId, false, player.get('role') === 'gm',
-      allowMutinyResolution,
-    );
+    if (actorAdmitted) {
+      if (!isResourceShipId(shipId)) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
+      if (!activeVesselIdsForSession(snapshot).includes(shipId)) {
+        throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
+      }
+      await requireShipCrewAuthority(tx, sessionId, uid,
+        { session: snapshot, player, facilitatorInstance: undefined }, shipId,
+        { instanceId, scopedGmGrant: player.get('role') === 'gm', allowMutinyResolution });
+    } else {
+      await requireShipCounterAuthority(
+        tx, sessionId, uid, shipId, instanceId, false, player.get('role') === 'gm',
+        allowMutinyResolution,
+      );
+    }
   }
   if (consoleRoleId && player.get('role') !== 'gm') {
     if (replacementVipHost) {
@@ -43454,11 +43485,88 @@ async function requireMaintenanceAuthority(
       }
     } else {
       await requireConsoleAuthority(tx, sessionId, player, consoleRoleId, undefined,
-        allowMutinyResolution);
+        allowMutinyResolution, actorAdmitted);
     }
   }
   if (!allowMutinyResolution) requireUsableShip(snapshot, shipId);
-  return { player, snapshot };
+}
+
+/** The Dione VIP Host replacement, who acts for Dione's maintenance with no console of its own. */
+function isMaintenanceVipHost(player: DocumentSnapshot, shipId: string): boolean {
+  return player.get('role') === 'player' && shipId === 'dione' &&
+    player.get('replacementRoleId') === 'vip-host' && player.get('activeConsoleRoleId') === null;
+}
+
+/** A Joint Engineering console, available in this session, that serves the named ship. */
+function isMaintenanceJointEngineer(player: DocumentSnapshot, shipId: string, snapshot: DocumentSnapshot): boolean {
+  const ownRoleId = String(player.get('activeConsoleRoleId') ?? '');
+  const activeRoleIds = (snapshot.get('activeRoleIds') as string[] | undefined) ??
+    DEFAULT_ACTIVE_ROLE_IDS;
+  return player.get('role') === 'player' &&
+    isJointEngineeringRoleAvailable(activeRoleIds, ownRoleId) &&
+    jointEngineeringShipsForRole(ownRoleId).includes(shipId);
+}
+
+/**
+ * A ship's maintenance console holder for the actor module: exactly the
+ * players requireMaintenanceAuthority can admit, a role aboard the ship, a
+ * Joint Engineering role for it or the Dione VIP Host replacement. Which role
+ * rules then apply stays with the maintenance authority.
+ */
+function maintenanceConsoleHolderUid(
+  player: DocumentSnapshot, uid: string, shipId: string, snapshot: DocumentSnapshot,
+): string | undefined {
+  if (player.get('role') !== 'player') return undefined;
+  return roleShipId(player.get('activeConsoleRoleId')) === shipId || isMaintenanceVipHost(player, shipId) ||
+    isMaintenanceJointEngineer(player, shipId, snapshot) ? uid : undefined;
+}
+
+/** Maintenance refusals keep the wording requireMaintenanceAuthority always gave. */
+const MAINTENANCE_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = {
+  ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
+    .map((denial) => [denial, MAINTENANCE_OFFICER_REQUIRED])),
+  'not-console-holder': 'An active role aboard this ship is required.',
+};
+
+/** What a maintenance command reads for its declared row and its maintenance authority. */
+type MaintenanceActorCommand = MaintenanceAuthority & Readonly<{ facilitatorInstance: DocumentSnapshot | undefined }>;
+
+async function readMaintenanceCommand(
+  tx: Transaction, sessionId: string, uid: string, instanceId: string | undefined,
+): Promise<MaintenanceActorCommand> {
+  const [player, snapshot, facilitatorInstance] = await Promise.all([
+    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    tx.get(db.doc(`sessions/${sessionId}`)),
+    readPresentedGmInstance(tx, sessionId, instanceId),
+  ]);
+  if (!snapshot.exists) throw new HttpsError('not-found', 'No such session.');
+  return { player, snapshot, facilitatorInstance };
+}
+
+/**
+ * The admission a maintenance action declares: the maintenance console holder
+ * or a verified facilitator, then the maintenance authority for an admitted
+ * caller (requireMaintenanceAuthority's actor-admitted variant).
+ */
+function maintenanceAdmission(
+  tx: Transaction,
+  action: 'drawVipCard' | 'rerollVipUnrest',
+  command: MaintenanceActorCommand,
+  request: Readonly<{ sessionId: string; shipId: string; instanceId?: string; consoleRoleId?: string }>,
+  uid: string,
+  allowMutinyResolution: boolean,
+) {
+  return {
+    action,
+    actor: {
+      uid, player: command.player, facilitatorInstance: command.facilitatorInstance,
+      consoleHolderUid: maintenanceConsoleHolderUid(command.player, uid, request.shipId, command.snapshot),
+      now: new Date(),
+    },
+    authorize: () => requireMaintenanceRoleAuthority(tx, request.sessionId, request.shipId, request.instanceId,
+      request.consoleRoleId, uid, command, allowMutinyResolution, true),
+    denialWording: MAINTENANCE_DENIAL_WORDING,
+  };
 }
 
 function maintenanceReceiptReply(
@@ -43968,6 +44076,52 @@ function vipCardEvent(
   }));
 }
 
+/** Dione's availability for a VIP Lounge draw, once its phase is checked, and its current maintenance cycle. */
+function vipLoungeCycle(snapshot: DocumentSnapshot): MaintenanceCycle {
+  if (snapshot.get('phase') === 'closed' || snapshot.get('dioneEnabled') === false ||
+      !activeVesselIdsForSession(snapshot).includes('dione')) {
+    throw commandError('failed-precondition', 'Dione is not available in this session.', 'conflict');
+  }
+  const currentCycles = isRecord(snapshot.get('maintenanceCycles'))
+    ? snapshot.get('maintenanceCycles') as Record<string, unknown> : {};
+  return parseMaintenanceCycle(currentCycles.dione) ?? emptyMaintenanceCycle();
+}
+
+/** A current-revision draw needs the Lounge charged at step 5 and undamaged. */
+function requireChargedVipLounge(snapshot: DocumentSnapshot, cycle: MaintenanceCycle): void {
+  if (cycle.step !== 5 || !cycle.charges.includes('vip-lounge')) {
+    throw commandError('failed-precondition', 'Charge the VIP Lounge during maintenance step 5 before drawing.', 'invalid-phase');
+  }
+  const currentDamage = shipDamage(snapshot.get('shipDamage')).dione ?? {
+    damagedSystemIds: [], destroyed: false,
+  };
+  if (currentDamage.destroyed || currentDamage.damagedSystemIds.includes('vip-lounge')) {
+    throw commandError('failed-precondition', 'A damaged VIP Lounge cannot be charged or used.', 'conflict');
+  }
+}
+
+/**
+ * Whether a new VIP card draw should select a card, decided before its
+ * transaction: nothing on a stale revision, whose stale reply the command
+ * transaction stores; otherwise how many cards remain and at which deck
+ * revision, refusing a Lounge that cannot be used.
+ */
+async function vipCardDrawPreflight(
+  snapshot: DocumentSnapshot,
+  expectedRevision: number,
+  readDeck: () => Promise<VipDeckState>,
+): Promise<Readonly<{ draws: false }> | Readonly<{ draws: true; availableCount: number; deckRevision: number }>> {
+  const cycle = vipLoungeCycle(snapshot);
+  if (cycle.revision !== expectedRevision) return { draws: false };
+  requireChargedVipLounge(snapshot, cycle);
+  const deck = await readDeck();
+  const availableCount = availableVipCards(deck).length;
+  if (!availableCount) {
+    throw commandError('failed-precondition', 'All nine Dione VIP cards have already been dealt.', 'conflict');
+  }
+  return { draws: true, availableCount, deckRevision: deck.revision };
+}
+
 /** Draw one private physical card from the charged Dione VIP Lounge. */
 export const drawVipCard = onCall<{
   sessionId?: unknown; shipId?: unknown; requestId?: unknown; expectedRevision?: unknown;
@@ -43989,140 +44143,108 @@ export const drawVipCard = onCall<{
   }
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const deckRef = vipDeckRef(data.sessionId);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const fingerprint = vesselActionFingerprint(
     'draw-vip-card', data.sessionId, data.requestId, uid, data.instanceId ?? null,
     data.expectedRevision, { shipId: data.shipId, consoleRoleId: data.consoleRoleId ?? null },
   );
+  const receipt = {
+    fingerprint,
+    label: 'VIP card draw',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isVesselActionResult,
+    replayed: (stored: Record<string, unknown>) => stored.status === 'committed' ? { ...stored, status: 'replayed' } : stored,
+  };
 
-  let preflightAvailableCount = 0;
-  let preflightDeckRevision = 0;
+  // An exact retry replays before any card is selected. A stale revision
+  // selects nothing, and the command transaction stores its stale reply.
   const preflight = await db.runTransaction(async tx => {
-    const { player, snapshot } = await requireMaintenanceAuthority(
-      tx, data.sessionId, data.shipId, data.instanceId, data.consoleRoleId, uid, sessionRef,
-    );
-    const prior = await tx.get(receiptRef);
-    const replay = replayBoundCommand(prior, fingerprint, isVesselActionResult, 'VIP card draw');
-    if (replay) return replay.status === 'committed' ? { ...replay, status: 'replayed' } : replay;
-    requireTurnOneForGameplay(snapshot);
-    requireActionPhase(snapshot, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
-
-    if (snapshot.get('phase') === 'closed' || snapshot.get('dioneEnabled') === false ||
-        !activeVesselIdsForSession(snapshot).includes('dione')) {
-      throw commandError('failed-precondition', 'Dione is not available in this session.', 'conflict');
-    }
-    const currentCycles = isRecord(snapshot.get('maintenanceCycles'))
-      ? snapshot.get('maintenanceCycles') as Record<string, unknown> : {};
-    const currentCycle = parseMaintenanceCycle(currentCycles.dione) ?? emptyMaintenanceCycle();
-    if (currentCycle.revision !== data.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: data.sessionId, shipId: data.shipId,
-        action: 'vip-card', expectedRevision: data.expectedRevision,
-        currentRevision: currentCycle.revision,
-        ...vesselActionEnvelope(snapshot, player, uid, data.shipId, currentCycle.revision,
-          data.requestId, 'draw-vip-card'),
-      };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    if (currentCycle.step !== 5 || !currentCycle.charges.includes('vip-lounge')) {
-      throw commandError('failed-precondition', 'Charge the VIP Lounge during maintenance step 5 before drawing.', 'invalid-phase');
-    }
-    const currentDamage = shipDamage(snapshot.get('shipDamage')).dione ?? {
-      damagedSystemIds: [], destroyed: false,
-    };
-    if (currentDamage.destroyed || currentDamage.damagedSystemIds.includes('vip-lounge')) {
-      throw commandError('failed-precondition', 'A damaged VIP Lounge cannot be charged or used.', 'conflict');
-    }
-    const deck = vipDeckState(await tx.get(deckRef));
-    preflightAvailableCount = availableVipCards(deck).length;
-    preflightDeckRevision = deck.revision;
-    if (!preflightAvailableCount) {
-      throw commandError('failed-precondition', 'All nine Dione VIP cards have already been dealt.', 'conflict');
-    }
-    return null;
+    const command = await readMaintenanceCommand(tx, data.sessionId, uid, data.instanceId);
+    const replay = await replayCommandReceipt(tx, db, {
+      ...receipt, admission: maintenanceAdmission(tx, 'drawVipCard', command, data, uid, false),
+    });
+    if (replay) return { replay: replay.reply };
+    requireTurnOneForGameplay(command.snapshot);
+    requireActionPhase(command.snapshot, 'maintenance', command.player.get('role') === 'gm' ? 'facilitator' : 'player');
+    return vipCardDrawPreflight(command.snapshot, data.expectedRevision,
+      async () => vipDeckState(await tx.get(deckRef)));
   });
-  if (preflight) return preflight;
+  if ('replay' in preflight) return preflight.replay;
 
   // Select entropy only after request identity and actor authority are valid.
-  const randomIndex = randomInt(0, preflightAvailableCount);
+  const randomIndex = preflight.draws ? randomInt(0, preflight.availableCount) : undefined;
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const { player, snapshot } = await requireMaintenanceAuthority(
-      tx, data.sessionId, data.shipId, data.instanceId, data.consoleRoleId, uid, sessionRef,
-    );
-    const prior = await tx.get(receiptRef);
-    const replay = replayBoundCommand(prior, fingerprint, isVesselActionResult, 'VIP card draw');
-    if (replay) return replay.status === 'committed' ? { ...replay, status: 'replayed' } : replay;
-    requireTurnOneForGameplay(snapshot);
-    requireActionPhase(snapshot, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
-
-    if (snapshot.get('phase') === 'closed' || snapshot.get('dioneEnabled') === false ||
-        !activeVesselIdsForSession(snapshot).includes('dione')) {
-      throw commandError('failed-precondition', 'Dione is not available in this session.', 'conflict');
-    }
-    const currentCycles = isRecord(snapshot.get('maintenanceCycles'))
-      ? snapshot.get('maintenanceCycles') as Record<string, unknown> : {};
-    const currentCycle = parseMaintenanceCycle(currentCycles.dione) ?? emptyMaintenanceCycle();
-    if (currentCycle.revision !== data.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: data.sessionId, shipId: data.shipId,
-        action: 'vip-card', expectedRevision: data.expectedRevision,
-        currentRevision: currentCycle.revision,
-        ...vesselActionEnvelope(snapshot, player, uid, data.shipId, currentCycle.revision,
-          data.requestId, 'draw-vip-card'),
-      };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    if (currentCycle.step !== 5 || !currentCycle.charges.includes('vip-lounge')) {
-      throw commandError('failed-precondition', 'Charge the VIP Lounge during maintenance step 5 before drawing.', 'invalid-phase');
-    }
-    const currentDamage = shipDamage(snapshot.get('shipDamage')).dione ?? {
-      damagedSystemIds: [], destroyed: false,
+    const command = await readMaintenanceCommand(tx, data.sessionId, uid, data.instanceId);
+    const { player, snapshot } = command;
+    let cycle: MaintenanceCycle | undefined;
+    const currentCycle = (): MaintenanceCycle => {
+      if (!cycle) throw new Error('The Dione maintenance cycle is read only after the draw preconditions.');
+      return cycle;
     };
-    if (currentDamage.destroyed || currentDamage.damagedSystemIds.includes('vip-lounge')) {
-      throw commandError('failed-precondition', 'A damaged VIP Lounge cannot be charged or used.', 'conflict');
-    }
-    const deckSnapshot = await tx.get(deckRef);
-    const deck = vipDeckState(deckSnapshot);
-    if (deck.revision !== preflightDeckRevision) {
-      throw commandError('failed-precondition', 'The Dione VIP deck changed; retry the draw.', 'conflict');
-    }
-    const drawn = drawVipCardState(deck, uid, randomIndex);
-    if (!drawn) {
-      throw commandError('failed-precondition', 'All nine Dione VIP cards have already been dealt.', 'conflict');
-    }
-    const nextCycle: MaintenanceCycle = {
-      ...currentCycle,
-      revision: currentCycle.revision + 1,
-      charges: currentCycle.charges.filter((charge) => charge !== 'vip-lounge'),
-      results: {
-        ...currentCycle.results,
-        '5': `${currentCycle.results['5'] ?? ''}${currentCycle.results['5'] ? ' ' : ''}VIP Lounge used. A private card was drawn.`,
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...receipt,
+      admission: {
+        ...maintenanceAdmission(tx, 'drawVipCard', command, data, uid, false),
+        preconditions: () => {
+          requireTurnOneForGameplay(snapshot);
+          requireActionPhase(snapshot, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          cycle = vipLoungeCycle(snapshot);
+        },
+        revision: {
+          get current() { return currentCycle().revision; },
+          stale: () => ({
+            status: 'stale' as const, sessionId: data.sessionId, shipId: data.shipId,
+            action: 'vip-card', expectedRevision: data.expectedRevision,
+            currentRevision: currentCycle().revision,
+            ...vesselActionEnvelope(snapshot, player, uid, data.shipId, currentCycle().revision,
+              data.requestId, 'draw-vip-card'),
+          }),
+        },
       },
-    };
-    tx.set(deckRef, {
-      revision: drawn.state.revision,
-      cards: drawn.state.cards.map((card) => ({ ...card })),
-      updatedAt: FieldValue.serverTimestamp(),
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const current = currentCycle();
+        requireChargedVipLounge(snapshot, current);
+        const deck = vipDeckState(await tx.get(deckRef));
+        // No card was selected when the revision was stale before this transaction.
+        if (!preflight.draws || randomIndex === undefined || deck.revision !== preflight.deckRevision) {
+          throw commandError('failed-precondition', 'The Dione VIP deck changed; retry the draw.', 'conflict');
+        }
+        const drawn = drawVipCardState(deck, uid, randomIndex);
+        if (!drawn) {
+          throw commandError('failed-precondition', 'All nine Dione VIP cards have already been dealt.', 'conflict');
+        }
+        const nextCycle: MaintenanceCycle = {
+          ...current,
+          revision: current.revision + 1,
+          charges: current.charges.filter((charge) => charge !== 'vip-lounge'),
+          results: {
+            ...current.results,
+            '5': `${current.results['5'] ?? ''}${current.results['5'] ? ' ' : ''}VIP Lounge used. A private card was drawn.`,
+          },
+        };
+        tx.set(deckRef, {
+          revision: drawn.state.revision,
+          cards: drawn.state.cards.map((card) => ({ ...card })),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writeVipHand(tx, data.sessionId, drawn.state, uid);
+        tx.update(sessionRef, {
+          'maintenanceCycles.dione': nextCycle,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        const result = {
+          status: 'committed' as const, sessionId: data.sessionId, shipId: data.shipId,
+          action: 'vip-card', requestId: data.requestId,
+          expectedRevision: data.expectedRevision, committedRevision: nextCycle.revision,
+          deckRevision: drawn.state.revision, currentTurn: sessionTurn(snapshot.get('currentTurn')),
+          serverTime, cycle: nextCycle,
+          ...vesselActionEnvelope(snapshot, player, uid, data.shipId, nextCycle.revision,
+            data.requestId, 'draw-vip-card'),
+        };
+        vipCardEvent(tx, data.sessionId, data.requestId, player, uid, snapshot, nextCycle.revision, serverTime, 'drawn');
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    writeVipHand(tx, data.sessionId, drawn.state, uid);
-    tx.update(sessionRef, {
-      'maintenanceCycles.dione': nextCycle,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    const reply = {
-      status: 'committed' as const, sessionId: data.sessionId, shipId: data.shipId,
-      action: 'vip-card', requestId: data.requestId,
-      expectedRevision: data.expectedRevision, committedRevision: nextCycle.revision,
-      deckRevision: drawn.state.revision, currentTurn: sessionTurn(snapshot.get('currentTurn')),
-      serverTime, cycle: nextCycle,
-      ...vesselActionEnvelope(snapshot, player, uid, data.shipId, nextCycle.revision,
-        data.requestId, 'draw-vip-card'),
-    };
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    vipCardEvent(tx, data.sessionId, data.requestId, player, uid, snapshot, nextCycle.revision, serverTime, 'drawn');
     return reply;
   });
 });
@@ -44240,6 +44362,68 @@ export const transferVipCard = onCall<{
   });
 });
 
+type VipUnrestRerollRequest = Readonly<{ shipId: string; cardId: string; dieIndex: number; expectedRevision: number }>;
+
+/** The ship's availability for a VIP unrest reroll, once its phase is checked, and its current maintenance cycle. */
+function vipUnrestRerollCycle(snapshot: DocumentSnapshot, shipId: string): MaintenanceCycle {
+  if (snapshot.get('phase') === 'closed' || !activeVesselIdsForSession(snapshot).includes(shipId)) {
+    throw commandError('failed-precondition', 'The ship is unavailable.', 'conflict');
+  }
+  const cycles = isRecord(snapshot.get('maintenanceCycles'))
+    ? snapshot.get('maintenanceCycles') as Record<string, unknown> : {};
+  return parseMaintenanceCycle(cycles[shipId]) ?? emptyMaintenanceCycle();
+}
+
+/**
+ * A current-revision reroll needs the step 4 unrest check open, a die the
+ * reroll may change, and the caller's own unspent VIP card.
+ */
+async function requireVipUnrestRerollWindow(
+  tx: Transaction,
+  { snapshot }: MaintenanceAuthority,
+  cycle: MaintenanceCycle,
+  data: VipUnrestRerollRequest,
+  uid: string,
+  deckRef: DocumentReference,
+): Promise<Readonly<{ cycle: MaintenanceCycle; unrest: number; deck: VipDeckState }>> {
+  if (cycle.step !== 4 || cycle.results['4'] !== undefined || !cycle.unrestRolls) {
+    throw commandError('failed-precondition', 'The unrest check reroll window has closed.', 'invalid-phase');
+  }
+  const unrest = shipUnrest(snapshot.get('shipUnrest'))[data.shipId];
+  if (unrest === undefined) {
+    throw commandError('failed-precondition', 'The ship unrest counter is unavailable.', 'malformed-input');
+  }
+  try { rerollMaintenanceUnrest(cycle, unrest, data.dieIndex, cycle.unrestRolls[data.dieIndex]!); }
+  catch (cause) {
+    throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Unrest changed.', 'conflict');
+  }
+  const deck = vipDeckState(await tx.get(deckRef));
+  if (!deck.cards.some((card) => card.id === data.cardId &&
+      card.ownerUid === uid && card.status === 'available')) {
+    throw commandError('failed-precondition', 'Only the current owner may discard an unspent VIP card.', 'conflict');
+  }
+  return { cycle, unrest, deck };
+}
+
+/**
+ * Whether a new VIP unrest reroll should roll its die, decided before its
+ * transaction: not on a stale revision, whose stale reply the command
+ * transaction stores; otherwise only once the reroll window and card are
+ * valid.
+ */
+async function vipUnrestRerollPreflight(
+  tx: Transaction,
+  command: MaintenanceAuthority,
+  data: VipUnrestRerollRequest,
+  uid: string,
+  deckRef: DocumentReference,
+): Promise<boolean> {
+  const cycle = vipUnrestRerollCycle(command.snapshot, data.shipId);
+  if (cycle.revision !== data.expectedRevision) return false;
+  await requireVipUnrestRerollWindow(tx, command, cycle, data, uid, deckRef);
+  return true;
+}
+
 /** Discard one privately held VIP card to reroll one server die before the riot step. */
 export const rerollVipUnrest = onCall<{
   sessionId?: unknown; shipId?: unknown; requestId?: unknown; expectedRevision?: unknown;
@@ -44274,125 +44458,111 @@ export const rerollVipUnrest = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const deckRef = vipDeckRef(data.sessionId);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const fingerprint = vesselActionFingerprint(
     'reroll-vip-unrest', data.sessionId, data.requestId, uid, data.instanceId ?? null,
     data.expectedRevision,
     { shipId: data.shipId, cardId: data.cardId, dieIndex: data.dieIndex,
       consoleRoleId: data.consoleRoleId ?? null },
   );
-  const validate = async (tx: Transaction, player: DocumentSnapshot, snapshot: DocumentSnapshot) => {
-    requireTurnOneForGameplay(snapshot);
-    requireActionPhase(snapshot, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
-    if (snapshot.get('phase') === 'closed' || !activeVesselIdsForSession(snapshot).includes(data.shipId)) {
-      throw commandError('failed-precondition', 'The ship is unavailable.', 'conflict');
-    }
-    const cycles = isRecord(snapshot.get('maintenanceCycles'))
-      ? snapshot.get('maintenanceCycles') as Record<string, unknown> : {};
-    const cycle = parseMaintenanceCycle(cycles[data.shipId]) ?? emptyMaintenanceCycle();
-    if (cycle.revision !== data.expectedRevision) {
-      return { cycle, stale: true as const, deck: undefined };
-    }
-    if (cycle.step !== 4 || cycle.results['4'] !== undefined || !cycle.unrestRolls) {
-      throw commandError('failed-precondition', 'The unrest check reroll window has closed.', 'invalid-phase');
-    }
-    const unrest = shipUnrest(snapshot.get('shipUnrest'))[data.shipId];
-    if (unrest === undefined) {
-      throw commandError('failed-precondition', 'The ship unrest counter is unavailable.', 'malformed-input');
-    }
-    try { rerollMaintenanceUnrest(cycle, unrest, data.dieIndex, cycle.unrestRolls[data.dieIndex]!); }
-    catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Unrest changed.', 'conflict');
-    }
-    const deck = vipDeckState(await tx.get(deckRef));
-    if (!deck.cards.some((card) => card.id === data.cardId &&
-        card.ownerUid === uid && card.status === 'available')) {
-      throw commandError('failed-precondition', 'Only the current owner may discard an unspent VIP card.', 'conflict');
-    }
-    return { cycle, unrest, stale: false as const, deck };
+  const receipt = {
+    fingerprint,
+    label: 'VIP unrest reroll',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isVesselActionResult,
+    replayed: (stored: Record<string, unknown>) => stored.status === 'committed' ? { ...stored, status: 'replayed' } : stored,
   };
+  // An exact retry replays before any die is rolled. A stale revision rolls
+  // nothing, and the command transaction stores its stale reply.
   const preflight = await db.runTransaction(async tx => {
-    const { player, snapshot } = await requireMaintenanceAuthority(
-      tx, data.sessionId, data.shipId, data.instanceId, data.consoleRoleId, uid, sessionRef, true,
-    );
-    const prior = await tx.get(receiptRef);
-    const replay = replayBoundCommand(prior, fingerprint, isVesselActionResult, 'VIP unrest reroll');
-    if (replay) return replay.status === 'committed' ? { ...replay, status: 'replayed' } : replay;
-    const current = await validate(tx, player, snapshot);
-    if (!current.stale) return null;
-    const stale = {
-      status: 'stale' as const, sessionId: data.sessionId, shipId: data.shipId,
-      action: 'vip-unrest-reroll', expectedRevision: data.expectedRevision,
-      currentRevision: current.cycle.revision,
-      ...vesselActionEnvelope(snapshot, player, uid, data.shipId, current.cycle.revision,
-        data.requestId, 'reroll-vip-unrest'),
-    };
-    tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-    return stale;
+    const command = await readMaintenanceCommand(tx, data.sessionId, uid, data.instanceId);
+    const replay = await replayCommandReceipt(tx, db, {
+      ...receipt, admission: maintenanceAdmission(tx, 'rerollVipUnrest', command, data, uid, true),
+    });
+    if (replay) return { replay: replay.reply };
+    requireTurnOneForGameplay(command.snapshot);
+    requireActionPhase(command.snapshot, 'maintenance', command.player.get('role') === 'gm' ? 'facilitator' : 'player');
+    return { rolls: await vipUnrestRerollPreflight(tx, command, data, uid, deckRef) };
   });
-  if (preflight) return preflight;
-  const rolledDie = randomInt(1, 7);
+  if ('replay' in preflight) return preflight.replay;
+  const rolledDie = preflight.rolls ? randomInt(1, 7) : undefined;
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const { player, snapshot } = await requireMaintenanceAuthority(
-      tx, data.sessionId, data.shipId, data.instanceId, data.consoleRoleId, uid, sessionRef, true,
-    );
-    const prior = await tx.get(receiptRef);
-    const replay = replayBoundCommand(prior, fingerprint, isVesselActionResult, 'VIP unrest reroll');
-    if (replay) return replay.status === 'committed' ? { ...replay, status: 'replayed' } : replay;
-    const current = await validate(tx, player, snapshot);
-    if (current.stale || current.unrest === undefined || !current.deck) {
-      const stale = {
-        status: 'stale' as const, sessionId: data.sessionId, shipId: data.shipId,
-        action: 'vip-unrest-reroll', expectedRevision: data.expectedRevision,
-        currentRevision: current.cycle.revision,
-        ...vesselActionEnvelope(snapshot, player, uid, data.shipId, current.cycle.revision,
-          data.requestId, 'reroll-vip-unrest'),
-      };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const nextDeck = consumeVipCardState(current.deck, uid, data.cardId);
-    if (!nextDeck) {
-      throw commandError('failed-precondition', 'The VIP card is no longer available.', 'conflict');
-    }
-    const result = rerollMaintenanceUnrest(current.cycle, current.unrest, data.dieIndex, rolledDie);
-    const unrestAlerts = { ...(snapshot.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
-    if (current.unrest >= 8 && result.unrest < 8) delete unrestAlerts[data.shipId];
-    if (current.unrest < 8 && result.unrest >= 8) {
-      const instances = await tx.get(db.collection(`sessions/${data.sessionId}/gmInstances`));
-      const targetGmInstanceIds = (instances.docs ?? []).map(instance => instance.id);
-      if (targetGmInstanceIds.length) unrestAlerts[data.shipId] = {
-        shipId: data.shipId,
-        shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[data.shipId] ?? data.shipId,
-        targetGmInstanceIds, createdAt: serverTime,
-      };
-    }
-    tx.set(deckRef, {
-      revision: nextDeck.revision, cards: nextDeck.cards.map((card) => ({ ...card })),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    writeVipHand(tx, data.sessionId, nextDeck, uid);
-    tx.update(sessionRef, {
-      [`maintenanceCycles.${data.shipId}`]: result.cycle,
-      [`shipUnrest.${data.shipId}`]: result.unrest,
-      unrestAlerts,
-      ...shipMutinyTransitionPatch(snapshot, data.shipId,
-        current.unrest, result.unrest, serverTime),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    const reply = {
-      status: 'committed' as const, sessionId: data.sessionId, shipId: data.shipId,
-      action: 'vip-unrest-reroll', requestId: data.requestId,
-      expectedRevision: data.expectedRevision, committedRevision: result.cycle.revision,
-      unrest: result.unrest, currentTurn: sessionTurn(snapshot.get('currentTurn')),
-      serverTime, cycle: result.cycle,
-      ...vesselActionEnvelope(snapshot, player, uid, data.shipId, result.cycle.revision,
-        data.requestId, 'reroll-vip-unrest'),
+    const command = await readMaintenanceCommand(tx, data.sessionId, uid, data.instanceId);
+    const { player, snapshot } = command;
+    let cycle: MaintenanceCycle | undefined;
+    const currentCycle = (): MaintenanceCycle => {
+      if (!cycle) throw new Error('The ship maintenance cycle is read only after the reroll preconditions.');
+      return cycle;
     };
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    vipCardEvent(tx, data.sessionId, data.requestId, player, uid, snapshot,
-      result.cycle.revision, serverTime, 'spent');
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...receipt,
+      admission: {
+        ...maintenanceAdmission(tx, 'rerollVipUnrest', command, data, uid, true),
+        preconditions: () => {
+          requireTurnOneForGameplay(snapshot);
+          requireActionPhase(snapshot, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          cycle = vipUnrestRerollCycle(snapshot, data.shipId);
+        },
+        revision: {
+          get current() { return currentCycle().revision; },
+          stale: () => ({
+            status: 'stale' as const, sessionId: data.sessionId, shipId: data.shipId,
+            action: 'vip-unrest-reroll', expectedRevision: data.expectedRevision,
+            currentRevision: currentCycle().revision,
+            ...vesselActionEnvelope(snapshot, player, uid, data.shipId, currentCycle().revision,
+              data.requestId, 'reroll-vip-unrest'),
+          }),
+        },
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const current = await requireVipUnrestRerollWindow(tx, command, currentCycle(), data, uid, deckRef);
+        // No die was rolled when the revision was stale before this transaction.
+        if (rolledDie === undefined) {
+          throw commandError('failed-precondition', 'The unrest check changed; retry the reroll.', 'conflict');
+        }
+        const nextDeck = consumeVipCardState(current.deck, uid, data.cardId);
+        if (!nextDeck) {
+          throw commandError('failed-precondition', 'The VIP card is no longer available.', 'conflict');
+        }
+        const result = rerollMaintenanceUnrest(current.cycle, current.unrest, data.dieIndex, rolledDie);
+        const unrestAlerts = { ...(snapshot.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
+        if (current.unrest >= 8 && result.unrest < 8) delete unrestAlerts[data.shipId];
+        if (current.unrest < 8 && result.unrest >= 8) {
+          const instances = await tx.get(db.collection(`sessions/${data.sessionId}/gmInstances`));
+          const targetGmInstanceIds = (instances.docs ?? []).map(instance => instance.id);
+          if (targetGmInstanceIds.length) unrestAlerts[data.shipId] = {
+            shipId: data.shipId,
+            shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[data.shipId] ?? data.shipId,
+            targetGmInstanceIds, createdAt: serverTime,
+          };
+        }
+        tx.set(deckRef, {
+          revision: nextDeck.revision, cards: nextDeck.cards.map((card) => ({ ...card })),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writeVipHand(tx, data.sessionId, nextDeck, uid);
+        tx.update(sessionRef, {
+          [`maintenanceCycles.${data.shipId}`]: result.cycle,
+          [`shipUnrest.${data.shipId}`]: result.unrest,
+          unrestAlerts,
+          ...shipMutinyTransitionPatch(snapshot, data.shipId,
+            current.unrest, result.unrest, serverTime),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        const committed = {
+          status: 'committed' as const, sessionId: data.sessionId, shipId: data.shipId,
+          action: 'vip-unrest-reroll', requestId: data.requestId,
+          expectedRevision: data.expectedRevision, committedRevision: result.cycle.revision,
+          unrest: result.unrest, currentTurn: sessionTurn(snapshot.get('currentTurn')),
+          serverTime, cycle: result.cycle,
+          ...vesselActionEnvelope(snapshot, player, uid, data.shipId, result.cycle.revision,
+            data.requestId, 'reroll-vip-unrest'),
+        };
+        vipCardEvent(tx, data.sessionId, data.requestId, player, uid, snapshot,
+          result.cycle.revision, serverTime, 'spent');
+        return { kind: 'commit', reply: committed, writes: [] };
+      },
+    });
     return reply;
   });
 });
