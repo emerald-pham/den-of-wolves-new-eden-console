@@ -1059,3 +1059,32 @@ it('commits one card, audit and facilitator receipt when two GM consoles compete
   expect(mock.set.mock.calls.find(([path]) => path === 'sessions/s1/actionAuditDetails/gm-a-damage')?.[1])
     .toMatchObject({ actorUid: 'u1', audience: 'facilitator', result: first });
 });
+
+// A former player who escaped a destroyed ship and later became a facilitator
+// keeps the escape state on their record; only a player is escape-checked.
+const RECORDED_ESCAPE = {
+  status: 'fled', shipId: 'dione', destructionEventId: 'damage-destroyed-dione', revision: 8,
+};
+const DAMAGE_ACTIONS = [
+  ['addShipDamage', () => addShipDamage.run(damageRequest({ ...data, requestId: 'escape-damage' }))],
+  ['repairAllShipDamage', async () => {
+    const { repairAllShipDamage } = await import('./index');
+    return repairAllShipDamage.run(request({ ...data, requestId: 'escape-repair' }));
+  }],
+] as const;
+
+it.each(DAMAGE_ACTIONS)('lets a verified GM whose player record still carries an escape state run %s', async (_name, run) => {
+  mock.players = [{ id: 'u1', fields: { escapeState: RECORDED_ESCAPE } }];
+  await expect(run()).resolves.toMatchObject({ idempotencyKey: expect.stringMatching(/^escape-/) });
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.anything());
+});
+
+it.each(DAMAGE_ACTIONS)('still refuses %s to an escaping player with the escape refusal', async (_name, run) => {
+  mock.role = 'player';
+  mock.players = [{ id: 'u1', fields: { escapeState: RECORDED_ESCAPE } }];
+  await expect(run()).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});

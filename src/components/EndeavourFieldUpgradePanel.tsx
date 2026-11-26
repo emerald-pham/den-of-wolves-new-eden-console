@@ -11,7 +11,7 @@ import {
   type EndeavourFieldUpgradeStaleReply,
   type EndeavourFieldUpgradeTarget,
 } from '@/lib/endeavourFieldUpgradeService';
-import { caughtErrorMessage } from '@/lib/commandClient';
+import { caughtErrorMessage, sendCommand } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import EndeavourFieldUpgradeChoices from './EndeavourFieldUpgradeChoices';
 import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
@@ -315,13 +315,10 @@ export default function EndeavourFieldUpgradePanel({
     setBusy(true);
     setFeedback({ identityKey: currentIdentityKey, notice: '', error: '' });
     try {
-      let outcome;
-      try {
-        outcome = await commands.send(spec);
-      } catch (cause) {
-        // The send failed before anything was sent, for example the request id could not be minted.
+      const outcome = await sendCommand(commands, spec, FALLBACK_ERROR);
+      if (outcome.kind === 'unsent') {
         if (isCurrentScientistAuthority(authorityScope!)) {
-          setFeedback({ identityKey: currentIdentityKey, notice: '', error: caughtErrorMessage(cause, FALLBACK_ERROR) });
+          setFeedback({ identityKey: currentIdentityKey, notice: '', error: outcome.message });
         }
         return;
       }
