@@ -282,8 +282,7 @@ export const repairWarriorWithDrones = onCall<{
           smallShipState = isRecord(smallShipStates)
             ? parseSmallShipState(smallShipStates[SMALL_SHIP_ID], SMALL_SHIP_ID)
             : undefined;
-          if (!smallShipState || smallShipState.dockingRevision !== command.expectedDockingRevision ||
-              smallShipState.hostShipId !== command.expectedHostShipId) {
+          if (!smallShipState || smallShipState.hostShipId !== command.expectedHostShipId) {
             throw new HttpsError('failed-precondition', 'Warrior’s dock or state changed. Refresh before repairing.');
           }
           if (isSmallShipInMutiny(smallShipState)) {
@@ -303,16 +302,27 @@ export const repairWarriorWithDrones = onCall<{
             throw new HttpsError('failed-precondition', 'The current docked-host repair state is unavailable.');
           }
         },
-        // The repair compares its own revision, as before: a moved-on repair answers with an
-        // unstored stale reply, any other mismatch is refused with the repair's own reason.
+        // The dock is compared first and refused with its own reason, as before; then
+        // the repair's own revision: a moved-on repair answers with an unstored stale
+        // reply, any other mismatch is refused with the repair's own reason.
         revision: {
-          current: parseWarriorRepairDronesState(session.get('warriorRepairDrones'))?.revision ?? -1,
+          expected: command.expectedDockingRevision,
+          get current() { return smallShipState?.dockingRevision ?? -1; },
           stale: () => {
-            const resolved = resolve();
-            if (resolved.kind === 'stale') return resolved.reply;
-            throw new HttpsError('failed-precondition', 'Warrior Repair Drones changed; refresh before repairing.');
+            throw new HttpsError('failed-precondition', 'Warrior’s dock or state changed. Refresh before repairing.');
           },
           unstored: true,
+          fields: {
+            expectedRepairRevision: {
+              expected: command.expectedRepairRevision,
+              current: parseWarriorRepairDronesState(session.get('warriorRepairDrones'))?.revision ?? -1,
+              stale: () => {
+                const resolved = resolve();
+                if (resolved.kind === 'stale') return resolved.reply;
+                throw new HttpsError('failed-precondition', 'Warrior Repair Drones changed; refresh before repairing.');
+              },
+            },
+          },
         },
       },
       fingerprint,

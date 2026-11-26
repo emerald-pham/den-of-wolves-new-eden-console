@@ -43,20 +43,8 @@ export interface BoaMissionReclamationCallableDatabase {
   runTransaction<T>(work: (transaction: unknown) => Promise<T>): Promise<T>;
 }
 
-export interface BoaMissionReclamationCommandMarkerAdapter {
-  readonly read: (transaction: unknown, sessionId: string, requestId: string) => Promise<BoaMissionReclamationCallableSnapshot>;
-  readonly create: (transaction: unknown, fingerprint: CommandFingerprint,
-    result: BoaMissionReclamationChoiceReply) => void;
-}
-
 export interface BoaMissionReclamationCallableDependencies {
   readonly db: BoaMissionReclamationCallableDatabase;
-  /**
-   * No longer read: the command-receipt module reads and creates the choice's
-   * receipt at `sessions/{sessionId}/commandReceipts/{requestId}`, where this
-   * adapter kept it.
-   */
-  readonly commandMarkers?: BoaMissionReclamationCommandMarkerAdapter;
   readonly isActivePlayer: (player: BoaMissionReclamationCallableSnapshot) => boolean;
   readonly serverTimestamp: () => unknown;
 }
@@ -419,6 +407,9 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
         ? await transaction.get(dependencies.db.doc(`sessions/${command.sessionId}/fleetGroups/${rawGroupId}`))
         : undefined;
       let context: ActorContext | undefined;
+      const controlOrCycleChanged = (): never => fail(
+        'failed-precondition', 'Boa control or mission cycle changed. Refresh before choosing again.',
+      );
       const currentChoice = choiceRead;
       const currentChoiceRevision = currentChoice === undefined ? 0 : isRecord(currentChoice) &&
         currentChoice.status === 'selected' && Number.isSafeInteger(currentChoice.revision) &&
@@ -440,17 +431,23 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
               }
               const group = requireDocument(groupRead, 'The current fleet group');
               context = requireBoaActor(session, actor, group, actorUid, dependencies.isActivePlayer);
-              if (command.expectedControlRevision !== context.controlRevision ||
-                  command.expectedCycle !== context.cycle) {
-                fail('failed-precondition', 'Boa control or mission cycle changed. Refresh before choosing again.');
-              }
             },
-            // A changed, consumed or malformed selection (read as -1) is refused, never stored.
+            // Boa control and the mission cycle are compared first, then the selection. A
+            // changed, consumed or malformed selection (read as -1) is refused, never stored.
             revision: {
-              current: currentChoiceRevision,
-              stale: (): never => fail(
-                'failed-precondition', 'The current Boa selection changed or has already been used. Refresh before choosing.',
-              ),
+              expected: command.expectedControlRevision,
+              get current() { return context!.controlRevision; },
+              stale: controlOrCycleChanged,
+              fields: {
+                expectedCycle: { expected: command.expectedCycle, get current() { return context!.cycle; }, stale: controlOrCycleChanged },
+                expectedChoiceRevision: {
+                  expected: command.expectedChoiceRevision,
+                  current: currentChoiceRevision,
+                  stale: (): never => fail(
+                    'failed-precondition', 'The current Boa selection changed or has already been used. Refresh before choosing.',
+                  ),
+                },
+              },
             },
           },
           fingerprint: expectedFingerprint,

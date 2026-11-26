@@ -58,19 +58,6 @@ const request = (data: Fields, uid = ACTOR) => ({ data, auth: { uid } });
 const callableDatabase = mock.db as unknown as BoaMissionReclamationCallableDatabase;
 const callables = createBoaMissionReclamationCallables({
   db: callableDatabase,
-  commandMarkers: {
-    read: async (transaction, sessionId, requestId) => {
-      const receipt = await (transaction as { get: typeof mock.get })
-        .get(mock.db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`));
-      if ('docs' in receipt) throw new Error('A command receipt read returns one document.');
-      return receipt;
-    },
-    create: (transaction, fingerprint, result) => (transaction as {
-      create: typeof mock.create;
-    }).create(mock.db.doc(`sessions/${fingerprint.sessionId}/commandReceipts/${fingerprint.requestId}`), {
-      fingerprint, result, createdAt: 'server-time',
-    }),
-  },
   isActivePlayer: (player) => player.get('connected') === true && player.get('role') === 'player',
   serverTimestamp: () => 'server-time',
 });

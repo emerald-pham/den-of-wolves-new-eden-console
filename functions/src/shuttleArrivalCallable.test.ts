@@ -495,3 +495,69 @@ it.each([
   });
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
 });
+
+it('replays a shuttle arrival from its own receipt document as the previous release stored it', async () => {
+  // Stored by the previous release (main 33e8c2f60) for this exact arrival.
+  const arrivedReply = {
+    status: 'arrived', sessionId: 's1', requestId: 'arrival-transit-1', transitRequestId: 'transit-1',
+    shuttleId: 'starlight', hostShipId: 'icebreaker', arrivedAt: '2026-11-26T12:47:53.598Z', transitRevision: 1,
+  };
+  const eventId = 'shuttle-arrival-7d75ed05-7d02-4fb7-bca8-847c0361b045';
+  const receiptPath = 'sessions/s1/shuttleArrivalReceipts/transit-1';
+  const previousRelease = {
+    replayReply: { ...arrivedReply, status: 'replayed' },
+    receipt: {
+      fingerprint: {
+        action: 'complete-shuttle-arrival', sessionId: 's1', requestId: 'arrival-transit-1', actorUid: 'holder',
+        instanceId: null, expectedRevision: 2, payload: { shuttleId: 'starlight', transitRequestId: 'transit-1' },
+      },
+      result: arrivedReply,
+      eventId,
+      createdAt: 'server-time',
+    },
+    event: {
+      sessionId: 's1', turn: 2, phase: 'active', type: 'shuttle-arrival', requestId: 'arrival-transit-1',
+      revision: 2, serverTime: '2026-11-26T12:47:53.598Z', visibility: 'member', createdAt: 'server-time',
+      shuttleId: 'starlight',
+    },
+  };
+  const beforeArrival = new Map([...mock.documents].map(([path, fields]) => [path, structuredClone(fields)]));
+
+  // An arrival committed now stores the same receipt at the same document; only its time and event id are new.
+  await expect(completeShuttleArrival.run(request())).resolves.toMatchObject({
+    ...arrivedReply, arrivedAt: expect.any(String),
+  });
+  expect(mock.documents.has('sessions/s1/commandReceipts/arrival-transit-1')).toBe(false);
+  const fresh = mock.documents.get(receiptPath)!;
+  expect(fresh).toEqual({
+    ...previousRelease.receipt,
+    result: { ...arrivedReply, arrivedAt: expect.any(String) },
+    eventId: expect.stringMatching(/^shuttle-arrival-[\w-]{36}$/),
+  });
+  expect(mock.documents.get(`sessions/s1/events/${fresh.eventId as string}`)).toEqual({
+    ...previousRelease.event, serverTime: expect.any(String),
+  });
+
+  // The session as that arrival left it, with the previous release's receipt and event.
+  mock.documents.clear();
+  for (const [path, fields] of beforeArrival) put(path, fields);
+  mock.documents.delete('sessions/s1/shuttleDepartures/starlight');
+  mock.documents.delete('sessions/s1/shuttleTransitChains/starlight');
+  const session = mock.documents.get('sessions/s1')!;
+  session.shuttleDockings = [
+    { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: 'SESSION START' },
+    { shuttleId: 'highwall', shipId: 'icebreaker', dockedAt: 'SESSION START' },
+    { shuttleId: 'starlight', shipId: 'icebreaker', dockedAt: arrivedReply.arrivedAt },
+  ];
+  put(receiptPath, structuredClone(previousRelease.receipt));
+  put(`sessions/s1/events/${eventId}`, previousRelease.event);
+  const stored = JSON.stringify([...mock.documents]);
+  mock.set.mockClear(); mock.update.mockClear(); mock.create.mockClear(); mock.remove.mockClear();
+
+  await expect(completeShuttleArrival.run(request())).resolves.toEqual(previousRelease.replayReply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.create).not.toHaveBeenCalled();
+  expect(mock.remove).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+});

@@ -1,4 +1,4 @@
-import type { CommandReplayAudit } from './commandReceipt';
+import type { CommandReplayAudit, CommandRevisionField } from './commandReceipt';
 
 /**
  * Small adapters an action uses to present its own state to the
@@ -16,12 +16,18 @@ export function readOnce<T>(read: () => T): () => T {
  * The attack revision an attack-bound action's view is bound to, for its
  * declared revision rule. It is read only when a new command reaches that
  * rule. A stale view is refused outright and never stored, as every
- * attack-bound action did before the command-receipt module.
+ * attack-bound action did before the command-receipt module. Further revision
+ * fields the view binds, such as a wing revision, are refused the same way.
  */
-export function attackViewRevision(current: () => number, staleView: () => Error) {
+export function attackViewRevision(
+  current: () => number,
+  staleView: () => Error,
+  fields?: Readonly<Record<string, Readonly<{ expected: unknown; readonly current: unknown }>>>,
+) {
   return {
     get current() { return current(); },
     stale: (): never => { throw staleView(); },
+    ...(fields ? { fields } : {}),
   };
 }
 
@@ -31,7 +37,10 @@ export function attackViewRevision(current: () => number, staleView: () => Error
  * field it binds stays in its own assessment, which also builds the stale
  * reply; the module returns that reply without storing a receipt.
  */
-export function unstoredStaleRevision<S>(assess: () => Readonly<{ current: number; stale?: S }>) {
+export function unstoredStaleRevision<S>(
+  assess: () => Readonly<{ current: number; stale?: S }>,
+  fields?: Readonly<Record<string, CommandRevisionField<S>>>,
+) {
   return {
     get current() { return assess().current; },
     stale: (): S => {
@@ -40,6 +49,7 @@ export function unstoredStaleRevision<S>(assess: () => Readonly<{ current: numbe
       return stale;
     },
     unstored: true as const,
+    ...(fields ? { fields } : {}),
   };
 }
 

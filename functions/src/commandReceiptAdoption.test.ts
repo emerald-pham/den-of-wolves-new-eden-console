@@ -14,12 +14,44 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
   ['Wolf-attack hold', /\bwolfAttackBlocksNormalMovement\(/],
   ['Wolf-attack hold', /\brequireWolfAttackMovementReleased\(/],
   ['revision comparison', /expectedRevision\s*[!=]==|[!=]==\s*[\w.]*expectedRevision\b/],
+  // #483: every revision field an action compares with another value, not only
+  // expectedRevision, is declared to the module (`revision.fields`), which
+  // compares it. Checking that an optional request field was sent is parsing.
+  ['further revision comparison', /expected(?!Revision\b)\w*Revision\s*[!=]==(?!\s*undefined\b)|(?<!undefined\s*)[!=]==\s*[\w.]*expected(?!Revision\b)\w*Revision\b/],
   // requireConsoleAuthority repeats the escape and live GM-instance checks a
   // declared actor path makes; these actions keep only the console checks.
   ['escape or GM-instance check inside console authority', /\brequireConsoleAuthority\(/],
   ['escape check', /\brequirePlayerShipActionAuthority\(|\bplayerEscapeState\(/],
   ['GM-instance check', /\bisLiveGmInstance\(/],
 ];
+
+/**
+ * #483: actions on the module that still compare a further revision field
+ * inline, each an open gap until it declares the field to the module:
+ * - the audited repairs, Boa recycling, Endeavour upgrades and the hosted
+ *   recharge compare every field inside the assessment that also builds their
+ *   unstored stale reply;
+ * - rerollHostedShipMaintenance compares in its preflight transaction, before
+ *   it draws entropy;
+ * - advanceTurn compares the pursuit emergency window's navigation revision on
+ *   one of its paths;
+ * - resolveShipMutiny compares the eligibility of a Captain the step chooses;
+ * - submitCivilUnrestGrievance compares its crisis revision before the receipt,
+ *   so a retry is refused too, which no declared revision does;
+ * - commitWolfBoardingSpecialChoice compares a relocated shuttle's control
+ *   revision for one choice kind only.
+ * The list may only shrink: a listed action that no longer compares inline
+ * must leave it.
+ */
+const REVISIONS_STILL_INLINE: readonly string[] = [
+  'advanceTurn', 'commitWolfBoardingSpecialChoice', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
+  'repairConsolesFromBlacksmith', 'repairConsolesFromChacau', 'repairConsolesFromPhilia', 'rerollHostedShipMaintenance',
+  'resolveShipMutiny', 'submitCivilUnrestGrievance', 'upgradeEndeavourFieldTargets',
+];
+
+function pendingRevision(name: string): readonly string[] {
+  return REVISIONS_STILL_INLINE.includes(name) ? ['further revision comparison'] : [];
+}
 
 /**
  * An action whose own subject is what a check pattern reads. fleeDestroyedShip
@@ -30,7 +62,13 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
  */
 const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
   fleeDestroyedShip: ['escape check'],
-  resolveShipMutiny: ['active-player check', 'escape check'],
+  resolveShipMutiny: ['active-player check', 'escape check', ...pendingRevision('resolveShipMutiny')],
+  // #483: these compare a stored reply or saved visit with the request when a
+  // retry replays, which is the receipt's own binding, not a revision rule.
+  sendScoutTaxiCourier: ['further revision comparison'],
+  setEmergencyTimerPaused: ['further revision comparison'],
+  ...Object.fromEntries(REVISIONS_STILL_INLINE.filter((name) => name !== 'resolveShipMutiny')
+    .map((name) => [name, ['further revision comparison']])),
 };
 
 /** Split-out action modules that import the command-receipt module directly (#467). */
@@ -93,9 +131,17 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
 
 /**
  * #482: the actions that keep their own receipt path instead of the module.
- * Each is a declared exception, with its reason, in its admission row.
+ * Each is a declared exception, with its reason, in its admission row. #481:
+ * Voyage 33-0 movement and the away-mission lifecycle keep their domain
+ * receipts too; each is read with its split-out module.
  */
-const OWN_RECEIPT_EXCEPTIONS = ['createSession', 'releaseGmInstance'];
+const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
+  commitAwayMissionLifecycleCommand: 'awayMissionLifecycleCallable.ts',
+  createSession: undefined,
+  dockVoyage33: 'voyage33MovementCallable.ts',
+  jumpVoyage33: 'voyage33MovementCallable.ts',
+  releaseGmInstance: undefined,
+};
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
   ['receipt reference', /\bcommandReceiptRef\(/],
@@ -156,6 +202,24 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Gorgoneion mission support': ['applyGorgoneionMissionSupport'],
 };
 
+/**
+ * #483: actions whose domain step returns its writes for the command-receipt
+ * module to apply with the receipt and audit, instead of writing to the
+ * transaction itself. The list may only grow.
+ */
+const STEP_WRITES_THROUGH_MODULE: readonly string[] = [
+  'setPressEnabled', 'relayPdfColonelNews', 'publishAdmiralDirectiveCommand', 'publishWolfCommanderAddress',
+  'attestVipHostVisit',
+  'configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection',
+  'addShipDamage', 'applyShipCounterSteps', 'scavengeDestroyedShipStores',
+  'drawVipCard', 'transferVipCard', 'rerollVipUnrest',
+  'recordPresidentActionCommand', 'recordPresidentialVisit', 'updatePoliticalCapital',
+  'consentCommissarPurge', 'applyCommissarPurge',
+  'setFleetRedAlert', 'revealAndroidProof', 'investigateAsIntelligenceAgent',
+];
+
+const DIRECT_TRANSACTION_WRITE = /\btx\.(set|update|delete)\(/;
+
 describe('command-receipt module adoption', () => {
   it('finds the actions that run through the command-receipt module', () => {
     // Guards the scan itself: an empty list would make the next test vacuous.
@@ -169,6 +233,12 @@ describe('command-receipt module adoption', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('keeps on the open revision list only actions that still compare a revision inline', () => {
+    const revision = INLINE_ADMISSION_CHECK.find(([check]) => check === 'further revision comparison')![1];
+    const blocks = new Map(moduleCallables());
+    expect(REVISIONS_STILL_INLINE.filter((name) => !revision.test(blocks.get(name) ?? ''))).toEqual([]);
+  });
+
   it.each(Object.entries(MOVED_TO_MODULE))('the %s family runs only through the module', (_family, names) => {
     const offenders = names.flatMap((name) => {
       const block = callableBlock(name);
@@ -177,19 +247,32 @@ describe('command-receipt module adoption', () => {
         ...(name in ACTION_ADMISSION ? [] : [`${name}: no admission row`]),
         ...(/\brunCommandReceipt\(/.test(block) ? [] : [`${name}: does not run the module`]),
         ...[...HAND_WRITTEN_ENVELOPE, ...INLINE_ADMISSION_CHECK]
-          .filter(([, pattern]) => pattern.test(block))
+          .filter(([check, pattern]) => pattern.test(block) && !DOMAIN_READS[name]?.includes(check))
           .map(([check]) => `${name}: ${check}`),
       ];
     });
     expect(offenders).toEqual([]);
   });
 
-  it('declares, with its reason, each session action that keeps its own receipt path', () => {
+  it('declares, with its reason, each action that keeps its own receipt path', () => {
     const declared = Object.entries(ACTION_ADMISSION)
       .filter(([, row]) => typeof (row as { ownReceipt?: unknown }).ownReceipt === 'string')
       .map(([name]) => name).sort();
-    expect(declared).toEqual(OWN_RECEIPT_EXCEPTIONS);
-    expect(OWN_RECEIPT_EXCEPTIONS.filter((name) => /\brunCommandReceipt\(/.test(callableBlock(name) ?? ''))).toEqual([]);
+    expect(declared).toEqual(Object.keys(OWN_RECEIPT_EXCEPTIONS).sort());
+    const runsModule = Object.entries(OWN_RECEIPT_EXCEPTIONS).filter(([name, file]) =>
+      /\brunCommandReceipt\(/.test(callableBlock(name) ?? '') ||
+      (file !== undefined && /\brunCommandReceipt\(/.test(readFileSync(join(__dirname, file), 'utf8'))));
+    expect(runsModule.map(([name]) => name)).toEqual([]);
+  });
+
+  it('returns the step writes of each listed action to the module, never writing the transaction directly', () => {
+    const offenders = STEP_WRITES_THROUGH_MODULE.flatMap((name) => {
+      const block = callableBlock(name);
+      if (!block) return [`${name}: not exported`];
+      if (!/\brunCommandReceipt\s*[<(]/.test(block)) return [`${name}: does not run the module`];
+      return DIRECT_TRANSACTION_WRITE.test(block) ? [`${name}: writes the transaction directly`] : [];
+    });
+    expect(offenders).toEqual([]);
   });
 
   it.each(Object.entries(SHIP_FAMILIES))('runs every %s action through the command-receipt module', (_family, actions) => {
