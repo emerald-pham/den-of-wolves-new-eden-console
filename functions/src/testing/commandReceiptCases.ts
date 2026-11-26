@@ -185,6 +185,26 @@ function actionWith(hold: HoldKind, revision: RevisionRule): Readonly<{
   return modelledByGenericCases(found) ? { action: found } : { action: found, authorize: () => undefined };
 }
 
+/**
+ * The first declared player action with a required revision and no attack rule
+ * of its own that names more than one revision field, with one of its further fields.
+ */
+function actionWithSecondRevisionField(): Readonly<{
+  action: DeclaredActionName;
+  field: string;
+  authorize?: () => void;
+}> {
+  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
+  const found = names.find((name) => {
+    const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
+    return holdKind(row) === 'allowed' && row.revision === 'required' && row.revisionFields.length > 1 &&
+      row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
+  });
+  if (!found) throw new Error('No declared player action names more than one revision field.');
+  const field = ACTION_ADMISSION[found].revisionFields[1]!;
+  return modelledByGenericCases(found) ? { action: found, field } : { action: found, field, authorize: () => undefined };
+}
+
 /** Every hold and revision combination the declaration table uses. */
 function declaredCombinations(): ReadonlyArray<readonly [HoldKind, RevisionRule]> {
   const seen = new Map<string, readonly [HoldKind, RevisionRule]>();
@@ -266,6 +286,8 @@ type Advance = Readonly<{
   preflight?: boolean;
   /** #482: the action keeps no receipt for its commit. */
   unreceiptedCommit?: boolean;
+  /** #483: further revision fields the action declares, each compared with its current value. */
+  moreRevisions?: Readonly<Record<string, Readonly<{ expected: unknown; current: unknown; ownStale?: boolean }>>>;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -345,6 +367,15 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
             },
             ...(options.suppliedRevision === undefined ? {} : { expected: options.suppliedRevision }),
             ...(options.unstoredStale ? { unstored: true as const } : {}),
+            ...(options.moreRevisions ? {
+              fields: Object.fromEntries(Object.entries(options.moreRevisions).map(([field, value]) => [field, {
+                expected: value.expected,
+                current: value.current,
+                ...(value.ownStale ? {
+                  stale: (): CounterReply => ({ ...base, status: 'stale', counter: -1, revision: value.current as number }),
+                } : {}),
+              }])),
+            } : {}),
           },
           ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
           ...(options.preconditions ? { preconditions: options.preconditions } : {}),
@@ -1164,6 +1195,49 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await expect(advance({ ...picked, expectedRevision: null, suppliedRevision: 0 }))
         .resolves.toEqual({ outcome: 'committed', reply: committed });
       expect(await h.read(paths().receipt)).toMatchObject({ fingerprint: { expectedRevision: null } });
+    });
+
+    it('a further declared revision field that moved on gives the action\'s stale reply before its step runs', async () => {
+      const { field, ...picked } = actionWithSecondRevisionField();
+      await expect(advance({ ...picked, moreRevisions: { [field]: { expected: 2, current: 3 } } }))
+        .resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: stale });
+      expect(await h.read(paths().audit)).toBeUndefined();
+
+      await h.remove(paths().receipt);
+      await expect(advance({ ...picked, moreRevisions: { [field]: { expected: 3, current: 3 } } }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+    });
+
+    it('a further revision field may give its own stale reply, and the first moved field decides', async () => {
+      const { field, ...picked } = actionWithSecondRevisionField();
+      const own = { ...stale, counter: -1, revision: 3 };
+      await expect(advance({ ...picked, moreRevisions: { [field]: { expected: 2, current: 3, ownStale: true } } }))
+        .resolves.toEqual({ outcome: 'stale', reply: own });
+      await h.remove(paths().receipt);
+      // The primary revision is compared first.
+      await expect(advance({
+        ...picked, expectedRevision: 4, moreRevisions: { [field]: { expected: 2, current: 3, ownStale: true } },
+      })).resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a further revision field is compared for a stale reply the action keeps unstored too', async () => {
+      const { field, ...picked } = actionWithSecondRevisionField();
+      await expect(advance({ ...picked, unstoredStale: true, moreRevisions: { [field]: { expected: 2, current: 3 } } }))
+        .resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    it('a revision field the action\'s row does not declare fails closed before anything is written', async () => {
+      const { field: _declared, ...picked } = actionWithSecondRevisionField();
+      await expect(advance({ ...picked, moreRevisions: { expectedUndeclaredRevision: { expected: 1, current: 1 } } }))
+        .rejects.toThrow(/expectedUndeclaredRevision/);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
     });
 
     it.each(declaredCombinations())('hold %s with revision %s: the hold is decided before the revision during an attack',
