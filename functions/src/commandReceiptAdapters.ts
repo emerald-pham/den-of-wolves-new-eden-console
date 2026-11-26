@@ -1,4 +1,4 @@
-import type { CommandReplayAudit } from './commandReceipt';
+import type { CommandReplayAudit, CommandRevisionField } from './commandReceipt';
 
 /**
  * Small adapters an action uses to present its own state to the
@@ -37,7 +37,10 @@ export function attackViewRevision(
  * field it binds stays in its own assessment, which also builds the stale
  * reply; the module returns that reply without storing a receipt.
  */
-export function unstoredStaleRevision<S>(assess: () => Readonly<{ current: number; stale?: S }>) {
+export function unstoredStaleRevision<S>(
+  assess: () => Readonly<{ current: number; stale?: S }>,
+  fields?: Readonly<Record<string, CommandRevisionField<S>>>,
+) {
   return {
     get current() { return assess().current; },
     stale: (): S => {
@@ -46,6 +49,7 @@ export function unstoredStaleRevision<S>(assess: () => Readonly<{ current: numbe
       return stale;
     },
     unstored: true as const,
+    ...(fields ? { fields } : {}),
   };
 }
 

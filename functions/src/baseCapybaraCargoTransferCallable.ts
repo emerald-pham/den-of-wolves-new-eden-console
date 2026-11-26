@@ -3,7 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import type { CommandFingerprint } from './commandIdempotency';
 import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
-import { readOnce, unstoredStaleRevision, type UnstoredStaleAssessment } from './commandReceiptAdapters';
+import { readOnce, type UnstoredStaleAssessment } from './commandReceiptAdapters';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
 import { playerRecordMeets, requireSignedInUid } from './actor';
 import {
@@ -251,8 +251,7 @@ export const transferBaseCapybaraCargo = onCall<{
         ? session.get('smallShipStates') as RecordValue : undefined;
       const smallShipState = storedSmallShips?.[SMALL_SHIP_ID];
       const smallShipRecord = parseSmallShipState(smallShipState, SMALL_SHIP_ID);
-      if (!smallShipRecord || smallShipRecord.hostShipId !== command.expectedHostShipId ||
-          smallShipRecord.dockingRevision !== command.expectedDockingRevision) {
+      if (!smallShipRecord || smallShipRecord.hostShipId !== command.expectedHostShipId) {
         failClosed('The Capybara dock changed. Refresh before transferring.');
       }
       if (isSmallShipInMutiny(smallShipRecord)) {
@@ -338,7 +337,30 @@ export const transferBaseCapybaraCargo = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: CAPTAIN_DENIALS,
         authorize: () => { activeRoleHolderUid = requireCaptainAuthority(actor, playersSnapshot.docs, uid); },
-        revision: unstoredStaleRevision(assess),
+        // The dock is compared first, after the transfer's own checks, and refused
+        // with the dock's own reason; then the cargo revision, whose stale reply
+        // is not stored.
+        revision: {
+          expected: command.expectedDockingRevision,
+          get current() {
+            assess();
+            const states = session.get('smallShipStates');
+            return isRecord(states) ? parseSmallShipState(states[SMALL_SHIP_ID], SMALL_SHIP_ID)?.dockingRevision ?? -1 : -1;
+          },
+          stale: () => failClosed('The Capybara dock changed. Refresh before transferring.'),
+          unstored: true,
+          fields: {
+            expectedRevision: {
+              expected: command.expectedRevision,
+              get current() { return assess().current; },
+              stale: () => {
+                const { stale } = assess();
+                if (stale === undefined) throw new Error('A stale cargo revision needs a stale assessment.');
+                return stale;
+              },
+            },
+          },
+        },
       },
       fingerprint,
       label: 'Capybara cargo',
