@@ -270,6 +270,12 @@ export type CommandReceiptInput<R> = Readonly<{
    * `sessions/{sessionId}/commandReceipts/{requestId}`.
    */
   receiptPath?: string;
+  /**
+   * The field the action's receipts keep their reply in, when it is not the
+   * shared `result`, such as receipts stored at the action's own document
+   * since before the module. It is read and written there only.
+   */
+  resultField?: 'reply';
   step(): CommandStepResult<R> | Promise<CommandStepResult<R>>;
 }>;
 
@@ -624,7 +630,7 @@ async function runEnvelope<R>(
       if (!ownLegacyReceipt?.exists) throw conflict(`This ${label} request has a marker without a replayable receipt.`);
       return { outcome: 'replayed', reply: ownLegacy.replay(ownLegacyReceipt) };
     }
-    const reply = receipt.get('result');
+    const reply = receipt.get(input.resultField ?? 'result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
     await input.receiptFields?.replay(receipt, reply);
     if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, input.createdAt)) {
@@ -673,8 +679,6 @@ async function runEnvelope<R>(
   };
 }
 
-const RECEIPT_WIRE_FIELDS = ['fingerprint', 'result', 'createdAt'];
-
 function writeReceipt<R>(
   tx: CommandReceiptTransaction,
   receiptRef: unknown,
@@ -682,13 +686,15 @@ function writeReceipt<R>(
   reply: R,
 ): void {
   const own = input.receiptFields?.record(reply) ?? {};
-  if (Object.keys(own).some((field) => RECEIPT_WIRE_FIELDS.includes(field))) {
+  const resultField = input.resultField ?? 'result';
+  const wireFields = ['fingerprint', 'result', resultField, 'createdAt'];
+  if (Object.keys(own).some((field) => wireFields.includes(field))) {
     throw new Error(`A ${input.label} receipt field may not replace a shared receipt field.`);
   }
   const fields = {
     ...own,
     fingerprint: input.storedFingerprint?.value ?? input.fingerprint,
-    result: reply,
+    [resultField]: reply,
     createdAt: input.createdAt,
   };
   if (input.receiptWrite !== 'create') {

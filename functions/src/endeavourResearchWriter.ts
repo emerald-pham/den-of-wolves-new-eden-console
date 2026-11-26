@@ -2,7 +2,8 @@ import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } fro
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { decideActionAuthorization } from './actionMetadata';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import type { CommandFingerprint } from './commandIdempotency';
+import { runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import {
   ENDEAVOUR_RESEARCH_TRACKS,
   endeavourResearchTrack,
@@ -16,7 +17,12 @@ import {
 } from './endeavourResearchCadence';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
 import { requireSignedInUid } from './actor';
-import { requireEndeavourScientist } from './endeavourScientistAuthority';
+import {
+  endeavourControlRevision,
+  endeavourScientistAdmissionWording,
+  endeavourScientistHolderUid,
+  requireEndeavourScientist,
+} from './endeavourScientistAuthority';
 import { turnPhaseState } from './turnZero';
 import { serviceRechargeResourceState } from './serviceShuttleRecharge';
 import { parseEndeavourFieldUpgradeState } from './endeavourFieldUpgrades';
@@ -143,23 +149,6 @@ function fingerprintFor(
   };
 }
 
-function legacyMutationRefs(sessionId: string, requestId: string) {
-  return [
-    `sessions/${sessionId}/setupMutationRequests/${requestId}`,
-    `sessions/${sessionId}/gmResponsibilityRequests/${requestId}`,
-    `sessions/${sessionId}/seatMutationRequests/${requestId}`,
-    `sessions/${sessionId}/loyaltyAssignmentRequests/${requestId}`,
-    `sessionStartRequests/${sessionId}_${requestId}`,
-    `sessions/${sessionId}/events/setup-confirm-${requestId}`,
-    `sessions/${sessionId}/events/gm-responsibility-${requestId}`,
-    `sessions/${sessionId}/events/start-${requestId}`,
-    `sessions/${sessionId}/events/seat-claim-${requestId}`,
-    `sessions/${sessionId}/events/seat-release-${requestId}`,
-    `sessions/${sessionId}/events/${requestId}`,
-    `sessions/${sessionId}/events/press-availability-${requestId}`,
-  ].map((path) => getFirestore().doc(path));
-}
-
 function isResearchProgress(value: unknown): value is Readonly<Record<string, number>> {
   if (!isRecord(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
   try {
@@ -200,25 +189,6 @@ function isWriterReply(
   const expectedPreviousCost = ENDEAVOUR_RESEARCH_TRACKS[fingerprint.payload.trackId].materialCosts[track.crossedBoxes - 1];
   return expectedPreviousCost !== undefined && value.previousMaterialCost === expectedPreviousCost &&
     value.currentMaterialCost === track.currentMaterialCost;
-}
-
-function replayReply(
-  receipt: DocumentSnapshot,
-  fingerprint: EndeavourResearchWriterFingerprint,
-): EndeavourResearchWriterReply | undefined {
-  if (!receipt.exists) return undefined;
-  const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
-  if (disposition.kind === 'foreign-actor') {
-    throw new HttpsError('permission-denied', 'This Endeavour research request belongs to a different actor.');
-  }
-  if (disposition.kind === 'collision') {
-    throw new HttpsError('failed-precondition', 'This Endeavour research request id is bound to a different command.');
-  }
-  const stored = receipt.get('result');
-  if (!isWriterReply(stored, fingerprint)) {
-    throw new HttpsError('failed-precondition', 'This Endeavour research request has no replayable result.');
-  }
-  return { ...stored, status: 'replayed' };
 }
 
 const RESEARCH_SCIENTIST_DENIALS = Object.freeze({
@@ -381,70 +351,71 @@ export const advanceEndeavourResearchTrack = onCall<{
     const db = getFirestore();
     const sessionRef = db.doc(`sessions/${command.sessionId}`);
     const actorRef = db.doc(`sessions/${command.sessionId}/players/${uid}`);
-    const receiptRef = db.doc(`sessions/${command.sessionId}/commandReceipts/${command.requestId}`);
     const researchRef = db.doc(`sessions/${command.sessionId}/serverState/endeavourResearch`);
     const cadenceRef = db.doc(`sessions/${command.sessionId}/serverState/endeavourResearchCadence`);
-    const legacyRefs = legacyMutationRefs(command.sessionId, command.requestId);
 
     return db.runTransaction(async (tx) => {
-      const [session, actor, receipt, research, cadenceSnapshot, ...legacy] = await Promise.all([
-        tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(researchRef), tx.get(cadenceRef),
-        ...legacyRefs.map((ref) => tx.get(ref)),
+      const [session, actor, research, cadenceSnapshot] = await Promise.all([
+        tx.get(sessionRef), tx.get(actorRef), tx.get(researchRef), tx.get(cadenceRef),
       ]);
       if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-      const authority = await requireCurrentScientist(tx, session, actor, command.sessionId, uid);
-      if (legacy.some((snapshot) => snapshot.exists)) {
-        throw new HttpsError('failed-precondition', 'This Endeavour research request id is already bound to a legacy command.');
-      }
-      const replay = replayReply(receipt, fingerprint);
-      if (replay) return replay;
-      requirePursuitEmergencyWindowAbsent(session);
-      if (session.get('phase') !== 'active') {
-        throw new HttpsError('failed-precondition', 'Endeavour research is available only during active gameplay.');
-      }
+      let authority: Awaited<ReturnType<typeof requireCurrentScientist>> | undefined;
       const currentCycle = session.get('currentTurn');
       const phase = turnPhaseState(session.get('turnPhase'));
-      if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle ||
-          !phase || phase.turn !== currentCycle) {
-        throw new HttpsError('failed-precondition', 'The Team research cycle changed; refresh before choosing.');
-      }
-      if (authority.controlRevision !== command.expectedControlRevision) {
-        throw new HttpsError('failed-precondition', 'Endeavour control changed; refresh before choosing.');
-      }
-      const authorization = decideActionAuthorization({
-        action: 'research', actorScope: 'player', turnPhase: session.get('turnPhase'),
-      });
-      if (!authorization.allowed) {
-        throw new HttpsError('failed-precondition', 'Endeavour research is available only during Team Phase.');
-      }
-      const teamPhaseEndsAt = Date.parse(phase.teamPhaseEndsAt);
-      if (phase.airspace.state !== 'restricted' || phase.timerPause !== undefined ||
-          !Number.isFinite(teamPhaseEndsAt) || Date.now() >= teamPhaseEndsAt) {
-        throw new HttpsError('failed-precondition', 'Endeavour research is available only during Team Phase.');
-      }
-
       const progress = research.exists ? research.data() : {};
-      const cadence = parseEndeavourResearchCadenceState(
+      const storedCadence = parseEndeavourResearchCadenceState(
         cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
       );
-      if (!cadence) throw new HttpsError('failed-precondition', 'The private Endeavour research cadence is malformed.');
-      const before = researchTracks(progress).find((track) => track.trackId === command.trackId)!;
-      if (before.currentMaterialCost === null) {
-        throw new HttpsError('failed-precondition', 'The selected Endeavour research track is complete.');
-      }
       const resolveAtRevision = (expectedRevision: number) => resolveEndeavourResearchChoice({
-        state: cadence,
+        state: storedCadence!,
         progress,
         cycle: currentCycle as number,
         expectedRevision,
         trackId: command.trackId,
         funding: command.funding,
-        shepherdOre: authority.shepherdOre,
+        shepherdOre: authority!.shepherdOre,
         actorScope: 'player',
         turnPhase: session.get('turnPhase'),
       });
-
-      if (command.expectedResearchRevision < cadence.revision) {
+      // The checks a new choice passed after its control revision and before its
+      // research revision, in their original order.
+      const researchChoice = () => {
+        const authorization = decideActionAuthorization({
+          action: 'research', actorScope: 'player', turnPhase: session.get('turnPhase'),
+        });
+        if (!authorization.allowed) {
+          throw new HttpsError('failed-precondition', 'Endeavour research is available only during Team Phase.');
+        }
+        const teamPhaseEndsAt = Date.parse(phase!.teamPhaseEndsAt);
+        if (phase!.airspace.state !== 'restricted' || phase!.timerPause !== undefined ||
+            !Number.isFinite(teamPhaseEndsAt) || Date.now() >= teamPhaseEndsAt) {
+          throw new HttpsError('failed-precondition', 'Endeavour research is available only during Team Phase.');
+        }
+        if (!storedCadence) {
+          throw new HttpsError('failed-precondition', 'The private Endeavour research cadence is malformed.');
+        }
+        const before = researchTracks(progress).find((track) => track.trackId === command.trackId)!;
+        if (before.currentMaterialCost === null) {
+          throw new HttpsError('failed-precondition', 'The selected Endeavour research track is complete.');
+        }
+        return { cadence: storedCadence, before: { ...before, currentMaterialCost: before.currentMaterialCost } };
+      };
+      const resolveRequested = () => {
+        try {
+          return resolveAtRevision(command.expectedResearchRevision);
+        } catch (cause) {
+          throw new HttpsError('failed-precondition',
+            cause instanceof Error ? cause.message : 'Endeavour research was rejected.');
+        }
+      };
+      // A research revision that moved on: an older one answers the current
+      // choice unstored, a newer one is refused, exactly as before.
+      const staleResearch = (): EndeavourResearchStaleReply => {
+        const { cadence } = researchChoice();
+        if (command.expectedResearchRevision > cadence.revision) {
+          resolveRequested();
+          throw new Error('A newer Endeavour research revision resolved.');
+        }
         try {
           // Recheck the same choice against authoritative current research state. The
           // preview is discarded; it establishes eligibility without creating a receipt.
@@ -452,7 +423,7 @@ export const advanceEndeavourResearchTrack = onCall<{
         } catch {
           throw new HttpsError('failed-precondition', 'Endeavour research changed; refresh before choosing.');
         }
-        const staleReply: EndeavourResearchStaleReply = {
+        return {
           status: 'stale',
           sessionId: command.sessionId,
           requestId: command.requestId,
@@ -465,46 +436,87 @@ export const advanceEndeavourResearchTrack = onCall<{
           },
           current: {
             cycle: currentCycle as number,
-            controlRevision: authority.controlRevision,
+            controlRevision: authority!.controlRevision,
             researchRevision: cadence.revision,
           },
         };
-        return staleReply;
-      }
-
-      let result: ReturnType<typeof resolveEndeavourResearchChoice>;
-      try {
-        result = resolveAtRevision(command.expectedResearchRevision);
-      } catch (cause) {
-        throw new HttpsError('failed-precondition', cause instanceof Error ? cause.message : 'Endeavour research was rejected.');
-      }
-      const after = endeavourResearchTrack(result.progress, command.trackId);
-      const reply: EndeavourResearchWriterReply = {
-        status: 'committed',
-        sessionId: command.sessionId,
-        requestId: command.requestId,
-        cycle: currentCycle as number,
-        researchRevision: result.state.revision,
-        trackId: command.trackId,
-        funding: command.funding,
-        oreCost: result.choice.oreCost,
-        previousMaterialCost: before.currentMaterialCost,
-        currentMaterialCost: after.currentMaterialCost,
-        shepherdOre: result.remainingShepherdOre,
-        progress: result.progress,
-        cadence: result.state,
       };
-      const updates: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
-      if (result.choice.oreCost > 0) updates['shipResources.shepherd.ore'] = result.remainingShepherdOre;
-      tx.update(sessionRef, updates);
-      tx.set(researchRef, result.progress);
-      tx.set(cadenceRef, result.state);
-      tx.set(receiptRef, {
+
+      const outcome = await runCommandReceipt<EndeavourResearchWriterReply | EndeavourResearchStaleReply>(tx, db, {
+        admission: {
+          action: 'advanceEndeavourResearchTrack',
+          actor: { uid, player: actor, consoleHolderUid: endeavourScientistHolderUid(session), now: new Date() },
+          denialWording: endeavourScientistAdmissionWording(RESEARCH_SCIENTIST_DENIALS),
+          // As before, the whole Scientist check, escape included (permission-denied),
+          // and the Shepherd ore inventory, before the receipt.
+          authorize: async () => {
+            authority = await requireCurrentScientist(tx, session, actor, command.sessionId, uid);
+          },
+          preconditions: () => {
+            requirePursuitEmergencyWindowAbsent(session);
+            if (session.get('phase') !== 'active') {
+              throw new HttpsError('failed-precondition', 'Endeavour research is available only during active gameplay.');
+            }
+            if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle ||
+                !phase || phase.turn !== currentCycle) {
+              throw new HttpsError('failed-precondition', 'The Team research cycle changed; refresh before choosing.');
+            }
+          },
+          revision: {
+            expected: command.expectedControlRevision,
+            current: endeavourControlRevision(session),
+            stale: () => {
+              throw new HttpsError('failed-precondition', 'Endeavour control changed; refresh before choosing.');
+            },
+            unstored: true,
+            fields: {
+              expectedResearchRevision: {
+                expected: command.expectedResearchRevision,
+                current: storedCadence?.revision,
+                stale: staleResearch,
+              },
+            },
+          },
+        },
         fingerprint,
-        result: reply,
+        label: 'Endeavour research',
         createdAt: FieldValue.serverTimestamp(),
+        isReply: (value): value is EndeavourResearchWriterReply => isWriterReply(value, fingerprint),
+        legacyRequestIds: { allowedPaths: [] },
+        replayed: (reply) => ({ ...reply as EndeavourResearchWriterReply, status: 'replayed' }),
+        step: (): CommandStepResult<EndeavourResearchWriterReply | EndeavourResearchStaleReply> => {
+          const { before } = researchChoice();
+          const result = resolveRequested();
+          const after = endeavourResearchTrack(result.progress, command.trackId);
+          const reply: EndeavourResearchWriterReply = {
+            status: 'committed',
+            sessionId: command.sessionId,
+            requestId: command.requestId,
+            cycle: currentCycle as number,
+            researchRevision: result.state.revision,
+            trackId: command.trackId,
+            funding: command.funding,
+            oreCost: result.choice.oreCost,
+            previousMaterialCost: before.currentMaterialCost,
+            currentMaterialCost: after.currentMaterialCost,
+            shepherdOre: result.remainingShepherdOre,
+            progress: result.progress,
+            cadence: result.state,
+          };
+          const updates: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
+          if (result.choice.oreCost > 0) updates['shipResources.shepherd.ore'] = result.remainingShepherdOre;
+          return {
+            kind: 'commit',
+            reply,
+            writes: [
+              { kind: 'update', reference: sessionRef, fields: updates },
+              { kind: 'set', reference: researchRef, fields: result.progress },
+              { kind: 'set', reference: cadenceRef, fields: { ...result.state } },
+            ],
+          };
+        },
       });
-      return reply;
+      return outcome.reply;
     });
   },
 );

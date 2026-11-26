@@ -1,6 +1,7 @@
 import { getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { admitActor } from './actor';
+import type { AdmissionDenial } from './commandReceipt';
 import { boundCoreConsoleRole } from './consoleRolePolicy';
 import { fleetGroupRecord } from './fleetGroups';
 import { isResourceShipId } from './resources';
@@ -76,4 +77,41 @@ export async function requireEndeavourScientist(input: Readonly<{
     throw new HttpsError('permission-denied', denials.group);
   }
   return { controlRevision: control.revision };
+}
+
+/**
+ * The uid holding Endeavour under the Scientist's control: the console holder
+ * the Endeavour actions declare to the command-receipt module.
+ */
+export function endeavourScientistHolderUid(session: DocumentSnapshot): string | undefined {
+  const control = parseShuttleControl(session.get('shuttleControl'))?.endeavour;
+  return control?.ownerRoleId === 'shepherd-scientist' ? control.holderUid : undefined;
+}
+
+/**
+ * The Scientist's current Endeavour control revision, the value
+ * `requireEndeavourScientist` returns; -1, which no request expects, when there
+ * is none.
+ */
+export function endeavourControlRevision(session: DocumentSnapshot): number {
+  const control = parseShuttleControl(session.get('shuttleControl'))?.endeavour;
+  return control?.ownerRoleId === 'shepherd-scientist' ? control.revision : -1;
+}
+
+/**
+ * The command-receipt module's actor denials in an Endeavour action's own
+ * wording. Each is permission-denied, as `requireEndeavourScientist` refuses
+ * the same caller.
+ */
+export function endeavourScientistAdmissionWording(
+  denials: Pick<EndeavourScientistDenials, 'actor' | 'holder'>,
+): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  return Object.freeze({
+    'missing-player': denials.actor,
+    kicked: denials.actor,
+    disconnected: denials.actor,
+    'stale-presence': denials.actor,
+    'not-player-role': denials.actor,
+    'not-console-holder': denials.holder,
+  });
 }

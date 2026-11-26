@@ -76,6 +76,9 @@ const SPLIT_MODULE_FILES: readonly string[] = [
   'allyRepairCallable.ts', 'warriorRepairDronesCallable.ts', 'gorgoneionRepairDronesCallable.ts',
   'maliadesCallable.ts', 'baseCapybaraCargoTransferCallable.ts', 'shuttleArrivalCallable.ts',
   'wolfAttackAftermathCallable.ts', 'boaMissionReclamationCallable.ts', 'gorgoneionMissionSupportCallable.ts',
+  'endeavourResearchWriter.ts', 'endeavourScienceDeviceWriter.ts', 'endeavourEcmDeviceWriter.ts',
+  'wolfAgentDetectorWriter.ts',
+  'smallShipJump.ts',
 ];
 
 /**
@@ -151,11 +154,21 @@ const SPLIT_HANDLERS: Readonly<Record<string, readonly [file: string, factory: s
  * receipts too; each is read with its split-out module.
  */
 const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
+  // #481 part 6: permissioned dismantling and same-table trades key their
+  // retries on a domain record, not a command receipt; see each row's reason.
+  acceptSameTableTradeOffer: 'sameTableTradeCallable.ts',
+  applyPermissionedDismantling: 'permissionedDismantlingCallable.ts',
+  attestPlayerHeldTokenBaseline: 'sameTableTradeCallable.ts',
   commitAwayMissionLifecycleCommand: 'awayMissionLifecycleCallable.ts',
+  consentToPermissionedDismantling: 'permissionedDismantlingCallable.ts',
+  createSameTableTradeOffer: 'sameTableTradeCallable.ts',
   createSession: undefined,
+  declinePermissionedDismantling: 'permissionedDismantlingCallable.ts',
   dockVoyage33: 'voyage33MovementCallable.ts',
   jumpVoyage33: 'voyage33MovementCallable.ts',
+  proposePermissionedDismantling: 'permissionedDismantlingCallable.ts',
   releaseGmInstance: undefined,
+  revokePermissionedDismantlingConsent: 'permissionedDismantlingCallable.ts',
 };
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
@@ -229,7 +242,31 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'ship confetti': ['popShipConfetti'],
   'scout taxi courier': ['sendScoutTaxiCourier'],
   'Gorgoneion mission support': ['applyGorgoneionMissionSupport'],
+  'Endeavour research and science devices': [
+    'advanceEndeavourResearchTrack', 'buildEndeavourScienceDevice', 'activateEndeavourEcmDevice',
+  ],
+  'Wolf Agent Detector test': ['runWolfAgentDetectorTest'],
+  'fighter-wing correction': ['setFighterWingCount'],
+  'Hummingbird harvest': ['rollHummingbirdHarvest', 'allocateHummingbirdHarvest'],
+  'small-craft docking and maintenance': ['setSmallShipDocking', 'runSmallShipMaintenance'],
+  'small-craft jump': ['jumpSmallShip'],
+  'ship maintenance and rollback': ['runMaintenance', 'rollbackMaintenance'],
+  'Voyage 33-0 maintenance and Vulcan labour': ['runVoyage33Maintenance', 'runVulcanAdditionalLabour'],
+  'shuttle control transfer': ['transferShuttleControlCommand'],
 };
+
+/**
+ * #481: actions that answer an exact retry before they draw entropy or spend a
+ * rate limit do it through the module's read-only preflight
+ * (`replayCommandReceipt`), not a hand-written receipt read and replay.
+ */
+const PREFLIGHT_THROUGH_MODULE: readonly string[] = [
+  'runMaintenance', 'rerollHostedShipMaintenance', 'runVoyage33Maintenance',
+  'rollHummingbirdHarvest', 'runSmallShipMaintenance',
+];
+
+const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
+  .filter(([check]) => check === 'receipt reference' || check === 'receipt replay');
 
 /**
  * #483: actions whose domain step returns its writes for the command-receipt
@@ -300,6 +337,18 @@ describe('command-receipt module adoption', () => {
       if (!block) return [`${name}: not exported`];
       if (!/\brunCommandReceipt\s*[<(]/.test(block)) return [`${name}: does not run the module`];
       return DIRECT_TRANSACTION_WRITE.test(block) ? [`${name}: writes the transaction directly`] : [];
+    });
+    expect(offenders).toEqual([]);
+  });
+
+  it('answers each listed preflight retry through the module, with no hand-written receipt replay', () => {
+    const offenders = PREFLIGHT_THROUGH_MODULE.flatMap((name) => {
+      const block = callableBlock(name);
+      if (!block) return [`${name}: not exported`];
+      return [
+        ...(/\breplayCommandReceipt\s*[<(]/.test(block) ? [] : [`${name}: no module preflight`]),
+        ...HAND_WRITTEN_REPLAY.filter(([, pattern]) => pattern.test(block)).map(([check]) => `${name}: ${check}`),
+      ];
     });
     expect(offenders).toEqual([]);
   });
