@@ -43715,7 +43715,12 @@ export const runVoyage33Maintenance = onCall<{
   if (raw.reconcileOnly === true) return db.runTransaction(async tx => {
     const command = await readFacilitatorActor(tx, parsed.sessionId, uid, parsed.instanceId);
     const { session } = command;
-    // Only a verified facilitator reconciles: no crew path holds this read.
+    // Only a verified facilitator reconciles: no crew path holds this read, so
+    // any caller who is not a GM is refused with the reconcile wording first,
+    // before the crew path's escape check could answer (#481).
+    if (!playerRecordMeets(['gm-role'], command.player, new Date())) {
+      throw new HttpsError('permission-denied', VOYAGE_33_RECONCILE_REQUIRED);
+    }
     const replay = await replayCommandReceipt(tx, db, {
       ...voyage33MaintenanceReceipt(parsed, uid, fingerprint, () => ({})),
       admission: {
