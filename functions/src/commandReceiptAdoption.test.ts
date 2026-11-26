@@ -24,8 +24,10 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
 /** Each exported callable in the main callables file that runs the command-receipt module. */
 function moduleCallables(): ReadonlyArray<readonly [string, string]> {
   const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
-  return source.split(/\n(?=export const )/)
-    .filter((block) => /\brunCommandReceipt\(/.test(block))
+  // Each block ends at the next top-level declaration, so a helper declared
+  // after a callable is not read as part of it.
+  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    .filter((block) => block.startsWith('export const ') && /\brunCommandReceipt\(/.test(block))
     .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const);
 }
 
