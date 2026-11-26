@@ -46,6 +46,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   ],
   'known-system sharing': ['shareKnownSystemDetails'],
   'private mission discards': ['openPrivateMissionDiscards', 'discardPrivateMissionCard'],
+  'destroyed-ship escape and fleet red alert': ['fleeDestroyedShip', 'setFleetRedAlert'],
 };
 
 describe('command-receipt module adoption', () => {
