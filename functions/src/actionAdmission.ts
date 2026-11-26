@@ -356,6 +356,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Holder of both the shuttle control and the pending departure, in its fleet group; ' +
       'craft not committed to a mission; expectedDepartureRequestId and expectedCycle also ' +
       'compared.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the SNN Press ' +
+      'shuttle while Press is disabled.',
   },
   buildEndeavourScienceDevice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -800,6 +802,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Current shuttle holder in a fleet group containing the docked source; Coordination ' +
       'phase and expectedCycle; refused while a survivor alert is open on the source or destination ' +
       'ship.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused.',
   },
   exchangeAegisFighterWings: {
     actor: [
@@ -1719,6 +1722,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Current shuttle holder in its fleet group; craft not committed to an away mission; ' +
       'SNN Press shuttle refused when Press is disabled; open airspace or Press access; ' +
       'expectedCycle also compared.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the SNN Press ' +
+      'shuttle while Press is disabled.',
   },
   rerollHostedShipMaintenance: {
     actor: [
