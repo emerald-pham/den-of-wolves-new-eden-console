@@ -201,6 +201,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'scout taxi courier': ['sendScoutTaxiCourier'],
   'Gorgoneion mission support': ['applyGorgoneionMissionSupport'],
   'ship maintenance and rollback': ['runMaintenance', 'rollbackMaintenance'],
+  'Voyage 33-0 maintenance and Vulcan labour': ['runVoyage33Maintenance', 'runVulcanAdditionalLabour'],
 };
 
 /**
@@ -208,7 +209,9 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
  * rate limit do it through the module's read-only preflight
  * (`replayCommandReceipt`), not a hand-written receipt read and replay.
  */
-const PREFLIGHT_THROUGH_MODULE: readonly string[] = ['runMaintenance', 'rerollHostedShipMaintenance'];
+const PREFLIGHT_THROUGH_MODULE: readonly string[] = [
+  'runMaintenance', 'rerollHostedShipMaintenance', 'runVoyage33Maintenance',
+];
 
 const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
   .filter(([check]) => check === 'receipt reference' || check === 'receipt replay');
