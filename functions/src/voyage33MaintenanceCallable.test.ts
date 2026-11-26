@@ -236,6 +236,19 @@ it('requires the original live GM instance for receipt reconciliation', async ()
   expect(mock.update).not.toHaveBeenCalled(); expect(mock.set).not.toHaveBeenCalled();
 });
 
+it('refuses reconciliation to an escaping player with the reconcile wording, as for any non-GM (#481)', async () => {
+  mock.session.currentTurn = 2;
+  const get = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation((path: string) => path.includes('/players/')
+    ? snapshot({ role: 'player', connected: true,
+      escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'e1', revision: 1 } })
+    : get(path));
+  await expect(runVoyage33Maintenance.run(request({ ...base, reconcileOnly: true }))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'An active GM instance is required to reconcile maintenance.',
+  });
+  expect(mock.update).not.toHaveBeenCalled(); expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('finishes preserved earlier maintenance using the current command cycle', async () => {
   const state = emptyVoyage33MaintenanceState('aegis');
   mock.session.currentTurn = 2; mock.session.turnPhase = { turn: 2, airspace: { state: 'restricted' } };
