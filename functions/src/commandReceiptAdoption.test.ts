@@ -28,8 +28,6 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
 /**
  * #483: actions on the module that still compare a further revision field
  * inline, each an open gap until it declares the field to the module:
- * - Boa recycling and Endeavour upgrades compare every field inside the
- *   assessment that also builds their unstored stale reply;
  * - rerollHostedShipMaintenance compares in its preflight transaction, before
  *   it draws entropy;
  * - advanceTurn compares the pursuit emergency window's navigation revision on
@@ -43,8 +41,8 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
  * must leave it.
  */
 const REVISIONS_STILL_INLINE: readonly string[] = [
-  'advanceTurn', 'commitWolfBoardingSpecialChoice', 'recycleWithBoa', 'rerollHostedShipMaintenance',
-  'resolveShipMutiny', 'submitCivilUnrestGrievance', 'upgradeEndeavourFieldTargets',
+  'advanceTurn', 'commitWolfBoardingSpecialChoice', 'rerollHostedShipMaintenance',
+  'resolveShipMutiny', 'submitCivilUnrestGrievance',
 ];
 
 function pendingRevision(name: string): readonly string[] {
