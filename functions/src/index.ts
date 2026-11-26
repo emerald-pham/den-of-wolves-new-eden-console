@@ -42194,13 +42194,12 @@ function hummingbirdHarvestReceipt(
   };
 }
 
-/** A fresh roll's checks after its receipt: candidate settlement, usable ships, the live cycle and Scouting. */
+/** A fresh roll's checks after its receipt, before its Scouting phase: candidate settlement, usable ships, the live cycle. */
 function requireFreshHummingbirdRoll(session: DocumentSnapshot, player: DocumentSnapshot, hostShipId: string): void {
   requireFreshHummingbirdCandidateAuthority(session, player, hostShipId);
   requireUsableShip(session, 'quellon');
   if (hostShipId !== 'quellon') requireUsableShip(session, hostShipId);
   requireCurrentHummingbirdGameplayCycle(session);
-  requireActionPhase(session, 'scouting', 'player');
 }
 
 type HummingbirdStaleReply = (state: HummingbirdHarvestState) => Record<string, unknown> | undefined;
@@ -42396,6 +42395,7 @@ export const rollHummingbirdHarvest = onCall<{
     const replay = await replayCommandReceipt(tx, db, receipt);
     if (replay) return { replay: replay.reply } as const;
     requireFreshHummingbirdRoll(command.session, command.player, hostShipId);
+    requireActionPhase(command.session, 'scouting', 'player');
     const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
     const staleReply: HummingbirdStaleReply = (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
       state, command.session, uid, data.requestId, data.expectedRevision, hostShipId,
@@ -42425,7 +42425,10 @@ export const rollHummingbirdHarvest = onCall<{
       ...roll.receipt,
       admission: {
         ...roll.receipt.admission,
-        preconditions: () => requireFreshHummingbirdRoll(session, player, roll.hostShipId),
+        preconditions: () => {
+          requireFreshHummingbirdRoll(session, player, roll.hostShipId);
+          requireActionPhase(session, 'scouting', 'player');
+        },
         revision: unstoredStaleRevision(assessed),
       },
       step: (): CommandStepResult<Record<string, unknown>> => {
