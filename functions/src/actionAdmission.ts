@@ -1516,7 +1516,9 @@ export const ACTION_ADMISSION = {
     openQuestion: 'The player path does not refuse an escape state.',
   },
   rechargeHostConsoleFromShuttle: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is checked by a new recharge and, with a conflict
+    // reply, by a replay after its receipt is read, as before.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedMaintenanceRevision'],
@@ -1658,7 +1660,10 @@ export const ACTION_ADMISSION = {
       'repairAllShipDamage still accepts a new command without it.',
   },
   repairConsolesFromAlly: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // An escaping holder hears the Ally permission refusal, which the shared
+    // escape denial (a failed precondition) would change, so the handler
+    // refuses it; see handlerAuthorization.
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
@@ -1667,13 +1672,17 @@ export const ACTION_ADMISSION = {
       'shuttle-control holder, be in a fleet group containing the requested host ship, and act only ' +
       'in a live, unpaused Coordination window; a pending replacement (replacementStatus) is not ' +
       'checked; no GM path.',
+    handlerAuthorization: 'The active Joint Engineering Union role, no pending escape (refused as ' +
+      'permission-denied), and a fleet group containing the requested host ship.',
     openQuestion: 'A stale expected revision is not thrown; it returns a \'stale\' reply without ' +
       'mutating (recorded as required). Unlike repairGorgoneionWithDrones and ' +
       'repairWarriorWithDrones, this repair does not refuse a pending replacement ' +
       '(replacementStatus).',
   },
   repairConsolesFromBlacksmith: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The Blacksmith holder is a precondition of a new repair only: a former
+    // holder still reads back a repair they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
@@ -1682,7 +1691,9 @@ export const ACTION_ADMISSION = {
       'deadline); expectedCycle and expectedHostShipId also compared.',
   },
   repairConsolesFromChacau: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The Engineer console and the Chacau holder are preconditions of a new
+    // repair only: a former holder still reads back a repair they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
@@ -2384,7 +2395,9 @@ export const ACTION_ADMISSION = {
       'not in mutiny; live unpaused Coordination window only; no GM path.',
   },
   transferShuttleCargoCommand: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is a precondition of a new transfer only: a former
+    // holder still reads back a transfer they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
