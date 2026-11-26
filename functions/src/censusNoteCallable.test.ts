@@ -153,3 +153,51 @@ it('clears a note without changing another identity and rejects oversized input'
   await expect(setFacilitatorCensusNote.run(request({ ...baseData, requestId: 'too-long', note: 'x'.repeat(241) })))
     .rejects.toMatchObject({ code: 'invalid-argument' });
 });
+
+it('replays a census note receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const reply = { sessionId: 's1', targetUid: 'u2', revision: 4, note: 'Watch the transfer window' };
+  const release0586 = {
+    'sessions/s1/loyaltyCensus/current': {
+      type: 'loyalty-census',
+      revision: 4,
+      entries: [
+        { uid: 'u2', kind: 'wolf-agent', suspicion: 5, note: 'Watch the transfer window' },
+        { uid: 'u3', kind: 'fleet-loyalist', suspicion: 0, note: 'Keep this note' },
+      ],
+      updatedAt: 'server-time',
+    },
+    'sessions/s1/loyaltyCensus/current/audit/note-0586': {
+      type: 'loyalty-census-note', action: 'set', targetUid: 'u2', revision: 4, actorUid: 'u1',
+      instanceId: 'gm-1', createdAt: 'server-time',
+    },
+    'sessions/s1/commandReceipts/note-0586': {
+      fingerprint: {
+        action: 'set-facilitator-census-note', sessionId: 's1', requestId: 'note-0586', actorUid: 'u1',
+        instanceId: 'gm-1', expectedRevision: 3,
+        payload: { targetUid: 'u2', note: 'Watch the transfer window' },
+      },
+      result: reply,
+      createdAt: 'server-time',
+    },
+  };
+  const command = request({ ...baseData, requestId: 'note-0586' });
+
+  // The branch stores the same receipt family 0.5.86 stored.
+  const before = new Map(mock.documents);
+  await expect(setFacilitatorCensusNote.run(command)).resolves.toEqual(reply);
+  const written = Object.fromEntries([...mock.documents].filter(([path, fields]) => before.get(path) !== fields));
+  expect(written).toEqual(release0586);
+
+  // From 0.5.86's own stored documents, the identical request replays without writing.
+  mock.documents.clear();
+  provision();
+  for (const [path, fields] of Object.entries(release0586)) put(path, structuredClone(fields));
+  const stored = structuredClone(mock.documents);
+  mock.set.mockClear();
+  mock.update.mockClear();
+  await expect(setFacilitatorCensusNote.run(command)).resolves.toEqual(reply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.documents).toEqual(stored);
+});

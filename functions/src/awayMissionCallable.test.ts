@@ -517,6 +517,68 @@ describe('discardPrivateMissionCard', () => {
     await expect(discardPrivateMissionCard.run({ ...request(command, 'alice'), data: command })).rejects.toMatchObject({ code: 'failed-precondition' });
     expect(mock.update).not.toHaveBeenCalled();
   });
+
+  it('replays a mission card discard receipt as release 0.5.86 stored it', async () => {
+    // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+    const committed = {
+      status: 'committed', sessionId: 's1', requestId: 'discard-0586', missionId: 'mission-1',
+      expectedSetupRevision: 1,
+    };
+    const receiptPath = 'sessions/s1/commandReceipts/discard-0586';
+    const eventPath = 'sessions/s1/events/mission-card-discarded-discard-0586';
+    const release0586 = {
+      [eventPath]: { type: 'mission-card-discarded', createdAt: 'server-time' },
+      [receiptPath]: {
+        fingerprint: {
+          action: 'discard-private-mission-card', sessionId: 's1', requestId: 'discard-0586', actorUid: 'alice',
+          instanceId: null, expectedRevision: 1, payload: { missionId: 'mission-1', cardId: 'A♥' },
+        },
+        result: committed,
+        createdAt: 'server-time',
+      },
+    };
+    const release0586Updates = [
+      {
+        path: 'sessions/s1/awayMissionHands/m9_mission-1u5_alice',
+        fields: { discarded: true, discardedAt: 'server-time' },
+      },
+      {
+        path: 'sessions/s1/serverState/awayMissions/instances/mission-1',
+        fields: {
+          phase: 'assignment-ready', discardedParticipantUids: ['alice'], discardedCardIds: ['A♥'], revision: 1,
+          updatedAt: 'server-time',
+        },
+      },
+      {
+        path: 'sessions/s1/awayMissionHandPointers/m9_mission-1u5_alice',
+        fields: { phase: 'assignment-ready', revision: 1, discarded: true, updatedAt: 'server-time' },
+      },
+    ];
+    const writes = (fn: typeof mock.set) =>
+      fn.mock.calls.map(([ref, fields]) => ({ path: (ref as { path: string }).path, fields }));
+    const replayCommand = request({ ...command, requestId: 'discard-0586' }, 'alice');
+
+    // The branch writes the same receipt and event, and the same private updates, 0.5.86 wrote.
+    await expect(discardPrivateMissionCard.run(replayCommand)).resolves.toEqual(committed);
+    expect(Object.fromEntries(writes(mock.set).map(({ path, fields }) => [path, fields]))).toEqual(release0586);
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(writes(mock.update)).toEqual(release0586Updates);
+
+    // From the state 0.5.86's commit left and its own stored documents, the identical request replays without writing.
+    mock.discardMission = { ...mock.discardMission, ...release0586Updates[1]!.fields };
+    mock.discardHand = { ...mock.discardHand, ...release0586Updates[0]!.fields };
+    mock.discardPointer = { ...mock.discardPointer, ...release0586Updates[2]!.fields };
+    mock.documents = structuredClone(release0586);
+    mock.set.mockClear();
+    mock.create.mockClear();
+    mock.update.mockClear();
+    mock.delete.mockClear();
+    await expect(discardPrivateMissionCard.run(replayCommand)).resolves.toEqual({ ...committed, status: 'replayed' });
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.create).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.delete).not.toHaveBeenCalled();
+  });
 });
 
 describe('openPrivateMissionDiscards', () => {
