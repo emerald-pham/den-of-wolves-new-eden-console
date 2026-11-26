@@ -326,10 +326,24 @@ async function setRootFontSize(page, size) {
 }
 
 // Opens one prepared console page at a viewport, runs `check`, and fails on page errors.
-async function withConsolePage(target, viewport, check) {
+// `rootFontSize` applies a text size from the first layout, as a player's own setting
+// does: Chromium does not re-evaluate a rem container query when only the root font
+// changes later and the container keeps its width.
+async function withConsolePage(target, viewport, check, {rootFontSize} = {}) {
   const context = await browser.newContext({viewport, deviceScaleFactor: 1,
     serviceWorkers: 'block', reducedMotion: 'reduce'});
   try {
+    if (rootFontSize) {
+      await context.addInitScript((size) => {
+        const apply = () => { document.documentElement.style.fontSize = size; };
+        if (document.documentElement) apply();
+        else new MutationObserver((_, observer) => {
+          if (!document.documentElement) return;
+          apply();
+          observer.disconnect();
+        }).observe(document, {childList: true});
+      }, rootFontSize);
+    }
     await context.addInitScript((state) => {
       const now = Date.now();
       localStorage.setItem('dow-new-eden-session-waiver',
@@ -434,7 +448,7 @@ test('at 390x844 with 200% text, the longest ship name chosen for refuelling rea
     assert.ok(inSelect || readout,
       `"${LONGEST_REFUEL_CHOICE.choice}" needs ${found.needed}px in a ${found.shown}px select and no other ` +
       `text beside it shows it in full (${JSON.stringify(found.readouts)})`);
-  });
+  }, {rootFontSize: '32px'});
 });
 
 test('at default text on 390 and 320 px phones, a chosen refuelling ship shows only in its select', async () => {
