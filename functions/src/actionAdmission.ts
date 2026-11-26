@@ -2161,6 +2161,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Player must operate the AEGIS Admiral console via requireConsoleAuthority (another ' +
       'AEGIS role may operate it when the crew is not fully connected); GM path needs a scoped ' +
       'AEGIS write grant; raising has a 10-minute cooldown; requestId is optional.',
+    handlerAuthorization: 'Before the receipt: a player must operate the Admiral console under ' +
+      'requireConsoleAuthority (pending replacement, mutinous AEGIS, replacement and crew rules); a GM ' +
+      'needs the scoped AEGIS write grant.',
   },
   setGmControlsLocked: {
     actor: [['active-player', 'verified-facilitator']],

@@ -803,6 +803,7 @@ import {
 import {
   legacyCommandPaths,
   runCommandReceipt,
+  type CommandAdmission,
   type CommandReplayAudit,
   type CommandStepResult,
 } from './commandReceipt';
@@ -35916,87 +35917,93 @@ export const fleeDestroyedShip = onCall<{
   const decision = requireEscapeRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${decision.sessionId}`);
   const playerRef = db.doc(`sessions/${decision.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(decision.sessionId, decision.requestId);
   const eventRef = db.doc(`sessions/${decision.sessionId}/events/player-fled-${decision.requestId}`);
   const fingerprint = vesselActionFingerprint(
     'flee-destroyed-ship', decision.sessionId, decision.requestId, uid, null,
     decision.expectedSetupRevision, {},
   );
   return db.runTransaction(async (tx): Promise<EscapeMutationResult> => {
-    const [session, player, receipt] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(receiptRef),
-    ]);
+    const [session, player] = await Promise.all([tx.get(sessionRef), tx.get(playerRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player) || player.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Only the affected player may flee the destroyed ship.');
-    }
-    await rejectForeignLegacyM1Command(
-      tx, decision.sessionId, decision.requestId, 'escape transition', [],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is EscapeMutationResult => isEscapeMutationResult(value, decision.sessionId),
-      'escape transition',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(session);
     const currentState = playerEscapeState(player);
-    if (!currentState) {
-      throw commandError('failed-precondition', 'This player has no destroyed-ship escape to resolve.', 'conflict');
-    }
-    if (currentState.status === 'fled') {
-      throw commandError('failed-precondition', 'This player already fled the destroyed ship.', 'conflict');
-    }
-    const destroyed = shipDamage(session.get('shipDamage'))[currentState.shipId]?.destroyed === true;
-    if (!destroyed) {
-      throw commandError(
-        'failed-precondition',
-        'The destroyed-ship escape is no longer current; refresh the live session.',
-        'stale-revision',
-      );
-    }
     const currentSetupRevision = setupRevision(session);
-    if (currentSetupRevision !== decision.expectedSetupRevision) {
-      const stale: EscapeMutationResult = {
-        status: 'stale', sessionId: decision.sessionId, requestId: decision.requestId,
-        targetUid: uid, shipId: currentState.shipId, setupRevision: currentSetupRevision,
-      };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const storedSeatId = player.get('seatId');
-    const seatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${decision.sessionId}/seats/${storedSeatId}`) : undefined;
-    const seat = seatRef ? await tx.get(seatRef) : undefined;
-    if (seatRef && (!seat?.exists || seat.get('status') !== 'claimed' || seat.get('holderUid') !== uid)) {
-      throw commandError(
-        'failed-precondition',
-        'The player station pointer is stale; refresh before fleeing the destroyed ship.',
-        'unavailable-service',
-      );
-    }
-    const nextSetupRevision = currentSetupRevision + 1;
-    const nextState = fleePlayerEscapeState(currentState, decision.requestId);
-    const result: EscapeMutationResult = {
-      status: 'committed', sessionId: decision.sessionId, requestId: decision.requestId,
-      targetUid: uid, shipId: currentState.shipId, setupRevision: nextSetupRevision,
-      escapeState: nextState,
-    };
-    if (seatRef) tx.update(seatRef, { status: 'open', holderUid: null, claimedAt: null });
-    tx.update(playerRef, {
-      escapeState: nextState,
-      activeConsoleRoleId: null,
-      seatId: null,
-    });
-    tx.update(sessionRef, { setupRevision: nextSetupRevision, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'player-fled-destroyed-ship',
-      payload: { actorUid: uid, shipId: currentState.shipId, requestId: decision.requestId },
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'fleeDestroyedShip',
+        actor: { uid, player, now: new Date() },
+        denialWording: {
+          'missing-player': 'Only the affected player may flee the destroyed ship.',
+          'kicked': 'Only the affected player may flee the destroyed ship.',
+          'disconnected': 'Only the affected player may flee the destroyed ship.',
+          'stale-presence': 'Only the affected player may flee the destroyed ship.',
+          'not-player-role': 'Only the affected player may flee the destroyed ship.',
+        },
+        preconditions: () => {
+          requireActiveGameplayPhase(session);
+          if (!currentState) {
+            throw commandError('failed-precondition', 'This player has no destroyed-ship escape to resolve.', 'conflict');
+          }
+          if (currentState.status === 'fled') {
+            throw commandError('failed-precondition', 'This player already fled the destroyed ship.', 'conflict');
+          }
+          const destroyed = shipDamage(session.get('shipDamage'))[currentState.shipId]?.destroyed === true;
+          if (!destroyed) {
+            throw commandError(
+              'failed-precondition',
+              'The destroyed-ship escape is no longer current; refresh the live session.',
+              'stale-revision',
+            );
+          }
+        },
+        revision: {
+          current: currentSetupRevision,
+          stale: (): EscapeMutationResult => ({
+            status: 'stale', sessionId: decision.sessionId, requestId: decision.requestId,
+            targetUid: uid, shipId: currentState!.shipId, setupRevision: currentSetupRevision,
+          }),
+        },
+      },
+      fingerprint,
+      label: 'escape transition',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is EscapeMutationResult => isEscapeMutationResult(value, decision.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<EscapeMutationResult>> => {
+        if (!currentState) throw new Error('The escape state is checked before the step.');
+        const storedSeatId = player.get('seatId');
+        const seatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+          ? db.doc(`sessions/${decision.sessionId}/seats/${storedSeatId}`) : undefined;
+        const seat = seatRef ? await tx.get(seatRef) : undefined;
+        if (seatRef && (!seat?.exists || seat.get('status') !== 'claimed' || seat.get('holderUid') !== uid)) {
+          throw commandError(
+            'failed-precondition',
+            'The player station pointer is stale; refresh before fleeing the destroyed ship.',
+            'unavailable-service',
+          );
+        }
+        const nextSetupRevision = currentSetupRevision + 1;
+        const nextState = fleePlayerEscapeState(currentState, decision.requestId);
+        const result: EscapeMutationResult = {
+          status: 'committed', sessionId: decision.sessionId, requestId: decision.requestId,
+          targetUid: uid, shipId: currentState.shipId, setupRevision: nextSetupRevision,
+          escapeState: nextState,
+        };
+        if (seatRef) tx.update(seatRef, { status: 'open', holderUid: null, claimedAt: null });
+        tx.update(playerRef, {
+          escapeState: nextState,
+          activeConsoleRoleId: null,
+          seatId: null,
+        });
+        tx.update(sessionRef, { setupRevision: nextSetupRevision, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'player-fled-destroyed-ship',
+          payload: { actorUid: uid, shipId: currentState.shipId, requestId: decision.requestId },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -44353,7 +44360,6 @@ export const setFleetRedAlert = onCall<{
   }
   const ref = db.doc(`sessions/${data.sessionId}`);
   const requestId = typeof data.requestId === 'string' ? data.requestId : undefined;
-  const receiptRef = requestId ? commandReceiptRef(data.sessionId, requestId) : undefined;
   const fingerprint: CommandFingerprint | undefined = requestId ? {
     action: 'set-fleet-red-alert', sessionId: data.sessionId, requestId, actorUid: uid,
     instanceId: data.instanceId ?? null, expectedRevision: data.expectedRevision,
@@ -44361,80 +44367,111 @@ export const setFleetRedAlert = onCall<{
   } : undefined;
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const player = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-      throw new HttpsError('permission-denied', 'Only the active AEGIS Admiral may command a fleet red alert.');
-    }
-    await requireConsoleAuthority(tx, data.sessionId, player, 'admiral', data.instanceId);
-    const session = await tx.get(ref);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const receipt = receiptRef ? await tx.get(receiptRef) : undefined;
-    if (receipt && fingerprint) {
-      const replay = replayBoundCommand(receipt, fingerprint, isFleetAlertResult, 'fleet red alert');
-      if (replay) return replay;
-    }
-
-    if (session.get('phase') === 'closed') throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    requireActiveGameplayPhase(session);
+    const [player, session, facilitatorInstance] = await Promise.all([
+      tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
+      tx.get(ref),
+      data.instanceId === undefined
+        ? Promise.resolve(undefined)
+        : tx.get(db.doc(`sessions/${data.sessionId}/gmInstances/${data.instanceId}`)),
+    ]);
     const current = session.get('fleetRedAlert') as
       { active: boolean; revision: number; text?: string; raisedAt?: string | Timestamp } | undefined;
-    if ((current?.revision ?? 0) !== data.expectedRevision) {
-      throw commandError('failed-precondition', 'Fleet alert changed. Wait for the live update and try again.', 'stale-revision');
-    }
-    const lastRaisedAt = toTimestampMillis(current?.raisedAt);
-    const now = Date.parse(serverTime);
-    if (data.active && !current?.active && lastRaisedAt !== undefined && now - lastRaisedAt < FLEET_ALERT_COOLDOWN_MS) {
-      throw commandError('failed-precondition', 'Fleet red alert may be raised once every 10 minutes.', 'invalid-phase');
-    }
-    const providedText = typeof data.text === 'string' ? data.text.trim().toUpperCase() : current?.text;
-    const text = data.active && (!providedText || providedText.trim().length === 0)
-      ? FLEET_TICKER_COPY.redAlertDefault
-      : providedText;
-    if ((current?.active ?? false) === data.active && (!data.active || text === current?.text)) {
-      const result = { active: current?.active ?? false, revision: current?.revision ?? 0 };
-      if (receiptRef && fingerprint) {
-        tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      }
-      return result;
-    }
-    const fleetRedAlert: { active: boolean; revision: number; text?: string; raisedAt?: string } = {
-      active: data.active,
-      revision: data.expectedRevision + 1,
-      ...(text === undefined ? {} : { text }),
+    const ownRole = player.get('activeConsoleRoleId');
+    const admission: CommandAdmission<{ active: boolean; revision: number }> = {
+      action: 'setFleetRedAlert',
+      actor: {
+        uid,
+        player,
+        // Any AEGIS console may hold the Admiral's while the crew is not fully
+        // connected; requireConsoleSpecificAuthority decides that.
+        consoleHolderUid: player.get('role') !== 'gm' && shipForRole(ownRole) === 'aegis' ? uid : undefined,
+        facilitatorInstance,
+        now: new Date(),
+      },
+      authorize: async () => {
+        await requireConsoleSpecificAuthority(tx, data.sessionId, player, 'admiral', data.instanceId);
+        if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      },
+      denialWording: {
+        'missing-player': 'Only the active AEGIS Admiral may command a fleet red alert.',
+        'kicked': 'Only the active AEGIS Admiral may command a fleet red alert.',
+        'disconnected': 'Only the active AEGIS Admiral may command a fleet red alert.',
+        'stale-presence': 'Only the active AEGIS Admiral may command a fleet red alert.',
+        'not-player-role': 'Only the active AEGIS Admiral may command a fleet red alert.',
+        'not-console-holder': 'A role aboard this ship is required.',
+      },
+      preconditions: () => {
+        if (session.get('phase') === 'closed') throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+        requireActiveGameplayPhase(session);
+      },
+      revision: {
+        current: current?.revision ?? 0,
+        stale: () => {
+          throw commandError('failed-precondition', 'Fleet alert changed. Wait for the live update and try again.', 'stale-revision');
+        },
+      },
     };
-    if (data.active && !current?.active) fleetRedAlert.raisedAt = new Date(now).toISOString();
-    else if (lastRaisedAt !== undefined) fleetRedAlert.raisedAt = new Date(lastRaisedAt).toISOString();
-    const phase = turnPhaseState(session.get('turnPhase'));
-    const turnPhase = phase?.turn === sessionTurn(session.get('currentTurn')) &&
-      phase.airspace.tickerActive
-      ? { ...phase, airspace: { ...phase.airspace, tickerActive: false } }
-      : undefined;
-    const publishedTicker = data.active
-      ? publishSessionFleetTicker(data.sessionId, session, {
-        source: 'admiral', priority: FLEET_TICKER_PRIORITIES.admiral,
-        text: formatAdmiralTickerCopy(text),
-        tone: 'danger', sourceId: `red-alert:${fleetRedAlert.revision}`,
-      }, serverTime)
-      : publishSessionFleetTicker(data.sessionId, session, {
-        source: 'automatic', priority: FLEET_TICKER_PRIORITIES.admiral,
-        text: FLEET_TICKER_COPY.standDown, tone: 'normal', passCount: 2,
-        sourceId: `red-alert:${fleetRedAlert.revision}`,
-      }, serverTime);
-    const fleetTicker = data.active
-      ? publishedTicker
-      : fleetTickerFiniteFallback(data.sessionId, session, publishedTicker, serverTime);
-    tx.update(ref, {
-      fleetRedAlert,
-      fleetTicker,
-      ...(turnPhase ? { turnPhase } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    writeFleetTickerAudit(tx, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
-      fleetTicker.current?.id, serverTime);
-    if (receiptRef && fingerprint) {
-      tx.set(receiptRef, { fingerprint, result: fleetRedAlert, createdAt: FieldValue.serverTimestamp() });
-    }
-    return fleetRedAlert;
+    const step = (): CommandStepResult<{ active: boolean; revision: number }> => {
+        const lastRaisedAt = toTimestampMillis(current?.raisedAt);
+        const now = Date.parse(serverTime);
+        if (data.active && !current?.active && lastRaisedAt !== undefined && now - lastRaisedAt < FLEET_ALERT_COOLDOWN_MS) {
+          throw commandError('failed-precondition', 'Fleet red alert may be raised once every 10 minutes.', 'invalid-phase');
+        }
+        const providedText = typeof data.text === 'string' ? data.text.trim().toUpperCase() : current?.text;
+        const text = data.active && (!providedText || providedText.trim().length === 0)
+          ? FLEET_TICKER_COPY.redAlertDefault
+          : providedText;
+        if ((current?.active ?? false) === data.active && (!data.active || text === current?.text)) {
+          return { kind: 'no-op', reply: { active: current?.active ?? false, revision: current?.revision ?? 0 } };
+        }
+        const fleetRedAlert: { active: boolean; revision: number; text?: string; raisedAt?: string } = {
+          active: data.active,
+          revision: data.expectedRevision + 1,
+          ...(text === undefined ? {} : { text }),
+        };
+        if (data.active && !current?.active) fleetRedAlert.raisedAt = new Date(now).toISOString();
+        else if (lastRaisedAt !== undefined) fleetRedAlert.raisedAt = new Date(lastRaisedAt).toISOString();
+        const phase = turnPhaseState(session.get('turnPhase'));
+        const turnPhase = phase?.turn === sessionTurn(session.get('currentTurn')) &&
+          phase.airspace.tickerActive
+          ? { ...phase, airspace: { ...phase.airspace, tickerActive: false } }
+          : undefined;
+        const publishedTicker = data.active
+          ? publishSessionFleetTicker(data.sessionId, session, {
+            source: 'admiral', priority: FLEET_TICKER_PRIORITIES.admiral,
+            text: formatAdmiralTickerCopy(text),
+            tone: 'danger', sourceId: `red-alert:${fleetRedAlert.revision}`,
+          }, serverTime)
+          : publishSessionFleetTicker(data.sessionId, session, {
+            source: 'automatic', priority: FLEET_TICKER_PRIORITIES.admiral,
+            text: FLEET_TICKER_COPY.standDown, tone: 'normal', passCount: 2,
+            sourceId: `red-alert:${fleetRedAlert.revision}`,
+          }, serverTime);
+        const fleetTicker = data.active
+          ? publishedTicker
+          : fleetTickerFiniteFallback(data.sessionId, session, publishedTicker, serverTime);
+        tx.update(ref, {
+          fleetRedAlert,
+          fleetTicker,
+          ...(turnPhase ? { turnPhase } : {}),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writeFleetTickerAudit(tx, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
+          fleetTicker.current?.id, serverTime);
+      return { kind: 'commit', reply: fleetRedAlert, writes: [] };
+    };
+    const { reply } = fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'fleet red alert', createdAt: FieldValue.serverTimestamp(),
+        isReply: isFleetAlertResult, step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission,
+        command: { sessionId: data.sessionId, actorUid: uid, expectedRevision: data.expectedRevision },
+        label: 'fleet red alert',
+        step,
+      });
+    return reply;
   });
 });
 
