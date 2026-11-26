@@ -11501,6 +11501,14 @@ export const discardPrivateMissionCard = onCall<{
             currentSetupRevision,
           }),
         },
+        // The declared participant rule, with the refusal its step always gave; a missing or
+        // malformed participant snapshot is the step's own refusal.
+        authorizeAfterReceipt: () => {
+          const participants = awayMissionParticipantSnapshots(missionSnapshot.get('participantSnapshots'));
+          if (participants && !participants.some((candidate) => candidate.uid === uid)) {
+            throw new HttpsError('permission-denied', 'Only a current mission participant may discard that hand.');
+          }
+        },
       },
       fingerprint: markerFingerprint,
       label: 'away-mission-discard',
@@ -11530,10 +11538,6 @@ export const discardPrivateMissionCard = onCall<{
         const participants = awayMissionParticipantSnapshots(missionSnapshot.get('participantSnapshots'));
         if (!participants) {
           throw commandError('failed-precondition', 'The away-mission participant snapshot is malformed.', 'malformed-input');
-        }
-        const participant = participants.find((candidate) => candidate.uid === uid);
-        if (!participant) {
-          throw new HttpsError('permission-denied', 'Only a current mission participant may discard that hand.');
         }
         if (!pointerSnapshot.exists || pointerSnapshot.get('sessionId') !== command.sessionId ||
             pointerSnapshot.get('participantUid') !== uid || pointerSnapshot.get('missionId') !== command.missionId ||

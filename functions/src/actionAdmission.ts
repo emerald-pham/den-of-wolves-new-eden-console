@@ -871,6 +871,8 @@ export const ACTION_ADMISSION = {
       'reply.',
     openQuestion: 'Disagrees with commitAwayMissionLifecycleCommand discardCard, which does not ' +
       'require role player.',
+    actorAfterReceipt: 'A recorded participant of the mission, refused with the permission-denied its step ' +
+      'always gave; an exact retry still replays before it.',
   },
   disconnectFromSession: {
     actor: [[]],
