@@ -622,7 +622,8 @@ export const ACTION_ADMISSION = {
       'source host in its current fleet group.',
   },
   completeShuttleArrival: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The holder is checked by a new arrival's domain step, as before.
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
@@ -632,6 +633,8 @@ export const ACTION_ADMISSION = {
     openQuestion: 'completeShuttleArrival does not refuse a pending replacement ' +
       '(replacementStatus), while requestShuttleDeparture, beginShuttleTransit and ' +
       'retargetShuttleTransit do through requirePlayerShipActionAuthority.',
+    handlerAuthorization: 'Before the receipt, as before: an escaping player hears the ' +
+      'connected-holder refusal (permission-denied).',
   },
   configurePresidentialElection: {
     actor: [['active-player', 'verified-facilitator']],
