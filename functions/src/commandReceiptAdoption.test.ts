@@ -233,6 +233,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
  */
 const PREFLIGHT_THROUGH_MODULE: readonly string[] = [
   'runMaintenance', 'rerollHostedShipMaintenance', 'runVoyage33Maintenance',
+  'rollHummingbirdHarvest', 'runSmallShipMaintenance',
 ];
 
 const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
