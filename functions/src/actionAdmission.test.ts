@@ -19,11 +19,16 @@ function exportedCallableNames(): string[] {
 }
 
 /**
- * #470 declares the airspace-closure task handlers beside every callable:
- * they park shuttles at the server-owned deadline, so they are game actions
- * run by Firebase instead of a player.
+ * #470 declares the server task handlers that change game state beside every
+ * callable: the airspace-closure handlers park shuttles at the server-owned
+ * deadline, the automatic scout resolver resolves a committed scout request
+ * and the Wolf attack lifecycle advances a declared attack, so they are game
+ * actions run by Firebase instead of a player.
  */
-const AIRSPACE_TASK_HANDLERS = ['parkShuttlesAtAirspaceClosure', 'reconcileAirspaceClosureTasks', 'scheduleAirspaceClosureParking'];
+const SERVER_TASK_HANDLERS = [
+  'advanceWolfAttackLifecycle', 'automaticallyResolveScoutRequest', 'parkShuttlesAtAirspaceClosure',
+  'reconcileAirspaceClosureTasks', 'scheduleAirspaceClosureParking',
+];
 
 /**
  * #470: the deployed Functions that are not game actions, each with why it has
@@ -32,10 +37,7 @@ const AIRSPACE_TASK_HANDLERS = ['parkShuttlesAtAirspaceClosure', 'reconcileAirsp
  * game action, so a new action cannot ship without its row.
  */
 const DECLARED_NON_ACTION_EXPORTS: Readonly<Record<string, string>> = {
-  automaticallyResolveScoutRequest: 'Firestore trigger: resolves a scout request a callable already admitted and ' +
-    'committed; no caller reaches it.',
   syncWolfAttackAudienceProjection: 'Firestore trigger: rebuilds the Wolf attack audience projection after a write.',
-  advanceWolfAttackLifecycle: 'Firestore trigger: advances an attack the admitted actions already changed.',
   refreshWolfAttackDecisionSummaryOnPlayerChange: 'Firestore trigger: refreshes a read projection when a player ' +
     'record changes.',
   deleteInactiveSessions: 'Schedule: housekeeping that deletes abandoned sessions; no caller reaches it.',
@@ -53,15 +55,15 @@ describe('action admission declarations', () => {
     ]));
   });
 
-  it('declares exactly one admission row for every exported callable and airspace task handler and none for anything else', () => {
-    expect(Object.keys(ACTION_ADMISSION).sort()).toEqual([...exportedCallableNames(), ...AIRSPACE_TASK_HANDLERS].sort());
+  it('declares exactly one admission row for every exported callable and server task handler and none for anything else', () => {
+    expect(Object.keys(ACTION_ADMISSION).sort()).toEqual([...exportedCallableNames(), ...SERVER_TASK_HANDLERS].sort());
   });
 
   it('covers every task-queue handler and declares each task handler with the trigger it deploys on', () => {
     const endpoints = new Map(exportedEndpoints());
     const taskQueues = [...endpoints].filter(([, endpoint]) => endpoint.taskQueueTrigger !== undefined).map(([name]) => name);
-    expect(AIRSPACE_TASK_HANDLERS).toEqual(expect.arrayContaining(taskQueues));
-    for (const name of AIRSPACE_TASK_HANDLERS) {
+    expect(SERVER_TASK_HANDLERS).toEqual(expect.arrayContaining(taskQueues));
+    for (const name of SERVER_TASK_HANDLERS) {
       const row: Record<string, unknown> = ACTION_ADMISSION[name as keyof typeof ACTION_ADMISSION] ?? {};
       const key = TRIGGER_ENDPOINT_KEY[row.trigger as keyof typeof TRIGGER_ENDPOINT_KEY];
       expect(key !== undefined && endpoints.get(name)?.[key] !== undefined, `${name} declares its trigger`).toBe(true);
