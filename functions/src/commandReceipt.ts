@@ -84,17 +84,23 @@ export interface CommandReceiptDatabase {
   doc(path: string): unknown;
 }
 
+/**
+ * A domain document's fields: any object, so a step can write a typed domain
+ * record (an interface with no index signature) without casting it.
+ */
+type DocumentFields = object;
+
 /** One domain write, applied by the envelope after its reads. */
 export type CommandWrite =
   /**
    * `merge` deep-merges into the document and `mergeFields` replaces only the
    * named fields; both create a missing document.
    */
-  | Readonly<{ kind: 'set'; reference: unknown; fields: Fields; merge?: true; mergeFields?: readonly string[] }>
-  | Readonly<{ kind: 'update'; reference: unknown; fields: Fields }>
+  | Readonly<{ kind: 'set'; reference: unknown; fields: DocumentFields; merge?: true; mergeFields?: readonly string[] }>
+  | Readonly<{ kind: 'update'; reference: unknown; fields: DocumentFields }>
   | Readonly<{ kind: 'delete'; reference: unknown }>
   /** Refuses, at commit, a document another writer stored after this transaction read it. */
-  | Readonly<{ kind: 'create'; reference: unknown; fields: Fields }>;
+  | Readonly<{ kind: 'create'; reference: unknown; fields: DocumentFields }>;
 
 /** A commit that changes nothing beside its receipt and audit. */
 export const NO_DOMAIN_WRITES: readonly CommandWrite[] = [];
@@ -551,15 +557,21 @@ async function runDeclaredStep<R>(
 
 function applyWrites(tx: CommandReceiptTransaction, writes: readonly CommandWrite[]): void {
   for (const write of writes) {
+    if (write.kind === 'delete') {
+      tx.delete(write.reference);
+      continue;
+    }
+    // A document's fields are always keyed by field name.
+    const fields = write.fields as Fields;
     if (write.kind === 'set') {
-      if (write.merge) tx.set(write.reference, write.fields, { merge: true });
-      else if (write.mergeFields) tx.set(write.reference, write.fields, { mergeFields: [...write.mergeFields] });
-      else tx.set(write.reference, write.fields);
-    } else if (write.kind === 'update') tx.update(write.reference, write.fields);
-    else if (write.kind === 'create') {
+      if (write.merge) tx.set(write.reference, fields, { merge: true });
+      else if (write.mergeFields) tx.set(write.reference, fields, { mergeFields: [...write.mergeFields] });
+      else tx.set(write.reference, fields);
+    } else if (write.kind === 'update') tx.update(write.reference, fields);
+    else {
       if (!tx.create) throw new Error('A create write needs a transaction that can create documents.');
-      tx.create(write.reference, write.fields);
-    } else tx.delete(write.reference);
+      tx.create(write.reference, fields);
+    }
   }
 }
 

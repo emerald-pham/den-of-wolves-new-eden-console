@@ -9453,7 +9453,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
               ...upgradeUpdates,
               updatedAt: FieldValue.serverTimestamp(),
             } },
-            { kind: 'set', reference: upgradeStateRef, fields: result.state as unknown as Record<string, unknown> },
+            { kind: 'set', reference: upgradeStateRef, fields: result.state },
             { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
               type: 'endeavour-field-upgrade',
               envelope: buildAuthoritativeEventEnvelope({
@@ -18371,7 +18371,7 @@ export const sendScoutTaxiCourier = onCall(async request => {
             { kind: 'set', reference: notesRef, fields: {
               groupId: plan.target.groupId, messages: [...currentNotes.slice(-19), message], updatedAt: FieldValue.serverTimestamp(),
             } },
-            { kind: 'set', reference: cadenceRef, fields: nextCadence as unknown as Record<string, unknown> },
+            { kind: 'set', reference: cadenceRef, fields: nextCadence },
           ],
         };
       },
@@ -18674,7 +18674,7 @@ export const sendScoutTaxiTransfer = onCall(async request => {
           writes.push(...projections.writes);
         }
         writes.push(
-          { kind: 'set', reference: cadenceRef, fields: route.nextCadence as unknown as Record<string, unknown> },
+          { kind: 'set', reference: cadenceRef, fields: route.nextCadence },
           { kind: 'set', reference: db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${route.origin.groupId}`), fields: {
             groupId: route.origin.groupId, messages: [...sourceNoteHistory.slice(-19), sourceMessage],
             updatedAt: FieldValue.serverTimestamp(),
