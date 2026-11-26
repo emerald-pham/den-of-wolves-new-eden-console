@@ -78,7 +78,8 @@ function actionWithHandlerAuthorization(): DeclaredActionName {
   const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
-    return row.handlerAuthorization !== undefined &&
+    // This case supplies no Wolf-attack predicate, so it needs a row without its own attack rule.
+    return row.handlerAuthorization !== undefined && holdKind(row) !== 'exception' &&
       row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
   });
   if (!found) throw new Error('No declared action records authorization its actor paths cannot express.');
