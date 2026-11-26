@@ -32,6 +32,7 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   ],
   'Wolf escort range choice': ['commitWolfEscortRangeActionChoice'],
   'Wolf support and Force Field choices': ['commitWolfRangeSupportActionChoice', 'commitWolfForceFieldChoice'],
+  'Wolf fighter launch pass': ['passWolfFighterLaunchChoice'],
 };
 
 /**
