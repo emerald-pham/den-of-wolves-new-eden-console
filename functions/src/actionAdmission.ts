@@ -65,6 +65,12 @@ export type ActionAdmissionDeclaration = Readonly<{
   trigger?: 'document-write' | 'task-queue' | 'schedule';
   /** A disagreement with same-kind actions, left for a rules decision. */
   openQuestion?: string;
+  /**
+   * Why this action keeps its own receipt path instead of the command-receipt
+   * module (#482). Only a reviewed exception may; every other receipt-writing
+   * action runs through the module.
+   */
+  ownReceipt?: string;
 }>;
 
 export const ACTION_ADMISSION = {
@@ -686,6 +692,9 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Refused when the caller already holds an active membership in another session; the ' +
       'caller becomes the new session\'s GM.',
+    ownReceipt: 'It has no session until it commits: its only receipt is its own ' +
+      'sessionCreationRequests record, and a code collision retries across transactions, so a shared ' +
+      'session receipt would add a document older releases never wrote.',
   },
   createWolfAmnestyOffer: {
     actor: [['active-player', 'player-role']],
@@ -1626,6 +1635,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Only the caller\'s own instance (instanceId must equal targetInstanceId); a caller ' +
       'whose instance is no longer live but who is still an active player may only replay its exact ' +
       'committed receipt.',
+    ownReceipt: 'Its original caller may replay its committed receipt after the released instance ' +
+      'stopped being live, which the module\'s actor check, run before any receipt, would refuse; that ' +
+      'check is never relaxed for one action.',
   },
   releaseRole: {
     actor: [['active-player', 'verified-facilitator']],
