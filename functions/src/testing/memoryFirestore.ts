@@ -7,7 +7,9 @@
  * - writes are buffered and applied only when the transaction function
  *   resolves, so a thrown refusal commits nothing;
  * - `update` merges dotted field paths into an existing document and refuses a
- *   missing one.
+ *   missing one;
+ * - `set` with `{ merge: true }` deep-merges maps into the document, creating it
+ *   when absent.
  *
  * It is test-only: `functions/tsconfig.json` keeps `src/testing` out of the
  * deployed build.
@@ -27,7 +29,7 @@ export type MemorySnapshot = Readonly<{
 
 export interface MemoryTransaction {
   get(reference: MemoryReference): Promise<MemorySnapshot>;
-  set(reference: MemoryReference, fields: MemoryFields): MemoryTransaction;
+  set(reference: MemoryReference, fields: MemoryFields, options?: Readonly<{ merge?: boolean }>): MemoryTransaction;
   update(reference: MemoryReference, fields: MemoryFields): MemoryTransaction;
   delete(reference: MemoryReference): MemoryTransaction;
 }
@@ -72,6 +74,20 @@ function merged(current: MemoryFields, fields: MemoryFields): MemoryFields {
   return next;
 }
 
+function isMap(value: unknown): value is MemoryFields {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function deepMerged(current: MemoryFields, fields: MemoryFields): MemoryFields {
+  const next = structuredClone(current);
+  for (const [field, value] of Object.entries(fields)) {
+    next[field] = isMap(value) && isMap(next[field])
+      ? deepMerged(next[field] as MemoryFields, value)
+      : structuredClone(value);
+  }
+  return next;
+}
+
 export function createMemoryFirestore(): MemoryFirestore {
   const documents = new Map<string, MemoryFields>();
 
@@ -95,8 +111,8 @@ export function createMemoryFirestore(): MemoryFirestore {
         if (writes.length > 0) throw new Error('Firestore transactions require all reads before any write.');
         return snapshot(target.path);
       },
-      set(target, fields) {
-        const value = structuredClone(fields);
+      set(target, fields, options) {
+        const value = options?.merge ? deepMerged(current(target.path) ?? {}, fields) : structuredClone(fields);
         pending.set(target.path, value);
         writes.push(() => documents.set(target.path, value));
         return tx;
