@@ -43883,7 +43883,7 @@ export const castPresidentialBallot = onCall<{
         // still allowing an authorized retry after another transaction advances
         // the election revision.
         authorize: () => {
-          if (player.get('replacementStatus') != null) {
+          if (player.get('replacementStatus') != null || player.get('escapeState') != null) {
             throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
           }
           if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');
