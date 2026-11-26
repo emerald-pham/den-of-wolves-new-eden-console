@@ -1717,7 +1717,7 @@ type TurnAdvanceEvent = Readonly<{
 }>;
 
 function writeFleetTickerAudit(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   action: string,
   stream: FleetTickerState,
@@ -17589,6 +17589,7 @@ export const revealAndroidProof = onCall<{
         (value as { disclosed?: unknown }).disclosed === true,
       legacyRequestIds: { allowedPaths: [eventRef.path] },
       step: (): CommandStepResult<{ disclosed: true }> => {
+    const writes = recordCommandWrites();
     if (legacyEvent.exists) rejectLegacyEventReplay('Android disclosure');
     if ((payload as Record<string, unknown>).proofRevealed === true) {
       throw commandError(
@@ -17597,8 +17598,8 @@ export const revealAndroidProof = onCall<{
         'conflict',
       );
     }
-    tx.update(secretRef, { payload: { ...payload as Record<string, unknown>, proofRevealed: true } });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
+    writes.update(secretRef, { payload: { ...payload as Record<string, unknown>, proofRevealed: true } });
+    writes.set(eventRef, buildPrivacySafeEventRecord({
       type: 'android-proof-disclosed',
       payload: {
         actorUid: uid,
@@ -17606,7 +17607,7 @@ export const revealAndroidProof = onCall<{
       },
       createdAt: FieldValue.serverTimestamp(),
     }));
-    return { kind: 'commit', reply: { disclosed: true as const }, writes: [] };
+    return { kind: 'commit', reply: { disclosed: true as const }, writes: writes.writes };
       },
     });
     return { disclosed: true as const };
@@ -36704,6 +36705,7 @@ export const investigateAsIntelligenceAgent = onCall<{
         value.investigatorUid === uid,
       legacyRequestIds: { allowedPaths: [] },
       step: (): CommandStepResult<IntelligenceInvestigationResult> => {
+    const writes = recordCommandWrites();
     if (actorCard?.kind !== 'intelligence-agent') throw new Error('An investigation passed authorization without its card.');
     const oldSuspicion = actorCard.suspicion;
     const censusEntries = storedLoyaltyCensusEntries(census);
@@ -36784,19 +36786,19 @@ export const investigateAsIntelligenceAgent = onCall<{
       reportedWolf: accurate ? actualWolf : !actualWolf,
       suspicion: newSuspicion,
     };
-    tx.update(actorLoyaltyRef, {
+    writes.update(actorLoyaltyRef, {
       payload: { type: 'loyalty', kind: 'intelligence-agent', suspicion: newSuspicion },
     });
-    tx.set(censusRef, {
+    writes.set(censusRef, {
       type: 'loyalty-census', revision: (censusRevision as number) + 1,
       entries: censusEntries.map((entry) => entry.uid === uid
         ? { ...entry, suspicion: newSuspicion }
         : entry),
     });
-    tx.set(stateRef, {
+    writes.set(stateRef, {
       ...result, visibleToUids: [uid], updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(auditRef, {
+    writes.set(auditRef, {
       type: 'intelligence-investigation-audit', sessionId: submission.sessionId,
       requestId: submission.requestId, cycle, revision: revision + 1,
       investigatorUid: uid, targetUid: submission.targetUid, targetLoyaltyKind: targetCard.kind,
@@ -36804,7 +36806,7 @@ export const investigateAsIntelligenceAgent = onCall<{
       oldSuspicion, suspicionIncrement: 2, newSuspicion,
       createdAt: FieldValue.serverTimestamp(),
     });
-    return { kind: 'commit', reply: result, writes: [] };
+    return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -46135,6 +46137,7 @@ export const setFleetRedAlert = onCall<{
       },
     };
     const step = (): CommandStepResult<{ active: boolean; revision: number }> => {
+        const writes = recordCommandWrites();
         const lastRaisedAt = toTimestampMillis(current?.raisedAt);
         const now = Date.parse(serverTime);
         if (data.active && !current?.active && lastRaisedAt !== undefined && now - lastRaisedAt < FLEET_ALERT_COOLDOWN_MS) {
@@ -46173,15 +46176,15 @@ export const setFleetRedAlert = onCall<{
         const fleetTicker = data.active
           ? publishedTicker
           : fleetTickerFiniteFallback(data.sessionId, session, publishedTicker, serverTime);
-        tx.update(ref, {
+        writes.update(ref, {
           fleetRedAlert,
           fleetTicker,
           ...(turnPhase ? { turnPhase } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        writeFleetTickerAudit(tx, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
+        writeFleetTickerAudit(writes, data.sessionId, data.active ? 'raised' : 'stand-down', fleetTicker,
           fleetTicker.current?.id, serverTime);
-      return { kind: 'commit', reply: fleetRedAlert, writes: [] };
+      return { kind: 'commit', reply: fleetRedAlert, writes: writes.writes };
     };
     const { reply } = fingerprint
       ? await runCommandReceipt(tx, db, {
