@@ -1787,7 +1787,7 @@ function isPressDispatchResult(value: unknown): value is { dispatches: readonly 
 }
 
 function writeAirspaceOpenedEvent(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   phase: ActiveTurnPhase,
   transitionServerTime: string,
@@ -22562,130 +22562,160 @@ export const replayTurnStartAnnouncement = onCall<{
   return { turnStartAnnouncement: announcement };
 });
 
-/** Promote the shared real-time turn clock into its coordination/open-airspace phase. */
+/** The sign-in wording the airspace callables have always given. */
+const AIRSPACE_SIGN_IN_WORDING = 'Sign in before joining a session.';
+
+/** The refusal the airspace callables give when the request names a cycle that has moved on. */
+function airspaceCycleChanged(): never {
+  throw commandError('failed-precondition', 'The cycle changed. Wait for the live update and try again.', 'stale-revision');
+}
+
+/**
+ * Promote the shared real-time turn clock into its coordination/open-airspace
+ * phase. It keeps no receipt; its declared actor, Wolf-attack hold and cycle
+ * run on the command-receipt module's receipt-less entry.
+ */
 export const beginOpenAirspacePhase = onCall<{
   sessionId?: unknown;
   expectedTurn?: unknown;
 }>(async request => {
-  const uid = requireSignedInUid(request.auth);
+  const uid = commandCallerUid(request.auth, AIRSPACE_SIGN_IN_WORDING);
   const requestData = requireOpenAirspacePhaseRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${requestData.sessionId}`);
   const playerRef = db.doc(`sessions/${requestData.sessionId}/players/${uid}`);
-  const attackStateRef = db.doc(`sessions/${requestData.sessionId}/wolfAttackState/current`);
   const transitionServerTime = new Date().toISOString();
 
   return db.runTransaction(async tx => {
-    const [session, player, attackState] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(attackStateRef),
-    ]);
+    const [session, player] = await Promise.all([tx.get(sessionRef), tx.get(playerRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
-    requireActiveGameplayPhase(session);
-    if (sessionTurn(session.get('currentTurn')) !== requestData.expectedTurn) {
-      throw commandError('failed-precondition', 'The cycle changed. Wait for the live update and try again.', 'stale-revision');
-    }
+    const currentTurn = sessionTurn(session.get('currentTurn'));
     const phase = turnPhaseState(session.get('turnPhase'));
-    if (!phase || phase.turn !== requestData.expectedTurn) {
-      throw commandError('failed-precondition', 'No current cycle phase is available.', 'invalid-phase');
-    }
-    if (phase.timerPause) {
-      throw commandError(
-        'failed-precondition',
-        'The emergency timer is paused. Resume it before changing airspace.',
-        'invalid-phase',
-      );
-    }
-    // A demo never reaches phase 'active', so no airspace-closure task settles its
-    // deadline. A demo whose device slept through the window is lifted here, already
-    // closed, instead of rejecting the handoff its client would retry every 5 s. Its
-    // ticker keeps AIRSPACE CLOSED, as the heartbeat reads a lifted, lapsed window.
-    const demoWindowLapsed = publicSinglePlayerDemoState(session.get('singlePlayerDemo')) !== null &&
-      phase.airspace.state === 'restricted' && Date.now() >= Date.parse(phase.openAirspaceEndsAt);
-    if (!demoWindowLapsed) requireLiveAirspaceWindow(phase);
-    if (Date.now() < Date.parse(phase.teamPhaseEndsAt)) {
-      throw commandError('failed-precondition', 'The airspace-closed timer is still active.', 'invalid-phase');
-    }
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError(
-        'failed-precondition',
-        'The Wolf attack is resolving automatically; normal movement remains blocked until server resolution.',
-        'invalid-phase',
-      );
-    }
-    if (phase.airspace.state === 'lifted') {
-      const turnState = sessionTurnState(session, phase);
-      return { turnPhase: phase, ...(turnState ? { turnState } : {}) };
-    }
-    const turnPhase = {
-      ...phase,
-      airspace: { ...phase.airspace, state: 'lifted' as const, tickerActive: true },
-    };
-    const turnState = phaseTransitionTurnState(session, turnPhase);
-    const fleetTicker = liftedAirspaceFleetTicker(requestData.sessionId, session, turnPhase, {
-      source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
-      text: FLEET_TICKER_COPY.airspaceOpen, tone: 'normal', gap: 'long',
-      sourceId: `airspace:${turnPhase.turn}:lifted`,
-    }, transitionServerTime);
-    tx.update(sessionRef, {
-      turnPhase,
-      ...(turnState ? { turnState } : {}),
-      fleetTicker,
-      updatedAt: FieldValue.serverTimestamp(),
+    const { reply } = await runCommandWithoutReceipt(tx, db, {
+      admission: {
+        action: 'beginOpenAirspacePhase',
+        actor: { uid, player, now: new Date() },
+        denialWording: { ...JOIN_SESSION_WORDING, 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
+        authorize: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentTurn,
+          stale: airspaceCycleChanged,
+          // The cycle is compared before the phase window, as it always was.
+          fields: { expectedTurn: { expected: requestData.expectedTurn, current: currentTurn, beforeReceipt: true } },
+        },
+        preconditions: () => {
+          if (!phase || phase.turn !== requestData.expectedTurn) {
+            throw commandError('failed-precondition', 'No current cycle phase is available.', 'invalid-phase');
+          }
+          if (phase.timerPause) {
+            throw commandError(
+              'failed-precondition',
+              'The emergency timer is paused. Resume it before changing airspace.',
+              'invalid-phase',
+            );
+          }
+          // A demo never reaches phase 'active', so no airspace-closure task settles its
+          // deadline. A demo whose device slept through the window is lifted here, already
+          // closed, instead of rejecting the handoff its client would retry every 5 s. Its
+          // ticker keeps AIRSPACE CLOSED, as the heartbeat reads a lifted, lapsed window.
+          const demoWindowLapsed = publicSinglePlayerDemoState(session.get('singlePlayerDemo')) !== null &&
+            phase.airspace.state === 'restricted' && Date.now() >= Date.parse(phase.openAirspaceEndsAt);
+          if (!demoWindowLapsed) requireLiveAirspaceWindow(phase);
+          if (Date.now() < Date.parse(phase.teamPhaseEndsAt)) {
+            throw commandError('failed-precondition', 'The airspace-closed timer is still active.', 'invalid-phase');
+          }
+        },
+      },
+      command: { sessionId: requestData.sessionId, actorUid: uid, expectedRevision: requestData.expectedTurn },
+      label: 'open airspace',
+      step: () => {
+        const current = phase!;
+        if (current.airspace.state === 'lifted') {
+          const turnState = sessionTurnState(session, current);
+          return { kind: 'no-op', reply: { turnPhase: current, ...(turnState ? { turnState } : {}) } };
+        }
+        const turnPhase = {
+          ...current,
+          airspace: { ...current.airspace, state: 'lifted' as const, tickerActive: true },
+        };
+        const turnState = phaseTransitionTurnState(session, turnPhase);
+        const fleetTicker = liftedAirspaceFleetTicker(requestData.sessionId, session, turnPhase, {
+          source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
+          text: FLEET_TICKER_COPY.airspaceOpen, tone: 'normal', gap: 'long',
+          sourceId: `airspace:${turnPhase.turn}:lifted`,
+        }, transitionServerTime);
+        const writes = recordCommandWrites();
+        writes.update(sessionRef, {
+          turnPhase,
+          ...(turnState ? { turnState } : {}),
+          fleetTicker,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writeAirspaceOpenedEvent(writes, requestData.sessionId, current, transitionServerTime);
+        return { kind: 'commit', reply: { turnPhase, ...(turnState ? { turnState } : {}) }, writes: writes.writes };
+      },
     });
-    writeAirspaceOpenedEvent(tx, requestData.sessionId, phase, transitionServerTime);
-    return { turnPhase, ...(turnState ? { turnState } : {}) };
+    return reply;
   });
 });
 
-/** Add one confirmed five-minute increment to the live airspace window. */
+/**
+ * Add one confirmed five-minute increment to the live airspace window. It keeps
+ * no receipt; its declared actor, Wolf-attack hold and cycle run on the
+ * command-receipt module's receipt-less entry.
+ */
 export const extendAirspaceWindow = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
   expectedTurn?: unknown;
   window?: unknown;
 }>(async request => {
-  const uid = requireSignedInUid(request.auth);
+  const uid = commandCallerUid(request.auth, AIRSPACE_SIGN_IN_WORDING);
   const requestData = requireAirspaceWindowExtensionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${requestData.sessionId}`);
   const playerRef = db.doc(`sessions/${requestData.sessionId}/players/${uid}`);
   const instanceRef = db.doc(`sessions/${requestData.sessionId}/gmInstances/${requestData.instanceId}`);
-  const attackStateRef = db.doc(`sessions/${requestData.sessionId}/wolfAttackState/current`);
 
   return db.runTransaction(async tx => {
-    const [session, player, instance, attackState] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(attackStateRef),
+    const [session, player, instance] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isLiveGmInstance(instance, player, uid)) {
-      throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
-    }
-    requireActiveGameplayPhase(session);
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError(
-        'failed-precondition',
-        'Airspace timing remains server-controlled while the Wolf attack resolves automatically.',
-        'invalid-phase',
-      );
-    }
     const currentTurn = sessionTurn(session.get('currentTurn'));
-    if (currentTurn !== requestData.expectedTurn) {
-      throw commandError('failed-precondition', 'The cycle changed. Wait for the live update and try again.', 'stale-revision');
-    }
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!phase || phase.turn !== currentTurn) {
-      throw commandError('failed-precondition', 'No current cycle phase is available.', 'invalid-phase');
-    }
-    const turnPhase = extendActiveTurnPhase(phase, requestData.window);
-    if (!turnPhase) {
-      throw commandError('failed-precondition', 'The requested airspace window is no longer active.', 'stale-revision');
-    }
-    const turnState = updatedTurnState(session, turnPhase);
-    tx.update(sessionRef, {
-      turnPhase,
-      ...(turnState ? { turnState } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
+    const { reply } = await runCommandWithoutReceipt(tx, db, {
+      admission: {
+        action: 'extendAirspaceWindow',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        denialWording: {
+          ...LIVE_GM_INSTANCE_WORDING,
+          'wolf-attack-hold': 'Airspace timing remains server-controlled while the Wolf attack resolves automatically.',
+        },
+        authorize: () => requireActiveGameplayPhase(session),
+        revision: { current: currentTurn, stale: airspaceCycleChanged },
+      },
+      command: { sessionId: requestData.sessionId, actorUid: uid, expectedRevision: requestData.expectedTurn },
+      label: 'airspace window extension',
+      step: () => {
+        const phase = turnPhaseState(session.get('turnPhase'));
+        if (!phase || phase.turn !== currentTurn) {
+          throw commandError('failed-precondition', 'No current cycle phase is available.', 'invalid-phase');
+        }
+        const turnPhase = extendActiveTurnPhase(phase, requestData.window);
+        if (!turnPhase) {
+          throw commandError('failed-precondition', 'The requested airspace window is no longer active.', 'stale-revision');
+        }
+        const turnState = updatedTurnState(session, turnPhase);
+        return {
+          kind: 'commit',
+          reply: { turnPhase, ...(turnState ? { turnState } : {}) },
+          writes: [{ kind: 'update', reference: sessionRef, fields: {
+            turnPhase,
+            ...(turnState ? { turnState } : {}),
+            updatedAt: FieldValue.serverTimestamp(),
+          } }],
+        };
+      },
     });
-    return { turnPhase, ...(turnState ? { turnState } : {}) };
+    return reply;
   });
 });
 
@@ -25614,8 +25644,12 @@ export const declareWolfAttack = onCall<{
     ? await Promise.all([preflightThreatRefs.schedule.get(), preflightThreatRefs.pressure.get()])
     : [undefined, undefined];
   // A declaration another request committed after the rate limit still replays.
-  const preflightReplay = await replayCommandReceipt(plainReads, db,
-    declarationCommand(preflightPlayer, preflightInstance));
+  // Its legacy unbound records are refused here, once the rate limit is spent,
+  // so no targeting dice are drawn for a request the transaction would refuse.
+  const preflightReplay = await replayCommandReceipt(plainReads, db, {
+    ...declarationCommand(preflightPlayer, preflightInstance),
+    unboundRecords: [eventRef.path, auditRef.path],
+  });
   if (preflightReplay) return preflightReplay.reply;
   const declaredAt = new Date().toISOString();
   const preflight = validateWolfAttackDeclaration(
@@ -41020,8 +41054,10 @@ export const adjustShipPopulation = onCall<{
           ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
           updatedAt: FieldValue.serverTimestamp(),
         };
+        // The Press log entry is written before the session update, as before.
+        const writes = recordCommandWrites();
         if (result.amount !== population) {
-          writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
+          writePressLogEvent(writes, change.sessionId, buildSurvivorChangePressLogEntry({
             sourceId: `population-adjustment:${identity.requestId}`,
             cause: 'population-adjustment',
             vesselId: change.shipId,
@@ -41039,7 +41075,7 @@ export const adjustShipPopulation = onCall<{
         return {
           kind: 'commit',
           reply,
-          writes: [{ kind: 'update', reference: sessionRef, fields: sessionPatch }],
+          writes: [...writes.writes, { kind: 'update', reference: sessionRef, fields: sessionPatch }],
           audit: {
             revision: currentRevision + 1,
             actorRoleId: vesselActorRoleId(player),
@@ -46859,8 +46895,10 @@ export const publishPressDispatch = onCall<{
       source: 'press', priority: FLEET_TICKER_PRIORITIES.press,
       text: `SNN // ${data.text}`, tone: 'normal', gap: 'long', sourceId: dispatchId,
     }, serverTime);
-    writeFleetTickerAudit(tx, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
-    return { kind: 'commit', reply: pressDispatch, writes: [{ kind: 'update', reference: ref, fields: {
+    // The ticker audit is written before the session update, as before.
+    const writes = recordCommandWrites();
+    writeFleetTickerAudit(writes, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
+    return { kind: 'commit', reply: pressDispatch, writes: [...writes.writes, { kind: 'update', reference: ref, fields: {
       pressDispatch,
       fleetTicker,
       ...(turnPhase ? { turnPhase } : {}),
@@ -46930,8 +46968,10 @@ export const dismissPressDispatch = onCall<{
       ),
       serverTime,
     );
-    writeFleetTickerAudit(tx, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
-    return { kind: 'commit', reply: pressDispatch, writes: [{ kind: 'update', reference: ref,
+    // The ticker audit is written before the session update, as before.
+    const writes = recordCommandWrites();
+    writeFleetTickerAudit(writes, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
+    return { kind: 'commit', reply: pressDispatch, writes: [...writes.writes, { kind: 'update', reference: ref,
       fields: { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() } }] };
     };
     const { reply } = fingerprint

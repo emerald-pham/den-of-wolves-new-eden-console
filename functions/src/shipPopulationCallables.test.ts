@@ -247,3 +247,41 @@ it('still refuses a population change to an escaping player with the escape refu
   });
   expect(mock.update).not.toHaveBeenCalled();
 });
+it('replays a population alert dismissal receipt as the previous release (0.5.87) stored it', async () => {
+  // 0.5.87's receipt and replies, captured from this file's harness.
+  const command = { sessionId: 's1', shipId: 'capybara', instanceId: 'gm1', requestId: 'dismiss-population-replay', expectedRevision: 0 };
+  const receiptPath = 'sessions/s1/commandReceipts/dismiss-population-replay';
+  const dismissed = {
+    dismissed: true, actorUid: 'u1', actorRoleId: null, vesselId: 'capybara', turn: 1, phase: 'active', revision: 1,
+    idempotencyKey: 'dismiss-population-replay', auditId: 'dismiss-population-dismiss-population-replay',
+  };
+  const receipt = {
+    fingerprint: { action: 'dismiss-population', sessionId: 's1', requestId: 'dismiss-population-replay', actorUid: 'u1',
+      instanceId: 'gm1', expectedRevision: 0, payload: { shipId: 'capybara' } },
+    result: dismissed, createdAt: 'server-time',
+  };
+  mock.alerts = { capybara: { shipId: 'capybara', population: 15000, targetGmInstanceIds: ['gm1', 'gm2'] } };
+  // A fresh dismissal on this branch stores 0.5.87's receipt, and no audit, beside the same session update.
+  expect(await dismissPopulationAlert.run(request(command))).toEqual(dismissed);
+  expect(mock.set.mock.calls).toEqual([[receiptPath, receipt]]);
+  expect(mock.update.mock.calls).toEqual([['sessions/s1', {
+    populationAlerts: {}, 'vesselActionRevisions.capybara': 1, updatedAt: 'server-time',
+  }]]);
+  expect(mock.audits).toEqual({});
+  // The session as 0.5.87's commit left it: no alert and vessel revision 1, with its stored receipt.
+  mock.alerts = {};
+  mock.receipts = { [receiptPath]: structuredClone(receipt) };
+  const base = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (path: string) => {
+    const snapshot = await base(path) as { exists: boolean; get: (key: string) => unknown };
+    return path === 'sessions/s1'
+      ? { ...snapshot, get: (key: string) => key === 'vesselActionRevisions' ? { capybara: 1 } : snapshot.get(key) }
+      : snapshot;
+  });
+  mock.set.mockClear(); mock.update.mockClear();
+  expect(await dismissPopulationAlert.run(request(command))).toEqual(dismissed);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.receipts).toEqual({ [receiptPath]: receipt });
+  expect(mock.audits).toEqual({});
+});

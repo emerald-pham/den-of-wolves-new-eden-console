@@ -2,7 +2,7 @@ import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { commandError } from './commandErrors';
 import type { CommandFingerprint } from './commandIdempotency';
-import { commandCallerUid, NO_DOMAIN_WRITES, runCommandReceipt, type AdmissionDenial, type CommandReceiptTransaction, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, NO_DOMAIN_WRITES, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { clearHeldTurnAdvancePhase } from './turnInterstitial';
 import { turnPhaseState, turnStateForPhaseContext, updateTurnStateForPhase, type TurnPhase, type TurnState } from './turnZero';
@@ -65,7 +65,7 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
       // A later extension or hold cannot be overwritten by an old clear response.
       const currentResult = (original: Result): Result => ({status:original.status,cycle:original.cycle,pausedAt:original.pausedAt,turnPhase:phase!,
         ...(currentEntity ? {turnState:currentEntity} : {})});
-      const { reply } = await runCommandReceipt(tx as unknown as CommandReceiptTransaction, deps.db, {
+      const { reply } = await runCommandReceipt(tx, deps.db, {
         admission: {
           action: 'clearTurnAdvanceInterstitial',
           actor: { uid, player, now: new Date() },

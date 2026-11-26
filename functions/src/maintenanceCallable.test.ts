@@ -3765,6 +3765,68 @@ it('rejects stale, inactive-window, and non-GM airspace extensions without writi
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+it('keeps the airspace callables\' own refusal wording, code and slug once their checks run on the module', async () => {
+  // #470 (risk review 3, S2): the actor, Wolf-attack hold and cycle checks move
+  // onto the module; players keep the replies they already see.
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:05:00.000Z'));
+  mock.currentTurn = 2;
+  mock.turnPhase = {
+    turn: 2,
+    teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  };
+
+  await expect(beginOpenAirspacePhase.run(request({ sessionId: 's1', expectedTurn: 2 }, null)))
+    .rejects.toMatchObject({ code: 'unauthenticated', message: 'Sign in before joining a session.' });
+  mock.connected = false;
+  await expect(beginOpenAirspacePhase.run(request({ sessionId: 's1', expectedTurn: 2 })))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'Join the session first.' });
+  mock.connected = true;
+  await expect(beginOpenAirspacePhase.run(request({ sessionId: 's1', expectedTurn: 1 })))
+    .rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'The cycle changed. Wait for the live update and try again.',
+      details: { commandError: 'stale-revision' },
+    });
+
+  mock.role = 'player';
+  await expect(extendAirspaceWindow.run(request({
+    sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, window: 'open',
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: 'This GM instance is no longer active.' });
+  mock.role = 'gm';
+  mock.owner = 'someone-else';
+  await expect(extendAirspaceWindow.run(request({
+    sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, window: 'open',
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: 'This GM instance is no longer active.' });
+  mock.owner = 'u1';
+  await expect(extendAirspaceWindow.run(request({
+    sessionId: 's1', instanceId: 'bridge', expectedTurn: 1, window: 'open',
+  }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'The cycle changed. Wait for the live update and try again.',
+    details: { commandError: 'stale-revision' },
+  });
+
+  mock.wolfAttackState = { status: 'declared', airspaceLocked: true };
+  await expect(beginOpenAirspacePhase.run(request({ sessionId: 's1', expectedTurn: 2 })))
+    .rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: 'The Wolf attack is resolving automatically; normal movement remains blocked until server resolution.',
+      details: { commandError: 'invalid-phase' },
+    });
+  await expect(extendAirspaceWindow.run(request({
+    sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, window: 'open',
+  }))).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'Airspace timing remains server-controlled while the Wolf attack resolves automatically.',
+    details: { commandError: 'invalid-phase' },
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('lets only the active GM pause and resume a live turn clock with an audit event', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-09-06T12:02:00.000Z'));
@@ -4280,4 +4342,94 @@ it('records and rolls back successive steps while restoring spent supplies', asy
   }
   expect(read(records['sessions/s1'], 'shipResources.aegis.food')).toBe(20);
   expect(read(records['sessions/s1'], 'maintenanceCycles.aegis')).toMatchObject({ step: 1, revision: 9 });
+});
+
+it('replays a ship maintenance receipt as the previous release (0.5.87) stored it', async () => {
+  // Captured from release 0.5.87: maintenanceRequests/{requestId} keeps its own
+  // fingerprint, spread beside it, the reply under `reply`, and the server
+  // time, entropy and dice drawn before its transaction.
+  const cycle0587 = {
+    step: 1, revision: 1, results: {}, charges: [], refuelled: [], turn: 1, rationBonus: 0,
+    startedAt: '2026-11-26T12:00:00.000Z',
+  };
+  const reply0587 = {
+    ...cycle0587,
+    status: 'committed', requestId: 'maintenance-0587', sessionId: 's1', shipId: 'aegis', action: 'begin',
+    expectedRevision: 0, committedRevision: 1, currentTurn: 1, serverTime: '2026-11-26T12:00:00.000Z',
+    cycle: cycle0587,
+    result: {
+      resources: { ore: 5, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 },
+      damage: { damagedSystemIds: [], destroyed: false }, unrest: 0, population: 2500, cargo: {}, fuelled: {},
+    },
+    actorUid: 'u1', actorRoleId: null, vesselId: 'aegis', phase: 'active',
+    idempotencyKey: 'maintenance-0587', auditId: 'maintenance-maintenance-0587',
+  };
+  const fingerprint0587 = {
+    sessionId: 's1', shipId: 'aegis', actorUid: 'u1', action: 'begin', expectedRevision: 0, instanceId: 'bridge',
+    foodLevel: null, waterLevel: null, consoles: [], refuels: [], productionConsoleId: null, productionMode: null,
+    productionScrap: null, productionOreAmount: null, consoleRoleId: null,
+  };
+  const receiptPath = 'sessions/s1/maintenanceRequests/maintenance-0587';
+  const eventPath = 'sessions/s1/events/maintenance-maintenance-0587';
+  const receipt0587 = {
+    ...fingerprint0587, requestId: 'maintenance-0587', committedRevision: 1, turn: 1, phase: 'active',
+    serverTime: '2026-11-26T12:00:00.000Z', serverEntropy: 0.23283064365386963, serverRolls: [4, 4],
+    eventId: 'maintenance-maintenance-0587', fingerprint: fingerprint0587, reply: reply0587,
+    createdAt: 'server-time',
+  };
+  const event0587 = {
+    sessionId: 's1', actorUid: 'u1', actorRoleId: null, turn: 1, phase: 'active', type: 'maintenance',
+    requestId: 'maintenance-0587', revision: 1, serverTime: '2026-11-26T12:00:00.000Z', visibility: 'member',
+    createdAt: 'server-time', shipId: 'aegis', shipName: 'AEGIS', action: 'begin', results: {},
+  };
+  const undo0587 = {
+    'sessions/s1/maintenanceUndo/aegis': {
+      turn: 1, entries: [{ fields: [{ field: 'maintenanceCycles.aegis', after: cycle0587, before: null, existed: false }] }],
+    },
+  };
+  const session = (): Record<string, unknown> => ({
+    phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'], activeRoleIds: ['wing-commander'],
+    chartId: 'A', chartSelectionLocked: true, maintenanceCycles: {},
+    shipResources: { aegis: { ore: 5, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 } },
+    shipDamage: { aegis: { damagedSystemIds: [], destroyed: false } },
+    shipUnrest: { aegis: 0 }, shipSurvivors: { aegis: 2_500 },
+    shuttleDockings: [], shuttleCargo: {}, shuttleFuelled: {},
+    unrestAlerts: {}, populationAlerts: {}, capybaraEnabled: true, dioneEnabled: true,
+  });
+  const command = { ...data, requestId: 'maintenance-0587' };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-26T12:00:00.000Z'));
+  mock.randomInt.mockImplementation((_min: number, max?: number) => max === 7 ? 4 : 1_000_000_000);
+  const fresh: RaceMaintenance = { session: session(), receipts: {}, undo: {}, events: {}, damageDraws: {} };
+  mock.race = { attempts: 0, ready: Promise.resolve(), release: () => undefined, version: 0, maintenance: fresh };
+  await expect(runMaintenance.run(request(command))).resolves.toEqual(reply0587);
+  expect(fresh.receipts).toEqual({ [receiptPath]: receipt0587 });
+  expect(fresh.events).toEqual({ [eventPath]: event0587 });
+  expect(fresh.undo).toEqual(undo0587);
+  expect(mock.commandReceipts).toEqual({});
+
+  // The store as 0.5.87's commit left it, with its stored receipt, event and undo record.
+  const committed: RaceMaintenance = {
+    session: { ...session(), maintenanceCycles: { aegis: structuredClone(cycle0587) }, updatedAt: 'server-time' },
+    receipts: { [receiptPath]: structuredClone(receipt0587) },
+    undo: structuredClone(undo0587),
+    events: { [eventPath]: structuredClone(event0587) },
+    damageDraws: {},
+  };
+  const before = structuredClone(committed);
+  mock.race = { attempts: 0, ready: Promise.resolve(), release: () => undefined, version: 0, maintenance: committed };
+  mock.set.mockClear();
+  mock.update.mockClear();
+  mock.delete.mockClear();
+  mock.rateLimitSet.mockClear();
+  mock.randomInt.mockClear();
+  vi.setSystemTime(new Date('2026-11-26T12:30:00.000Z'));
+  // 0.5.87's own replay reply: the stored reply, marked replayed, with no new die or rate-limit spend.
+  await expect(runMaintenance.run(request(command))).resolves.toEqual({ ...reply0587, status: 'replayed' });
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(mock.rateLimitSet).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.delete).not.toHaveBeenCalled();
+  expect(committed).toEqual(before);
 });

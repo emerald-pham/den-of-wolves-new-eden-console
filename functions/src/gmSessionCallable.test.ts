@@ -1521,3 +1521,51 @@ describe('casting consumer on released GM renewal and revocation', () => {
     expect(mock.get.mock.calls.length).toBe(before);
   });
 });
+
+it('replays a GM instance kick receipt as the previous release (0.5.87) stored it', async () => {
+  // 0.5.87 wrote this receipt from the release and kick path it shared, captured from this file's harness.
+  const command = { sessionId: 's1', instanceId: 'bridge', targetInstanceId: 'tablet', requestId: 'kick-gm-replay' };
+  const receiptPath = 'sessions/s1/commandReceipts/kick-gm-replay';
+  const fingerprint = {
+    action: 'kick-gm-instance', sessionId: 's1', requestId: 'kick-gm-replay', actorUid: 'u1',
+    instanceId: 'bridge', expectedRevision: null, payload: { targetInstanceId: 'tablet' },
+  };
+  const result = { targetInstanceId: 'tablet' };
+  const tableBeforeKick = () => {
+    mock.documents.clear();
+    session();
+    player('u1', { role: 'gm' });
+    player('u2', { role: 'gm' });
+    instance('bridge', 'u1');
+  };
+  tableBeforeKick();
+  instance('tablet', 'u2', { shipConsoleWriteGrant: { shipId: 'aegis', grantedAt: '2026-11-26T10:00:00.000Z' } });
+  // A fresh kick on this branch stores 0.5.87's receipt and leaves the table as 0.5.87 left it.
+  const beforeKick = new Map([...mock.documents].map(([path, fields]) => [path, JSON.stringify(fields)]));
+  await expect(kickGmInstance.run(request(command))).resolves.toEqual(result);
+  // 0.5.87 changed exactly these documents and removed exactly these.
+  expect([...mock.documents].filter(([path, fields]) => beforeKick.get(path) !== JSON.stringify(fields))
+    .map(([path]) => path)).toEqual(['sessions/s1/players/u2', receiptPath]);
+  expect([...beforeKick.keys()].filter((path) => !mock.documents.has(path)))
+    .toEqual(['sessions/s1/gmInstances/tablet', 'sessions/s1/gmInstances/tablet/private/shipConsoleWriteGrant']);
+  // The harness's server timestamp is a fresh { toMillis } object the test cannot reproduce.
+  expect(read(receiptPath)).toEqual({ fingerprint, result, createdAt: { toMillis: expect.any(Function) } });
+  expect(read('sessions/s1/gmInstances/tablet')).toBeUndefined();
+  expect(read('sessions/s1/gmInstances/tablet/private/shipConsoleWriteGrant')).toBeUndefined();
+  expect(read('sessions/s1/players/u2')).toEqual({
+    uid: 'u2', sessionId: 's1', displayName: 'u2', role: 'player', connected: true, seatId: null,
+  });
+
+  // The table as 0.5.87's commit left it, with its literal receipt.
+  tableBeforeKick();
+  player('u2', { role: 'player' });
+  put(receiptPath, { fingerprint, result, createdAt: { toMillis: () => 1795710520589 } });
+  const stored = JSON.stringify([...mock.documents]);
+  mock.set.mockClear(); mock.update.mockClear(); mock.remove.mockClear(); mock.directUpdate.mockClear();
+  await expect(kickGmInstance.run(request(command))).resolves.toEqual(result);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.remove).not.toHaveBeenCalled();
+  expect(mock.directUpdate).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+});

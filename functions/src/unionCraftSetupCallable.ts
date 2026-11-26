@@ -4,7 +4,7 @@ import { commandError } from './commandErrors';
 import type { CommandFingerprint } from './commandIdempotency';
 import {
   commandCallerUid,
-  runCommandReceipt, type AdmissionDenial, type CommandReceiptTransaction, type CommandStepResult,
+  runCommandReceipt, type AdmissionDenial, type CommandStepResult,
 } from './commandReceipt';
 import { craftStartingManifestForSetup, craftStartingManifestMatches, roleOwnedCraftForRoles,
   roleOwnedCraftManifestForSetup, roleOwnedCraftManifestMatches, shuttleDockingsAreParked,
@@ -69,7 +69,7 @@ export function createUnionCraftStartingHostHandler(deps: Dependencies) {
       ]);
       if (!session.exists) throw new HttpsError('not-found', 'No such session.');
       const storedRevision: unknown = session.get('setupRevision');
-      const { reply } = await runCommandReceipt(tx as unknown as CommandReceiptTransaction, deps.db, {
+      const { reply } = await runCommandReceipt(tx, deps.db, {
         admission: {
           action: 'setUnionCraftStartingHost',
           // The same clock the facilitator lease check reads (Date.now), so its freshness is unchanged.

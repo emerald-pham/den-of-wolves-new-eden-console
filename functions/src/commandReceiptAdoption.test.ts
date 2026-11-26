@@ -26,19 +26,6 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 
 /**
- * #483: actions on the module that still compare a further revision field
- * inline, each an open gap until it declares the field to the module. None is
- * left. The list may only shrink: a listed action that no longer compares inline
- * must leave it.
- */
-const REVISIONS_STILL_INLINE: readonly string[] = [
-];
-
-function pendingRevision(name: string): readonly string[] {
-  return REVISIONS_STILL_INLINE.includes(name) ? ['further revision comparison'] : [];
-}
-
-/**
  * An action whose own subject is what a check pattern reads. fleeDestroyedShip
  * resolves the caller's destroyed-ship escape, so reading that escape state is
  * its domain step; its declared row, not the handler, admits the caller.
@@ -47,7 +34,7 @@ function pendingRevision(name: string): readonly string[] {
  */
 const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
   fleeDestroyedShip: ['escape check'],
-  resolveShipMutiny: ['active-player check', 'escape check', ...pendingRevision('resolveShipMutiny')],
+  resolveShipMutiny: ['active-player check', 'escape check'],
   // #483: these compare a stored reply or saved visit with the request when a
   // retry replays, which is the receipt's own binding, not a revision rule.
   sendScoutTaxiCourier: ['further revision comparison'],
@@ -56,8 +43,6 @@ const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
   // Gorgoneion Missile Array, which shares the row, so the row cannot declare
   // it; `authorize` refuses it for a shuttle source only (#480, risk review 2 S1).
   commitWolfRangeSupportActionChoice: ['escape check'],
-  ...Object.fromEntries(REVISIONS_STILL_INLINE.filter((name) => name !== 'resolveShipMutiny')
-    .map((name) => [name, ['further revision comparison']])),
 };
 
 /**
@@ -110,19 +95,66 @@ const SPLIT_MODULE_FILES: readonly string[] = [
 
 /**
  * Each exported callable in the main callables file, or in a split-out action
- * module, that runs the command-receipt module.
+ * module, that runs the command-receipt module, with a receipt or, for an
+ * action that keeps none, through its receipt-less entry.
  */
 function moduleCallables(): ReadonlyArray<readonly [string, string]> {
-  return ['index.ts', ...SPLIT_MODULE_FILES].flatMap((file) => readFileSync(join(__dirname, file), 'utf8')
-    // Each block ends at the next top-level declaration, so a helper declared
-    // after a callable is not read as part of it.
-    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+  return ['index.ts', ...SPLIT_MODULE_FILES].flatMap((file) => topLevelBlocks(readFileSync(join(__dirname, file), 'utf8'))
     // A call may name its reply type: runCommandReceipt<Reply | StaleReply>(...).
     // A split-out module may export a factory, createXCallable, for callable x.
     .filter((block) => /^export (?:const |function create\w+Callable\()/.test(block) &&
-      /\brunCommandReceipt\s*[<(]/.test(block))
+      RUNS_MODULE.test(block))
     .map((block) => [callableName(block), block] as const));
 }
+
+/** A call into the command-receipt module's envelope, with or without a receipt. */
+const RUNS_MODULE = /\brunCommand(?:Receipt|WithoutReceipt)\s*[<(]/;
+
+/**
+ * A source file's top-level declarations. Each block ends at the next one, so
+ * a helper declared after a callable is not read as part of it.
+ */
+function topLevelBlocks(source: string): readonly string[] {
+  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/);
+}
+
+/** The attack predicate a Wolf-attack hold refuses on. */
+const ATTACK_PREDICATE = /\bwolfAttackBlocksNormalMovement\(|\brequireWolfAttackMovementReleased\(/;
+
+/** A source file's top-level functions that refuse while an attack blocks movement: its hold helpers. */
+function holdHelpers(source: string): readonly string[] {
+  return topLevelBlocks(source)
+    .filter((block) => /^(?:async )?function \w+/.test(block) && ATTACK_PREDICATE.test(block) &&
+      /\bthrow\b|\bprecondition\(/.test(block))
+    .map((block) => /^(?:async )?function (\w+)/.exec(block)![1]!);
+}
+
+/**
+ * The hold helpers a callable calls itself, outside the Wolf-attack exception
+ * predicate it declares to the module (`wolfAttackException:`), which the
+ * module runs as the row's hold.
+ */
+function inlineHoldHelpers(block: string, helpers: readonly string[]): readonly string[] {
+  const own = block.replace(/^\s*wolfAttackException:.*$/gm, '');
+  return helpers.filter((helper) => new RegExp(`\\b${helper}\\(`).test(own));
+}
+
+/** The hold helpers of the files the module-callable scan reads. */
+function moduleHoldHelpers(): readonly string[] {
+  return ['index.ts', ...SPLIT_MODULE_FILES].flatMap((file) => holdHelpers(readFileSync(join(__dirname, file), 'utf8')));
+}
+
+/**
+ * #470: module actions that call a hold helper themselves, beside the exception
+ * predicate the module runs, each with why. Neither refuses anything the
+ * declared predicate admits on a new command.
+ */
+const HOLD_HELPER_CALLED_BY_DESIGN: Readonly<Record<string, string>> = {
+  sendScoutTaxiCourier: 'a replay re-checks the hold before re-running its saved plan, as its receipt binding ' +
+    'always did; a new command meets it as the declared exception',
+  resolveWolfAttackAftermath: 'carried Scrap from a replaced attack checks the hold after its custody, as before; ' +
+    'its row is a named exception whose predicate admits it',
+};
 
 /** The callable an exported block declares: its constant, or the callable its factory makes. */
 function callableName(block: string): string {
@@ -163,6 +195,15 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   // #480's population alert dismissal and fleet group notes.
   'population alert dismissal': ['dismissPopulationAlert'],
   'fleet group notes': ['sendFleetGroupMessage'],
+};
+
+/**
+ * #470 (risk review 3, S2): actions that keep no command receipt and run on the
+ * module's receipt-less entry, so their declared actor, Wolf-attack hold and
+ * revision rule are enforced there rather than inline.
+ */
+const RECEIPTLESS_ON_MODULE: Readonly<Record<string, readonly string[]>> = {
+  'airspace phase and window': ['beginOpenAirspacePhase', 'extendAirspaceWindow'],
 };
 
 /**
@@ -222,8 +263,7 @@ const EXCEPTION_SUPPORT: Readonly<Record<string, string>> = {
 
 /** Each top-level declaration of a source file, by the name it declares. */
 function namedBlocks(file: string): ReadonlyArray<readonly [string, string]> {
-  return readFileSync(join(__dirname, file), 'utf8')
-    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+  return topLevelBlocks(readFileSync(join(__dirname, file), 'utf8'))
     .map((block) => [
       /^(?:export )?(?:const|let|function|async function|type|interface|class) (\w+)/.exec(block)?.[1] ?? '?', block,
     ] as const);
@@ -238,9 +278,7 @@ const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
 
 /** One top-level declaration of a file, up to the next one. */
 function declarationBlock(file: string, start: string): string | undefined {
-  return readFileSync(join(__dirname, file), 'utf8')
-    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
-    .find((block) => block.startsWith(start));
+  return topLevelBlocks(readFileSync(join(__dirname, file), 'utf8')).find((block) => block.startsWith(start));
 }
 
 /**
@@ -327,21 +365,94 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
   .filter(([check]) => check === 'receipt reference' || check === 'receipt replay');
 
 /**
- * #483: every action on the module returns its domain step's writes for the
- * module to apply with the receipt and audit, instead of writing to the
- * transaction itself. These still write it directly, or return no writes while
- * a helper writes for them; each is an open gap. The list may only shrink: a
- * listed action that no longer does either must leave it.
- */
-const STEP_WRITES_STILL_DIRECT: readonly string[] = [
-];
-
-/**
  * A step that writes the transaction itself (a split-out module may name it
  * `transaction`), or commits `writes: []` while a helper writes for it. A
  * commit that genuinely changes nothing returns `NO_DOMAIN_WRITES`.
  */
 const DIRECT_TRANSACTION_WRITE = /\b(?:tx|transaction)\.(?:set|update|delete|create)\(|\bwrites: \[\]/;
+
+/** The text between a call or declaration's opening parenthesis at `open` and its matching close. */
+function parenthesized(source: string, open: number): string | undefined {
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === '(' || char === '{' || char === '[') depth += 1;
+    else if (char === ')' || char === '}' || char === ']') {
+      depth -= 1;
+      if (depth === 0) return source.slice(open + 1, index);
+    }
+  }
+  return undefined;
+}
+
+/** A parameter or argument list split at its top-level commas. */
+function topLevelItems(list: string): readonly string[] {
+  const items: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < list.length; index += 1) {
+    const char = list[index];
+    if (char === '(' || char === '{' || char === '[' || char === '<') depth += 1;
+    else if (char === ')' || char === '}' || char === ']' || (char === '>' && list[index - 1] !== '=')) depth -= 1;
+    else if (char === ',' && depth === 0) {
+      items.push(list.slice(start, index));
+      start = index + 1;
+    }
+  }
+  if (list.slice(start).trim()) items.push(list.slice(start));
+  return items.map((item) => item.trim());
+}
+
+/** A domain-writer parameter's position, and how a call hands it a writer. */
+type WriterParameter = readonly [index: number, kind: 'writer' | 'defaults-to-tx' | 'object'];
+
+/**
+ * The domain-writer helpers of a source: each top-level function that takes a
+ * `DomainWriter`, with the positions of those parameters and whether the
+ * writer defaults to the transaction.
+ */
+function domainWriterHelpers(source: string): ReadonlyMap<string, readonly WriterParameter[]> {
+  const helpers = new Map<string, readonly WriterParameter[]>();
+  for (const block of topLevelBlocks(source)) {
+    const name = /^(?:async )?function (\w+)/.exec(block)?.[1];
+    if (!name) continue;
+    const params = parenthesized(block, block.indexOf('('));
+    if (params === undefined || !/\bDomainWriter\b/.test(params)) continue;
+    helpers.set(name, topLevelItems(params).flatMap((param, index): WriterParameter[] => {
+      if (/^\w+\??:\s*DomainWriter\s*=\s*(?:tx|transaction)$/.test(param)) return [[index, 'defaults-to-tx']];
+      if (/^\w+\??:\s*DomainWriter$/.test(param)) return [[index, 'writer']];
+      return /\bDomainWriter\b/.test(param) ? [[index, 'object']] : [];
+    }));
+  }
+  return helpers;
+}
+
+const TRANSACTION = /^(?:tx|transaction)$/;
+
+/**
+ * The domain-writer helpers a callable hands its transaction as the writer,
+ * so the helper writes the transaction for it instead of returning its writes.
+ */
+function helperTransactionWrites(
+  block: string,
+  helpers: ReadonlyMap<string, readonly WriterParameter[]>,
+): readonly string[] {
+  const found = new Set<string>();
+  for (const [helper, writers] of helpers) {
+    const call = new RegExp(`\\b${helper}\\(`, 'g');
+    for (let match = call.exec(block); match; match = call.exec(block)) {
+      const args = parenthesized(block, match.index + helper.length);
+      if (args === undefined) continue;
+      const items = topLevelItems(args);
+      if (writers.some(([index, kind]) => kind === 'object'
+        ? /\b\w+:\s*(?:tx|transaction)\b/.test(items[index] ?? '')
+        : items[index] === undefined ? kind === 'defaults-to-tx' : TRANSACTION.test(items[index]!))) {
+        found.add(helper);
+      }
+    }
+  }
+  return [...found];
+}
 
 /** Every action on the module: the main file, its split-out modules and its split-out handlers. */
 function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
@@ -350,25 +461,17 @@ function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
 }
 
 /**
- * #483: the main-file declarations that still refuse a legacy unbound record
- * by hand (`rejectLegacyEventReplay`) instead of declaring it to the module
- * (`unboundRecords`) or its legacy request-id handling. Each is an open gap;
- * none is left. The Admiral directive, President action and political capital
- * events are keyed by the revision they commit, not the request id, so they are
- * declared as `revisionKeyedUnboundRecords`: an ordinary stale request still
- * hears its stale reply first. The list may only shrink: a listed declaration
- * that no longer refuses by hand must leave it.
+ * #483: a legacy unbound record is declared to the module (`unboundRecords`,
+ * or `revisionKeyedUnboundRecords` for a record keyed by the revision it
+ * commits) or its legacy request-id handling, never refused by hand.
  */
-const LEGACY_EVENT_STILL_INLINE: readonly string[] = [
-];
-
 const HAND_LEGACY_REFUSAL = /\brejectLegacyEventReplay\(/;
 
-/** Main-file declarations, other than the helper itself, that refuse a legacy record by hand. */
-function handLegacyRefusals(): readonly string[] {
-  return namedBlocks('index.ts')
-    .filter(([name, block]) => name !== 'rejectLegacyEventReplay' && HAND_LEGACY_REFUSAL.test(block))
-    .map(([name]) => name);
+/** The top-level declarations of a source that refuse a legacy record by hand. */
+function handLegacyRefusals(source: string): readonly string[] {
+  return topLevelBlocks(source)
+    .filter((block) => HAND_LEGACY_REFUSAL.test(block))
+    .map((block) => /^(?:export )?(?:const|let|function|async function|type|interface|class) (\w+)/.exec(block)?.[1] ?? '?');
 }
 
 /**
@@ -393,10 +496,71 @@ describe('command-receipt module adoption', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('keeps on the open revision list only actions that still compare a revision inline', () => {
-    const revision = INLINE_ADMISSION_CHECK.find(([check]) => check === 'further revision comparison')![1];
+  it('leaves no Wolf-attack hold helper called inline in those actions, except the reasoned ones', () => {
+    const helpers = moduleHoldHelpers();
+    // Guards the scan: the courier's hold helper must be found.
+    expect(helpers).toContain('requireScoutTaxiCourierAttackReleased');
+    const offenders = moduleCallables()
+      .filter(([name, block]) => !(name in HOLD_HELPER_CALLED_BY_DESIGN) && inlineHoldHelpers(block, helpers).length > 0)
+      .map(([name, block]) => `${name}: ${inlineHoldHelpers(block, helpers).join(', ')}`);
+    expect(offenders).toEqual([]);
     const blocks = new Map(moduleCallables());
-    expect(REVISIONS_STILL_INLINE.filter((name) => !revision.test(blocks.get(name) ?? ''))).toEqual([]);
+    expect(Object.keys(HOLD_HELPER_CALLED_BY_DESIGN)
+      .filter((name) => inlineHoldHelpers(blocks.get(name) ?? '', helpers).length === 0)).toEqual([]);
+  });
+
+  it('finds a hold helper a callable calls itself, but not one it declares as its exception', () => {
+    const source = [
+      'function requireCalmSkies(attack: unknown): void {',
+      "  if (wolfAttackBlocksNormalMovement(attack)) throw new HttpsError('failed-precondition', 'Wait.');",
+      '}',
+      'function keepSkiesClosed(phase: Phase, attack: unknown): Phase {',
+      '  return wolfAttackBlocksNormalMovement(attack) ? { ...phase, closed: true } : phase;',
+      '}',
+      'export const fixtureAction = onCall(async () => {',
+      '  return runCommandWithoutReceipt(tx, db, {',
+      '    admission: {',
+      '      wolfAttackException: (state) => requireCalmSkies(state),',
+      '    },',
+      '  });',
+      '});',
+    ].join('\n');
+    const helpers = holdHelpers(source);
+    expect(helpers).toEqual(['requireCalmSkies']);
+    const callable = topLevelBlocks(source).find((block) => block.startsWith('export const fixtureAction'))!;
+    expect(RUNS_MODULE.test(callable)).toBe(true);
+    expect(inlineHoldHelpers(callable, helpers)).toEqual([]);
+    const inline = callable.replace('  return runCommandWithoutReceipt', '  requireCalmSkies(attack);\n  return runCommandWithoutReceipt');
+    expect(inlineHoldHelpers(inline, helpers)).toEqual(['requireCalmSkies']);
+  });
+
+  it.each(Object.entries(RECEIPTLESS_ON_MODULE))('the receipt-less %s family runs on the module', (_family, names) => {
+    const onModule = new Set(moduleCallables().map(([name]) => name));
+    const offenders = names.flatMap((name) => {
+      const block = callableBlock(name);
+      if (!block) return [`${name}: not exported`];
+      return [
+        ...(name in ACTION_ADMISSION ? [] : [`${name}: no admission row`]),
+        ...(/\brunCommandWithoutReceipt\(/.test(block) && onModule.has(name) ? [] : [`${name}: does not run the module`]),
+        ...[...HAND_WRITTEN_ENVELOPE, ...INLINE_ADMISSION_CHECK]
+          .filter(([check, pattern]) => pattern.test(block) && !DOMAIN_READS[name]?.includes(check))
+          .map(([check]) => `${name}: ${check}`),
+        ...(HAND_ACTOR_PREDICATE.test(block) ? [`${name}: hand uid or active-player predicate`] : []),
+      ];
+    });
+    expect(offenders).toEqual([]);
+  });
+
+  it('finds no action on the module comparing a further revision field inline, and would find one', () => {
+    // #483: every further revision field is declared to the module, which compares it.
+    const revision = INLINE_ADMISSION_CHECK.find(([check]) => check === 'further revision comparison')![1];
+    expect(moduleCallables()
+      .filter(([name, block]) => revision.test(block) && !DOMAIN_READS[name]?.includes('further revision comparison'))
+      .map(([name]) => name)).toEqual([]);
+    expect(revision.test('if (data.expectedControlRevision !== control.revision) throw stale();')).toBe(true);
+    expect(revision.test('if (control.revision !== data.expectedNavigationRevision) throw stale();')).toBe(true);
+    // Parsing whether an optional field was sent is not a comparison.
+    expect(revision.test('if (data.expectedControlRevision !== undefined) parse(data);')).toBe(false);
   });
 
   it('lists, without growing, the declared module actions whose holder or actor check runs after the receipt', () => {
@@ -462,15 +626,54 @@ describe('command-receipt module adoption', () => {
   });
 
   it('returns every action\'s step writes to the module, never writing the transaction directly', () => {
+    // #483: every action on the module returns its step writes; none is left writing directly.
     const offenders = allModuleCallables()
-      .filter(([name, block]) => DIRECT_TRANSACTION_WRITE.test(block) && !STEP_WRITES_STILL_DIRECT.includes(name))
+      .filter(([, block]) => DIRECT_TRANSACTION_WRITE.test(block))
       .map(([name]) => `${name}: writes the transaction directly`);
     expect(offenders).toEqual([]);
   });
 
-  it('keeps on the open step-writes list only actions that still write the transaction directly', () => {
-    const blocks = new Map(allModuleCallables());
-    expect(STEP_WRITES_STILL_DIRECT.filter((name) => !DIRECT_TRANSACTION_WRITE.test(blocks.get(name) ?? ''))).toEqual([]);
+  it('hands no domain-writer helper the transaction from any action on the module', () => {
+    const helpers = domainWriterHelpers(readFileSync(join(__dirname, 'index.ts'), 'utf8'));
+    // Guards the scan: the shared Press log writer must be found.
+    expect(helpers.get('writePressLogEvent')).toEqual([[0, 'writer']]);
+    const offenders = allModuleCallables().flatMap(([name, block]) =>
+      helperTransactionWrites(block, helpers).map((helper) => `${name}: ${helper}`));
+    expect(offenders).toEqual([]);
+  });
+
+  it('finds a domain-writer helper handed the transaction, but not one handed recorded writes', () => {
+    const source = [
+      'function writeLog(writer: DomainWriter, sessionId: string): void {',
+      "  writer.set(db.doc(`sessions/${sessionId}/events/log`), {});",
+      '}',
+      'async function reconcileSeats(tx: Transaction, ids: readonly string[], writer: DomainWriter = tx): Promise<void> {',
+      '  writer.delete(db.doc(ids[0]!));',
+      '}',
+      'function moveCraft(input: { readonly writer: DomainWriter; readonly id: string }): void {',
+      '  input.writer.delete(db.doc(input.id));',
+      '}',
+    ].join('\n');
+    const helpers = domainWriterHelpers(source);
+    expect([...helpers.keys()]).toEqual(['writeLog', 'reconcileSeats', 'moveCraft']);
+    const recorded = 'writeLog(writes, id); await reconcileSeats(tx, ids, writes); moveCraft({ writer: writes, id });';
+    expect(helperTransactionWrites(recorded, helpers)).toEqual([]);
+    const direct = 'writeLog(tx, id); await reconcileSeats(tx, ids); moveCraft({ writer: transaction, id });';
+    expect(helperTransactionWrites(direct, helpers)).toEqual(['writeLog', 'reconcileSeats', 'moveCraft']);
+  });
+
+  it('finds a step that writes the transaction itself or hides its writes, but not returned writes', () => {
+    for (const direct of [
+      'tx.update(sessionRef, { turnPhase });',
+      'transaction.set(eventRef, event);',
+      'tx.create(receiptRef, fields);',
+      "return { kind: 'commit', reply, writes: [] };",
+    ]) expect(DIRECT_TRANSACTION_WRITE.test(direct)).toBe(true);
+    for (const returned of [
+      'writes.update(sessionRef, { turnPhase });',
+      "return { kind: 'commit', reply, writes: NO_DOMAIN_WRITES };",
+      "return { kind: 'commit', reply, writes: [{ kind: 'update', reference: sessionRef, fields }] };",
+    ]) expect(DIRECT_TRANSACTION_WRITE.test(returned)).toBe(false);
   });
 
   it('calls no hand uid or active-player predicate from any callable on the module', () => {
@@ -478,10 +681,14 @@ describe('command-receipt module adoption', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('refuses a legacy unbound record by hand only where the open list says so', () => {
-    const found = handLegacyRefusals();
-    expect(found.filter((name) => !LEGACY_EVENT_STILL_INLINE.includes(name))).toEqual([]);
-    expect(LEGACY_EVENT_STILL_INLINE.filter((name) => !found.includes(name))).toEqual([]);
+  it('refuses no legacy unbound record by hand in the main callables file, and would find one', () => {
+    expect(handLegacyRefusals(readFileSync(join(__dirname, 'index.ts'), 'utf8'))).toEqual([]);
+    const fixture = [
+      'export const fixtureAction = onCall(async () => {',
+      "  await rejectLegacyEventReplay(tx, eventRef, 'fixture');",
+      '});',
+    ].join('\n');
+    expect(handLegacyRefusals(fixture)).toEqual(['fixtureAction']);
   });
 
   it('answers each listed preflight retry through the module, with no hand-written receipt replay', () => {
