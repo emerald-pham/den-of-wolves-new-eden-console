@@ -28614,7 +28614,7 @@ function aegisWolfRangeConsoleAdmission(
     ...boundConsoleAdmission(uid, player, roleId, roleId === 'executive-officer'
       ? 'The active AEGIS Executive Officer console is required.'
       : 'The active AEGIS Wing Commander console is required.'),
-    // Its row refuses an escaping player before this runs.
+    // After the console: a pending replacement, then an escaping player, then the berth, as before.
     authorize: () => requireAegisAttackBerth(tx, sessionId, player, uid),
   };
 }
@@ -31931,7 +31931,7 @@ export const commitWolfEscortRangeActionChoice = onCall<{
           ? boundConsoleAdmission(uid, player, 'dione-engineer', 'The active Dione Engineer console is required.')
           : boundConsoleAdmission(uid, player, 'refinery-124-pdf-colonel', 'The active P.D.F. Colonel console is required.')),
         authorize: async () => {
-          requirePlayerReplacementSettled(player);
+          requireConsoleCrewSettled(player);
           const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
           requireWolfEscortOwnerAuthority(session, player, uid, group, sourceId);
         },
@@ -34811,7 +34811,7 @@ export const passWolfFighterLaunchChoice = onCall<{
             : 'The active Dione Engineer console is required.'),
         // The berth, phase, host and launch view stay before the receipt, so a replay is refused as before.
         authorize: async () => {
-          requirePlayerReplacementSettled(player);
+          requireConsoleCrewSettled(player);
           const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
           if (aegisWing) {
             requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
