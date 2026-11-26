@@ -60,6 +60,7 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'dice rolls': ['rollDice'],
   'setup and start': ['confirmSetup', 'startGame'],
   'away-mission card deal': ['dealPrivateInitialCards'],
+  'cycle advance': ['advanceTurn'],
   seats: ['claimSeat', 'releaseSeat'],
   'facilitator responsibility': ['setFacilitatorResponsibility'],
   // #480's loyalty assignment, moved with the other older-receipt actions.
