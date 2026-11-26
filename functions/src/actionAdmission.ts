@@ -739,9 +739,10 @@ export const ACTION_ADMISSION = {
       'finalized, unconsumed prior attack, so it cannot overlap a live attack.' },
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'Live instance checked in preflight and again in the transaction; ' +
-      'expensive-callable rate limit; airspace must be lifted, not paused and before its deadline; ' +
-      'expectedRevision is the preparation revision.',
+    callSite: 'Live instance (the declared facilitator path) checked before the preflight replay, ' +
+      'again after the expensive-callable rate limit, and in the transaction; airspace must be ' +
+      'lifted, not paused and before its deadline; expectedRevision is the preparation revision, ' +
+      'compared by validateWolfAttackDeclaration in its own order (a stale view throws, nothing stored).',
   },
   declinePermissionedDismantling: {
     actor: [['active-player', 'player-role', 'not-escaping']],

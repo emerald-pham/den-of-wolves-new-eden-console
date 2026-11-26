@@ -5581,24 +5581,6 @@ async function rejectForeignLegacyM1Command(
   }
 }
 
-async function rejectForeignLegacyM1CommandBeforeReplay(
-  sessionId: string,
-  requestId: string,
-  label: string,
-  allowedPaths: readonly string[],
-): Promise<void> {
-  const allowed = new Set(allowedPaths);
-  const refs = legacyM1CommandRefs(sessionId, requestId);
-  const snapshots = await Promise.all(refs.map((ref) => ref.get()));
-  if (snapshots.some((snapshot, index) => snapshot.exists && !allowed.has(refs[index]!.path))) {
-    throw commandError(
-      'failed-precondition',
-      `This ${label} request id is already bound to a legacy command. ${REQUEST_RECOVERY_GUIDANCE}`,
-      'conflict',
-    );
-  }
-}
-
 function rejectLegacyEventReplay(label: string): never {
   throw commandError(
     'failed-precondition',
@@ -25056,7 +25038,6 @@ export const declareWolfAttack = onCall<{
   const audienceRef = db.doc(`sessions/${declaration.sessionId}/wolfAttackAudience/current`);
   const pdfEscortWingRef = db.doc(`sessions/${declaration.sessionId}/serverState/pdfEscortWing`);
   const auditRef = db.doc(`sessions/${declaration.sessionId}/wolfAttackState/current/audit/${declaration.requestId}`);
-  const receiptRef = commandReceiptRef(declaration.sessionId, declaration.requestId);
   const eventRef = db.doc(`sessions/${declaration.sessionId}/events/wolf-attack-${declaration.requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'declare-wolf-attack',
@@ -25068,38 +25049,56 @@ export const declareWolfAttack = onCall<{
     payload: {},
   };
 
+  // The declaration's envelope: the live facilitator, then a foreign legacy
+  // request id, then the receipt. `inputs` validates the declaration and is
+  // read only inside the command transaction.
+  const declarationCommand = (
+    player: DocumentSnapshot,
+    instance: DocumentSnapshot,
+    inputs?: () => WolfAttackDeclarationInputs,
+  ) => ({
+    admission: {
+      action: 'declareWolfAttack' as const,
+      actor: { uid, player, facilitatorInstance: instance, now: new Date(Date.now()) },
+      denialWording: FACILITATOR_INSTANCE_WORDING,
+      // The declaration's own validation compares the preparation revision,
+      // in its own order, before this rule reads the validated revision.
+      revision: {
+        get current() { return inputs ? inputs().preparation.revision : declaration.expectedRevision; },
+        stale: (): never => { throw new Error('The declaration validation compares the preparation revision.'); },
+      },
+      // The declaration's own validation refuses an overlapping attack.
+      wolfAttackException: () => undefined,
+    },
+    fingerprint,
+    label: 'Wolf attack declaration',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isWolfAttackDeclarationResult,
+    legacyRequestIds: { allowedPaths: [eventRef.path] },
+  });
+
   // Check membership and the request receipt before charging the fleet-wide
   // scans used to validate and snapshot the declaration.
-  const [preflightAuthSession, preflightAuthPlayer, preflightAuthInstance, preflightAuthReceipt] = await Promise.all([
-    sessionRef.get(), playerRef.get(), instanceRef.get(), receiptRef.get(),
+  const [preflightAuthSession, preflightAuthPlayer, preflightAuthInstance] = await Promise.all([
+    sessionRef.get(), playerRef.get(), instanceRef.get(),
   ]);
   if (!preflightAuthSession.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isLiveGmInstance(preflightAuthInstance, preflightAuthPlayer, uid)) {
-    throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-  }
-  await rejectForeignLegacyM1CommandBeforeReplay(
-    declaration.sessionId, declaration.requestId, 'Wolf attack declaration', [eventRef.path],
-  );
-  const receiptReplay = replayBoundCommand(
-    preflightAuthReceipt, fingerprint, isWolfAttackDeclarationResult, 'Wolf attack declaration',
-  );
-  if (receiptReplay) return receiptReplay;
+  const receiptReplay = await replayCommandReceipt(plainReads, db,
+    declarationCommand(preflightAuthPlayer, preflightAuthInstance));
+  if (receiptReplay) return receiptReplay.reply;
   await enforceExpensiveCallableRateLimit(db, {
     callableName: 'declareWolfAttack', sessionId: declaration.sessionId, uid,
   });
 
   const [preflightSession, preflightPlayer, preflightInstance, preflightPreparation,
-    preflightWindow, preflightNavigation, preflightState, preflightReceipt,
+    preflightWindow, preflightNavigation, preflightState,
     preflightAudit, preflightEvent, preflightFleetGroups, preflightPlayers,
     preflightDepartures, preflightTransitChains] = await Promise.all([
     sessionRef.get(), playerRef.get(), instanceRef.get(), preparationRef.get(),
-    windowRef.get(), navigationRef.get(), stateRef.get(), receiptRef.get(), auditRef.get(), eventRef.get(),
+    windowRef.get(), navigationRef.get(), stateRef.get(), auditRef.get(), eventRef.get(),
     fleetGroupsRef.get(), playersRef.get(), departuresRef.get(), transitChainsRef.get(),
   ]);
   if (!preflightSession.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isLiveGmInstance(preflightInstance, preflightPlayer, uid)) {
-    throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-  }
   const preflightCarryoverRefs = wolfAttackCarryoverDocumentRefs(declaration.sessionId, preflightState);
   const [preflightFinalizationAudit, preflightArchive] = preflightCarryoverRefs
     ? await Promise.all([preflightCarryoverRefs.finalizationAudit.get(), preflightCarryoverRefs.archive.get()])
@@ -25112,13 +25111,10 @@ export const declareWolfAttack = onCall<{
   const [preflightThreatSchedule, preflightThreatPressure] = preflightThreatRefs
     ? await Promise.all([preflightThreatRefs.schedule.get(), preflightThreatRefs.pressure.get()])
     : [undefined, undefined];
-  await rejectForeignLegacyM1CommandBeforeReplay(
-    declaration.sessionId, declaration.requestId, 'Wolf attack declaration', [eventRef.path],
-  );
-  const preflightReplay = replayBoundCommand(
-    preflightReceipt, fingerprint, isWolfAttackDeclarationResult, 'Wolf attack declaration',
-  );
-  if (preflightReplay) return preflightReplay;
+  // A declaration another request committed after the rate limit still replays.
+  const preflightReplay = await replayCommandReceipt(plainReads, db,
+    declarationCommand(preflightPlayer, preflightInstance));
+  if (preflightReplay) return preflightReplay.reply;
   const declaredAt = new Date().toISOString();
   const preflight = validateWolfAttackDeclaration(
     preflightSession, preflightPlayer, preflightInstance, preflightPreparation,
@@ -25168,9 +25164,9 @@ export const declareWolfAttack = onCall<{
 
   return db.runTransaction(async tx => {
     const [session, player, instance, preparation, window, navigation,
-      state, pdfEscortWingState, receipt, audit, event, fleetGroups, players, departures, transitChains] = await Promise.all([
+      state, pdfEscortWingState, audit, event, fleetGroups, players, departures, transitChains] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(preparationRef),
-      tx.get(windowRef), tx.get(navigationRef), tx.get(stateRef), tx.get(pdfEscortWingRef), tx.get(receiptRef),
+      tx.get(windowRef), tx.get(navigationRef), tx.get(stateRef), tx.get(pdfEscortWingRef),
       tx.get(auditRef), tx.get(eventRef), tx.get(fleetGroupsRef), tx.get(playersRef),
       tx.get(departuresRef), tx.get(transitChainsRef),
     ]);
@@ -25188,246 +25184,255 @@ export const declareWolfAttack = onCall<{
     const [threatSchedule, threatPressure] = threatSourceRefs
       ? await Promise.all([tx.get(threatSourceRefs.schedule), tx.get(threatSourceRefs.pressure)])
       : [undefined, undefined];
-    await rejectForeignLegacyM1Command(
-      tx, declaration.sessionId, declaration.requestId, 'Wolf attack declaration', [eventRef.path],
-    );
-    const replay = replayBoundCommand(receipt, fingerprint, isWolfAttackDeclarationResult, 'Wolf attack declaration');
-    if (replay) return replay;
-    if (!isLiveGmInstance(instance, player, uid)) {
-      throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-    }
-    const inputs = validateWolfAttackDeclaration(
-      session, player, instance, preparation, window, commanderLedger, state, finalizationAudit, archive,
-      threatSchedule, threatPressure, event, audit,
-      fleetGroups, departures, transitChains, uid, declaration.expectedRevision, declaredAt,
-      declaration.requestId,
-    );
-    const pursuit = wolfAttackPursuitSnapshot(session, navigation, fleetGroups, players, inputs.targetGroupId);
-    requirePreparationForSelectedAttack(
-      inputs.preparation, inputs.window, pursuit,
-      inputs.preparation.compositionKind === 'p-station-repeat' &&
-        inputs.attackNumber > 1 && inputs.pStationSequence !== undefined,
-    );
-    if (inputs.commanderCycleAttack) {
-      requireWolfCommanderCycleDialForPursuit(inputs.commanderCycleAttack, pursuit);
-      requireCurrentAssignedWolfCommander(inputs.commanderCycleAttack, players);
-    }
-    const forceFieldChoice = wolfForceFieldChoiceAtDeclaration(
-      session, players, fleetGroups, inputs.targetRing, inputs.phase.turn, 1, declaredAt,
-    );
-    if (inputs.phase.turn !== preflight.phase.turn ||
-        inputs.phase.openAirspaceEndsAt !== preflight.phase.openAirspaceEndsAt ||
-        inputs.window.revision !== preflight.window.revision ||
-        inputs.preparation.revision !== preflight.preparation.revision ||
-        inputs.attackNumber !== preflight.attackNumber ||
-        inputs.previousAttackId !== preflight.previousAttackId ||
-        inputs.targetGroupId !== preflight.targetGroupId ||
-        JSON.stringify(inputs.targetGroupVesselIds) !== JSON.stringify(preflight.targetGroupVesselIds) ||
-        JSON.stringify(inputs.carryover) !== JSON.stringify(preflight.carryover) ||
-        !sameWolfFinalizationValue(inputs.pStationRepeatContext, preflight.pStationRepeatContext) ||
-        !sameWolfCommanderCycleAttackMarker(inputs.commanderCycleAttack, preflight.commanderCycleAttack) ||
-        wolfAttackPursuitFingerprint(pursuit) !== wolfAttackPursuitFingerprint(preflightPursuit) ||
-        JSON.stringify(inputs.parkingDecisions) !== JSON.stringify(preflight.parkingDecisions) ||
-        JSON.stringify(inputs.parkedShuttleDockings) !== JSON.stringify(preflight.parkedShuttleDockings) ||
-        inputs.transitChainFingerprint !== preflight.transitChainFingerprint ||
-        JSON.stringify(inputs.targetRing) !== JSON.stringify(preflight.targetRing) ||
-        JSON.stringify(forceFieldChoice) !== JSON.stringify(preflightForceFieldChoice)) {
-      throw commandError(
-        'failed-precondition',
-        'The live attack authority or preparation changed while the declaration was being committed.',
-        'stale-revision',
-      );
-    }
+    let validated: WolfAttackDeclarationInputs | undefined;
+    const declared = () => {
+      if (!validated) throw new Error('The declaration is validated before its revision is read.');
+      return validated;
+    };
+    const command = declarationCommand(player, instance, declared);
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...command,
+      admission: {
+        ...command.admission,
+        preconditions: () => {
+          validated = validateWolfAttackDeclaration(
+            session, player, instance, preparation, window, commanderLedger, state, finalizationAudit, archive,
+            threatSchedule, threatPressure, event, audit,
+            fleetGroups, departures, transitChains, uid, declaration.expectedRevision, declaredAt,
+            declaration.requestId,
+          );
+        },
+      },
+      step: (): CommandStepResult<WolfAttackDeclarationResult> => {
+        const inputs = declared();
+        const pursuit = wolfAttackPursuitSnapshot(session, navigation, fleetGroups, players, inputs.targetGroupId);
+        requirePreparationForSelectedAttack(
+          inputs.preparation, inputs.window, pursuit,
+          inputs.preparation.compositionKind === 'p-station-repeat' &&
+            inputs.attackNumber > 1 && inputs.pStationSequence !== undefined,
+        );
+        if (inputs.commanderCycleAttack) {
+          requireWolfCommanderCycleDialForPursuit(inputs.commanderCycleAttack, pursuit);
+          requireCurrentAssignedWolfCommander(inputs.commanderCycleAttack, players);
+        }
+        const forceFieldChoice = wolfForceFieldChoiceAtDeclaration(
+          session, players, fleetGroups, inputs.targetRing, inputs.phase.turn, 1, declaredAt,
+        );
+        if (inputs.phase.turn !== preflight.phase.turn ||
+            inputs.phase.openAirspaceEndsAt !== preflight.phase.openAirspaceEndsAt ||
+            inputs.window.revision !== preflight.window.revision ||
+            inputs.preparation.revision !== preflight.preparation.revision ||
+            inputs.attackNumber !== preflight.attackNumber ||
+            inputs.previousAttackId !== preflight.previousAttackId ||
+            inputs.targetGroupId !== preflight.targetGroupId ||
+            JSON.stringify(inputs.targetGroupVesselIds) !== JSON.stringify(preflight.targetGroupVesselIds) ||
+            JSON.stringify(inputs.carryover) !== JSON.stringify(preflight.carryover) ||
+            !sameWolfFinalizationValue(inputs.pStationRepeatContext, preflight.pStationRepeatContext) ||
+            !sameWolfCommanderCycleAttackMarker(inputs.commanderCycleAttack, preflight.commanderCycleAttack) ||
+            wolfAttackPursuitFingerprint(pursuit) !== wolfAttackPursuitFingerprint(preflightPursuit) ||
+            JSON.stringify(inputs.parkingDecisions) !== JSON.stringify(preflight.parkingDecisions) ||
+            JSON.stringify(inputs.parkedShuttleDockings) !== JSON.stringify(preflight.parkedShuttleDockings) ||
+            inputs.transitChainFingerprint !== preflight.transitChainFingerprint ||
+            JSON.stringify(inputs.targetRing) !== JSON.stringify(preflight.targetRing) ||
+            JSON.stringify(forceFieldChoice) !== JSON.stringify(preflightForceFieldChoice)) {
+          throw commandError(
+            'failed-precondition',
+            'The live attack authority or preparation changed while the declaration was being committed.',
+            'stale-revision',
+          );
+        }
 
-    const lockedPhase = {
-      ...inputs.phase,
-      airspace: { ...inputs.phase.airspace, state: 'restricted' as const, tickerActive: true },
-    };
-    const turnState = phaseTransitionTurnState(session, lockedPhase);
-    const currentMaliadesState = parseMaliadesState(session.get('maliadesState'));
-    if (!currentMaliadesState) {
-      throw commandError(
-        'failed-precondition',
-        'The authoritative Maliades durability state is malformed; the Wolf attack cannot begin.',
-        'conflict',
-      );
-    }
-    let nextMaliadesState: ReturnType<typeof beginMaliadesAttack>;
-    try {
-      nextMaliadesState = beginMaliadesAttack(currentMaliadesState, {
-        expectedRevision: currentMaliadesState.revision,
-        attackId: announcementId,
-        attackCycle: inputs.phase.turn,
-      });
-    } catch (error) {
-      throw commandError(
-        'failed-precondition',
-        error instanceof Error ? error.message : 'The Maliades attack identity could not be advanced.',
-        'conflict',
-      );
-    }
-    const pdfEscortWingRegistered = inputs.battleTableCraftActions.some((action) =>
-      action.craftId === 'pdf-escort-fighter-wing' && action.kind === 'fighter-wing' &&
-      action.ownerRoleId === 'refinery-124-pdf-colonel');
-    let nextPdfEscortWingState: PdfEscortWingState | undefined;
-    if (pdfEscortWingRegistered) {
-      const currentPdfEscortWingState = parsePdfEscortWingState(
-        pdfEscortWingState.exists ? pdfEscortWingState.data() : undefined,
-      );
-      if (!currentPdfEscortWingState) {
-        throw commandError(
-          'failed-precondition',
-          'The authoritative PDF Escort Wing state is malformed; the Wolf attack cannot begin.',
-          'conflict',
-        );
-      }
-      try {
-        nextPdfEscortWingState = beginPdfEscortWingAttack(currentPdfEscortWingState, {
-          expectedRevision: currentPdfEscortWingState.revision,
+        const lockedPhase = {
+          ...inputs.phase,
+          airspace: { ...inputs.phase.airspace, state: 'restricted' as const, tickerActive: true },
+        };
+        const turnState = phaseTransitionTurnState(session, lockedPhase);
+        const currentMaliadesState = parseMaliadesState(session.get('maliadesState'));
+        if (!currentMaliadesState) {
+          throw commandError(
+            'failed-precondition',
+            'The authoritative Maliades durability state is malformed; the Wolf attack cannot begin.',
+            'conflict',
+          );
+        }
+        let nextMaliadesState: ReturnType<typeof beginMaliadesAttack>;
+        try {
+          nextMaliadesState = beginMaliadesAttack(currentMaliadesState, {
+            expectedRevision: currentMaliadesState.revision,
+            attackId: announcementId,
+            attackCycle: inputs.phase.turn,
+          });
+        } catch (error) {
+          throw commandError(
+            'failed-precondition',
+            error instanceof Error ? error.message : 'The Maliades attack identity could not be advanced.',
+            'conflict',
+          );
+        }
+        const pdfEscortWingRegistered = inputs.battleTableCraftActions.some((action) =>
+          action.craftId === 'pdf-escort-fighter-wing' && action.kind === 'fighter-wing' &&
+          action.ownerRoleId === 'refinery-124-pdf-colonel');
+        let nextPdfEscortWingState: PdfEscortWingState | undefined;
+        if (pdfEscortWingRegistered) {
+          const currentPdfEscortWingState = parsePdfEscortWingState(
+            pdfEscortWingState.exists ? pdfEscortWingState.data() : undefined,
+          );
+          if (!currentPdfEscortWingState) {
+            throw commandError(
+              'failed-precondition',
+              'The authoritative PDF Escort Wing state is malformed; the Wolf attack cannot begin.',
+              'conflict',
+            );
+          }
+          try {
+            nextPdfEscortWingState = beginPdfEscortWingAttack(currentPdfEscortWingState, {
+              expectedRevision: currentPdfEscortWingState.revision,
+              attackId: announcementId,
+              attackCycle: inputs.phase.turn,
+              ...(inputs.pStationRepeatContext ? {
+                attackNumber: inputs.attackNumber,
+                pStationRepeatContext: inputs.pStationRepeatContext,
+              } : {}),
+            });
+          } catch (error) {
+            throw commandError(
+              'failed-precondition',
+              error instanceof Error ? error.message : 'The PDF Escort Wing attack identity could not be advanced.',
+              'conflict',
+            );
+          }
+        }
+        const fleetTicker = publishSessionFleetTicker(declaration.sessionId, session, {
+          source: 'automatic',
+          priority: FLEET_TICKER_PRIORITIES.airspace,
+          passCount: 1,
+          text: FLEET_TICKER_COPY.airspaceClosed,
+          tone: 'normal',
+          gap: 'long',
+          sourceId: `wolf-attack:${inputs.phase.turn}`,
+        }, declaredAt);
+        const stageState: WolfAttackStageState = {
+          type: 'wolf-attack-state',
+          status: 'declared',
           attackId: announcementId,
-          attackCycle: inputs.phase.turn,
-          ...(inputs.pStationRepeatContext ? {
-            attackNumber: inputs.attackNumber,
-            pStationRepeatContext: inputs.pStationRepeatContext,
-          } : {}),
+          turn: inputs.phase.turn,
+          attackNumber: inputs.attackNumber,
+          ...(inputs.previousAttackId ? { previousAttackId: inputs.previousAttackId } : {}),
+          ...(inputs.carryover ? { carryover: inputs.carryover } : {}),
+          targetGroupId: inputs.targetGroupId,
+          targetGroupVesselIds: [...inputs.targetGroupVesselIds],
+          ...(inputs.window.threatSiteCode ? { threatSiteCode: inputs.window.threatSiteCode } : {}),
+          ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
+          ...(inputs.pStationSequence ? { pStationSequence: inputs.pStationSequence } : {}),
+          ...(inputs.commanderCycleAttack ? { commanderCycleAttack: inputs.commanderCycleAttack } : {}),
+          revision: 1,
+          preparationRevision: inputs.preparation.revision,
+          currentStep: WOLF_ATTACK_DECLARATION_STEP,
+          deadlineAt: inputs.phase.openAirspaceEndsAt,
+          airspaceLocked: true,
+          parkedCraftIds: [...inputs.parkedCraftIds],
+          parkingReleaseCondition: WOLF_ATTACK_PARKING_RELEASE,
+          battleTableCraftActions: inputs.battleTableCraftActions.map((action) => ({ ...action })),
+          launchedCraftIds: [],
+          fighterLaunchChoices: {},
+          parkedShuttleDockings: inputs.parkedShuttleDockings.map((docking) => ({ ...docking })),
+          parkingDecisions: inputs.parkingDecisions.map((decision) => ({
+            ...decision,
+            tiedHostIds: [...decision.tiedHostIds],
+          })),
+          calculationReceipt,
+          forceFieldChoice,
+          maliadesRangeEffects: {
+            attackId: announcementId,
+            cycle: inputs.phase.turn,
+            medium: null,
+            short: null,
+          },
+          commanderRerollIndexes: [],
+          preparation: inputs.preparation,
+          actorUid: uid,
+          declaredAt,
+          announcementId,
+        };
+        const nextWindow: WolfAttackWindow = {
+          status: 'resolved',
+          turn: inputs.window.turn,
+          revision: inputs.window.revision + 1,
+          ...(inputs.window.targetGroupId ? { targetGroupId: inputs.window.targetGroupId } : {}),
+          ...(inputs.window.threatSiteCode ? { threatSiteCode: inputs.window.threatSiteCode } : {}),
+          ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
+        };
+        // The replaced attack's uncollected Scrap pickups have no printed expiry;
+        // keep them collectable once from the server-owned session ledger.
+        const attackScrapPickups = carriedAttackScrapPickups(session, state);
+        tx.update(sessionRef, {
+          turnPhase: lockedPhase,
+          ...(turnState ? { turnState } : {}),
+          ...(attackScrapPickups ? { attackScrapPickups } : {}),
+          fleetTicker,
+          shuttleDockings: inputs.parkedShuttleDockings.map((docking) => ({ ...docking })),
+          shuttleVisitLog: inputs.shuttleVisitLog.map((visit) => ({ ...visit })),
+          maliadesState: nextMaliadesState,
+          ...(nextPdfEscortWingState
+            ? { pdfEscortWing: projectPdfEscortWingMemberView(nextPdfEscortWingState) }
+            : {}),
+          updatedAt: FieldValue.serverTimestamp(),
         });
-      } catch (error) {
-        throw commandError(
-          'failed-precondition',
-          error instanceof Error ? error.message : 'The PDF Escort Wing attack identity could not be advanced.',
-          'conflict',
-        );
-      }
-    }
-    const fleetTicker = publishSessionFleetTicker(declaration.sessionId, session, {
-      source: 'automatic',
-      priority: FLEET_TICKER_PRIORITIES.airspace,
-      passCount: 1,
-      text: FLEET_TICKER_COPY.airspaceClosed,
-      tone: 'normal',
-      gap: 'long',
-      sourceId: `wolf-attack:${inputs.phase.turn}`,
-    }, declaredAt);
-    const stageState: WolfAttackStageState = {
-      type: 'wolf-attack-state',
-      status: 'declared',
-      attackId: announcementId,
-      turn: inputs.phase.turn,
-      attackNumber: inputs.attackNumber,
-      ...(inputs.previousAttackId ? { previousAttackId: inputs.previousAttackId } : {}),
-      ...(inputs.carryover ? { carryover: inputs.carryover } : {}),
-      targetGroupId: inputs.targetGroupId,
-      targetGroupVesselIds: [...inputs.targetGroupVesselIds],
-      ...(inputs.window.threatSiteCode ? { threatSiteCode: inputs.window.threatSiteCode } : {}),
-      ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
-      ...(inputs.pStationSequence ? { pStationSequence: inputs.pStationSequence } : {}),
-      ...(inputs.commanderCycleAttack ? { commanderCycleAttack: inputs.commanderCycleAttack } : {}),
-      revision: 1,
-      preparationRevision: inputs.preparation.revision,
-      currentStep: WOLF_ATTACK_DECLARATION_STEP,
-      deadlineAt: inputs.phase.openAirspaceEndsAt,
-      airspaceLocked: true,
-      parkedCraftIds: [...inputs.parkedCraftIds],
-      parkingReleaseCondition: WOLF_ATTACK_PARKING_RELEASE,
-      battleTableCraftActions: inputs.battleTableCraftActions.map((action) => ({ ...action })),
-      launchedCraftIds: [],
-      fighterLaunchChoices: {},
-      parkedShuttleDockings: inputs.parkedShuttleDockings.map((docking) => ({ ...docking })),
-      parkingDecisions: inputs.parkingDecisions.map((decision) => ({
-        ...decision,
-        tiedHostIds: [...decision.tiedHostIds],
-      })),
-      calculationReceipt,
-      forceFieldChoice,
-      maliadesRangeEffects: {
-        attackId: announcementId,
-        cycle: inputs.phase.turn,
-        medium: null,
-        short: null,
+        for (const shuttleId of inputs.clearedTransitIds) {
+          tx.delete(db.doc(`sessions/${declaration.sessionId}/shuttleDepartures/${shuttleId}`));
+          tx.delete(db.doc(`sessions/${declaration.sessionId}/shuttleTransitChains/${shuttleId}`));
+        }
+        if (carryoverRefs && state.exists && inputs.previousAttackId) {
+          tx.set(carryoverRefs.archive, state.data()!);
+        }
+        tx.set(stateRef, { ...stageState, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(audienceRef, projectWolfAttackMemberView({
+          sessionId: declaration.sessionId,
+          state: stageState,
+          serverTime: declaredAt,
+        }));
+        if (nextPdfEscortWingState) {
+          tx.set(pdfEscortWingRef, nextPdfEscortWingState);
+        }
+        tx.set(auditRef, {
+          type: 'wolf-attack-declaration',
+          action: 'declared',
+          turn: stageState.turn,
+          revision: stageState.revision,
+          preparationRevision: stageState.preparationRevision,
+          ...(stageState.pStationSequence ? { pStationSequence: stageState.pStationSequence } : {}),
+          ...(stageState.commanderCycleAttack ? { commanderCycleAttack: stageState.commanderCycleAttack } : {}),
+          actorUid: uid,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(windowRef, { ...nextWindow, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'wolf-attack-declared',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId: declaration.sessionId,
+            actorUid: uid,
+            actorRoleId: null,
+            turn: stageState.turn,
+            phase: 'active',
+            type: 'wolf-attack-declared',
+            requestId: declaration.requestId,
+            revision: stageState.revision,
+            serverTime: declaredAt,
+            visibility: EventVisibility.Member,
+          }),
+          payload: {
+            status: stageState.status,
+            currentStep: stageState.currentStep,
+            deadlineAt: stageState.deadlineAt,
+            airspace: 'locked',
+            parkedCraftCount: stageState.parkedCraftIds.length,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
       },
-      commanderRerollIndexes: [],
-      preparation: inputs.preparation,
-      actorUid: uid,
-      declaredAt,
-      announcementId,
-    };
-    const nextWindow: WolfAttackWindow = {
-      status: 'resolved',
-      turn: inputs.window.turn,
-      revision: inputs.window.revision + 1,
-      ...(inputs.window.targetGroupId ? { targetGroupId: inputs.window.targetGroupId } : {}),
-      ...(inputs.window.threatSiteCode ? { threatSiteCode: inputs.window.threatSiteCode } : {}),
-      ...(inputs.window.threatSourceId ? { threatSourceId: inputs.window.threatSourceId } : {}),
-    };
-    // The replaced attack's uncollected Scrap pickups have no printed expiry;
-    // keep them collectable once from the server-owned session ledger.
-    const attackScrapPickups = carriedAttackScrapPickups(session, state);
-    tx.update(sessionRef, {
-      turnPhase: lockedPhase,
-      ...(turnState ? { turnState } : {}),
-      ...(attackScrapPickups ? { attackScrapPickups } : {}),
-      fleetTicker,
-      shuttleDockings: inputs.parkedShuttleDockings.map((docking) => ({ ...docking })),
-      shuttleVisitLog: inputs.shuttleVisitLog.map((visit) => ({ ...visit })),
-      maliadesState: nextMaliadesState,
-      ...(nextPdfEscortWingState
-        ? { pdfEscortWing: projectPdfEscortWingMemberView(nextPdfEscortWingState) }
-        : {}),
-      updatedAt: FieldValue.serverTimestamp(),
     });
-    for (const shuttleId of inputs.clearedTransitIds) {
-      tx.delete(db.doc(`sessions/${declaration.sessionId}/shuttleDepartures/${shuttleId}`));
-      tx.delete(db.doc(`sessions/${declaration.sessionId}/shuttleTransitChains/${shuttleId}`));
-    }
-    if (carryoverRefs && state.exists && inputs.previousAttackId) {
-      tx.set(carryoverRefs.archive, state.data()!);
-    }
-    tx.set(stateRef, { ...stageState, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(audienceRef, projectWolfAttackMemberView({
-      sessionId: declaration.sessionId,
-      state: stageState,
-      serverTime: declaredAt,
-    }));
-    if (nextPdfEscortWingState) {
-      tx.set(pdfEscortWingRef, nextPdfEscortWingState);
-    }
-    tx.set(auditRef, {
-      type: 'wolf-attack-declaration',
-      action: 'declared',
-      turn: stageState.turn,
-      revision: stageState.revision,
-      preparationRevision: stageState.preparationRevision,
-      ...(stageState.pStationSequence ? { pStationSequence: stageState.pStationSequence } : {}),
-      ...(stageState.commanderCycleAttack ? { commanderCycleAttack: stageState.commanderCycleAttack } : {}),
-      actorUid: uid,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(windowRef, { ...nextWindow, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'wolf-attack-declared',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: declaration.sessionId,
-        actorUid: uid,
-        actorRoleId: null,
-        turn: stageState.turn,
-        phase: 'active',
-        type: 'wolf-attack-declared',
-        requestId: declaration.requestId,
-        revision: stageState.revision,
-        serverTime: declaredAt,
-        visibility: EventVisibility.Member,
-      }),
-      payload: {
-        status: stageState.status,
-        currentStep: stageState.currentStep,
-        deadlineAt: stageState.deadlineAt,
-        airspace: 'locked',
-        parkedCraftCount: stageState.parkedCraftIds.length,
-      },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
