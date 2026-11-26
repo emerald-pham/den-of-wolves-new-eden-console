@@ -809,7 +809,7 @@ import {
   type CommandStepResult,
   type CommandWrite,
 } from './commandReceipt';
-import { replayCommandReceipt } from './commandReceipt';
+import { NO_DOMAIN_WRITES, replayCommandReceipt } from './commandReceipt';
 import { admitActor, playerRecordMeets, type ActorSnapshots } from './actor';
 import {
   attackViewRevision, readOnce, receiptBoundReplayAudit, unstoredStaleRevision, type UnstoredStaleAssessment,
@@ -42549,11 +42549,12 @@ export const rollHummingbirdHarvest = onCall<{
         const assessment = assessed();
         if (assessment.stale !== undefined) return { kind: 'stale-unstored', reply: assessment.stale };
         const { pending } = assessment;
+        // A pending roll from an earlier attempt is answered again; it changes nothing beside its receipt.
         if (pending) {
           return {
             kind: 'commit',
             reply: hummingbirdHarvestReply(pending, session, player, uid, data.requestId, 'committed'),
-            writes: [],
+            writes: NO_DOMAIN_WRITES,
           };
         }
         const next: HummingbirdHarvestState = {
@@ -44298,6 +44299,7 @@ export const runMaintenance = onCall<{
         },
       },
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+      const writes = recordCommandWrites();
       const storedNavigation = data.action === 'begin'
         ? await tx.get(navigationStateRef(data.sessionId))
         : undefined;
@@ -44455,15 +44457,15 @@ export const runMaintenance = onCall<{
       entries.push({ fields: captureMaintenanceUndo(field => snapshot.get(field), patch, immutableFields) });
       if (destruction && !currentDamage.destroyed) {
         markPlayersForShipEscape(
-          tx,
+          writes,
           affectedPlayers?.docs ?? [],
           data.shipId,
           destruction.eventId,
           result.cycle.revision,
         );
         for (const shuttleId of retainedShuttleTransition?.retainedShuttleIds ?? []) {
-          tx.delete(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${shuttleId}`));
-          tx.delete(db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${shuttleId}`));
+          writes.delete(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${shuttleId}`));
+          writes.delete(db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${shuttleId}`));
         }
       }
       const actorRoleId = typeof player.get('activeConsoleRoleId') === 'string'
@@ -44487,10 +44489,10 @@ export const runMaintenance = onCall<{
         ...vesselActionEnvelope(snapshot, player, uid, data.shipId, result.cycle.revision,
           data.requestId, 'maintenance'),
       };
-      tx.set(undoRef, { turn: currentTurn, entries });
-      tx.update(ref, { ...patch, ...terminalPatch, updatedAt: FieldValue.serverTimestamp() });
+      writes.set(undoRef, { turn: currentTurn, entries });
+      writes.update(ref, { ...patch, ...terminalPatch, updatedAt: FieldValue.serverTimestamp() });
       if (result.population !== population) {
-        writePressLogEvent(tx, data.sessionId, buildSurvivorChangePressLogEntry({
+        writePressLogEvent(writes, data.sessionId, buildSurvivorChangePressLogEntry({
           sourceId: `maintenance:${data.requestId}`,
           cause: 'ship-maintenance',
           vesselId: data.shipId,
@@ -44511,13 +44513,13 @@ export const runMaintenance = onCall<{
           ),
         };
         const nextNavigationRevision = environmentalHistoryAuthority.revision + 1;
-        tx.set(navigationStateRef(data.sessionId), {
+        writes.set(navigationStateRef(data.sessionId), {
           ...navigationProjectionFields(nextNavigation),
           revision: nextNavigationRevision,
           updatedAt: FieldValue.serverTimestamp(),
         });
         publishDiscoveryProjections(
-          tx,
+          writes,
           data.sessionId,
           environmentalHistoryAuthority.players,
           nextNavigation,
@@ -44532,7 +44534,7 @@ export const runMaintenance = onCall<{
           },
         );
       }
-      tx.set(eventRef, buildPrivacySafeEventRecord({
+      writes.set(eventRef, buildPrivacySafeEventRecord({
         type: 'maintenance',
         envelope: buildAuthoritativeEventEnvelope({
           sessionId: data.sessionId, actorUid: uid, actorRoleId, turn: currentTurn,
@@ -44551,7 +44553,7 @@ export const runMaintenance = onCall<{
         const draw = result.damageDraw;
         if (!draw.destroyed || destruction?.createEvent) {
           const damageDrawEventId = draw.destroyed && destruction ? destruction.eventId : eventId;
-          tx.set(db.doc(`sessions/${data.sessionId}/damageDraws/${damageDrawEventId}`), {
+          writes.set(db.doc(`sessions/${data.sessionId}/damageDraws/${damageDrawEventId}`), {
             shipId: data.shipId, requestId: data.requestId, eventId: damageDrawEventId,
             createdAt: FieldValue.serverTimestamp(),
             ...(draw.destroyed ? {
@@ -44563,7 +44565,7 @@ export const runMaintenance = onCall<{
         }
       }
         if (result.damageDraw) damageDrawId = destruction?.eventId ?? eventId;
-        return { kind: 'commit', reply, writes: [] };
+        return { kind: 'commit', reply, writes: writes.writes };
       },
     });
     return committedReply;
