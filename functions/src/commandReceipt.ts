@@ -163,6 +163,14 @@ export type CommandAdmission<R> = Readonly<{
     expected?: number | null;
     /** Return the stale reply without storing a receipt, as a `stale-unstored` step result does. */
     unstored?: true;
+    /**
+     * Further revision fields the action compares with current state, keyed by
+     * the request field each row names in `revisionFields`. Each is compared
+     * after the expected revision, in order, and a mismatch gives `stale()`, or
+     * the field's own stale reply, exactly as the expected revision does. The
+     * request guards have already checked each value's shape.
+     */
+    fields?: Readonly<Record<string, CommandRevisionField<R>>>;
   }>;
   /**
    * The action's own attack predicate, required when its row names a Wolf
@@ -187,6 +195,14 @@ export type CommandAdmission<R> = Readonly<{
    * such as its Wolf-attack hold. The code and denial slug stay shared.
    */
   denialWording?: Readonly<Partial<Record<AdmissionDenial, string>>>;
+}>;
+
+/** One further revision field: the value the request expects and the current one. */
+export type CommandRevisionField<R> = Readonly<{
+  expected: unknown;
+  current: unknown;
+  /** The action's stale reply for this field, when it is not `revision.stale()`. */
+  stale?(): R;
 }>;
 
 export type CommandReceiptInput<R> = Readonly<{
@@ -405,14 +421,23 @@ function enforceDeclaredRevision<R>(
   if (!admission.revision) {
     throw new Error(`${admission.action} declares a ${row.revision} revision but supplied no current revision.`);
   }
-  const expected = admission.revision.expected === undefined ? fingerprintExpected : admission.revision.expected;
-  if (expected === null && row.revision === 'legacy-optional') return undefined;
-  if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
-    throw admissionDenied('missing-revision');
+  const { revision } = admission;
+  const fields = Object.entries(revision.fields ?? {});
+  const undeclared = fields.map(([field]) => field).filter((field) => !row.revisionFields.includes(field));
+  if (undeclared.length) {
+    throw new Error(`${admission.action} compares revision fields its row does not declare: ${undeclared.join(', ')}.`);
   }
-  if (expected === admission.revision.current) return undefined;
-  const reply = admission.revision.stale();
-  return { kind: admission.revision.unstored ? 'stale-unstored' : 'stale', reply };
+  const expected = revision.expected === undefined ? fingerprintExpected : revision.expected;
+  const kind = revision.unstored ? 'stale-unstored' : 'stale';
+  if (expected !== null || row.revision !== 'legacy-optional') {
+    if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
+      throw admissionDenied('missing-revision');
+    }
+    if (expected !== revision.current) return { kind, reply: revision.stale() };
+  }
+  const moved = fields.find(([, field]) => field.expected !== field.current)?.[1];
+  if (!moved) return undefined;
+  return { kind, reply: moved.stale ? moved.stale() : revision.stale() };
 }
 
 function conflict(message: string) {
