@@ -143,6 +143,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'shuttle arrival': ['completeShuttleArrival'],
   'Fighter Wing exchange': ['exchangeAegisFighterWings'],
   'Boa recycling': ['recycleWithBoa'],
+  'Endeavour field upgrades': ['upgradeEndeavourFieldTargets'],
 };
 
 describe('command-receipt module adoption', () => {
