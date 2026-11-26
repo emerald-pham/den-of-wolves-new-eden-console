@@ -141,6 +141,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'small-ship repair drones': ['repairWarriorWithDrones', 'repairGorgoneionWithDrones'],
   'Maliades repair and base Capybara cargo': ['repairMaliades', 'transferBaseCapybaraCargo'],
   'shuttle arrival': ['completeShuttleArrival'],
+  'Fighter Wing exchange': ['exchangeAegisFighterWings'],
 };
 
 describe('command-receipt module adoption', () => {
