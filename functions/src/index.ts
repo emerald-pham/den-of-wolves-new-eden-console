@@ -8275,171 +8275,185 @@ export const repairConsolesFromBlacksmith = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/blacksmith-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
-  const auditBinding = (revision: number): ReceiptBoundActionAudit => ({
-    sessionId: data.sessionId, actorUid: uid, action: 'blacksmith-repair',
-    requestId: data.requestId, revision,
-  });
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(eventRef),
-      tx.get(actionAuditRef),
+    const [session, actor, event, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Only a connected Blacksmith holder may repair consoles.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    await rejectForeignLegacyM1Command(
-      tx, data.sessionId, data.requestId, 'Blacksmith repair', [],
-    );
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is BlacksmithRepairReply => isBlacksmithRepairReply(value, fingerprint),
-      'Blacksmith repair',
-    );
-    if (replay) {
-      verifyReceiptBoundActionAuditForReplay(actionAudit, auditBinding(replay.repairRevision), 'Blacksmith repair');
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (event.exists) rejectLegacyEventReplay('Blacksmith repair');
-    rejectOrphanedActionAudit(actionAudit, 'Blacksmith repair');
-    if (session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Blacksmith repair is available only during active gameplay.', 'invalid-phase');
-    }
-    requireActionPhase(session, 'transfer', 'player');
-    const currentCycle = session.get('currentTurn');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (typeof currentCycle !== 'number' || !Number.isSafeInteger(currentCycle) || currentCycle < 1 ||
-        !phase || phase.turn !== currentCycle) {
-      throw commandError('failed-precondition', 'The authoritative Blacksmith Coordination cycle is unavailable.', 'conflict');
-    }
-    const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-    if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-        !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
-      throw commandError(
-        'failed-precondition',
-        'Blacksmith repair is available only during a live Coordination window.',
-        'invalid-phase',
-      );
-    }
-    const groupId = actor.get('fleetGroupId');
-    if (typeof groupId !== 'string' || groupId.length === 0) {
-      throw new HttpsError('permission-denied', 'The Blacksmith holder has no fleet-group authority.');
-    }
-    const groupSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const activeVesselIds = session.get('activeVesselIds');
-    const rawDockings = session.get('shuttleDockings');
-    const control = parseShuttleControl(session.get('shuttleControl'));
-    const fuelled = session.get('shuttleFuelled');
-    const ledger = parseBlacksmithRepairLedger(session.get('blacksmithRepairs'));
-    if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-        !Array.isArray(activeVesselIds) ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-        !control || !isRecord(fuelled) || !ledger) {
-      throw commandError('failed-precondition', 'The authoritative Blacksmith repair state is unavailable.', 'conflict');
-    }
-    let result: ReturnType<typeof resolveBlacksmithRepair>;
-    try {
-      const hostShipId = rawDockings.find((docking) =>
-        isRecord(docking) && docking.shuttleId === 'blacksmith')?.shipId;
-      if (hostShipId !== data.expectedHostShipId || !group.vesselIds.includes(hostShipId)) {
-        throw new Error('The docked host is outside the holder’s current fleet group.');
+    const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    // Everything a new repair checks, through its compare-and-set, in the order it always ran.
+    const assessed = readOnce((): UnstoredStaleAssessment<CoordinationRepairStaleReply<'blacksmith'>, Readonly<{
+      fresh: ReturnType<typeof resolveBlacksmithRepair>; currentCycle: number;
+    }>> => {
+      if (session.get('phase') !== 'active') {
+        throw commandError('failed-precondition', 'Blacksmith repair is available only during active gameplay.', 'invalid-phase');
       }
-      const damage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
-      const resources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
-      const deck = SHIP_DAMAGE_DECKS[hostShipId];
-      if (!damage || !resources || !deck) throw new Error('The docked host repair state is unavailable.');
-      const currentControlRevision = control.blacksmith!.revision;
-      const stale = currentControlRevision !== data.expectedControlRevision ||
-        ledger.revision !== data.expectedRepairRevision || currentCycle !== data.expectedCycle;
-      if (stale) {
-        if (currentControlRevision < data.expectedControlRevision ||
-            ledger.revision < data.expectedRepairRevision || currentCycle < data.expectedCycle) {
-          throw new Error('The authoritative Blacksmith revision is behind the submitted request.');
+      requireActionPhase(session, 'transfer', 'player');
+      const currentCycle = session.get('currentTurn');
+      const phase = turnPhaseState(session.get('turnPhase'));
+      if (typeof currentCycle !== 'number' || !Number.isSafeInteger(currentCycle) || currentCycle < 1 ||
+          !phase || phase.turn !== currentCycle) {
+        throw commandError('failed-precondition', 'The authoritative Blacksmith Coordination cycle is unavailable.', 'conflict');
+      }
+      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
+      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
+          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+        throw commandError(
+          'failed-precondition',
+          'Blacksmith repair is available only during a live Coordination window.',
+          'invalid-phase',
+        );
+      }
+      if (!callerGroup) {
+        throw new HttpsError('permission-denied', 'The Blacksmith holder has no fleet-group authority.');
+      }
+      const groupId = callerGroup.id;
+      const groupSnapshot = callerGroup.snapshot;
+      const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+      const activeVesselIds = session.get('activeVesselIds');
+      const rawDockings = session.get('shuttleDockings');
+      const control = parseShuttleControl(session.get('shuttleControl'));
+      const fuelled = session.get('shuttleFuelled');
+      const ledger = parseBlacksmithRepairLedger(session.get('blacksmithRepairs'));
+      if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
+          !Array.isArray(activeVesselIds) ||
+          activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+          !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
+          !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
+          !control || !isRecord(fuelled) || !ledger) {
+        throw commandError('failed-precondition', 'The authoritative Blacksmith repair state is unavailable.', 'conflict');
+      }
+      try {
+        const hostShipId = rawDockings.find((docking) =>
+          isRecord(docking) && docking.shuttleId === 'blacksmith')?.shipId;
+        if (hostShipId !== data.expectedHostShipId || !group.vesselIds.includes(hostShipId)) {
+          throw new Error('The docked host is outside the holder’s current fleet group.');
         }
-        // Recheck every current repair condition before disclosing the retry CAS.
-        // This call is read-only and uses the unchanged domain resolver.
-        resolveBlacksmithRepair({
-          actorUid: uid, currentCycle,
-          expectedControlRevision: currentControlRevision,
-          expectedRepairRevision: ledger.revision,
+        const damage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
+        const resources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
+        const deck = SHIP_DAMAGE_DECKS[hostShipId];
+        if (!damage || !resources || !deck) throw new Error('The docked host repair state is unavailable.');
+        const currentControlRevision = control.blacksmith!.revision;
+        const stale = currentControlRevision !== data.expectedControlRevision ||
+          ledger.revision !== data.expectedRepairRevision || currentCycle !== data.expectedCycle;
+        if (stale) {
+          if (currentControlRevision < data.expectedControlRevision ||
+              ledger.revision < data.expectedRepairRevision || currentCycle < data.expectedCycle) {
+            throw new Error('The authoritative Blacksmith revision is behind the submitted request.');
+          }
+          // Recheck every current repair condition before disclosing the retry CAS.
+          // This call is read-only and uses the unchanged domain resolver.
+          resolveBlacksmithRepair({
+            actorUid: uid, currentCycle,
+            expectedControlRevision: currentControlRevision,
+            expectedRepairRevision: ledger.revision,
+            systemIds: canonicalSystemIds,
+            control: control.blacksmith!, dockings: rawDockings,
+            fuelled: fuelled.blacksmith === true,
+            damage, materials: resources.materials ?? 0,
+            knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
+          });
+          return { current: ledger.revision, stale: {
+            status: 'stale' as const,
+            sessionId: data.sessionId,
+            requestId: data.requestId,
+            shuttleId: 'blacksmith' as const,
+            expectedHostShipId: data.expectedHostShipId,
+            systemIds: canonicalSystemIds,
+            expectedControlRevision: data.expectedControlRevision,
+            currentControlRevision,
+            expectedRepairRevision: data.expectedRepairRevision,
+            currentRepairRevision: ledger.revision,
+            expectedCycle: data.expectedCycle,
+            currentCycle,
+          } };
+        }
+        return { current: ledger.revision, fresh: resolveBlacksmithRepair({
+          actorUid: uid, currentCycle: currentCycle as number,
+          expectedControlRevision: data.expectedControlRevision,
+          expectedRepairRevision: data.expectedRepairRevision,
           systemIds: canonicalSystemIds,
           control: control.blacksmith!, dockings: rawDockings,
           fuelled: fuelled.blacksmith === true,
           damage, materials: resources.materials ?? 0,
           knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
-        });
-        return {
-          status: 'stale' as const,
-          sessionId: data.sessionId,
-          requestId: data.requestId,
-          shuttleId: 'blacksmith' as const,
-          expectedHostShipId: data.expectedHostShipId,
-          systemIds: canonicalSystemIds,
-          expectedControlRevision: data.expectedControlRevision,
-          currentControlRevision,
-          expectedRepairRevision: data.expectedRepairRevision,
-          currentRepairRevision: ledger.revision,
-          expectedCycle: data.expectedCycle,
-          currentCycle,
-        };
+        }), currentCycle: currentCycle as number };
+      } catch (cause) {
+        throw commandError(
+          'failed-precondition',
+          cause instanceof Error ? cause.message : 'Blacksmith repair was rejected.',
+          'conflict',
+        );
       }
-      result = resolveBlacksmithRepair({
-        actorUid: uid, currentCycle: currentCycle as number,
-        expectedControlRevision: data.expectedControlRevision,
-        expectedRepairRevision: data.expectedRepairRevision,
-        systemIds: canonicalSystemIds,
-        control: control.blacksmith!, dockings: rawDockings,
-        fuelled: fuelled.blacksmith === true,
-        damage, materials: resources.materials ?? 0,
-        knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
-      });
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Blacksmith repair was rejected.',
-        'conflict',
-      );
-    }
-    const reply: BlacksmithRepairReply = {
-      status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-      shuttleId: 'blacksmith', hostShipId: result.hostShipId,
-      systemIds: result.repairedSystemIds, materialsRemaining: result.materials,
-      cycle: currentCycle as number, repairRevision: result.ledger.revision,
-    };
-    tx.update(sessionRef, {
-      [`shipDamage.${result.hostShipId}`]: result.damage,
-      [`shipResources.${result.hostShipId}.materials`]: result.materials,
-      blacksmithRepairs: result.ledger,
-      updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'blacksmith-repair',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
-        turn: currentCycle as number, phase: vesselActionPhase(session),
-        type: 'blacksmith-repair', requestId: data.requestId,
-        revision: result.ledger.revision, serverTime: new Date(),
-        visibility: EventVisibility.Member,
-      }),
-      payload: {
-        shuttleId: 'blacksmith', hostShipId: result.hostShipId,
-        systemIds: result.repairedSystemIds, materialsSpent: result.repairedSystemIds.length * 4,
+    const outcome = await runCommandReceipt<BlacksmithRepairReply | CoordinationRepairStaleReply<'blacksmith'>>(tx, db, {
+      admission: {
+        action: 'repairConsolesFromBlacksmith',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: playerDenials('Only a connected Blacksmith holder may repair consoles.'),
+        authorize: () => requirePlayerReplacementSettled(actor),
+        preconditions: () => {
+          if (event.exists) rejectLegacyEventReplay('Blacksmith repair');
+        },
+        revision: unstoredStaleRevision(assessed),
       },
+      fingerprint,
+      label: 'Blacksmith repair',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    writeReceiptBoundActionAudit(
-      tx, actionAuditRef, auditBinding(reply.repairRevision), actionAuditActorRoleId(actor),
-      vesselActionPhase(session), { choice: fingerprint.payload, result: reply },
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    return reply;
+      isReply: (value): value is BlacksmithRepairReply => isBlacksmithRepairReply(value, fingerprint),
+      audit: {
+        action: 'blacksmith-repair',
+        classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as BlacksmithRepairReply).repairRevision),
+      },
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<BlacksmithRepairReply | CoordinationRepairStaleReply<'blacksmith'>> => {
+        const assessment = assessed();
+        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { fresh: result, currentCycle } = assessment;
+        const reply: BlacksmithRepairReply = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: 'blacksmith', hostShipId: result.hostShipId,
+          systemIds: result.repairedSystemIds, materialsRemaining: result.materials,
+          cycle: currentCycle, repairRevision: result.ledger.revision,
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: {
+              [`shipDamage.${result.hostShipId}`]: result.damage,
+              [`shipResources.${result.hostShipId}.materials`]: result.materials,
+              blacksmithRepairs: result.ledger,
+              updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+              type: 'blacksmith-repair',
+              envelope: buildAuthoritativeEventEnvelope({
+                sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
+                turn: currentCycle, phase: vesselActionPhase(session),
+                type: 'blacksmith-repair', requestId: data.requestId,
+                revision: result.ledger.revision, serverTime: new Date(),
+                visibility: EventVisibility.Member,
+              }),
+              payload: {
+                shuttleId: 'blacksmith', hostShipId: result.hostShipId,
+                systemIds: result.repairedSystemIds, materialsSpent: result.repairedSystemIds.length * 4,
+              },
+              createdAt: FieldValue.serverTimestamp(),
+            }) },
+          ],
+          audit: {
+            revision: reply.repairRevision,
+            actorRoleId: actionAuditActorRoleId(actor),
+            phase: vesselActionPhase(session),
+            detail: { choice: fingerprint.payload, result: reply },
+          },
+        };
+      },
+    });
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
 
@@ -8520,180 +8534,197 @@ export const repairConsolesFromPhilia = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/philia-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
-  const auditBinding = (revision: number): ReceiptBoundActionAudit => ({
-    sessionId: data.sessionId, actorUid: uid, action: 'philia-repair',
-    requestId: data.requestId, revision,
-  });
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(eventRef),
-      tx.get(actionAuditRef),
+    const [session, actor, event, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireDioneEngineer(actor);
-    await rejectForeignLegacyM1Command(
-      tx, data.sessionId, data.requestId, 'Philia repair', [],
-    );
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is PhiliaRepairReply => isPhiliaRepairReply(value, fingerprint),
-      'Philia repair',
-    );
-    if (replay) {
-      verifyReceiptBoundActionAuditForReplay(actionAudit, auditBinding(replay.repairRevision), 'Philia repair');
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (event.exists) rejectLegacyEventReplay('Philia repair');
-    rejectOrphanedActionAudit(actionAudit, 'Philia repair');
-    if (session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Philia repair is available only during active gameplay.', 'invalid-phase');
-    }
-    requireActionPhase(session, 'transfer', 'player');
-    const currentCycle = session.get('currentTurn');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (typeof currentCycle !== 'number' || !Number.isSafeInteger(currentCycle) || currentCycle < 1 ||
-        !phase || phase.turn !== currentCycle) {
-      throw commandError('failed-precondition', 'The authoritative Philia Coordination cycle is unavailable.', 'conflict');
-    }
-    const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
-    if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
-        !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
-      throw commandError(
-        'failed-precondition',
-        'Philia repair is available only during a live Coordination window.',
-        'invalid-phase',
-      );
-    }
-    const groupId = actor.get('fleetGroupId');
-    if (typeof groupId !== 'string' || groupId.length === 0) {
-      throw new HttpsError('permission-denied', 'The Philia holder has no fleet-group authority.');
-    }
-    const groupSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const activeVesselIds = session.get('activeVesselIds');
-    const activeRoleIds = session.get('activeRoleIds');
-    const rawDockings = session.get('shuttleDockings');
-    const control = parseShuttleControl(session.get('shuttleControl'));
-    const fuelled = session.get('shuttleFuelled');
-    const ledger = parsePhiliaRepairLedger(session.get('philiaRepairs'));
-    if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-        !Array.isArray(activeRoleIds) || activeRoleIds.some((roleId) =>
-          typeof roleId !== 'string' || !(ROLE_IDS as readonly string[]).includes(roleId)) ||
-        !activeRoleIds.includes('dione-engineer') ||
-        !Array.isArray(activeVesselIds) ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        new Set(activeVesselIds).size !== activeVesselIds.length ||
-        !activeVesselIds.includes('dione') ||
-        !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-        !control || !control.philia || control.philia.ownerRoleId !== 'dione-engineer' ||
-        !isRecord(fuelled) || typeof fuelled.philia !== 'boolean' || !ledger) {
-      throw commandError('failed-precondition', 'The authoritative Philia repair state is unavailable.', 'conflict');
-    }
-    let result: ReturnType<typeof resolvePhiliaRepair>;
-    try {
-      const philiaDockings = rawDockings.filter((docking) =>
-        isRecord(docking) && docking.shuttleId === 'philia');
-      if (philiaDockings.length !== 1) {
-        throw new Error('Philia repairs require one authoritative docked host.');
+    const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    // Everything a new repair checks, through its compare-and-set, in the order it always ran.
+    const assessed = readOnce((): UnstoredStaleAssessment<CoordinationRepairStaleReply<'philia'>, Readonly<{
+      fresh: ReturnType<typeof resolvePhiliaRepair>; currentCycle: number;
+    }>> => {
+      if (session.get('phase') !== 'active') {
+        throw commandError('failed-precondition', 'Philia repair is available only during active gameplay.', 'invalid-phase');
       }
-      const hostShipId = (philiaDockings[0] as Record<string, unknown>).shipId;
-      if (hostShipId !== data.expectedHostShipId || typeof hostShipId !== 'string' ||
-          !group.vesselIds.includes(hostShipId)) {
-        throw new Error('The docked host is outside the holder’s current fleet group.');
+      requireActionPhase(session, 'transfer', 'player');
+      const currentCycle = session.get('currentTurn');
+      const phase = turnPhaseState(session.get('turnPhase'));
+      if (typeof currentCycle !== 'number' || !Number.isSafeInteger(currentCycle) || currentCycle < 1 ||
+          !phase || phase.turn !== currentCycle) {
+        throw commandError('failed-precondition', 'The authoritative Philia Coordination cycle is unavailable.', 'conflict');
       }
-      const damage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
-      const resources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
-      const deck = SHIP_DAMAGE_DECKS[hostShipId];
-      if (!damage || !resources || !deck) throw new Error('The docked host repair state is unavailable.');
-      const currentControlRevision = control.philia.revision;
-      const stale = currentControlRevision !== data.expectedControlRevision ||
-        ledger.revision !== data.expectedRepairRevision || currentCycle !== data.expectedCycle;
-      if (stale) {
-        if (currentControlRevision < data.expectedControlRevision ||
-            ledger.revision < data.expectedRepairRevision || currentCycle < data.expectedCycle) {
-          throw new Error('The authoritative Philia revision is behind the submitted request.');
+      const openAirspaceEndsAt = Date.parse(phase.openAirspaceEndsAt);
+      if (phase.airspace.state !== 'lifted' || phase.timerPause !== undefined ||
+          !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+        throw commandError(
+          'failed-precondition',
+          'Philia repair is available only during a live Coordination window.',
+          'invalid-phase',
+        );
+      }
+      if (!callerGroup) {
+        throw new HttpsError('permission-denied', 'The Philia holder has no fleet-group authority.');
+      }
+      const groupId = callerGroup.id;
+      const groupSnapshot = callerGroup.snapshot;
+      const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+      const activeVesselIds = session.get('activeVesselIds');
+      const activeRoleIds = session.get('activeRoleIds');
+      const rawDockings = session.get('shuttleDockings');
+      const control = parseShuttleControl(session.get('shuttleControl'));
+      const fuelled = session.get('shuttleFuelled');
+      const ledger = parsePhiliaRepairLedger(session.get('philiaRepairs'));
+      if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
+          !Array.isArray(activeRoleIds) || activeRoleIds.some((roleId) =>
+            typeof roleId !== 'string' || !(ROLE_IDS as readonly string[]).includes(roleId)) ||
+          !activeRoleIds.includes('dione-engineer') ||
+          !Array.isArray(activeVesselIds) ||
+          activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+          new Set(activeVesselIds).size !== activeVesselIds.length ||
+          !activeVesselIds.includes('dione') ||
+          !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
+          !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
+          !control || !control.philia || control.philia.ownerRoleId !== 'dione-engineer' ||
+          !isRecord(fuelled) || typeof fuelled.philia !== 'boolean' || !ledger) {
+        throw commandError('failed-precondition', 'The authoritative Philia repair state is unavailable.', 'conflict');
+      }
+      try {
+        const philiaDockings = rawDockings.filter((docking) =>
+          isRecord(docking) && docking.shuttleId === 'philia');
+        if (philiaDockings.length !== 1) {
+          throw new Error('Philia repairs require one authoritative docked host.');
         }
-        // Run the unchanged resolver against current state before disclosing a retry CAS.
-        // This confirms the same selected consoles remain eligible and affordable.
-        resolvePhiliaRepair({
-          actorUid: uid, currentCycle,
-          expectedControlRevision: currentControlRevision,
-          expectedRepairRevision: ledger.revision,
-          systemIds: canonicalSystemIds,
-          control: control.philia, dockings: rawDockings as AuthoritativeShuttleDocking[],
-          fuelled: fuelled.philia,
-          damage, materials: resources.materials,
-          knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
-        });
-        return {
-          status: 'stale' as const,
-          sessionId: data.sessionId,
-          requestId: data.requestId,
-          shuttleId: 'philia' as const,
-          expectedHostShipId: data.expectedHostShipId,
-          systemIds: canonicalSystemIds,
+        const hostShipId = (philiaDockings[0] as Record<string, unknown>).shipId;
+        if (hostShipId !== data.expectedHostShipId || typeof hostShipId !== 'string' ||
+            !group.vesselIds.includes(hostShipId)) {
+          throw new Error('The docked host is outside the holder’s current fleet group.');
+        }
+        const damage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
+        const resources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
+        const deck = SHIP_DAMAGE_DECKS[hostShipId];
+        if (!damage || !resources || !deck) throw new Error('The docked host repair state is unavailable.');
+        const currentControlRevision = control.philia.revision;
+        const stale = currentControlRevision !== data.expectedControlRevision ||
+          ledger.revision !== data.expectedRepairRevision || currentCycle !== data.expectedCycle;
+        if (stale) {
+          if (currentControlRevision < data.expectedControlRevision ||
+              ledger.revision < data.expectedRepairRevision || currentCycle < data.expectedCycle) {
+            throw new Error('The authoritative Philia revision is behind the submitted request.');
+          }
+          // Run the unchanged resolver against current state before disclosing a retry CAS.
+          // This confirms the same selected consoles remain eligible and affordable.
+          resolvePhiliaRepair({
+            actorUid: uid, currentCycle,
+            expectedControlRevision: currentControlRevision,
+            expectedRepairRevision: ledger.revision,
+            systemIds: canonicalSystemIds,
+            control: control.philia, dockings: rawDockings as AuthoritativeShuttleDocking[],
+            fuelled: fuelled.philia,
+            damage, materials: resources.materials,
+            knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
+          });
+          return { current: ledger.revision, stale: {
+            status: 'stale' as const,
+            sessionId: data.sessionId,
+            requestId: data.requestId,
+            shuttleId: 'philia' as const,
+            expectedHostShipId: data.expectedHostShipId,
+            systemIds: canonicalSystemIds,
+            expectedControlRevision: data.expectedControlRevision,
+            currentControlRevision,
+            expectedRepairRevision: data.expectedRepairRevision,
+            currentRepairRevision: ledger.revision,
+            expectedCycle: data.expectedCycle,
+            currentCycle,
+          } };
+        }
+        return { current: ledger.revision, fresh: resolvePhiliaRepair({
+          actorUid: uid, currentCycle: currentCycle as number,
           expectedControlRevision: data.expectedControlRevision,
-          currentControlRevision,
           expectedRepairRevision: data.expectedRepairRevision,
-          currentRepairRevision: ledger.revision,
-          expectedCycle: data.expectedCycle,
-          currentCycle,
-        };
+          systemIds: canonicalSystemIds,
+          control: control.philia!, dockings: rawDockings,
+          fuelled: fuelled.philia === true,
+          damage, materials: resources.materials ?? 0,
+          knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
+        }), currentCycle: currentCycle as number };
+      } catch (cause) {
+        throw commandError(
+          'failed-precondition',
+          cause instanceof Error ? cause.message : 'Philia repair was rejected.',
+          'conflict',
+        );
       }
-      result = resolvePhiliaRepair({
-        actorUid: uid, currentCycle: currentCycle as number,
-        expectedControlRevision: data.expectedControlRevision,
-        expectedRepairRevision: data.expectedRepairRevision,
-        systemIds: canonicalSystemIds,
-        control: control.philia!, dockings: rawDockings,
-        fuelled: fuelled.philia === true,
-        damage, materials: resources.materials ?? 0,
-        knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
-      });
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Philia repair was rejected.',
-        'conflict',
-      );
-    }
-    const reply: PhiliaRepairReply = {
-      status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-      shuttleId: 'philia', hostShipId: result.hostShipId,
-      systemIds: result.repairedSystemIds, materialsRemaining: result.materials,
-      cycle: currentCycle as number, repairRevision: result.ledger.revision,
-    };
-    tx.update(sessionRef, {
-      [`shipDamage.${result.hostShipId}`]: result.damage,
-      [`shipResources.${result.hostShipId}.materials`]: result.materials,
-      philiaRepairs: result.ledger,
-      updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'philia-repair',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
-        turn: currentCycle as number, phase: vesselActionPhase(session),
-        type: 'philia-repair', requestId: data.requestId,
-        revision: result.ledger.revision, serverTime: new Date(),
-        visibility: EventVisibility.Member,
-      }),
-      payload: {
-        shuttleId: 'philia', hostShipId: result.hostShipId, systemIds: result.repairedSystemIds,
-        materialsSpent: result.repairedSystemIds.length * PHILIA_REPAIR_COST,
+    const outcome = await runCommandReceipt<PhiliaRepairReply | CoordinationRepairStaleReply<'philia'>>(tx, db, {
+      admission: {
+        action: 'repairConsolesFromPhilia',
+        actor: coreConsoleActor(uid, actor, 'dione-engineer'),
+        denialWording: consoleHolderDenials('The active Dione Engineer console is required.'),
+        authorize: () => requirePlayerReplacementSettled(actor),
+        preconditions: () => {
+          if (event.exists) rejectLegacyEventReplay('Philia repair');
+        },
+        revision: unstoredStaleRevision(assessed),
       },
+      fingerprint,
+      label: 'Philia repair',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    writeReceiptBoundActionAudit(
-      tx, actionAuditRef, auditBinding(reply.repairRevision), actionAuditActorRoleId(actor),
-      vesselActionPhase(session), { choice: fingerprint.payload, result: reply },
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    return reply;
+      isReply: (value): value is PhiliaRepairReply => isPhiliaRepairReply(value, fingerprint),
+      audit: {
+        action: 'philia-repair',
+        classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as PhiliaRepairReply).repairRevision),
+      },
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<PhiliaRepairReply | CoordinationRepairStaleReply<'philia'>> => {
+        const assessment = assessed();
+        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { fresh: result, currentCycle } = assessment;
+        const reply: PhiliaRepairReply = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: 'philia', hostShipId: result.hostShipId,
+          systemIds: result.repairedSystemIds, materialsRemaining: result.materials,
+          cycle: currentCycle, repairRevision: result.ledger.revision,
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: {
+              [`shipDamage.${result.hostShipId}`]: result.damage,
+              [`shipResources.${result.hostShipId}.materials`]: result.materials,
+              philiaRepairs: result.ledger,
+              updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+              type: 'philia-repair',
+              envelope: buildAuthoritativeEventEnvelope({
+                sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
+                turn: currentCycle, phase: vesselActionPhase(session),
+                type: 'philia-repair', requestId: data.requestId,
+                revision: result.ledger.revision, serverTime: new Date(),
+                visibility: EventVisibility.Member,
+              }),
+              payload: {
+                shuttleId: 'philia', hostShipId: result.hostShipId, systemIds: result.repairedSystemIds,
+                materialsSpent: result.repairedSystemIds.length * PHILIA_REPAIR_COST,
+              },
+              createdAt: FieldValue.serverTimestamp(),
+            }) },
+          ],
+          audit: {
+            revision: reply.repairRevision,
+            actorRoleId: actionAuditActorRoleId(actor),
+            phase: vesselActionPhase(session),
+            detail: { choice: fingerprint.payload, result: reply },
+          },
+        };
+      },
+    });
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
 
@@ -9046,6 +9077,22 @@ export const recycleWithBoa = onCall<{
     return reply;
   });
 });
+
+/** The unstored stale reply a Coordination repair shuttle returns when its compare-and-set moved on. */
+type CoordinationRepairStaleReply<ShuttleId extends string> = Readonly<{
+  status: 'stale';
+  sessionId: string;
+  requestId: string;
+  shuttleId: ShuttleId;
+  expectedHostShipId: string;
+  systemIds: readonly string[];
+  expectedControlRevision: number;
+  currentControlRevision: number;
+  expectedRepairRevision: number;
+  currentRepairRevision: number;
+  expectedCycle: number;
+  currentCycle: number;
+}>;
 
 type ChacauRepairStaleReply = Readonly<{
   status: 'stale';

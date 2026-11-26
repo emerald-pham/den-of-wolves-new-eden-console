@@ -1640,7 +1640,9 @@ export const ACTION_ADMISSION = {
       '(replacementStatus).',
   },
   repairConsolesFromBlacksmith: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The Blacksmith holder is a precondition of a new repair only: a former
+    // holder still reads back a repair they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
