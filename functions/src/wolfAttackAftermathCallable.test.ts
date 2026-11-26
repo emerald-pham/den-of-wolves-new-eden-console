@@ -689,3 +689,50 @@ describe('Wolf attack aftermath command contract', () => {
     });
   });
 });
+
+it('replays a Doctor aftermath receipt with its own fingerprint shape and role as the previous release stored it', async () => {
+  // Stored by the previous release (main 33e8c2f60) for this exact Doctor command.
+  const committedReply = {
+    status: 'committed', sessionId: 's-1', attackId: 'attack-7', requestId: 'doctor-previous-release',
+    action: 'doctor', mitigated: [{ shipId: 'aegis', casualtiesBefore: 1, casualtiesAfter: 0,
+      casualtiesPrevented: 1, foodSpent: 0, waterSpent: 0 }],
+  };
+  const receiptPath = 'sessions/s-1/commandReceipts/doctor-previous-release';
+  const previousRelease = {
+    reply: committedReply,
+    replayReply: { ...committedReply, status: 'replayed' },
+    receipt: {
+      fingerprint: {
+        action: 'wolf-attack-aftermath:doctor', sessionId: 's-1', requestId: 'doctor-previous-release',
+        actorUid: 'doctor-uid', attackId: 'attack-7', payload: { selectedShipIds: ['aegis'] },
+      },
+      actorRoleId: 'doctor',
+      result: committedReply,
+      createdAt: 'server-time',
+    },
+  };
+  const command = { sessionId: 's-1', attackId: 'attack-7', requestId: 'doctor-previous-release',
+    action: 'doctor', selectedShipIds: ['aegis'] };
+
+  // A Doctor command committed now stores the same receipt.
+  await expect(resolveWolfAttackAftermath.run(request(command))).resolves.toEqual(previousRelease.reply);
+  expect(mock.documents.get(receiptPath)).toEqual(previousRelease.receipt);
+
+  // The attack as that command left it, with only the previous release's receipt.
+  resetFixture();
+  const session = mock.documents.get('sessions/s-1')!;
+  session.shipSurvivors = { aegis: 2_500 };
+  Object.assign(mock.documents.get('sessions/s-1/wolfAttackState/current')!, {
+    revision: 11, finalizationRevision: 10, postFinalizationRevision: 1,
+    aftermath: { doctor: { action: 'doctor', actorUid: 'doctor-uid', actorRoleId: 'doctor', turn: 7,
+      selectedShipIds: ['aegis'], mitigated: committedReply.mitigated, committedAt: '2026-11-26T12:47:53.601Z' } },
+  });
+  put(receiptPath, structuredClone(previousRelease.receipt));
+  const stored = JSON.stringify([...mock.documents]);
+  mock.set.mockClear(); mock.update.mockClear();
+
+  await expect(resolveWolfAttackAftermath.run(request(command))).resolves.toEqual(previousRelease.replayReply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+});
