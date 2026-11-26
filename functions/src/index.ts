@@ -28328,9 +28328,7 @@ async function readFacilitatorActor(
     tx.get(db.doc(`sessions/${sessionId}`)),
     tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
     // A command sent without an instance presents none.
-    instanceId === undefined
-      ? Promise.resolve(undefined)
-      : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+    readPresentedGmInstance(tx, sessionId, instanceId),
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   return { session, player, instance };
@@ -38388,7 +38386,7 @@ export const releaseSeat = onCall<{
     return db.runTransaction(async (tx): Promise<SeatMutationReceipt> => {
       const [session, seat, actor, instance] = await Promise.all([
         tx.get(sessionRef), tx.get(seatRef), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-        instanceId === undefined ? Promise.resolve(undefined) : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+        readPresentedGmInstance(tx, sessionId, instanceId),
       ]);
       if (!session.exists) throw new HttpsError('not-found', 'No such session.');
       const actorSnapshots = { uid, player: actor, ...(instance ? { facilitatorInstance: instance } : {}), now: new Date() };
@@ -38918,7 +38916,7 @@ async function readPresidentOfficeActor(
 ): Promise<{ player: DocumentSnapshot; instance: DocumentSnapshot | undefined }> {
   const [player, instance] = await Promise.all([
     tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-    instanceId === undefined ? Promise.resolve(undefined) : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+    readPresentedGmInstance(tx, sessionId, instanceId),
   ]);
   return { player, instance };
 }
@@ -41333,9 +41331,7 @@ export const buildFighter = onCall<{
     const [player, session, facilitatorInstance] = await Promise.all([
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
       tx.get(sessionRef),
-      change.instanceId === undefined
-        ? Promise.resolve(undefined)
-        : tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
+      readPresentedGmInstance(tx, change.sessionId, change.instanceId),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const currentRevision = vesselActionRevision(session, 'aegis');
@@ -41505,9 +41501,7 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
     const [player, session, facilitatorInstance] = await Promise.all([
       tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
       tx.get(sessionRef),
-      change.instanceId === undefined
-        ? Promise.resolve(undefined)
-        : tx.get(db.doc(`sessions/${change.sessionId}/gmInstances/${change.instanceId}`)),
+      readPresentedGmInstance(tx, change.sessionId, change.instanceId),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const currentTurn = sessionTurn(session.get('currentTurn'));
@@ -46579,9 +46573,7 @@ export const setFleetRedAlert = onCall<{
     const [player, session, facilitatorInstance] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(ref),
-      data.instanceId === undefined
-        ? Promise.resolve(undefined)
-        : tx.get(db.doc(`sessions/${data.sessionId}/gmInstances/${data.instanceId}`)),
+      readPresentedGmInstance(tx, data.sessionId, data.instanceId),
     ]);
     const current = session.get('fleetRedAlert') as
       { active: boolean; revision: number; text?: string; raisedAt?: string | Timestamp } | undefined;
