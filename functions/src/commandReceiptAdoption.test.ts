@@ -55,6 +55,7 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'away-mission discards': ['openPrivateMissionDiscards', 'discardPrivateMissionCard'],
   'facilitator rule calls': ['authorFacilitatorRuleCall'],
   'Voyage 33-0 admission': ['admitVoyage33'],
+  'fleet partition': ['confirmFleetPartition'],
 };
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
