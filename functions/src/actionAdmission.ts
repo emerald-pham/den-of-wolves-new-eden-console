@@ -2765,8 +2765,6 @@ export const ACTION_ADMISSION = {
       'resolved crisis outcome must match crisisRevision exactly; turn one or later.',
   },
   upgradeEndeavourFieldTargets: {
-    // The Endeavour holder is a precondition of a new upgrade only: a former
-    // holder still reads back an upgrade they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
@@ -2775,6 +2773,9 @@ export const ACTION_ADMISSION = {
       'control, Endeavour docked in the holder\'s fleet group and targets on ships in that group, ' +
       'live Coordination window.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
+    actorAfterReceipt: 'The bound Shepherd Scientist with no replacement role, refused with the failed-precondition ' +
+      'conflict, then the Endeavour holder, refused with permission-denied, as a new upgrade always did, before any ' +
+      'stale reply; a former holder still reads back an upgrade they committed.',
   },
 } as const satisfies Readonly<Record<string, ActionAdmissionDeclaration>>;
 

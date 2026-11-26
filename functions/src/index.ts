@@ -9343,8 +9343,9 @@ export const upgradeEndeavourFieldTargets = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new upgrade checks before its compare-and-set, in the order it always ran.
-    const read = readOnce(() => {
+    // Everything a new upgrade checks before its compare-and-set, in the order it
+    // always ran, in two stages: the declared Scientist and holder rule runs between them.
+    const authority = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Endeavour upgrades are available only during active gameplay.', 'invalid-phase');
       }
@@ -9375,9 +9376,8 @@ export const upgradeEndeavourFieldTargets = onCall<{
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
       const fuelled = session.get('shuttleFuelled');
+      // The bound Scientist with no replacement role is the declared after-receipt rule.
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-          actor.get('replacementRoleId') != null ||
-          boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist' ||
           !activeRoleIds.includes('shepherd-scientist') ||
           !Array.isArray(activeVesselIds) ||
           activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
@@ -9388,9 +9388,13 @@ export const upgradeEndeavourFieldTargets = onCall<{
           !isRecord(fuelled) || typeof fuelled.endeavour !== 'boolean') {
         throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
       }
-      if (control.endeavour.holderUid !== uid) {
-        throw new HttpsError('permission-denied', 'Only the current Endeavour holder may upgrade consoles.');
-      }
+      return {
+        currentCycle: currentCycle as number, group, activeVesselIds, rawDockings, control: control.endeavour, fuelled,
+      };
+    });
+    // The holder is the declared after-receipt rule, checked before this stage.
+    const read = readOnce(() => {
+      const { currentCycle, group, activeVesselIds, rawDockings, control, fuelled } = authority();
       const dockingRows = rawDockings.filter((entry) =>
         isRecord(entry) && entry.shuttleId === 'endeavour');
       const docking = dockingRows[0];
@@ -9440,12 +9444,12 @@ export const upgradeEndeavourFieldTargets = onCall<{
         });
         const currentUpgradeRevision = result.state.revision - 1;
         if (data.expectedCycle > (currentCycle as number) ||
-            data.expectedControlRevision > control.endeavour.revision ||
+            data.expectedControlRevision > control.revision ||
             data.expectedUpgradeRevision > currentUpgradeRevision) {
           throw commandError('failed-precondition', 'The requested Endeavour revision is ahead of current authority.', 'conflict');
         }
         return {
-          currentUpgradeRevision, currentControlRevision: control.endeavour.revision, result,
+          currentUpgradeRevision, currentControlRevision: control.revision, result,
           currentCycle: currentCycle as number, targetShipIds, shipUpgradesByShip,
         };
       } catch (cause) {
@@ -9462,6 +9466,19 @@ export const upgradeEndeavourFieldTargets = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Endeavour holder may upgrade consoles.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared Scientist and Endeavour holder rule, each with the refusal
+        // a new upgrade always gave, before the revision rule: a caller it
+        // refuses never hears a stale reply.
+        authorizeAfterReceipt: () => {
+          const { control } = authority();
+          if (actor.get('replacementRoleId') != null ||
+              boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist') {
+            throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
+          }
+          if (control.holderUid !== uid) {
+            throw new HttpsError('permission-denied', 'Only the current Endeavour holder may upgrade consoles.');
+          }
+        },
         // The upgrade revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
         revision: {
