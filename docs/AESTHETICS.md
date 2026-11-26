@@ -1095,6 +1095,12 @@ check controls during an intrusion and with reduced motion. The contact plot is
 sized in `vmin`/`vw` so it reflows with the viewport and needs no breakpoint of
 its own.
 
+Enlarged text gets the width on phones. Inside console pages, nested gutters
+stop growing past their default-text size (`min(1rem, 16px)`, which equals the
+rem value at the default root) and long words wrap inside the
+`.console-workspace` frame. `npm run test:console-text:browser` checks a
+shuttle and a ship console at 390x844 with a 32px root font.
+
 ### Mobile session ticket occupancy
 
 The shared session-code badge in `SessionReadouts` is the session ticket. It is
