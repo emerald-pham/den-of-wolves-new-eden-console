@@ -27226,7 +27226,7 @@ async function reconcileWolfAttackBoarding(
     ...phase, airspace: { ...phase.airspace, state: 'lifted', tickerActive: true },
   };
   const turnState = phaseTransitionTurnState(session, reopenedPhase);
-  const fleetTicker = publishSessionFleetTicker(sessionId, session, {
+  const fleetTicker = liftedAirspaceFleetTicker(sessionId, session, reopenedPhase, {
     source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
     text: FLEET_TICKER_COPY.airspaceOpen, tone: 'normal', gap: 'long',
     sourceId: `wolf-attack-airspace-reopened:${turn}`,
