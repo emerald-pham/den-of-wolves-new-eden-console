@@ -37,6 +37,9 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'adjustShipResource', 'adjustShipUnrest', 'adjustShipPopulation', 'applyShipCounterSteps',
   ],
   'ship damage and stores': ['addShipDamage', 'repairAllShipDamage', 'scavengeDestroyedShipStores'],
+  'ship console lock and facilitator movement': [
+    'setShipConsoleLock', 'moveShipToLocation', 'adjudicateFailedJump',
+  ],
 };
 
 describe('command-receipt module adoption', () => {
