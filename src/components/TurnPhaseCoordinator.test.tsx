@@ -299,3 +299,16 @@ it.each(['cycle', 'window'] as const)('starts the handoff again when a new %s fo
   expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(2);
   expect(beginOpenAirspacePhase).toHaveBeenLastCalledWith(change === 'cycle' ? 3 : 2);
 });
+
+it('lets the player dismiss the waiting notice without restarting the handoff', async () => {
+  wakeAfterWindowClosed();
+  vi.mocked(beginOpenAirspacePhase).mockRejectedValue(commandRejection('failed-precondition', 'invalid-phase'));
+  render(<TurnPhaseCoordinator />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+  await act(async () => { screen.getByRole('button', { name: /dismiss airspace notice/i }).click(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(1);
+});
