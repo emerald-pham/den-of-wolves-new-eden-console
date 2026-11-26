@@ -431,6 +431,31 @@ test('CI checks the site access gate on the same built web candidate as the typo
   assert.ok(steps.indexOf(gate) > index('Install rendered typography browser'), 'Chromium is installed first');
 });
 
+// #547: #450's rendered check loads console pages at 390x844 with a 32 px root
+// font and fails on clipped headings, telemetry or controls.
+test('CI runs the console large-text check on its built candidate whenever a range can affect styles or console components', async (t) => {
+  const { classifyRiskGates, formatRiskGateOutputs } = await import('./risk-gates.mjs');
+  const steps = verifySteps();
+  const index = (name) => steps.findIndex((step) => step.name === name);
+  const check = steps.find((step) => /scripts\/console-large-text\.browser\.test\.mjs/.test(step.run ?? ''));
+  assert.ok(check, 'the verify job runs the console large-text check');
+  const changeScope = (files) => ({ change_scope: { outputs: Object.fromEntries(
+    formatRiskGateOutputs(classifyRiskGates(files)).split('\n').map((line) => line.split('='))) } });
+  for (const [label, files, expected] of [
+    ['a global stylesheet change', ['src/index.css'], true],
+    ['a console component change', ['src/components/SmallShipJumpPanel.tsx'], true],
+    ['a Functions-only change', ['functions/src/index.ts'], false],
+    ['a documentation-only change', ['docs/AESTHETICS.md'], false],
+  ]) {
+    await t.test(label, () => assert.equal(jobRuns(check.if, {}, { steps: changeScope(files) }), expected));
+  }
+  assert.ok(steps.indexOf(check) > index('Build web'), 'it runs against the dist this job built');
+  assert.ok(steps.indexOf(check) > index('Install rendered typography browser'), 'Chromium is installed first');
+  // npm run test:console-text:browser rebuilds dist without VITE_CASTING_ENABLED,
+  // which would replace the candidate this job uploads for Deploy.
+  assert.doesNotMatch(check.run, /npm run (?:build|test:console-text:browser)\b/, 'it does not rebuild the uploaded dist');
+});
+
 // Deploy may reuse a passed pull request verification of the identical tree
 // (scripts/verification-reuse.mjs decides). These contracts pin the wiring.
 const reuseModule = () => import('./verification-reuse.mjs');
