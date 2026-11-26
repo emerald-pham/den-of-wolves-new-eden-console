@@ -190,6 +190,8 @@ type Advance = Readonly<{
   clearMarker?: boolean;
   /** #482: records the action writes beside its receipt. */
   unboundRecords?: readonly string[];
+  /** #482: the action refuses a mismatched revision instead of storing a stale reply. */
+  refuseStale?: boolean;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -229,10 +231,13 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           actor: options.actor ?? caller({ uid: command.actorUid }),
           revision: {
             current: current.get('revision') as number,
-            stale: () => ({
-              ...base, status: 'stale', counter: current.get('counter') as number,
-              revision: current.get('revision') as number,
-            }),
+            stale: () => {
+              if (options.refuseStale) throw new Error('The counter changed; refresh first.');
+              return {
+                ...base, status: 'stale', counter: current.get('counter') as number,
+                revision: current.get('revision') as number,
+              };
+            },
           },
           ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
           ...(options.preconditions ? { preconditions: options.preconditions } : {}),
@@ -467,6 +472,13 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await expect(advance({ legacyAllowedPaths: [], unboundRecords: [paths().event] }))
         .resolves.toEqual({ outcome: 'replayed', reply: committed });
       expect(stepRuns).toBe(0);
+    });
+
+    it('an action that refuses a mismatched revision, instead of storing a stale reply, leaves no receipt', async () => {
+      await expect(advance({ expectedRevision: 4, refuseStale: true })).rejects.toThrow('The counter changed; refresh first.');
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
     });
 
     it('a foreign legacy command refusal tells the player how to recover', async () => {

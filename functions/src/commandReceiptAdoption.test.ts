@@ -36,6 +36,9 @@ function moduleCallables(): ReadonlyArray<readonly [string, string]> {
  */
 const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   casting: ['setShipPreference', 'assignRole', 'releaseRole'],
+  'facilitator records': [
+    'setFacilitatorCensusNote', 'recordApproachingVesselResponse', 'recordZealotryResponse', 'setDiseaseQuarantine',
+  ],
 };
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
