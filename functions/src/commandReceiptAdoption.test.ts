@@ -310,13 +310,12 @@ const STEP_WRITES_STILL_DIRECT: readonly string[] = [
   'adjudicateFailedJump', 'admitVoyage33', 'advanceTurn',
   'commitPdfFighterAceCombat',
   'confirmFleetPartition',
-  'confirmSetup', 'dealPrivateInitialCards', 'deliverWolfCultIntelligence',
+  'confirmSetup', 'dealPrivateInitialCards',
   'evacuateShuttleSurvivorsCommand', 'fleeDestroyedShip', 'jumpShip', 'kickPlayer',
   'moveShipToLocation', 'popShipConfetti', 'requestScout', 'resolveShipMutiny',
-  'resolveWolfConsoleSabotage', 'retargetShuttleTransit', 'rollHummingbirdHarvest',
+  'retargetShuttleTransit', 'rollHummingbirdHarvest',
   'runMaintenance', 'sendScoutTaxiCourier', 'sendScoutTaxiTransfer', 'setEmergencyTimerPaused',
   'shareKnownSystemDetails', 'startGame', 'submitCivilUnrestGrievance',
-  'submitWolfHomingBeacon', 'submitWolfIntelligence', 'submitWolfSupplySabotage',
 ];
 
 /**
