@@ -5674,28 +5674,6 @@ function replayBoundCommand<T>(
   throw commandError('failed-precondition', `This ${label} request has no replayable result.`, 'conflict');
 }
 
-/**
- * Established M1 commands retain their domain receipts, but every new receipt
- * also occupies the shared request-id namespace. A compatible marker lets the
- * domain receipt control the exact replay shape; a different marker is always
- * rejected before any mutation or private result can be reached.
- */
-function hasCompatibleCommandMarker(
-  receipt: DocumentSnapshot,
-  fingerprint: CommandFingerprint,
-  label: string,
-): boolean {
-  if (!receipt.exists) return false;
-  const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
-  if (disposition.kind === 'foreign-actor') {
-    throw new HttpsError('permission-denied', `This ${label} request belongs to a different actor.`);
-  }
-  if (disposition.kind === 'collision') {
-    throw commandError('failed-precondition', `This ${label} request id is bound to a different command.`, 'conflict');
-  }
-  return true;
-}
-
 function setupRevision(session: DocumentSnapshot): number {
   const value = session.get('setupRevision');
   return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : 0;
@@ -10355,6 +10333,34 @@ type BoaReclamationDealBinding = Readonly<{
   criticalThreshold: number | null; difficultyRule: unknown; rounding: 'up';
 }>;
 
+/** A participant holding an admitted extra-ship replacement role, eligible for an away mission. */
+function isAdmittedExtraShipMissionParticipant(
+  player: DocumentSnapshot | undefined,
+  players: readonly DocumentSnapshot[],
+  session: DocumentSnapshot,
+): boolean {
+  const replacementRoleId = player?.get('replacementRoleId');
+  const replacementRole = typeof replacementRoleId === 'string'
+    ? replacementRoleFor(replacementRoleId)
+    : undefined;
+  const activeVessels = activeVesselIdsForSession(session);
+  const replacementHolders = typeof replacementRoleId === 'string'
+    ? players.filter((candidate) => candidate.get('replacementRoleId') === replacementRoleId &&
+      candidate.get('replacementStatus') == null)
+    : [];
+  return !!player && !!replacementRole &&
+    replacementRole.kind === 'extra-ship' && player.get('replacementStatus') == null &&
+    player.get('activeConsoleRoleId') == null && player.get('seatId') == null &&
+    playerEscapeState(player) === undefined && replacementHolders.length === 1 &&
+    replacementHolders[0]!.id === player.id &&
+    replacementRoleAvailable(replacementRoleId as string, {
+      activeVesselIds: activeVessels,
+      expansion: String(session.get('expansion') ?? 'base'),
+      smallShipStates: session.get('smallShipStates'),
+      capybaraEnabled: session.get('capybaraEnabled'),
+    });
+}
+
 export const dealPrivateInitialCards = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -10372,7 +10378,6 @@ export const dealPrivateInitialCards = onCall<{
 }>(async (request) => {
   const uid = requireUid(request.auth);
   const command = requireAwayMissionCardDealRequest(request.data ?? {});
-  const markerRef = commandReceiptRef(command.sessionId, command.requestId);
   const eventRef = db.doc(`sessions/${command.sessionId}/events/mission-cards-dealt-${command.requestId}`);
   const opportunityRef = db.doc(missionOpportunityDocumentPath(command.sessionId, command.opportunityId));
   const startSnapshotRef = db.doc(`sessions/${command.sessionId}/missionStartSnapshots/${command.opportunityId}`);
@@ -10409,12 +10414,11 @@ export const dealPrivateInitialCards = onCall<{
   };
 
   return db.runTransaction(async (tx) => {
-    const [marker, authority, players, fleetGroups, craftOwnershipManifest,
+    const [authority, players, fleetGroups, craftOwnershipManifest,
       missionDeckSnapshot, gorgoneionMissionSupportViewsSnapshot, navigationSnapshot, opportunitySnapshot,
-      rawBoaChoice, startSnapshotSnapshot, missionSnapshot, eventSnapshot] =
+      rawBoaChoice, startSnapshotSnapshot, missionSnapshot] =
       await Promise.all([
-        tx.get(markerRef),
-        requireFacilitatorInstance(tx, command.sessionId, uid, command.instanceId),
+        readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
         tx.get(playersRef),
         tx.get(fleetGroupsRef),
         tx.get(craftOwnershipManifestRef),
@@ -10425,27 +10429,8 @@ export const dealPrivateInitialCards = onCall<{
         boaChoices.readChoice(tx, command.sessionId, command.opportunityId),
         tx.get(startSnapshotRef),
         tx.get(missionRef),
-        tx.get(eventRef),
       ]);
-    await rejectForeignLegacyM1Command(
-      tx,
-      command.sessionId,
-      command.requestId,
-      'away-mission-deal',
-      [eventRef.path],
-    );
-    if (!marker.exists && eventSnapshot.exists) rejectLegacyEventReplay('away-mission-deal');
-    if (hasCompatibleCommandMarker(marker, markerFingerprint, 'away-mission-deal')) {
-      const result = marker.get('result');
-      if (!isAwayMissionDealReply(result, command.sessionId)) {
-        throw commandError('failed-precondition', 'This away-mission deal has no replayable result.', 'conflict');
-      }
-      if (result.status !== 'stale' && !startSnapshotSnapshot.exists) {
-        throw commandError('failed-precondition', 'The mission-start receipt is missing; refresh before retrying.', 'conflict');
-      }
-      return { ...result, status: 'replayed' as const };
-    }
-
+    const checkedAt = new Date();
     const currentSetupRevision = setupRevision(authority.session);
     const activePhase = turnPhaseState(authority.session.get('turnPhase'));
     const currentCycleRaw = authority.session.get('currentTurn');
@@ -10455,629 +10440,631 @@ export const dealPrivateInitialCards = onCall<{
     const currentTurnState = activePhase
       ? sessionTurnState(authority.session, activePhase)
       : undefined;
-    if (!currentTurnState || !activePhase || currentCycle === undefined ||
-        activePhase.turn !== currentCycle || currentTurnState.currentTurn !== currentCycle) {
-      throw commandError(
-        'failed-precondition',
-        'Away-mission start requires a current server-authorized phase and cycle.',
-        'invalid-phase',
-      );
-    }
-    if (currentSetupRevision !== command.expectedSetupRevision ||
-        currentTurnState.phaseRevision !== command.expectedPhaseRevision ||
-        currentCycle !== command.expectedCycle) {
-      const reply: AwayMissionDealReply = {
-        status: 'stale', sessionId: command.sessionId, requestId: command.requestId,
-        opportunityId: command.opportunityId, snapshotId: command.opportunityId, missionId,
-        groupId: command.groupId, coordinate: command.coordinate, sourceCycle: command.sourceCycle,
-        participantCount: command.participantUids.length, missionLeaderUid: command.missionLeaderUid,
-        expectedSetupRevision: command.expectedSetupRevision,
-        expectedPhaseRevision: command.expectedPhaseRevision, expectedCycle: command.expectedCycle,
-        currentSetupRevision, currentPhaseRevision: currentTurnState.phaseRevision, currentCycle,
-      };
-      tx.set(markerRef, {
-        fingerprint: markerFingerprint,
-        result: reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      return reply;
-    }
-    if (authority.session.get('phase') !== 'active') {
-      throw commandError(
-        'failed-precondition',
-        'Away-mission cards require an active game.',
-        'invalid-phase',
-      );
-    }
-    if (startSnapshotSnapshot.exists || missionSnapshot.exists) {
-      throw commandError(
-        'failed-precondition',
-        'That newly reached opportunity already has a mission start.',
-        'conflict',
-      );
-    }
-    const activeRoleIds = sessionActiveRoleIds(authority.session);
-    const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
-    if (command.chart !== lockedSetup.chartId ||
-        (authority.session.get('chartSelectionLocked') !== true &&
-          authority.session.get('configurationLocked') !== true)) {
-      throw commandError(
-        'failed-precondition',
-        'Away-mission start requires the current locked organiser chart.',
-        'conflict',
-      );
-    }
-    const expectedSiteCode = organiserSitesForChart(command.chart)[command.coordinate]?.code;
-    const missionDefinition = expectedSiteCode ? missionCardForCode(expectedSiteCode) : undefined;
-    if (!missionDefinition) {
-      throw commandError('failed-precondition', 'That coordinate is not an eligible mission location.', 'conflict');
-    }
-    const rawOpportunity = opportunitySnapshot.exists ? opportunitySnapshot.data() : undefined;
-    if (!isRecord(rawOpportunity) || rawOpportunity.siteCode !== missionDefinition.code ||
-        typeof rawOpportunity.sourceShipId !== 'string' || typeof rawOpportunity.sourceTransitionId !== 'string') {
-      throw commandError('failed-precondition', 'The source-authorized new-location opportunity is unavailable.', 'conflict');
-    }
-    let opportunity: MissionOpportunityEligibility;
-    try {
-      opportunity = parseStoredMissionOpportunity(rawOpportunity, command.sessionId, {
-        type: 'mission-opportunity', status: 'available',
-        id: command.opportunityId, groupId: command.groupId,
-        chart: command.chart, coordinate: command.coordinate,
-        siteCode: missionDefinition.code,
-        sourceShipId: rawOpportunity.sourceShipId,
-        sourceTransitionId: rawOpportunity.sourceTransitionId,
-        sourceCycle: command.sourceCycle,
-      });
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'The recorded mission opportunity does not match this request.',
-        'conflict',
-      );
-    }
-    if (opportunity.sourceCycle !== command.sourceCycle) {
-      throw commandError(
-        'failed-precondition',
-        'The mission request does not match the opportunity source cycle.',
-        'conflict',
-      );
-    }
-    if (opportunity.sourceCycle > currentCycle) {
-      throw commandError(
-        'failed-precondition',
-        'The mission opportunity is from a future cycle.',
-        'conflict',
-      );
-    }
-    const boaChoiceSelection = boaChoices.selectionForDeal(
-      rawBoaChoice, command.sessionId, opportunity, missionDefinition.opportunities.map(({ id }) => id),
-    );
-    if (boaChoiceSelection.status === 'malformed') {
-      throw commandError('failed-precondition', 'The Boa mission selection is malformed; refresh before dealing.', 'conflict');
-    }
-    const boaReclamationSelection = boaChoiceSelection.status === 'pending' ? boaChoiceSelection : undefined;
-    // Shared with the Boa pre-deal choice, so the Recycler is offered only what this deal accepts.
-    const laterCycleOpportunityIds = laterCycleMissionOpportunityIds(opportunity, currentCycle);
-    if (laterCycleOpportunityIds.length > 0) {
-      const laterCycleOpportunitySnapshots = await Promise.all(laterCycleOpportunityIds.map((id) =>
-        tx.get(db.doc(missionOpportunityDocumentPath(command.sessionId, id)))));
-      for (const laterOpportunitySnapshot of laterCycleOpportunitySnapshots) {
-        if (!laterOpportunitySnapshot.exists) continue;
-        const later = laterOpportunitySnapshot.data();
-        const id = laterOpportunitySnapshot.id;
-        if (!isRecord(later) || typeof later.sourceShipId !== 'string' ||
-            typeof later.sourceTransitionId !== 'string') {
+    const requireDealTurnState = () => {
+      if (!currentTurnState || !activePhase || currentCycle === undefined ||
+          activePhase.turn !== currentCycle || currentTurnState.currentTurn !== currentCycle) {
+        throw commandError(
+          'failed-precondition',
+          'Away-mission start requires a current server-authorized phase and cycle.',
+          'invalid-phase',
+        );
+      }
+      return { turnState: currentTurnState, cycle: currentCycle };
+    };
+    const staleReply = (): AwayMissionDealReply => ({
+      status: 'stale', sessionId: command.sessionId, requestId: command.requestId,
+      opportunityId: command.opportunityId, snapshotId: command.opportunityId, missionId,
+      groupId: command.groupId, coordinate: command.coordinate, sourceCycle: command.sourceCycle,
+      participantCount: command.participantUids.length, missionLeaderUid: command.missionLeaderUid,
+      expectedSetupRevision: command.expectedSetupRevision,
+      expectedPhaseRevision: command.expectedPhaseRevision, expectedCycle: command.expectedCycle,
+      currentSetupRevision, currentPhaseRevision: requireDealTurnState().turnState.phaseRevision, currentCycle,
+    });
+    const { reply: dealReply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'dealPrivateInitialCards',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => { requireDealTurnState(); },
+        // The phase revision is the declared one; the setup revision and cycle
+        // are compared in the step with the same stale reply.
+        revision: { current: currentTurnState?.phaseRevision ?? -1, stale: staleReply },
+      },
+      fingerprint: markerFingerprint,
+      label: 'away-mission-deal',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is AwayMissionDealReply => isAwayMissionDealReply(value, command.sessionId),
+      legacyRequestIds: { allowedPaths: [eventRef.path] },
+      unboundRecords: [eventRef.path],
+      replayed: (result) => {
+        if (result.status !== 'stale' && !startSnapshotSnapshot.exists) {
+          throw commandError('failed-precondition', 'The mission-start receipt is missing; refresh before retrying.', 'conflict');
+        }
+        return { ...result, status: 'replayed' as const };
+      },
+      step: async (): Promise<CommandStepResult<AwayMissionDealReply>> => {
+        const { turnState: dealTurnState, cycle: dealCycle } = requireDealTurnState();
+        if (currentSetupRevision !== command.expectedSetupRevision || dealCycle !== command.expectedCycle) {
+          return { kind: 'stale', reply: staleReply() };
+        }
+        if (authority.session.get('phase') !== 'active') {
           throw commandError(
             'failed-precondition',
-            'A later cycle mission opportunity is malformed.',
-            'malformed-input',
+            'Away-mission cards require an active game.',
+            'invalid-phase',
           );
         }
+        if (startSnapshotSnapshot.exists || missionSnapshot.exists) {
+          throw commandError(
+            'failed-precondition',
+            'That newly reached opportunity already has a mission start.',
+            'conflict',
+          );
+        }
+        const activeRoleIds = sessionActiveRoleIds(authority.session);
+        const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
+        if (command.chart !== lockedSetup.chartId ||
+            (authority.session.get('chartSelectionLocked') !== true &&
+              authority.session.get('configurationLocked') !== true)) {
+          throw commandError(
+            'failed-precondition',
+            'Away-mission start requires the current locked organiser chart.',
+            'conflict',
+          );
+        }
+        const expectedSiteCode = organiserSitesForChart(command.chart)[command.coordinate]?.code;
+        const missionDefinition = expectedSiteCode ? missionCardForCode(expectedSiteCode) : undefined;
+        if (!missionDefinition) {
+          throw commandError('failed-precondition', 'That coordinate is not an eligible mission location.', 'conflict');
+        }
+        const rawOpportunity = opportunitySnapshot.exists ? opportunitySnapshot.data() : undefined;
+        if (!isRecord(rawOpportunity) || rawOpportunity.siteCode !== missionDefinition.code ||
+            typeof rawOpportunity.sourceShipId !== 'string' || typeof rawOpportunity.sourceTransitionId !== 'string') {
+          throw commandError('failed-precondition', 'The source-authorized new-location opportunity is unavailable.', 'conflict');
+        }
+        let opportunity: MissionOpportunityEligibility;
         try {
-          parseStoredMissionOpportunity(later, command.sessionId, {
-            type: 'mission-opportunity', status: 'available', id,
-            groupId: opportunity.groupId, chart: opportunity.chart,
-            coordinate: opportunity.coordinate, siteCode: opportunity.siteCode,
-            sourceShipId: later.sourceShipId,
-            sourceTransitionId: later.sourceTransitionId,
-            sourceCycle: Number(id.slice(id.lastIndexOf('-cycle-') + '-cycle-'.length)),
+          opportunity = parseStoredMissionOpportunity(rawOpportunity, command.sessionId, {
+            type: 'mission-opportunity', status: 'available',
+            id: command.opportunityId, groupId: command.groupId,
+            chart: command.chart, coordinate: command.coordinate,
+            siteCode: missionDefinition.code,
+            sourceShipId: rawOpportunity.sourceShipId,
+            sourceTransitionId: rawOpportunity.sourceTransitionId,
+            sourceCycle: command.sourceCycle,
           });
         } catch (cause) {
           throw commandError(
             'failed-precondition',
-            cause instanceof Error ? cause.message : 'A later cycle mission opportunity is malformed.',
+            cause instanceof Error ? cause.message : 'The recorded mission opportunity does not match this request.',
+            'conflict',
+          );
+        }
+        if (opportunity.sourceCycle !== command.sourceCycle) {
+          throw commandError(
+            'failed-precondition',
+            'The mission request does not match the opportunity source cycle.',
+            'conflict',
+          );
+        }
+        if (opportunity.sourceCycle > dealCycle) {
+          throw commandError(
+            'failed-precondition',
+            'The mission opportunity is from a future cycle.',
+            'conflict',
+          );
+        }
+        const boaChoiceSelection = boaChoices.selectionForDeal(
+          rawBoaChoice, command.sessionId, opportunity, missionDefinition.opportunities.map(({ id }) => id),
+        );
+        if (boaChoiceSelection.status === 'malformed') {
+          throw commandError('failed-precondition', 'The Boa mission selection is malformed; refresh before dealing.', 'conflict');
+        }
+        const boaReclamationSelection = boaChoiceSelection.status === 'pending' ? boaChoiceSelection : undefined;
+        // Shared with the Boa pre-deal choice, so the Recycler is offered only what this deal accepts.
+        const laterCycleOpportunityIds = laterCycleMissionOpportunityIds(opportunity, dealCycle);
+        if (laterCycleOpportunityIds.length > 0) {
+          const laterCycleOpportunitySnapshots = await Promise.all(laterCycleOpportunityIds.map((id) =>
+            tx.get(db.doc(missionOpportunityDocumentPath(command.sessionId, id)))));
+          for (const laterOpportunitySnapshot of laterCycleOpportunitySnapshots) {
+            if (!laterOpportunitySnapshot.exists) continue;
+            const later = laterOpportunitySnapshot.data();
+            const id = laterOpportunitySnapshot.id;
+            if (!isRecord(later) || typeof later.sourceShipId !== 'string' ||
+                typeof later.sourceTransitionId !== 'string') {
+              throw commandError(
+                'failed-precondition',
+                'A later cycle mission opportunity is malformed.',
+                'malformed-input',
+              );
+            }
+            try {
+              parseStoredMissionOpportunity(later, command.sessionId, {
+                type: 'mission-opportunity', status: 'available', id,
+                groupId: opportunity.groupId, chart: opportunity.chart,
+                coordinate: opportunity.coordinate, siteCode: opportunity.siteCode,
+                sourceShipId: later.sourceShipId,
+                sourceTransitionId: later.sourceTransitionId,
+                sourceCycle: Number(id.slice(id.lastIndexOf('-cycle-') + '-cycle-'.length)),
+              });
+            } catch (cause) {
+              throw commandError(
+                'failed-precondition',
+                cause instanceof Error ? cause.message : 'A later cycle mission opportunity is malformed.',
+                'malformed-input',
+              );
+            }
+            throw commandError(
+              'failed-precondition',
+              'A later leave-and-return opportunity supersedes this earlier repeatable mission location.',
+              'conflict',
+            );
+          }
+        }
+
+        const expectedCraftManifest = roleOwnedCraftManifestForSetup(
+          lockedSetup.activeRoleIds,
+          vesselModeForConfiguration(lockedSetup),
+        );
+        const canonicalFleetGroups = movementPursuitFleetGroups(
+          activeVesselIdsForSession(authority.session),
+          fleetGroups,
+          players,
+        );
+        if (!navigationSnapshot.exists || !isRecord(navigationSnapshot.data()) ||
+            !Number.isSafeInteger(navigationSnapshot.get('revision')) ||
+            (navigationSnapshot.get('revision') as number) < 0) {
+          throw commandError('failed-precondition', 'Current navigation authority is unavailable.', 'conflict');
+        }
+        const currentNavigationRevision = navigationSnapshot.get('revision') as number;
+        const currentNavigation = navigationStateForSession(
+          navigationSnapshot,
+          authority.session,
+          activeVesselIdsForSession(authority.session),
+        );
+        const opportunityGroup = canonicalFleetGroups.find((group) => group.id === opportunity.groupId);
+        if (!opportunityGroup ||
+            !opportunityGroup.vesselIds.some((vesselId) =>
+              currentNavigation.shipGalacticCoordinates[vesselId] === opportunity.coordinate)) {
+          throw commandError(
+            'failed-precondition',
+            'The recorded opportunity group is no longer at its source coordinate.',
+            'conflict',
+          );
+        }
+        if (!craftOwnershipManifest.exists ||
+            !roleOwnedCraftManifestMatches(craftOwnershipManifest.data(), expectedCraftManifest)) {
+          throw commandError(
+            'failed-precondition',
+            'Away-mission deal blocked: craft-ownership.',
+            'conflict',
+          );
+        }
+
+        const rawDockings = authority.session.get('shuttleDockings');
+        const currentDockings = Array.isArray(rawDockings) ? rawDockings : [];
+        const wellFormedDockings = currentDockings.filter((docking): docking is {
+          shuttleId: string;
+          shipId: string;
+        } => isRecord(docking) && typeof docking.shuttleId === 'string' &&
+          typeof docking.shipId === 'string');
+        const shuttleStateIsUsable = Array.isArray(rawDockings) &&
+          shuttleDockingsAreKnownAndUnique(currentDockings as { shuttleId: string; shipId: string }[]) &&
+          shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, currentDockings as { shuttleId: string; shipId: string }[]);
+        const shuttleControls = parseShuttleControl(authority.session.get('shuttleControl'));
+        const retainedShuttles = parseRetainedShuttles(authority.session.get('retainedShuttles'));
+        const eligibleRoleCraft = expectedCraftManifest.roleOwnedCraft.filter((craft) =>
+          awayMissionCraftForRole(craft.ownerRoleId).includes(craft.id));
+        const eligibleShuttleCraft = eligibleRoleCraft.filter((craft) => craft.kind === 'shuttle');
+        const shuttleDepartureSnapshots = await Promise.all(eligibleShuttleCraft.map((craft) =>
+          tx.get(db.doc(`sessions/${command.sessionId}/shuttleDepartures/${craft.id}`))));
+        const pdfWingCraft = eligibleRoleCraft.find((craft) => craft.id === 'pdf-escort-fighter-wing');
+        const pdfWingSnapshot = pdfWingCraft
+          ? await tx.get(db.doc(`sessions/${command.sessionId}/serverState/pdfEscortWing`))
+          : undefined;
+        const startingCraftManifest = craftStartingManifestForSetup(
+          lockedSetup.activeRoleIds,
+          vesselModeForConfiguration(lockedSetup),
+          wellFormedDockings,
+        );
+        const carrierCraftIds: string[] = [];
+        const playerDocumentsByUid = new Map(players.docs.map((player) => [player.id, player]));
+        if (shuttleStateIsUsable && shuttleControls && retainedShuttles) {
+          eligibleShuttleCraft.forEach((craft, index) => {
+            const docking = currentDockings.find((entry) =>
+              isRecord(entry) && entry.shuttleId === craft.id);
+            const control = shuttleControls[craft.id];
+            const departure = shuttleDepartureSnapshots[index];
+            if (!isRecord(docking) || typeof docking.shipId !== 'string' ||
+                typeof docking.dockedAt !== 'string' || docking.dockedAt.trim().length === 0 ||
+                docking.inTransit === true || docking.transit === true || docking.status === 'in-transit' ||
+                docking.state === 'in-transit' || docking.dockingState === 'in-transit' ||
+                !opportunityGroup.vesselIds.includes(docking.shipId) ||
+                currentNavigation.shipGalacticCoordinates[docking.shipId] !== opportunity.coordinate ||
+                departure?.exists || retainedShuttles[craft.id] !== undefined ||
+                !control || control.shuttleId !== craft.id || control.ownerRoleId !== craft.ownerRoleId) return;
+            const holder = playerDocumentsByUid.get(control.holderUid);
+            const holderGroups = canonicalFleetGroups.filter((group) =>
+              group.memberUids.includes(control.holderUid));
+            if (!holder || !playerRecordMeets(['active-player'], holder, checkedAt) || holder.get('role') !== 'player' ||
+                !activeRoleIds.includes(String(holder.get('assignedRoleId') ?? '')) ||
+                holder.get('fleetGroupId') !== opportunityGroup.id || holderGroups.length !== 1 ||
+                holderGroups[0]!.id !== opportunityGroup.id) return;
+            carrierCraftIds.push(craft.id);
+          });
+        }
+        if (pdfWingCraft && pdfWingSnapshot) {
+          const pdfWingState = parsePdfEscortWingState(
+            pdfWingSnapshot.exists ? pdfWingSnapshot.data() : undefined,
+          );
+          const printedHostId = startingCraftManifest.entries.find((entry) =>
+            entry.id === pdfWingCraft.id)?.startingHostId;
+          if (pdfWingState && pdfWingState.fighters > 0 && printedHostId &&
+              opportunityGroup.vesselIds.includes(printedHostId) &&
+              currentNavigation.shipGalacticCoordinates[printedHostId] === opportunity.coordinate) {
+            carrierCraftIds.push(pdfWingCraft.id);
+          }
+        }
+        if (carrierCraftIds.length === 0) {
+          throw commandError(
+            'failed-precondition',
+            'The opportunity group has no currently usable source-authorized craft at this location.',
+            'conflict',
+          );
+        }
+
+        if (missionSnapshot.exists) {
+          throw commandError(
+            'failed-precondition',
+            'That away-mission identity already has a dealt hand.',
+            'conflict',
+          );
+        }
+
+        const playersByUid = new Map(players.docs.map((player) => [player.id, player]));
+        const participants: AwayMissionParticipantSnapshot[] = [];
+        let missionGroupId: string | undefined;
+        for (const participantUid of command.participantUids) {
+          const player = playersByUid.get(participantUid);
+          const assignedRoleId = player?.get('assignedRoleId');
+          const replacementRoleId = player?.get('replacementRoleId');
+          const isAdmittedExtraShipParticipant = isAdmittedExtraShipMissionParticipant(
+            player, players.docs, authority.session,
+          );
+          const roleId = typeof replacementRoleId === 'string' ? replacementRoleId : assignedRoleId;
+          const hasCurrentRole = typeof replacementRoleId === 'string'
+            ? isAdmittedExtraShipParticipant
+            : typeof assignedRoleId === 'string' && activeRoleIds.includes(assignedRoleId) &&
+              player?.get('replacementStatus') == null;
+          const groupId = player?.get('fleetGroupId');
+          const canonicalGroups = canonicalFleetGroups.filter((group) =>
+            group.memberUids.includes(participantUid));
+          const canonicalGroupId = canonicalGroups.length === 1 ? canonicalGroups[0]!.id : undefined;
+          if (!player || !playerRecordMeets(['active-player'], player, checkedAt) || player.get('role') !== 'player' ||
+            typeof roleId !== 'string' || !hasCurrentRole ||
+            typeof groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(groupId) ||
+            canonicalGroupId !== groupId || groupId !== opportunity.groupId ||
+            (missionGroupId !== undefined && missionGroupId !== canonicalGroupId)) {
+            throw commandError(
+              'failed-precondition',
+              `Selected participant ${participantUid} is not a connected member of the opportunity group.`,
+              'conflict',
+            );
+          }
+          missionGroupId ??= canonicalGroupId;
+          participants.push({ uid: participantUid, roleId });
+        }
+        if (!missionGroupId || !participants.some((participant) => participant.uid === command.missionLeaderUid)) {
+          throw commandError(
+            'failed-precondition',
+            'The selected Mission Leader must be a current participant in the opportunity group.',
             'malformed-input',
           );
         }
-        throw commandError(
-          'failed-precondition',
-          'A later leave-and-return opportunity supersedes this earlier repeatable mission location.',
-          'conflict',
-        );
-      }
-    }
-
-    const expectedCraftManifest = roleOwnedCraftManifestForSetup(
-      lockedSetup.activeRoleIds,
-      vesselModeForConfiguration(lockedSetup),
-    );
-    const canonicalFleetGroups = movementPursuitFleetGroups(
-      activeVesselIdsForSession(authority.session),
-      fleetGroups,
-      players,
-    );
-    if (!navigationSnapshot.exists || !isRecord(navigationSnapshot.data()) ||
-        !Number.isSafeInteger(navigationSnapshot.get('revision')) ||
-        (navigationSnapshot.get('revision') as number) < 0) {
-      throw commandError('failed-precondition', 'Current navigation authority is unavailable.', 'conflict');
-    }
-    const currentNavigationRevision = navigationSnapshot.get('revision') as number;
-    const currentNavigation = navigationStateForSession(
-      navigationSnapshot,
-      authority.session,
-      activeVesselIdsForSession(authority.session),
-    );
-    const opportunityGroup = canonicalFleetGroups.find((group) => group.id === opportunity.groupId);
-    if (!opportunityGroup ||
-        !opportunityGroup.vesselIds.some((vesselId) =>
-          currentNavigation.shipGalacticCoordinates[vesselId] === opportunity.coordinate)) {
-      throw commandError(
-        'failed-precondition',
-        'The recorded opportunity group is no longer at its source coordinate.',
-        'conflict',
-      );
-    }
-    if (!craftOwnershipManifest.exists ||
-        !roleOwnedCraftManifestMatches(craftOwnershipManifest.data(), expectedCraftManifest)) {
-      throw commandError(
-        'failed-precondition',
-        'Away-mission deal blocked: craft-ownership.',
-        'conflict',
-      );
-    }
-
-    const rawDockings = authority.session.get('shuttleDockings');
-    const currentDockings = Array.isArray(rawDockings) ? rawDockings : [];
-    const wellFormedDockings = currentDockings.filter((docking): docking is {
-      shuttleId: string;
-      shipId: string;
-    } => isRecord(docking) && typeof docking.shuttleId === 'string' &&
-      typeof docking.shipId === 'string');
-    const shuttleStateIsUsable = Array.isArray(rawDockings) &&
-      shuttleDockingsAreKnownAndUnique(currentDockings as { shuttleId: string; shipId: string }[]) &&
-      shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, currentDockings as { shuttleId: string; shipId: string }[]);
-    const shuttleControls = parseShuttleControl(authority.session.get('shuttleControl'));
-    const retainedShuttles = parseRetainedShuttles(authority.session.get('retainedShuttles'));
-    const eligibleRoleCraft = expectedCraftManifest.roleOwnedCraft.filter((craft) =>
-      awayMissionCraftForRole(craft.ownerRoleId).includes(craft.id));
-    const eligibleShuttleCraft = eligibleRoleCraft.filter((craft) => craft.kind === 'shuttle');
-    const shuttleDepartureSnapshots = await Promise.all(eligibleShuttleCraft.map((craft) =>
-      tx.get(db.doc(`sessions/${command.sessionId}/shuttleDepartures/${craft.id}`))));
-    const pdfWingCraft = eligibleRoleCraft.find((craft) => craft.id === 'pdf-escort-fighter-wing');
-    const pdfWingSnapshot = pdfWingCraft
-      ? await tx.get(db.doc(`sessions/${command.sessionId}/serverState/pdfEscortWing`))
-      : undefined;
-    const startingCraftManifest = craftStartingManifestForSetup(
-      lockedSetup.activeRoleIds,
-      vesselModeForConfiguration(lockedSetup),
-      wellFormedDockings,
-    );
-    const carrierCraftIds: string[] = [];
-    const playerDocumentsByUid = new Map(players.docs.map((player) => [player.id, player]));
-    if (shuttleStateIsUsable && shuttleControls && retainedShuttles) {
-      eligibleShuttleCraft.forEach((craft, index) => {
-        const docking = currentDockings.find((entry) =>
-          isRecord(entry) && entry.shuttleId === craft.id);
-        const control = shuttleControls[craft.id];
-        const departure = shuttleDepartureSnapshots[index];
-        if (!isRecord(docking) || typeof docking.shipId !== 'string' ||
-            typeof docking.dockedAt !== 'string' || docking.dockedAt.trim().length === 0 ||
-            docking.inTransit === true || docking.transit === true || docking.status === 'in-transit' ||
-            docking.state === 'in-transit' || docking.dockingState === 'in-transit' ||
-            !opportunityGroup.vesselIds.includes(docking.shipId) ||
-            currentNavigation.shipGalacticCoordinates[docking.shipId] !== opportunity.coordinate ||
-            departure?.exists || retainedShuttles[craft.id] !== undefined ||
-            !control || control.shuttleId !== craft.id || control.ownerRoleId !== craft.ownerRoleId) return;
-        const holder = playerDocumentsByUid.get(control.holderUid);
-        const holderGroups = canonicalFleetGroups.filter((group) =>
-          group.memberUids.includes(control.holderUid));
-        if (!holder || !isActivePlayer(holder) || holder.get('role') !== 'player' ||
-            !activeRoleIds.includes(String(holder.get('assignedRoleId') ?? '')) ||
-            holder.get('fleetGroupId') !== opportunityGroup.id || holderGroups.length !== 1 ||
-            holderGroups[0]!.id !== opportunityGroup.id) return;
-        carrierCraftIds.push(craft.id);
-      });
-    }
-    if (pdfWingCraft && pdfWingSnapshot) {
-      const pdfWingState = parsePdfEscortWingState(
-        pdfWingSnapshot.exists ? pdfWingSnapshot.data() : undefined,
-      );
-      const printedHostId = startingCraftManifest.entries.find((entry) =>
-        entry.id === pdfWingCraft.id)?.startingHostId;
-      if (pdfWingState && pdfWingState.fighters > 0 && printedHostId &&
-          opportunityGroup.vesselIds.includes(printedHostId) &&
-          currentNavigation.shipGalacticCoordinates[printedHostId] === opportunity.coordinate) {
-        carrierCraftIds.push(pdfWingCraft.id);
-      }
-    }
-    if (carrierCraftIds.length === 0) {
-      throw commandError(
-        'failed-precondition',
-        'The opportunity group has no currently usable source-authorized craft at this location.',
-        'conflict',
-      );
-    }
-
-    if (missionSnapshot.exists) {
-      throw commandError(
-        'failed-precondition',
-        'That away-mission identity already has a dealt hand.',
-        'conflict',
-      );
-    }
-
-    const playersByUid = new Map(players.docs.map((player) => [player.id, player]));
-    const participants: AwayMissionParticipantSnapshot[] = [];
-    let missionGroupId: string | undefined;
-    for (const participantUid of command.participantUids) {
-      const player = playersByUid.get(participantUid);
-      const assignedRoleId = player?.get('assignedRoleId');
-      const replacementRoleId = player?.get('replacementRoleId');
-      const replacementRole = typeof replacementRoleId === 'string'
-        ? replacementRoleFor(replacementRoleId)
-        : undefined;
-      const activeVessels = activeVesselIdsForSession(authority.session);
-      const replacementHolders = typeof replacementRoleId === 'string'
-        ? players.docs.filter((candidate) => candidate.get('replacementRoleId') === replacementRoleId &&
-          candidate.get('replacementStatus') == null)
-        : [];
-      const isAdmittedExtraShipParticipant = !!player && !!replacementRole &&
-        replacementRole.kind === 'extra-ship' && player.get('replacementStatus') == null &&
-        player.get('activeConsoleRoleId') == null && player.get('seatId') == null &&
-        playerEscapeState(player) === undefined && replacementHolders.length === 1 &&
-        replacementHolders[0]!.id === player.id &&
-        replacementRoleAvailable(replacementRoleId as string, {
-          activeVesselIds: activeVessels,
-          expansion: String(authority.session.get('expansion') ?? 'base'),
-          smallShipStates: authority.session.get('smallShipStates'),
+        const rawSmallShipStates = authority.session.get('smallShipStates');
+        const participantCrafts = deriveAwayMissionParticipantCraftSnapshots({
+          participantSnapshots: participants,
+          availableCarrierCraftIds: carrierCraftIds,
+          activeVesselIds: activeVesselIdsForSession(authority.session),
+          smallShipStates: rawSmallShipStates === undefined ? {} : rawSmallShipStates,
+          expansion: authority.session.get('expansion'),
           capybaraEnabled: authority.session.get('capybaraEnabled'),
+          opportunityGroupVesselIds: opportunityGroup.vesselIds,
+          opportunityCoordinate: opportunity.coordinate,
+          shipGalacticCoordinates: currentNavigation.shipGalacticCoordinates,
         });
-      const roleId = typeof replacementRoleId === 'string' ? replacementRoleId : assignedRoleId;
-      const hasCurrentRole = typeof replacementRoleId === 'string'
-        ? isAdmittedExtraShipParticipant
-        : typeof assignedRoleId === 'string' && activeRoleIds.includes(assignedRoleId) &&
-          player?.get('replacementStatus') == null;
-      const groupId = player?.get('fleetGroupId');
-      const canonicalGroups = canonicalFleetGroups.filter((group) =>
-        group.memberUids.includes(participantUid));
-      const canonicalGroupId = canonicalGroups.length === 1 ? canonicalGroups[0]!.id : undefined;
-      if (!player || !isActivePlayer(player) || player.get('role') !== 'player' ||
-        typeof roleId !== 'string' || !hasCurrentRole ||
-        typeof groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(groupId) ||
-        canonicalGroupId !== groupId || groupId !== opportunity.groupId ||
-        (missionGroupId !== undefined && missionGroupId !== canonicalGroupId)) {
-        throw commandError(
-          'failed-precondition',
-          `Selected participant ${participantUid} is not a connected member of the opportunity group.`,
-          'conflict',
+        if (!participantCrafts) {
+          throw commandError(
+            'failed-precondition',
+            'The mission participant craft snapshot could not be validated.',
+            'conflict',
+          );
+        }
+        let boaReclamation: BoaReclamationDealBinding | undefined;
+        let boaReclamationLapse: BoaMissionReclamationLapseReason | undefined;
+        if (boaReclamationSelection) {
+          const actorPlayer = playerDocumentsByUid.get(boaReclamationSelection.actorUid);
+          boaReclamationLapse = boaChoices.lapseReasonAtDeal(boaReclamationSelection, {
+            boaControl: shuttleControls?.boa,
+            recycler: actorPlayer && {
+              active: playerRecordMeets(['active-player'], actorPlayer, checkedAt), role: actorPlayer.get('role'),
+              assignedRoleId: actorPlayer.get('assignedRoleId'), replacementStatus: actorPlayer.get('replacementStatus'),
+            },
+            participantRoleId: participants.find(({ uid: participantUid }) =>
+              participantUid === boaReclamationSelection.actorUid)?.roleId,
+            participantCraftIds: participantCrafts.find(({ participantUid }) =>
+              participantUid === boaReclamationSelection.actorUid)?.craftIds,
+            carrierCraftIds,
+          });
+        }
+        if (boaReclamationSelection && !boaReclamationLapse) {
+          const selectedTask = missionDefinition.opportunities.find(({ id }) =>
+            id === boaReclamationSelection.taskOpportunityId)!;
+          const printedDifficulty = Number.isSafeInteger(selectedTask.difficulty) ? selectedTask.difficulty! : null;
+          boaReclamation = {
+            actorUid: boaReclamationSelection.actorUid,
+            opportunityId: selectedTask.id,
+            locationOpportunityId: opportunity.id,
+            choiceRevision: boaReclamationSelection.revision,
+            printedDifficulty,
+            effectiveDifficulty: printedDifficulty === null ? null : halvedBoaReclamationDifficulty(printedDifficulty),
+            criticalThreshold: Number.isSafeInteger(selectedTask.criticalThreshold)
+              ? selectedTask.criticalThreshold! : null,
+            difficultyRule: selectedTask.difficultyRule ?? null,
+            rounding: 'up',
+          };
+        }
+        const pressureSnapshot = await tx.get(
+          wolfArrivalPressureStateRef(command.sessionId, missionGroupId),
         );
-      }
-      missionGroupId ??= canonicalGroupId;
-      participants.push({ uid: participantUid, roleId });
-    }
-    if (!missionGroupId || !participants.some((participant) => participant.uid === command.missionLeaderUid)) {
-      throw commandError(
-        'failed-precondition',
-        'The selected Mission Leader must be a current participant in the opportunity group.',
-        'malformed-input',
-      );
-    }
-    const rawSmallShipStates = authority.session.get('smallShipStates');
-    const participantCrafts = deriveAwayMissionParticipantCraftSnapshots({
-      participantSnapshots: participants,
-      availableCarrierCraftIds: carrierCraftIds,
-      activeVesselIds: activeVesselIdsForSession(authority.session),
-      smallShipStates: rawSmallShipStates === undefined ? {} : rawSmallShipStates,
-      expansion: authority.session.get('expansion'),
-      capybaraEnabled: authority.session.get('capybaraEnabled'),
-      opportunityGroupVesselIds: opportunityGroup.vesselIds,
-      opportunityCoordinate: opportunity.coordinate,
-      shipGalacticCoordinates: currentNavigation.shipGalacticCoordinates,
-    });
-    if (!participantCrafts) {
-      throw commandError(
-        'failed-precondition',
-        'The mission participant craft snapshot could not be validated.',
-        'conflict',
-      );
-    }
-    let boaReclamation: BoaReclamationDealBinding | undefined;
-    let boaReclamationLapse: BoaMissionReclamationLapseReason | undefined;
-    if (boaReclamationSelection) {
-      const actorPlayer = playerDocumentsByUid.get(boaReclamationSelection.actorUid);
-      boaReclamationLapse = boaChoices.lapseReasonAtDeal(boaReclamationSelection, {
-        boaControl: shuttleControls?.boa,
-        recycler: actorPlayer && {
-          active: isActivePlayer(actorPlayer), role: actorPlayer.get('role'),
-          assignedRoleId: actorPlayer.get('assignedRoleId'), replacementStatus: actorPlayer.get('replacementStatus'),
-        },
-        participantRoleId: participants.find(({ uid: participantUid }) =>
-          participantUid === boaReclamationSelection.actorUid)?.roleId,
-        participantCraftIds: participantCrafts.find(({ participantUid }) =>
-          participantUid === boaReclamationSelection.actorUid)?.craftIds,
-        carrierCraftIds,
-      });
-    }
-    if (boaReclamationSelection && !boaReclamationLapse) {
-      const selectedTask = missionDefinition.opportunities.find(({ id }) =>
-        id === boaReclamationSelection.taskOpportunityId)!;
-      const printedDifficulty = Number.isSafeInteger(selectedTask.difficulty) ? selectedTask.difficulty! : null;
-      boaReclamation = {
-        actorUid: boaReclamationSelection.actorUid,
-        opportunityId: selectedTask.id,
-        locationOpportunityId: opportunity.id,
-        choiceRevision: boaReclamationSelection.revision,
-        printedDifficulty,
-        effectiveDifficulty: printedDifficulty === null ? null : halvedBoaReclamationDifficulty(printedDifficulty),
-        criticalThreshold: Number.isSafeInteger(selectedTask.criticalThreshold)
-          ? selectedTask.criticalThreshold! : null,
-        difficultyRule: selectedTask.difficultyRule ?? null,
-        rounding: 'up',
-      };
-    }
-    const pressureSnapshot = await tx.get(
-      wolfArrivalPressureStateRef(command.sessionId, missionGroupId),
-    );
-    const pressure = pressureSnapshot.exists
-      ? parseWolfArrivalPressureState(pressureSnapshot.data(), lockedSetup.chartId)
-      : undefined;
-    if (pressureSnapshot.exists && !pressure) {
-      throw commandError(
-        'failed-precondition',
-        'Away-mission deal blocked: Wolf-base pressure is malformed.',
-        'malformed-input',
-      );
-    }
-    if (wolfArrivalPressureBlocksMissions(pressure, missionGroupId)) {
-      throw commandError(
-        'failed-precondition',
-        'Away missions are blocked while the Wolf base is operational.',
-        'invalid-phase',
-      );
-    }
+        const pressure = pressureSnapshot.exists
+          ? parseWolfArrivalPressureState(pressureSnapshot.data(), lockedSetup.chartId)
+          : undefined;
+        if (pressureSnapshot.exists && !pressure) {
+          throw commandError(
+            'failed-precondition',
+            'Away-mission deal blocked: Wolf-base pressure is malformed.',
+            'malformed-input',
+          );
+        }
+        if (wolfArrivalPressureBlocksMissions(pressure, missionGroupId)) {
+          throw commandError(
+            'failed-precondition',
+            'Away missions are blocked while the Wolf base is operational.',
+            'invalid-phase',
+          );
+        }
 
-    const persistedDeck = missionDeckSnapshot.exists
-      ? parseMissionDeckState(missionDeckSnapshot.data())
-      : null;
-    if (!persistedDeck) {
-      throw commandError('failed-precondition', 'Away-mission deal blocked: mission-deck.', 'conflict');
-    }
-    const dealtCount = missionDeckDealtCount(missionDeckSnapshot.data(), persistedDeck.order.length);
-    if (dealtCount === null) {
-      throw commandError('failed-precondition', 'Away-mission deal blocked: mission-deck cursor.', 'conflict');
-    }
-    const allocations = allocateMissionCards(persistedDeck, dealtCount, participants);
-    if (allocations === null) {
-      throw commandError(
-        'failed-precondition',
-        'The away-mission deck is depleted for this participant selection.',
-        'conflict',
-      );
-    }
+        const persistedDeck = missionDeckSnapshot.exists
+          ? parseMissionDeckState(missionDeckSnapshot.data())
+          : null;
+        if (!persistedDeck) {
+          throw commandError('failed-precondition', 'Away-mission deal blocked: mission-deck.', 'conflict');
+        }
+        const dealtCount = missionDeckDealtCount(missionDeckSnapshot.data(), persistedDeck.order.length);
+        if (dealtCount === null) {
+          throw commandError('failed-precondition', 'Away-mission deal blocked: mission-deck cursor.', 'conflict');
+        }
+        const allocations = allocateMissionCards(persistedDeck, dealtCount, participants);
+        if (allocations === null) {
+          throw commandError(
+            'failed-precondition',
+            'The away-mission deck is depleted for this participant selection.',
+            'conflict',
+          );
+        }
 
-    const missionLeader = participants.find((participant) => participant.uid === command.missionLeaderUid)!;
-    const lifecycleBootstrap = createAwayMissionLifecycleBootstrap({
-      sessionId: command.sessionId,
-      groupId: missionGroupId,
-      sourceCycle: opportunity.sourceCycle,
-      participantCrafts,
-      ...(boaReclamation
-        ? { boaReclamation: { actorUid: boaReclamation.actorUid, opportunityId: boaReclamation.opportunityId } }
-        : {}),
-      lifecycle: {
-        missionId,
-        siteCode: missionDefinition.code,
-        leaderUid: missionLeader.uid,
-        participants,
-        availableCarrierCraftIds: carrierCraftIds,
-        deckState: persistedDeck,
-        dealtCount: dealtCount + allocations.length,
-        initialCards: allocations.map(({ participant, card }) => ({ participantUid: participant.uid, cardId: card.id })),
-      },
-    });
-    if (!lifecycleBootstrap) {
-      throw commandError('failed-precondition', 'The initial mission lifecycle could not be validated.', 'conflict');
-    }
-    const commitments = nextMissionCraftCommitments(authority.session.get('missionCraftCommitments'), {
-      missionId, sourceCycle: opportunity.sourceCycle, participantCrafts, status: 'active',
-    });
-    if (!commitments) {
-      throw commandError('failed-precondition', 'A selected craft is already committed to another mission.', 'conflict');
-    }
-    const initialLifecycleStates = new Map(lifecycleBootstrap.participantStates.map((state) => [state.participantUid, state]));
+        const missionLeader = participants.find((participant) => participant.uid === command.missionLeaderUid)!;
+        const lifecycleBootstrap = createAwayMissionLifecycleBootstrap({
+          sessionId: command.sessionId,
+          groupId: missionGroupId,
+          sourceCycle: opportunity.sourceCycle,
+          participantCrafts,
+          ...(boaReclamation
+            ? { boaReclamation: { actorUid: boaReclamation.actorUid, opportunityId: boaReclamation.opportunityId } }
+            : {}),
+          lifecycle: {
+            missionId,
+            siteCode: missionDefinition.code,
+            leaderUid: missionLeader.uid,
+            participants,
+            availableCarrierCraftIds: carrierCraftIds,
+            deckState: persistedDeck,
+            dealtCount: dealtCount + allocations.length,
+            initialCards: allocations.map(({ participant, card }) => ({ participantUid: participant.uid, cardId: card.id })),
+          },
+        });
+        if (!lifecycleBootstrap) {
+          throw commandError('failed-precondition', 'The initial mission lifecycle could not be validated.', 'conflict');
+        }
+        const commitments = nextMissionCraftCommitments(authority.session.get('missionCraftCommitments'), {
+          missionId, sourceCycle: opportunity.sourceCycle, participantCrafts, status: 'active',
+        });
+        if (!commitments) {
+          throw commandError('failed-precondition', 'A selected craft is already committed to another mission.', 'conflict');
+        }
+        const initialLifecycleStates = new Map(lifecycleBootstrap.participantStates.map((state) => [state.participantUid, state]));
 
-    const reply: AwayMissionDealReply = {
-      status: 'committed', sessionId: command.sessionId, requestId: command.requestId,
-      opportunityId: opportunity.id, snapshotId: opportunity.id, missionId,
-      groupId: opportunity.groupId, coordinate: opportunity.coordinate, sourceCycle: opportunity.sourceCycle,
-      participantCount: participants.length, missionLeaderUid: missionLeader.uid,
-      expectedSetupRevision: command.expectedSetupRevision,
-      expectedPhaseRevision: command.expectedPhaseRevision, expectedCycle: command.expectedCycle,
-    };
-    const startSnapshot = {
-      type: 'away-mission-start-snapshot', schemaVersion: 1,
-      sessionId: command.sessionId, opportunityId: opportunity.id, missionId,
-      groupId: opportunity.groupId, chart: opportunity.chart, coordinate: opportunity.coordinate,
-      siteCode: opportunity.siteCode, sourceShipId: opportunity.sourceShipId,
-      sourceTransitionId: opportunity.sourceTransitionId, sourceCycle: opportunity.sourceCycle,
-      missionLeader: { uid: missionLeader.uid, roleId: missionLeader.roleId },
-      actorUid: uid, instanceId: command.instanceId, requestId: command.requestId,
-      source: {
-        assumptionId: 'PC04-A1',
-        playerGuide: 'Player’s Guide v1.1, printed pp. 14–15',
-        facilitatorGuide: 'Facilitator’s Guide v1.1, printed pp. 13–17',
-        a4CardPack: 'A4 card pack v1.1, printed shuttle and ship sheets',
-        ruleId: 'new-location-mission-with-team-selected-leader',
+        const reply: AwayMissionDealReply = {
+          status: 'committed', sessionId: command.sessionId, requestId: command.requestId,
+          opportunityId: opportunity.id, snapshotId: opportunity.id, missionId,
+          groupId: opportunity.groupId, coordinate: opportunity.coordinate, sourceCycle: opportunity.sourceCycle,
+          participantCount: participants.length, missionLeaderUid: missionLeader.uid,
+          expectedSetupRevision: command.expectedSetupRevision,
+          expectedPhaseRevision: command.expectedPhaseRevision, expectedCycle: command.expectedCycle,
+        };
+        const startSnapshot = {
+          type: 'away-mission-start-snapshot', schemaVersion: 1,
+          sessionId: command.sessionId, opportunityId: opportunity.id, missionId,
+          groupId: opportunity.groupId, chart: opportunity.chart, coordinate: opportunity.coordinate,
+          siteCode: opportunity.siteCode, sourceShipId: opportunity.sourceShipId,
+          sourceTransitionId: opportunity.sourceTransitionId, sourceCycle: opportunity.sourceCycle,
+          missionLeader: { uid: missionLeader.uid, roleId: missionLeader.roleId },
+          actorUid: uid, instanceId: command.instanceId, requestId: command.requestId,
+          source: {
+            assumptionId: 'PC04-A1',
+            playerGuide: 'Player’s Guide v1.1, printed pp. 14–15',
+            facilitatorGuide: 'Facilitator’s Guide v1.1, printed pp. 13–17',
+            a4CardPack: 'A4 card pack v1.1, printed shuttle and ship sheets',
+            ruleId: 'new-location-mission-with-team-selected-leader',
+          },
+          inputs: {
+            expectedSetupRevision: command.expectedSetupRevision,
+            expectedPhaseRevision: command.expectedPhaseRevision,
+            expectedCycle: command.expectedCycle,
+            availableCarrierCraftIds: [...carrierCraftIds],
+            participantSnapshots: participants,
+            participantCrafts,
+            missionLeaderUid: missionLeader.uid,
+          },
+          modifiers: boaReclamationSelection && boaReclamationLapse ? [
+            `Boa reclamation ${boaReclamationSelection.taskOpportunityId} lapsed (${boaReclamationLapse}) // dealt without the Boa adjustment or Scrap replacement`,
+          ] : boaReclamation ? [
+            `Boa reclamation ${boaReclamation.opportunityId} // printed difficulty ${boaReclamation.printedDifficulty ?? 'server-calculated'} // effective difficulty ${boaReclamation.effectiveDifficulty ?? 'half of server-calculated difficulty'} (odd halves round up; owner decision 2026-11-05) // reward replaced by 1 Scrap on success; no ordinary or critical bonus`,
+          ] : [],
+          ...(boaReclamationSelection && boaReclamationLapse ? { boaReclamation: {
+            status: 'lapsed',
+            reason: boaReclamationLapse,
+            actorUid: boaReclamationSelection.actorUid,
+            missionCardOpportunityId: boaReclamationSelection.taskOpportunityId,
+            choiceRevision: boaReclamationSelection.revision,
+          } } : {}),
+          ...(boaReclamation ? { boaReclamation: {
+            status: 'applied',
+            actorUid: boaReclamation.actorUid,
+            missionCardOpportunityId: boaReclamation.opportunityId,
+            locationOpportunityId: boaReclamation.locationOpportunityId,
+            choiceRevision: boaReclamation.choiceRevision,
+            printedDifficulty: boaReclamation.printedDifficulty,
+            effectiveDifficulty: boaReclamation.effectiveDifficulty,
+            criticalThreshold: boaReclamation.criticalThreshold,
+            difficultyRule: boaReclamation.difficultyRule,
+            rounding: boaReclamation.rounding,
+          } } : {}),
+          outcome: 'started',
+          stateDelta: {
+            missionSnapshotCreated: true,
+            participantHandCount: participants.length,
+            participantPointerCount: participants.length,
+            missionDeckDealtCountBefore: dealtCount,
+            missionDeckDealtCountAfter: dealtCount + allocations.length,
+          },
+          revisions: {
+            startSnapshot: 0, mission: 0,
+            setup: currentSetupRevision,
+            phase: { cycle: dealTurnState.currentTurn, phase: dealTurnState.phase, revision: dealTurnState.phaseRevision },
+            navigation: currentNavigationRevision,
+            missionDeck: { before: dealtCount, after: dealtCount + allocations.length },
+          },
+          replay: {
+            status: 'committed', requestId: command.requestId,
+            retryRule: 'Reuse this requestId and unchanged inputs after an ambiguous transport result.',
+          },
+          recovery: {
+            next: 'Refresh the live mission panel and participant private-hand panel.',
+            duplicateStart: 'This opportunity has one immutable mission-start snapshot and cannot be started twice.',
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        };
+        // The deal settles any pending Boa choice, so the facilitator's pending flag clears with it.
+        const boaChoiceSessionFields = boaReclamationSelection ? boaChoices.settleAtDeal(tx, {
+          sessionId: command.sessionId, opportunityId: opportunity.id, missionId, requestId: command.requestId,
+          cycle: dealCycle, lapseReason: boaReclamationLapse,
+          timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
+        }) : {};
+        tx.update(db.doc(`sessions/${command.sessionId}`), {
+          missionCraftCommitments: commitments,
+          ...boaChoiceSessionFields,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(missionRef, {
+          schemaVersion: 1,
+          lifecycleRecord: lifecycleBootstrap.record,
+          status: 'active',
+          overrun: false,
+          phase: 'awaiting-card-selection',
+          revision: 0,
+          discardedParticipantUids: [],
+          discardedCardIds: [],
+          missionId,
+          requestId: command.requestId,
+          actorUid: uid,
+          groupId: missionGroupId,
+          opportunityId: opportunity.id,
+          chart: opportunity.chart,
+          coordinate: opportunity.coordinate,
+          siteCode: opportunity.siteCode,
+          sourceCycle: opportunity.sourceCycle,
+          missionLeaderUid: missionLeader.uid,
+          missionLeaderRoleId: missionLeader.roleId,
+          participantSnapshots: participants,
+          participantCrafts,
+          availableCarrierCraftIds: [...carrierCraftIds],
+          handIds: participants.map((participant) => awayMissionHandId(missionId, participant.uid)),
+          cardIds: allocations.map(({ card }) => card.id),
+          dealtFrom: dealtCount,
+          dealtThrough: dealtCount + allocations.length,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        // A source opportunity can start only once, even when two valid GM
+        // requests race after both read it as unused. create() preserves the
+        // immutable receipt boundary; all deal writes share this transaction.
+        tx.create(startSnapshotRef, startSnapshot);
+        for (const allocation of allocations) {
+          const handId = awayMissionHandId(missionId, allocation.participant.uid);
+          tx.set(db.doc(`sessions/${command.sessionId}/awayMissionHands/${handId}`), {
+            type: 'away-mission-hand',
+            sessionId: command.sessionId,
+            handId,
+            missionId,
+            participantUid: allocation.participant.uid,
+            cardId: allocation.card.id,
+            rank: allocation.card.rank,
+            suit: allocation.card.suit,
+            value: allocation.card.value,
+            revision: 0,
+            phase: 'awaiting-card-selection',
+            discarded: false,
+            lifecyclePrivateState: initialLifecycleStates.get(allocation.participant.uid)!.privateState,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+          tx.set(db.doc(`sessions/${command.sessionId}/awayMissionHandPointers/${handId}`), {
+            type: 'away-mission-hand-pointer',
+            sessionId: command.sessionId,
+            participantUid: allocation.participant.uid,
+            missionId,
+            handId,
+            groupId: opportunity.groupId,
+            chart: opportunity.chart,
+            coordinate: opportunity.coordinate,
+            siteCode: opportunity.siteCode,
+            sourceCycle: opportunity.sourceCycle,
+            participantCount: participants.length,
+            missionLeaderUid: missionLeader.uid,
+            missionLeaderRoleId: missionLeader.roleId,
+            phase: 'awaiting-card-selection',
+            revision: 0,
+            discarded: false,
+            lifecyclePublicState: initialLifecycleStates.get(allocation.participant.uid)!.publicState,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        tx.update(missionDeckRef, {
+          dealtCount: dealtCount + allocations.length,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        for (const supportView of gorgoneionMissionSupportViewsSnapshot.docs) {
+          tx.delete(supportView.ref);
+        }
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'mission-cards-dealt',
+          payload: {},
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply, writes: [] };
       },
-      inputs: {
-        expectedSetupRevision: command.expectedSetupRevision,
-        expectedPhaseRevision: command.expectedPhaseRevision,
-        expectedCycle: command.expectedCycle,
-        availableCarrierCraftIds: [...carrierCraftIds],
-        participantSnapshots: participants,
-        participantCrafts,
-        missionLeaderUid: missionLeader.uid,
-      },
-      modifiers: boaReclamationSelection && boaReclamationLapse ? [
-        `Boa reclamation ${boaReclamationSelection.taskOpportunityId} lapsed (${boaReclamationLapse}) // dealt without the Boa adjustment or Scrap replacement`,
-      ] : boaReclamation ? [
-        `Boa reclamation ${boaReclamation.opportunityId} // printed difficulty ${boaReclamation.printedDifficulty ?? 'server-calculated'} // effective difficulty ${boaReclamation.effectiveDifficulty ?? 'half of server-calculated difficulty'} (odd halves round up; owner decision 2026-11-05) // reward replaced by 1 Scrap on success; no ordinary or critical bonus`,
-      ] : [],
-      ...(boaReclamationSelection && boaReclamationLapse ? { boaReclamation: {
-        status: 'lapsed',
-        reason: boaReclamationLapse,
-        actorUid: boaReclamationSelection.actorUid,
-        missionCardOpportunityId: boaReclamationSelection.taskOpportunityId,
-        choiceRevision: boaReclamationSelection.revision,
-      } } : {}),
-      ...(boaReclamation ? { boaReclamation: {
-        status: 'applied',
-        actorUid: boaReclamation.actorUid,
-        missionCardOpportunityId: boaReclamation.opportunityId,
-        locationOpportunityId: boaReclamation.locationOpportunityId,
-        choiceRevision: boaReclamation.choiceRevision,
-        printedDifficulty: boaReclamation.printedDifficulty,
-        effectiveDifficulty: boaReclamation.effectiveDifficulty,
-        criticalThreshold: boaReclamation.criticalThreshold,
-        difficultyRule: boaReclamation.difficultyRule,
-        rounding: boaReclamation.rounding,
-      } } : {}),
-      outcome: 'started',
-      stateDelta: {
-        missionSnapshotCreated: true,
-        participantHandCount: participants.length,
-        participantPointerCount: participants.length,
-        missionDeckDealtCountBefore: dealtCount,
-        missionDeckDealtCountAfter: dealtCount + allocations.length,
-      },
-      revisions: {
-        startSnapshot: 0, mission: 0,
-        setup: currentSetupRevision,
-        phase: { cycle: currentTurnState.currentTurn, phase: currentTurnState.phase, revision: currentTurnState.phaseRevision },
-        navigation: currentNavigationRevision,
-        missionDeck: { before: dealtCount, after: dealtCount + allocations.length },
-      },
-      replay: {
-        status: 'committed', requestId: command.requestId,
-        retryRule: 'Reuse this requestId and unchanged inputs after an ambiguous transport result.',
-      },
-      recovery: {
-        next: 'Refresh the live mission panel and participant private-hand panel.',
-        duplicateStart: 'This opportunity has one immutable mission-start snapshot and cannot be started twice.',
-      },
-      createdAt: FieldValue.serverTimestamp(),
-    };
-    // The deal settles any pending Boa choice, so the facilitator's pending flag clears with it.
-    const boaChoiceSessionFields = boaReclamationSelection ? boaChoices.settleAtDeal(tx, {
-      sessionId: command.sessionId, opportunityId: opportunity.id, missionId, requestId: command.requestId,
-      cycle: currentCycle, lapseReason: boaReclamationLapse,
-      timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
-    }) : {};
-    tx.update(db.doc(`sessions/${command.sessionId}`), {
-      missionCraftCommitments: commitments,
-      ...boaChoiceSessionFields,
-      updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(missionRef, {
-      schemaVersion: 1,
-      lifecycleRecord: lifecycleBootstrap.record,
-      status: 'active',
-      overrun: false,
-      phase: 'awaiting-card-selection',
-      revision: 0,
-      discardedParticipantUids: [],
-      discardedCardIds: [],
-      missionId,
-      requestId: command.requestId,
-      actorUid: uid,
-      groupId: missionGroupId,
-      opportunityId: opportunity.id,
-      chart: opportunity.chart,
-      coordinate: opportunity.coordinate,
-      siteCode: opportunity.siteCode,
-      sourceCycle: opportunity.sourceCycle,
-      missionLeaderUid: missionLeader.uid,
-      missionLeaderRoleId: missionLeader.roleId,
-      participantSnapshots: participants,
-      participantCrafts,
-      availableCarrierCraftIds: [...carrierCraftIds],
-      handIds: participants.map((participant) => awayMissionHandId(missionId, participant.uid)),
-      cardIds: allocations.map(({ card }) => card.id),
-      dealtFrom: dealtCount,
-      dealtThrough: dealtCount + allocations.length,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    // A source opportunity can start only once, even when two valid GM
-    // requests race after both read it as unused. create() preserves the
-    // immutable receipt boundary; all deal writes share this transaction.
-    tx.create(startSnapshotRef, startSnapshot);
-    for (const allocation of allocations) {
-      const handId = awayMissionHandId(missionId, allocation.participant.uid);
-      tx.set(db.doc(`sessions/${command.sessionId}/awayMissionHands/${handId}`), {
-        type: 'away-mission-hand',
-        sessionId: command.sessionId,
-        handId,
-        missionId,
-        participantUid: allocation.participant.uid,
-        cardId: allocation.card.id,
-        rank: allocation.card.rank,
-        suit: allocation.card.suit,
-        value: allocation.card.value,
-        revision: 0,
-        phase: 'awaiting-card-selection',
-        discarded: false,
-        lifecyclePrivateState: initialLifecycleStates.get(allocation.participant.uid)!.privateState,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(db.doc(`sessions/${command.sessionId}/awayMissionHandPointers/${handId}`), {
-        type: 'away-mission-hand-pointer',
-        sessionId: command.sessionId,
-        participantUid: allocation.participant.uid,
-        missionId,
-        handId,
-        groupId: opportunity.groupId,
-        chart: opportunity.chart,
-        coordinate: opportunity.coordinate,
-        siteCode: opportunity.siteCode,
-        sourceCycle: opportunity.sourceCycle,
-        participantCount: participants.length,
-        missionLeaderUid: missionLeader.uid,
-        missionLeaderRoleId: missionLeader.roleId,
-        phase: 'awaiting-card-selection',
-        revision: 0,
-        discarded: false,
-        lifecyclePublicState: initialLifecycleStates.get(allocation.participant.uid)!.publicState,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-    tx.update(missionDeckRef, {
-      dealtCount: dealtCount + allocations.length,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    for (const supportView of gorgoneionMissionSupportViewsSnapshot.docs) {
-      tx.delete(supportView.ref);
-    }
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'mission-cards-dealt',
-      payload: {},
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(markerRef, {
-      fingerprint: markerFingerprint,
-      result: reply,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    return reply;
+    return dealReply;
   });
 });
 
