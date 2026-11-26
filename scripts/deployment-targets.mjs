@@ -271,7 +271,7 @@ export function classifyDeploymentRange({
     const classified = classifyChangedFiles([], { manual: true });
     return {
       ...classified,
-      deployOnly: classified.targets.join(','),
+      deployOnly: everyFunctionSelector({ after, targets: classified.targets, cwd, sourceAtRevision }),
       currentTip: true,
       staleRun: false,
       baselineAncestry: true,
@@ -1481,6 +1481,19 @@ export function deploymentSelector({ before, after, files, targets, cwd = proces
   if (!deployTargets.includes('hosting')) deployTargets.unshift('hosting');
   deployTargets.push(...selected.map((name) => `functions:${name}`));
   return deployTargets.join(',');
+}
+
+/**
+ * An owner's manual full deployment: every surface, with every Function the
+ * entrypoint exports at this commit named, so the deploy helper can check the
+ * Hosting dist and deploy the Functions in batches like any other release.
+ */
+function everyFunctionSelector({ after, targets, cwd, sourceAtRevision }) {
+  const surfaces = targets.filter((target) => target !== 'functions');
+  if (surfaces.length === targets.length) return surfaces.join(',');
+  const names = [...analyzeFunctionsAt(after, functionsSourceReader(cwd, sourceAtRevision)).functions.keys()].sort();
+  if (!names.length) throw new Error(`Manual deployment found no exported Functions at ${after}.`);
+  return [...surfaces, ...names.map((name) => `functions:${name}`)].join(',');
 }
 
 export function formatGitHubOutputs(result) {
