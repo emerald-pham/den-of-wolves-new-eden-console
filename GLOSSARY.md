@@ -18,9 +18,8 @@ _Avoid_: Login, sign-in, authentication
 
 **GM access password**:
 The separate password that grants GM mode to a browser that already has a site
-unlock. It never grants a site unlock by itself. Only its digest is stored, in
-the server-only Firestore document `serverConfig/gmAccess`, never in the
-repository.
+unlock. It never grants a site unlock by itself. Only its digest is stored,
+server-side, never in the repository.
 _Avoid_: Admin password, site password
 
 ### Actions
