@@ -40919,8 +40919,10 @@ export const adjustShipPopulation = onCall<{
           ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
           updatedAt: FieldValue.serverTimestamp(),
         };
+        // The Press log entry is written before the session update, as before.
+        const writes = recordCommandWrites();
         if (result.amount !== population) {
-          writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
+          writePressLogEvent(writes, change.sessionId, buildSurvivorChangePressLogEntry({
             sourceId: `population-adjustment:${identity.requestId}`,
             cause: 'population-adjustment',
             vesselId: change.shipId,
@@ -40938,7 +40940,7 @@ export const adjustShipPopulation = onCall<{
         return {
           kind: 'commit',
           reply,
-          writes: [{ kind: 'update', reference: sessionRef, fields: sessionPatch }],
+          writes: [...writes.writes, { kind: 'update', reference: sessionRef, fields: sessionPatch }],
           audit: {
             revision: currentRevision + 1,
             actorRoleId: vesselActorRoleId(player),
@@ -46753,8 +46755,10 @@ export const publishPressDispatch = onCall<{
       source: 'press', priority: FLEET_TICKER_PRIORITIES.press,
       text: `SNN // ${data.text}`, tone: 'normal', gap: 'long', sourceId: dispatchId,
     }, serverTime);
-    writeFleetTickerAudit(tx, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
-    return { kind: 'commit', reply: pressDispatch, writes: [{ kind: 'update', reference: ref, fields: {
+    // The ticker audit is written before the session update, as before.
+    const writes = recordCommandWrites();
+    writeFleetTickerAudit(writes, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
+    return { kind: 'commit', reply: pressDispatch, writes: [...writes.writes, { kind: 'update', reference: ref, fields: {
       pressDispatch,
       fleetTicker,
       ...(turnPhase ? { turnPhase } : {}),
@@ -46824,8 +46828,10 @@ export const dismissPressDispatch = onCall<{
       ),
       serverTime,
     );
-    writeFleetTickerAudit(tx, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
-    return { kind: 'commit', reply: pressDispatch, writes: [{ kind: 'update', reference: ref,
+    // The ticker audit is written before the session update, as before.
+    const writes = recordCommandWrites();
+    writeFleetTickerAudit(writes, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
+    return { kind: 'commit', reply: pressDispatch, writes: [...writes.writes, { kind: 'update', reference: ref,
       fields: { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() } }] };
     };
     const { reply } = fingerprint
