@@ -218,6 +218,8 @@ type Advance = Readonly<{
   classifyReplay?: (reply: CounterReply) => CommandReplayAudit;
   /** An action that writes no standardized audit. */
   unaudited?: boolean;
+  /** The expected revision an action supplies apart from its fingerprint's. */
+  suppliedRevision?: number | null;
   /** An action that refuses a stale view outright instead of storing a stale reply. */
   staleThrows?: boolean;
   /** An action that returns its stale reply without storing a receipt. */
@@ -275,6 +277,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
                 revision: current.get('revision') as number,
               };
             },
+            ...(options.suppliedRevision === undefined ? {} : { expected: options.suppliedRevision }),
             ...(options.unstoredStale ? { unstored: true as const } : {}),
           },
           ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
@@ -954,6 +957,19 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         expect(await h.read(paths().receipt)).toMatchObject({ result: stale });
         expect(await h.read(paths().audit)).toBeUndefined();
       }
+    });
+
+    it('an action whose expected revision is not its fingerprint\'s supplies it, and the declared rule compares that one', async () => {
+      // Its stored fingerprints keep expectedRevision null; the revision travels in the payload.
+      const picked = actionWith('allowed', 'required');
+      await expect(advance({ ...picked, expectedRevision: null, suppliedRevision: 4 }))
+        .resolves.toEqual({ outcome: 'stale', reply: stale });
+      await h.remove(paths().receipt);
+      await expect(advance({ ...picked, expectedRevision: null, suppliedRevision: null }))
+        .rejects.toMatchObject(MISSING_REVISION_DENIAL);
+      await expect(advance({ ...picked, expectedRevision: null, suppliedRevision: 0 }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().receipt)).toMatchObject({ fingerprint: { expectedRevision: null } });
     });
 
     it.each(declaredCombinations())('hold %s with revision %s: the hold is decided before the revision during an attack',

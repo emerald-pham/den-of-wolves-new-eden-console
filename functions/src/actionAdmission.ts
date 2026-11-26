@@ -1170,6 +1170,8 @@ export const ACTION_ADMISSION = {
     openQuestion: 'Escape state is not refused for the Intelligence Agent, unlike the Wolf ' +
       'actions next to it, which refuse it through wolfActionAuthorization. expectedCycle is a ' +
       'required cycle guard, not a state revision.',
+    handlerAuthorization: 'Before the receipt: the caller must hold the private Intelligence Agent ' +
+      'loyalty card with no pending replacement, so a retry is refused once either is lost.',
   },
   joinSession: {
     actor: [[]],
@@ -1938,6 +1940,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Pending replacement refused; caller must be the sole visibleToUids holder of their ' +
       'Android loyalty secret.',
     openQuestion: 'No escape-state check on this player path.',
+    handlerAuthorization: 'Before the receipt: no pending replacement, an active gameplay phase and ' +
+      'sole possession of a canonical Android loyalty secret, so a retry is refused once any is lost.',
   },
   revokePermissionedDismantlingConsent: {
     actor: [[]],
@@ -2347,13 +2351,17 @@ export const ACTION_ADMISSION = {
     callSite: 'Team Phase only; pending replacement refused (no role resolves); the caller\'s ' +
       'current role must belong to an affected active ship team.',
     openQuestion: 'No escape-state check on this player path.',
+    handlerAuthorization: 'Before the receipt: Team Phase, the Civil Unrest crisis at the expected ' +
+      'crisis revision, and the caller\'s current role on an affected active ship team, so a retry is ' +
+      'refused once any of them has changed.',
   },
   submitWolfHomingBeacon: {
-    actor: [['active-player', 'player-role', 'not-escaping']],
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Same Wolf authority as other Wolf actions (secret Wolf loyalty, assigned cover ' +
+    callSite: 'A destroyed-ship escape is refused by the Wolf authority (permission-denied, for a ' +
+      'new action, not a replay). Same Wolf authority as other Wolf actions (secret Wolf loyalty, assigned cover ' +
       'role, no replacement, Press cover must hold the Press station); one Wolf action per cycle; ' +
       'expectedCycle must equal the current cycle; schedules next-cycle pressure and never declares ' +
       'an attack.',
@@ -2361,22 +2369,24 @@ export const ACTION_ADMISSION = {
       'not-applicable.',
   },
   submitWolfIntelligence: {
-    actor: [['active-player', 'player-role', 'not-escaping']],
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Same Wolf authority as other Wolf actions (secret Wolf loyalty, assigned cover ' +
+    callSite: 'A destroyed-ship escape is refused by the Wolf authority (permission-denied, for a ' +
+      'new action, not a replay). Same Wolf authority as other Wolf actions (secret Wolf loyalty, assigned cover ' +
       'role, no replacement, Press cover must hold the Press station); one Wolf action per cycle; ' +
       'expectedCycle must equal the current cycle.',
     openQuestion: 'expectedCycle is a required cycle guard, not a state revision; classified ' +
       'not-applicable.',
   },
   submitWolfSupplySabotage: {
-    actor: [['active-player', 'player-role', 'not-escaping']],
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'not-applicable',
     revisionFields: [],
-    callSite: 'Caller must hold a private Wolf agent or cult loyalty card and an assigned cover ' +
+    callSite: 'A destroyed-ship escape is refused by the Wolf authority (permission-denied, for a ' +
+      'new action, not a replay). Caller must hold a private Wolf agent or cult loyalty card and an assigned cover ' +
       'role on the wolf assignment, with no replacement role or pending replacement; an open ' +
       'console must match the cover role; a Press cover must be the active Press holder; one Wolf ' +
       'action per cycle; expectedCycle must equal the current cycle.',
