@@ -1884,14 +1884,15 @@ export const ACTION_ADMISSION = {
       'procedure always gave; a former holder still reads back a repair they committed.',
   },
   repairConsolesFromChacau: {
-    // The Engineer console and the Chacau holder are preconditions of a new
-    // repair only: a former holder still reads back a repair they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Refinery 124 Engineer both assigned and on console, holding Chacau control, fleet ' +
       'group containing the docked host, live Coordination window; expectedCycle also compared.',
+    actorAfterReceipt: 'The Refinery 124 Engineer, assigned and on console, then the Chacau holder, each refused ' +
+      'with the failed-precondition conflict a new repair always gave, before any stale reply; a former holder ' +
+      'still reads back a repair they committed.',
   },
   repairConsolesFromMacaw: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -2679,14 +2680,14 @@ export const ACTION_ADMISSION = {
       'current base Capybara Captain replacement, hears the Captain refusal (permission-denied).',
   },
   transferShuttleCargoCommand: {
-    // The shuttle holder is a precondition of a new transfer only: a former
-    // holder still reads back a transfer they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
     callSite: 'Current shuttle control holder in a fleet group containing the docked host; ' +
       'Coordination phase; pending replacement refused.',
+    actorAfterReceipt: 'The current shuttle holder, refused with the failed-precondition conflict a new transfer ' +
+      'always gave, before any stale reply; a former holder still reads back a transfer they committed.',
   },
   transferShuttleControlCommand: {
     // The printed owner, not the current control holder, may act; an unavailable or
@@ -2764,8 +2765,6 @@ export const ACTION_ADMISSION = {
       'resolved crisis outcome must match crisisRevision exactly; turn one or later.',
   },
   upgradeEndeavourFieldTargets: {
-    // The Endeavour holder is a precondition of a new upgrade only: a former
-    // holder still reads back an upgrade they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
@@ -2774,6 +2773,9 @@ export const ACTION_ADMISSION = {
       'control, Endeavour docked in the holder\'s fleet group and targets on ships in that group, ' +
       'live Coordination window.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
+    actorAfterReceipt: 'The bound Shepherd Scientist with no replacement role, refused with the failed-precondition ' +
+      'conflict, then the Endeavour holder, refused with permission-denied, as a new upgrade always did, before any ' +
+      'stale reply; a former holder still reads back an upgrade they committed.',
   },
 } as const satisfies Readonly<Record<string, ActionAdmissionDeclaration>>;
 

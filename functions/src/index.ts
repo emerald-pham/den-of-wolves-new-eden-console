@@ -7466,8 +7466,9 @@ export const transferShuttleCargoCommand = onCall<{
           !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) || !control) {
         throw commandError('failed-precondition', 'The authoritative shuttle cargo state is unavailable.', 'conflict');
       }
+      // A shuttle nobody holds; the holder itself is the declared after-receipt rule.
       const currentControl = control[data.shuttleId];
-      if (!currentControl || currentControl.holderUid !== uid) {
+      if (!currentControl) {
         throw commandError(
           'failed-precondition',
           'Only the current shuttle holder may transfer its cargo.',
@@ -7482,6 +7483,17 @@ export const transferShuttleCargoCommand = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected shuttle holder may transfer cargo.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared holder rule, after the cargo state it always followed and
+        // before the revision rule, so a former holder never hears a stale reply.
+        authorizeAfterReceipt: () => {
+          if (cargoState().currentControl.holderUid !== uid) {
+            throw commandError(
+              'failed-precondition',
+              'Only the current shuttle holder may transfer its cargo.',
+              'conflict',
+            );
+          }
+        },
         preconditions: () => requireActionPhase(session, 'transfer', 'player'),
         revision: {
           get current() { return cargoState().currentControl.revision; },
@@ -8996,8 +9008,9 @@ export const repairConsolesFromChacau = onCall(async request => {
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new repair checks before its compare-and-set, in the order it always ran.
-    const read = readOnce(() => {
+    // Everything a new repair checks before its compare-and-set, in the order it
+    // always ran, in stages: the declared Engineer and holder rule runs between them.
+    const coordination = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Chacau repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -9012,15 +9025,12 @@ export const repairConsolesFromChacau = onCall(async request => {
           !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
         throw commandError('failed-precondition', 'Chacau repair is available only during a live Coordination window.', 'invalid-phase');
       }
-      const assignedRoleId = actor.get('assignedRoleId');
-      const activeConsoleRoleId = actor.get('activeConsoleRoleId');
-      const activeRoleIds = session.get('activeRoleIds');
+      return { currentCycle: currentCycle as number };
+    });
+    // The Engineer is the declared after-receipt rule, checked between these stages.
+    const authority = readOnce(() => {
+      const { currentCycle } = coordination();
       const groupId = actor.get('fleetGroupId');
-      if (assignedRoleId !== 'refinery-124-engineer' ||
-          activeConsoleRoleId !== 'refinery-124-engineer' ||
-          !Array.isArray(activeRoleIds) || !activeRoleIds.includes('refinery-124-engineer')) {
-        throw commandError('failed-precondition', 'Only the current Refinery 124 Engineer may repair consoles with Chacau.', 'conflict');
-      }
       if (!callerGroup) {
         throw new HttpsError('permission-denied', 'The Refinery 124 Engineer has no fleet-group authority.');
       }
@@ -9039,10 +9049,15 @@ export const repairConsolesFromChacau = onCall(async request => {
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
           !control || !control.chacau || control.chacau.shuttleId !== 'chacau' ||
           control.chacau.ownerRoleId !== 'refinery-124-engineer' ||
-          control.chacau.holderUid !== uid || !Number.isSafeInteger(control.chacau.revision) ||
+          !Number.isSafeInteger(control.chacau.revision) ||
           !isRecord(fuelled) || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
       }
+      return { currentCycle, group, activeVesselIds, rawDockings, control: control.chacau, fuelled, ledger };
+    });
+    // The holder is the declared after-receipt rule, checked before this stage.
+    const read = readOnce(() => {
+      const { currentCycle, group, activeVesselIds, rawDockings, control, fuelled, ledger } = authority();
       const chacauDockings = rawDockings.filter((docking) =>
         isRecord(docking) && docking.shuttleId === 'chacau');
       if (chacauDockings.length !== 1) {
@@ -9055,8 +9070,8 @@ export const repairConsolesFromChacau = onCall(async request => {
       }
 
       return {
-        currentCycle: currentCycle as number, currentControlRevision: control.chacau.revision,
-        currentRepairRevision: ledger.revision, ledger, control: control.chacau, group, rawDockings, fuelled, hostShipId,
+        currentCycle, currentControlRevision: control.revision,
+        currentRepairRevision: ledger.revision, ledger, control, group, rawDockings, fuelled, hostShipId,
       };
     });
     // The repair against the given compare-and-set values: the current ones for a
@@ -9116,6 +9131,21 @@ export const repairConsolesFromChacau = onCall(async request => {
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Refinery 124 Engineer may repair consoles with Chacau.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared Engineer and Chacau holder rule, each where a new repair
+        // always checked it, before the revision rule: a caller it refuses never
+        // hears a stale reply.
+        authorizeAfterReceipt: () => {
+          coordination();
+          const activeRoleIds = session.get('activeRoleIds');
+          if (actor.get('assignedRoleId') !== 'refinery-124-engineer' ||
+              actor.get('activeConsoleRoleId') !== 'refinery-124-engineer' ||
+              !Array.isArray(activeRoleIds) || !activeRoleIds.includes('refinery-124-engineer')) {
+            throw commandError('failed-precondition', 'Only the current Refinery 124 Engineer may repair consoles with Chacau.', 'conflict');
+          }
+          if (authority().control.holderUid !== uid) {
+            throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
+          }
+        },
         // The repair revision, then the cycle and control revision: any moved on
         // gives the unstored stale reply.
         revision: {
@@ -9313,8 +9343,9 @@ export const upgradeEndeavourFieldTargets = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new upgrade checks before its compare-and-set, in the order it always ran.
-    const read = readOnce(() => {
+    // Everything a new upgrade checks before its compare-and-set, in the order it
+    // always ran, in two stages: the declared Scientist and holder rule runs between them.
+    const authority = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Endeavour upgrades are available only during active gameplay.', 'invalid-phase');
       }
@@ -9345,9 +9376,8 @@ export const upgradeEndeavourFieldTargets = onCall<{
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
       const fuelled = session.get('shuttleFuelled');
+      // The bound Scientist with no replacement role is the declared after-receipt rule.
       if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-          actor.get('replacementRoleId') != null ||
-          boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist' ||
           !activeRoleIds.includes('shepherd-scientist') ||
           !Array.isArray(activeVesselIds) ||
           activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
@@ -9358,9 +9388,13 @@ export const upgradeEndeavourFieldTargets = onCall<{
           !isRecord(fuelled) || typeof fuelled.endeavour !== 'boolean') {
         throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
       }
-      if (control.endeavour.holderUid !== uid) {
-        throw new HttpsError('permission-denied', 'Only the current Endeavour holder may upgrade consoles.');
-      }
+      return {
+        currentCycle: currentCycle as number, group, activeVesselIds, rawDockings, control: control.endeavour, fuelled,
+      };
+    });
+    // The holder is the declared after-receipt rule, checked before this stage.
+    const read = readOnce(() => {
+      const { currentCycle, group, activeVesselIds, rawDockings, control, fuelled } = authority();
       const dockingRows = rawDockings.filter((entry) =>
         isRecord(entry) && entry.shuttleId === 'endeavour');
       const docking = dockingRows[0];
@@ -9410,12 +9444,12 @@ export const upgradeEndeavourFieldTargets = onCall<{
         });
         const currentUpgradeRevision = result.state.revision - 1;
         if (data.expectedCycle > (currentCycle as number) ||
-            data.expectedControlRevision > control.endeavour.revision ||
+            data.expectedControlRevision > control.revision ||
             data.expectedUpgradeRevision > currentUpgradeRevision) {
           throw commandError('failed-precondition', 'The requested Endeavour revision is ahead of current authority.', 'conflict');
         }
         return {
-          currentUpgradeRevision, currentControlRevision: control.endeavour.revision, result,
+          currentUpgradeRevision, currentControlRevision: control.revision, result,
           currentCycle: currentCycle as number, targetShipIds, shipUpgradesByShip,
         };
       } catch (cause) {
@@ -9432,6 +9466,19 @@ export const upgradeEndeavourFieldTargets = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Endeavour holder may upgrade consoles.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared Scientist and Endeavour holder rule, each with the refusal
+        // a new upgrade always gave, before the revision rule: a caller it
+        // refuses never hears a stale reply.
+        authorizeAfterReceipt: () => {
+          const { control } = authority();
+          if (actor.get('replacementRoleId') != null ||
+              boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) !== 'shepherd-scientist') {
+            throw commandError('failed-precondition', 'The authoritative Endeavour upgrade state is unavailable.', 'conflict');
+          }
+          if (control.holderUid !== uid) {
+            throw new HttpsError('permission-denied', 'Only the current Endeavour holder may upgrade consoles.');
+          }
+        },
         // The upgrade revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
         revision: {
