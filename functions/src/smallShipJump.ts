@@ -11,7 +11,9 @@ import { isExtraShipStateMapValid } from './extraShipAdmission';
 import { isSmallShipInMutiny, parseSmallShipState, type SmallShipId, type SmallShipState } from './smallShip';
 import { shipDamage } from './shipDamage';
 import { turnPhaseState } from './turnZero';
-import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
+import type { CommandFingerprint } from './commandIdempotency';
+import { runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import { readOnce } from './commandReceiptAdapters';
 
 type Data = Record<string, unknown>;
 type MovementDatabase = Pick<Firestore, 'doc' | 'runTransaction'>;
@@ -403,12 +405,6 @@ function hostDamageFromSession(session: Pick<DocumentSnapshot, 'get'>, hostShipI
   return damage;
 }
 
-function requireNoWolfAttack(attack: DocumentSnapshot): void {
-  if (attack.exists && wolfAttackBlocksNormalMovement(attack.data())) {
-    precondition('The Wolf attack awaits facilitator resolution; normal movement remains blocked.');
-  }
-}
-
 function safeWorkspace(
   viewer: Viewer,
   sessionId: string,
@@ -462,32 +458,9 @@ function sameFingerprint(value: unknown, expected: Data): boolean {
     Object.keys(value).length === Object.keys(expected).length;
 }
 
-function receiptReply(snapshot: DocumentSnapshot, expected: Data, uid: string): Data | undefined {
-  if (!snapshot.exists) return undefined;
-  if (snapshot.get('actorUid') !== uid || !sameFingerprint(snapshot.get('fingerprint'), expected)) {
-    return precondition('This request id was already used for a different small-craft jump or actor.');
-  }
-  const reply = snapshot.get('reply');
-  if (!isRecord(reply) || !['stale', 'committed', 'replayed'].includes(String(reply.status))) {
-    return precondition('The stored small-craft jump has no replayable result.');
-  }
-  return reply.status === 'stale' ? reply : { ...reply, status: 'replayed' };
-}
-
-function writeReceipt(
-  tx: Transaction,
-  ref: ReturnType<MovementDatabase['doc']>,
-  uid: string,
-  fingerprintValue: Data,
-  reply: Data,
-  serverTimestamp: () => unknown,
-): void {
-  tx.set(ref, {
-    actorUid: uid,
-    fingerprint: fingerprintValue,
-    reply,
-    createdAt: serverTimestamp(),
-  });
+/** A stored jump reply: a record with a known outcome. */
+function isJumpReply(value: unknown): value is Data {
+  return isRecord(value) && ['stale', 'committed', 'replayed'].includes(String(value.status));
 }
 
 function staleReply(
@@ -516,6 +489,225 @@ function toCallableError(error: unknown): never {
   if (error instanceof HttpsError) throw error;
   if (error instanceof Error) throw new HttpsError('failed-precondition', error.message);
   throw new HttpsError('internal', 'The small-craft Jump Drive request could not be completed.');
+}
+
+/**
+ * The small-craft jump callable. Its receipt at
+ * smallShipJumpRequests/{requestId} runs through the command-receipt module;
+ * the caller's Captain authority is the injected small-craft authority, run
+ * before the receipt as before.
+ */
+export function createJumpSmallShipCallable(dependencies: SmallShipJumpCallableDependencies) {
+  return async (request: RawCallableRequest) => {
+    try {
+      const parsed = parseJumpRequest(request.data);
+      const uid = authenticatedUid(dependencies, request);
+      const expected = fingerprint({ ...parsed, actorUid: uid, instanceId: parsed.instanceId ?? null });
+      const command: CommandFingerprint = {
+        action: 'small-craft-jump', sessionId: parsed.sessionId, requestId: parsed.requestId, actorUid: uid,
+        instanceId: parsed.instanceId ?? null, expectedRevision: parsed.expectedMovementRevision,
+        payload: {
+          smallShipId: parsed.smallShipId, hostShipId: parsed.hostShipId, destination: parsed.destination,
+          expectedOrigin: parsed.expectedOrigin, expectedDockingRevision: parsed.expectedDockingRevision,
+          expectedCycleRevision: parsed.expectedCycleRevision,
+        },
+      };
+      const sessionRef = dependencies.db.doc(`sessions/${parsed.sessionId}`);
+      const movementRef = dependencies.db.doc(smallShipMovementDocumentPath(parsed.sessionId, parsed.smallShipId));
+      const navigationRef = dependencies.db.doc(navigationStateDocumentPath(parsed.sessionId));
+      const discoveryRef = dependencies.db.doc(`sessions/${parsed.sessionId}/playerDiscoveries/${uid}`);
+      const operationTime = dependencies.now();
+      if (!Number.isFinite(operationTime.getTime())) precondition('The server clock is unavailable.');
+      return await dependencies.db.runTransaction(async (tx) => {
+        const authority = await dependencies.requireSmallShipCaptainAuthority(
+          tx, parsed.sessionId, uid, parsed.instanceId, parsed.smallShipId,
+        );
+        if (!authority.session.exists) throw new HttpsError('not-found', 'No such session.');
+        const session = authority.session;
+        const [navigation, movementSnapshot, discovery] = await Promise.all([
+          tx.get(navigationRef), tx.get(movementRef), tx.get(discoveryRef),
+        ]);
+        // A new jump's craft, cycle and host, checked before the Wolf-attack hold.
+        let ready: Readonly<{ turn: number; state: SmallShipState; hostShipId: string }> | undefined;
+        // What a new jump compares and resolves against, read once after the hold.
+        const position = readOnce(() => {
+          const { state, hostShipId } = ready!;
+          const currentCoordinate = hostCoordinateFromNavigation(navigation, hostShipId);
+          const movement = movementStateFromDocument(
+            movementSnapshot, parsed.sessionId, parsed.smallShipId, currentCoordinate,
+          );
+          if (!movement) return precondition('The small craft has no movement authority.');
+          const chart = requireLockedChart(session);
+          const knownCoordinates = entitledKnownCoordinates(
+            discovery, navigation, uid, movement, currentCoordinate, chart,
+          );
+          return { state, hostShipId, currentCoordinate, movement, knownCoordinates };
+        });
+        const { reply } = await runCommandReceipt<Data>(tx, dependencies.db, {
+          admission: {
+            action: 'jumpSmallShip',
+            actor: { uid, now: operationTime },
+            authorize: () => {
+              if (viewerKind(authority, parsed.smallShipId) !== 'captain') {
+                permissionDenied('Only the entitled small-craft Captain may jump this vessel.');
+              }
+            },
+            preconditions: () => {
+              dependencies.requireSmallShipMode(session, parsed.smallShipId);
+              const turn = coordinationTurn(session);
+              const state = smallShipState(session, parsed.smallShipId);
+              const hostShipId = requireActiveHost(session, state, parsed.hostShipId);
+              try {
+                requireMissionCraftMovementAvailable(
+                  session.get('missionCraftCommitments'), [parsed.smallShipId, hostShipId],
+                );
+              } catch (error) {
+                precondition(error instanceof Error ? error.message : 'Mission movement is unavailable.');
+              }
+              ready = { turn, state, hostShipId };
+            },
+            denialWording: {
+              'wolf-attack-hold': 'The Wolf attack awaits facilitator resolution; normal movement remains blocked.',
+            },
+            revision: {
+              get current() { return position().movement.revision; },
+              stale: () => {
+                const { state, currentCoordinate, movement } = position();
+                return staleReply(
+                  parsed.sessionId, parsed.smallShipId, parsed.requestId,
+                  parsed.expectedMovementRevision, movement.revision,
+                  parsed.expectedDockingRevision, state.dockingRevision,
+                  parsed.expectedCycleRevision, state.cycle.revision,
+                  parsed.expectedOrigin, currentCoordinate,
+                );
+              },
+              fields: {
+                expectedDockingRevision: {
+                  expected: parsed.expectedDockingRevision,
+                  get current() { return position().state.dockingRevision; },
+                },
+                expectedCycleRevision: {
+                  expected: parsed.expectedCycleRevision,
+                  get current() { return position().state.cycle.revision; },
+                },
+                expectedOrigin: {
+                  expected: parsed.expectedOrigin,
+                  get current() { return position().currentCoordinate; },
+                },
+              },
+            },
+          },
+          fingerprint: command,
+          label: 'small-craft jump',
+          createdAt: dependencies.serverTimestamp(),
+          isReply: isJumpReply,
+          receiptPath: smallShipJumpRequestDocumentPath(parsed.sessionId, parsed.requestId),
+          resultField: 'reply',
+          // The receipt keeps its own fingerprint and actor; any other reuse is a conflict, as before.
+          storedFingerprint: {
+            value: expected,
+            disposition: (stored) => sameFingerprint(stored, expected) ? { kind: 'replay' } : { kind: 'collision' },
+          },
+          receiptFields: {
+            record: () => ({ actorUid: uid }),
+            replay: (stored) => {
+              if (stored.get('actorUid') !== uid) {
+                precondition('This request id was already used for a different small-craft jump or actor.');
+              }
+            },
+          },
+          replayed: (stored) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+          step: (): CommandStepResult<Data> => {
+            const { turn } = ready!;
+            const { state, hostShipId, currentCoordinate, movement, knownCoordinates } = position();
+            if (!knownCoordinates.includes(parsed.destination)) {
+              return precondition('Choose a destination currently known to this Captain.');
+            }
+            if (state.cycle.step !== 0 || state.cycle.turn !== turn || !state.cycle.charges.includes('jump-drive')) {
+              return precondition('Charge the small craft Jump Drive during Team Phase before departure.');
+            }
+            if (movement.lastJumpTurn === turn) return precondition('This small craft has already jumped this cycle.');
+            const hostDamage = hostDamageFromSession(session, hostShipId);
+            const hostFuel = hostFuelFromSession(session, hostShipId);
+            const result = resolveJumpAttempt({
+              shipId: parsed.smallShipId,
+              origin: currentCoordinate,
+              destination: parsed.destination,
+              currentTurn: turn,
+              fuel: hostFuel,
+              charged: true,
+              damaged: false,
+              upgraded: false,
+              now: operationTime,
+              transitionId: `small-ship-jump-${parsed.requestId}`,
+              state: movement.lastJumpTurn === null ? {} : { lastJumpTurn: movement.lastJumpTurn },
+            });
+            if (result.status !== 'jumped') {
+              return precondition('Choose a reachable known destination for this small-craft jump.');
+            }
+            if (movement.revision >= Number.MAX_SAFE_INTEGER - 1 ||
+                state.dockingRevision >= Number.MAX_SAFE_INTEGER - 1 ||
+                state.cycle.revision >= Number.MAX_SAFE_INTEGER - 1) {
+              return precondition('A small-craft movement revision is exhausted.');
+            }
+            if (hostDamage.destroyed) return precondition('A destroyed host cannot provide fuel for a small-craft jump.');
+            const nextMovement: SmallShipMovementAuthority = {
+              ...movement,
+              coordinate: parsed.destination,
+              revision: movement.revision + 1,
+              lastJumpTurn: turn,
+              captainArrivalsByUid: {
+                ...movement.captainArrivalsByUid,
+                [uid]: [...new Set([
+                  ...(Object.hasOwn(movement.captainArrivalsByUid, uid)
+                    ? movement.captainArrivalsByUid[uid] ?? [] : []), currentCoordinate, parsed.destination,
+                ])],
+              },
+            };
+            const nextState: SmallShipState = {
+              ...state,
+              hostShipId: null,
+              dockingRevision: state.dockingRevision + 1,
+              cycle: {
+                ...state.cycle,
+                revision: state.cycle.revision + 1,
+                charges: state.cycle.charges.filter((charge) => charge !== 'jump-drive'),
+              },
+            };
+            return {
+              kind: 'commit',
+              reply: {
+                status: 'committed', sessionId: parsed.sessionId, smallShipId: parsed.smallShipId,
+                requestId: parsed.requestId, origin: currentCoordinate, destination: parsed.destination,
+                length: result.length, fuelCost: result.fuelCost,
+                remainingHostFuel: result.remainingFuel,
+                expectedMovementRevision: parsed.expectedMovementRevision,
+                movementRevision: nextMovement.revision,
+                expectedDockingRevision: parsed.expectedDockingRevision,
+                dockingRevision: nextState.dockingRevision,
+                expectedCycleRevision: parsed.expectedCycleRevision,
+                cycleRevision: nextState.cycle.revision,
+                detached: true,
+              },
+              writes: [
+                {
+                  kind: 'update', reference: sessionRef, fields: {
+                    [`shipResources.${hostShipId}.fuel`]: result.remainingFuel,
+                    [`smallShipStates.${parsed.smallShipId}`]: nextState,
+                    updatedAt: dependencies.serverTimestamp(),
+                  },
+                },
+                { kind: 'set', reference: movementRef, fields: { ...nextMovement } },
+              ],
+            };
+          },
+        });
+        return reply;
+      });
+    } catch (error) {
+      return toCallableError(error);
+    }
+  };
 }
 
 export function createSmallShipJumpCallables(dependencies: SmallShipJumpCallableDependencies) {
@@ -567,148 +759,7 @@ export function createSmallShipJumpCallables(dependencies: SmallShipJumpCallable
     }
   };
 
-  const jumpSmallShip = async (request: RawCallableRequest) => {
-    try {
-      const parsed = parseJumpRequest(request.data);
-      const uid = authenticatedUid(dependencies, request);
-      const expected = fingerprint({ ...parsed, actorUid: uid, instanceId: parsed.instanceId ?? null });
-      const sessionRef = dependencies.db.doc(`sessions/${parsed.sessionId}`);
-      const movementRef = dependencies.db.doc(smallShipMovementDocumentPath(parsed.sessionId, parsed.smallShipId));
-      const requestRef = dependencies.db.doc(smallShipJumpRequestDocumentPath(parsed.sessionId, parsed.requestId));
-      const navigationRef = dependencies.db.doc(navigationStateDocumentPath(parsed.sessionId));
-      const discoveryRef = dependencies.db.doc(`sessions/${parsed.sessionId}/playerDiscoveries/${uid}`);
-      const attackRef = dependencies.db.doc(`sessions/${parsed.sessionId}/wolfAttackState/current`);
-      const operationTime = dependencies.now();
-      if (!Number.isFinite(operationTime.getTime())) precondition('The server clock is unavailable.');
-      return await dependencies.db.runTransaction(async (tx) => {
-        const authority = await dependencies.requireSmallShipCaptainAuthority(
-          tx, parsed.sessionId, uid, parsed.instanceId, parsed.smallShipId,
-        );
-        if (!authority.session.exists) throw new HttpsError('not-found', 'No such session.');
-        if (viewerKind(authority, parsed.smallShipId) !== 'captain') {
-          return permissionDenied('Only the entitled small-craft Captain may jump this vessel.');
-        }
-        const prior = await tx.get(requestRef);
-        const replay = receiptReply(prior, expected, uid);
-        if (replay) return replay;
-        const session = authority.session;
-        dependencies.requireSmallShipMode(session, parsed.smallShipId);
-        const turn = coordinationTurn(session);
-        const state = smallShipState(session, parsed.smallShipId);
-        const hostShipId = requireActiveHost(session, state, parsed.hostShipId);
-        try {
-          requireMissionCraftMovementAvailable(session.get('missionCraftCommitments'), [parsed.smallShipId, hostShipId]);
-        } catch (error) {
-          precondition(error instanceof Error ? error.message : 'Mission movement is unavailable.');
-        }
-        const [navigation, movementSnapshot, discovery, attack] = await Promise.all([
-          tx.get(navigationRef), tx.get(movementRef), tx.get(discoveryRef), tx.get(attackRef),
-        ]);
-        requireNoWolfAttack(attack);
-        const currentCoordinate = hostCoordinateFromNavigation(navigation, hostShipId);
-        const movement = movementStateFromDocument(movementSnapshot, parsed.sessionId, parsed.smallShipId, currentCoordinate);
-        if (!movement) return precondition('The small craft has no movement authority.');
-        const chart = requireLockedChart(session);
-        const knownCoordinates = entitledKnownCoordinates(
-          discovery, navigation, uid, movement, currentCoordinate, chart,
-        );
-        const currentMovementRevision = movement.revision;
-        const currentDockingRevision = state.dockingRevision;
-        const currentCycleRevision = state.cycle.revision;
-        if (parsed.expectedOrigin !== currentCoordinate ||
-            parsed.expectedMovementRevision !== currentMovementRevision ||
-            parsed.expectedDockingRevision !== currentDockingRevision ||
-            parsed.expectedCycleRevision !== currentCycleRevision) {
-          const stale = staleReply(
-            parsed.sessionId, parsed.smallShipId, parsed.requestId,
-            parsed.expectedMovementRevision, currentMovementRevision,
-            parsed.expectedDockingRevision, currentDockingRevision,
-            parsed.expectedCycleRevision, currentCycleRevision,
-            parsed.expectedOrigin, currentCoordinate,
-          );
-          writeReceipt(tx, requestRef, uid, expected, stale, dependencies.serverTimestamp);
-          return stale;
-        }
-        if (!knownCoordinates.includes(parsed.destination)) {
-          return precondition('Choose a destination currently known to this Captain.');
-        }
-        if (state.cycle.step !== 0 || state.cycle.turn !== turn || !state.cycle.charges.includes('jump-drive')) {
-          return precondition('Charge the small craft Jump Drive during Team Phase before departure.');
-        }
-        if (movement.lastJumpTurn === turn) return precondition('This small craft has already jumped this cycle.');
-        const hostDamage = hostDamageFromSession(session, hostShipId);
-        const hostFuel = hostFuelFromSession(session, hostShipId);
-        const result = resolveJumpAttempt({
-          shipId: parsed.smallShipId,
-          origin: currentCoordinate,
-          destination: parsed.destination,
-          currentTurn: turn,
-          fuel: hostFuel,
-          charged: true,
-          damaged: false,
-          upgraded: false,
-          now: operationTime,
-          transitionId: `small-ship-jump-${parsed.requestId}`,
-          state: movement.lastJumpTurn === null ? {} : { lastJumpTurn: movement.lastJumpTurn },
-        });
-        if (result.status !== 'jumped') {
-          return precondition('Choose a reachable known destination for this small-craft jump.');
-        }
-        if (movement.revision >= Number.MAX_SAFE_INTEGER - 1 ||
-            state.dockingRevision >= Number.MAX_SAFE_INTEGER - 1 ||
-            state.cycle.revision >= Number.MAX_SAFE_INTEGER - 1) {
-          return precondition('A small-craft movement revision is exhausted.');
-        }
-        if (hostDamage.destroyed) return precondition('A destroyed host cannot provide fuel for a small-craft jump.');
-        const nextMovement: SmallShipMovementAuthority = {
-          ...movement,
-          coordinate: parsed.destination,
-          revision: movement.revision + 1,
-          lastJumpTurn: turn,
-          captainArrivalsByUid: {
-            ...movement.captainArrivalsByUid,
-            [uid]: [...new Set([
-              ...(Object.hasOwn(movement.captainArrivalsByUid, uid)
-                ? movement.captainArrivalsByUid[uid] ?? [] : []), currentCoordinate, parsed.destination,
-            ])],
-          },
-        };
-        const nextState: SmallShipState = {
-          ...state,
-          hostShipId: null,
-          dockingRevision: state.dockingRevision + 1,
-          cycle: {
-            ...state.cycle,
-            revision: state.cycle.revision + 1,
-            charges: state.cycle.charges.filter((charge) => charge !== 'jump-drive'),
-          },
-        };
-        const reply: Data = {
-          status: 'committed', sessionId: parsed.sessionId, smallShipId: parsed.smallShipId,
-          requestId: parsed.requestId, origin: currentCoordinate, destination: parsed.destination,
-          length: result.length, fuelCost: result.fuelCost,
-          remainingHostFuel: result.remainingFuel,
-          expectedMovementRevision: parsed.expectedMovementRevision,
-          movementRevision: nextMovement.revision,
-          expectedDockingRevision: parsed.expectedDockingRevision,
-          dockingRevision: nextState.dockingRevision,
-          expectedCycleRevision: parsed.expectedCycleRevision,
-          cycleRevision: nextState.cycle.revision,
-          detached: true,
-        };
-        tx.update(sessionRef, {
-          [`shipResources.${hostShipId}.fuel`]: result.remainingFuel,
-          [`smallShipStates.${parsed.smallShipId}`]: nextState,
-          updatedAt: dependencies.serverTimestamp(),
-        });
-        tx.set(movementRef, nextMovement);
-        writeReceipt(tx, requestRef, uid, expected, reply, dependencies.serverTimestamp);
-        return reply;
-      });
-    } catch (error) {
-      return toCallableError(error);
-    }
-  };
+  const jumpSmallShip = createJumpSmallShipCallable(dependencies);
 
   return { getSmallShipJumpWorkspace, jumpSmallShip };
 }

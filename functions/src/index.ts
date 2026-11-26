@@ -614,9 +614,7 @@ import {
 } from './eventEnvelope';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import {
-  ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION, actionAuditActorRoleId,
-  actionAuditRecordMatches, buildActionAuditRecord,
-  type ActionAuditAction,
+  actionAuditActorRoleId, buildActionAuditRecord,
   type ReceiptBoundActionAudit,
 } from './actionAudit';
 import {
@@ -800,6 +798,7 @@ import {
   commandReceiptDisposition,
   type CommandFingerprint,
   type CommandPayloadValue,
+  type CommandReceiptDisposition,
 } from './commandIdempotency';
 import {
   runCommandReceipt,
@@ -4841,96 +4840,6 @@ function vesselActionAuditRef(sessionId: string, requestId: string): DocumentRef
   return db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
 }
 
-function writeVesselActionAudit(
-  tx: Transaction,
-  auditRef: DocumentReference,
-  sessionId: string,
-  actorUid: string,
-  actorRoleId: string | null,
-  action: ActionAuditAction,
-  phase: LifecyclePhase,
-  requestId: string,
-  revision: number,
-): void {
-  tx.set(auditRef, buildActionAuditRecord({
-    sessionId, actorUid, actorRoleId, action, phase, requestId, revision,
-    outcome: 'committed', resolutionSource: 'facilitator',
-    createdAt: FieldValue.serverTimestamp(),
-  }));
-}
-
-/**
- * Write an automatic procedure's facilitator-only choice and committed result
- * beside its metadata audit, in the same transaction and only when that audit
- * is created. Replays and stale or denied requests never write it.
- */
-function ensureVesselActionAuditForReplay(
-  tx: Transaction,
-  auditSnapshot: DocumentSnapshot,
-  auditRef: DocumentReference,
-  sessionId: string,
-  actorUid: string,
-  action: ActionAuditAction,
-  requestId: string,
-  result: Record<string, unknown>,
-): void {
-  if (result.actorUid !== actorUid || result.idempotencyKey !== requestId ||
-      typeof result.phase !== 'string' ||
-      !LIFECYCLE_PHASES.includes(result.phase as LifecyclePhase) ||
-      (result.status !== undefined && result.status !== 'committed' && result.status !== 'stale')) {
-    throw commandError(
-      'failed-precondition',
-      'This vessel action receipt does not match its standardized audit request.',
-      'conflict',
-    );
-  }
-
-  if (result.status === 'stale') {
-    if (auditSnapshot.exists) {
-      throw commandError(
-        'failed-precondition',
-        'This stale vessel action receipt conflicts with an existing standardized audit.',
-        'conflict',
-      );
-    }
-    return;
-  }
-  if (!Number.isSafeInteger(result.revision) || (result.revision as number) < 1) {
-    throw commandError(
-      'failed-precondition',
-      'This committed vessel action receipt has no valid committed revision for its audit.',
-      'conflict',
-    );
-  }
-
-  const record = buildActionAuditRecord({
-    sessionId,
-    actorUid,
-    actorRoleId: result.actorRoleId,
-    action,
-    phase: result.phase,
-    requestId,
-    revision: result.revision,
-    outcome: 'committed',
-    resolutionSource: ACTION_AUDIT_RESOLUTION_SOURCE_BY_ACTION[action],
-    createdAt: FieldValue.serverTimestamp(),
-  });
-  if (auditSnapshot.exists) {
-    if (!actionAuditRecordMatches(auditSnapshot.data(), record)) {
-      throw commandError(
-        'failed-precondition',
-        'This vessel action receipt has a mismatched standardized audit record.',
-        'conflict',
-      );
-    }
-    return;
-  }
-
-  // Older receipts predate standardized action audits. Replays may safely add
-  // their original metadata once, using the bound receipt envelope only.
-  tx.set(auditRef, record);
-}
-
 /** A full ship repair replays only for its own ship and revision; otherwise it is a vessel action reply. */
 function repairAllShipDamageReplayAudit(
   result: Record<string, unknown>,
@@ -4982,16 +4891,20 @@ function fighterConstructionReplayAudit(
   return { kind: 'committed', revision: expectedRevision + 1, actorRoleId: result.actorRoleId, phase: result.phase };
 }
 
-function ensureFighterWingCountActionAuditForReplay(
-  tx: Transaction,
-  auditSnapshot: DocumentSnapshot,
-  auditRef: DocumentReference,
+/**
+ * How a stored fighter-wing correction reply relates to its audit. It replays
+ * only for its own request, wing and correction: a committed reply binds the
+ * revision after the expected one and its role and phase; a stale reply, and
+ * a no-mutation reply whose count already matched at a newer revision, were
+ * never audited.
+ */
+function fighterWingCountReplayAudit(
+  result: Record<string, unknown>,
   sessionId: string,
   actorUid: string,
   requestId: string,
   fingerprint: FighterWingCountFingerprint,
-  result: Record<string, unknown>,
-): void {
+): CommandReplayAudit {
   if (result.sessionId !== sessionId || result.requestId !== requestId ||
       result.actorUid !== actorUid || result.idempotencyKey !== requestId ||
       result.vesselId !== 'aegis' || result.auditId !== `fighter-count-${requestId}` ||
@@ -4999,61 +4912,24 @@ function ensureFighterWingCountActionAuditForReplay(
       typeof result.phase !== 'string' ||
       !LIFECYCLE_PHASES.includes(result.phase as LifecyclePhase) ||
       !Number.isSafeInteger(result.revision) || (result.revision as number) < 0) {
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing count receipt does not match its standardized audit request.',
-      'conflict',
-    );
+    return { kind: 'mismatch' };
   }
-
   if (result.status === 'replayed') {
-    if (result.count !== fingerprint.count || result.revision === fingerprint.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'This no-mutation fighter-wing receipt does not match its bound correction.',
-        'conflict',
-      );
-    }
-    if (auditSnapshot.exists) {
-      throw commandError(
-        'failed-precondition',
-        'This no-mutation fighter-wing receipt conflicts with an existing standardized audit.',
-        'conflict',
-      );
-    }
-    return;
-  }
-  if (result.status !== 'committed' && result.status !== 'stale') {
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing count receipt has an unsupported audit outcome.',
-      'conflict',
-    );
+    return result.count !== fingerprint.count || result.revision === fingerprint.expectedRevision
+      ? { kind: 'mismatch' } : { kind: 'unaudited' };
   }
   if (result.status === 'committed') {
     if (result.count !== fingerprint.count || result.revision !== fingerprint.expectedRevision + 1) {
-      throw commandError(
-        'failed-precondition',
-        'This committed fighter-wing receipt does not match its bound correction revision.',
-        'conflict',
-      );
+      return { kind: 'mismatch' };
     }
-  } else if (
-    result.currentRevision !== result.revision ||
-    result.revision === fingerprint.expectedRevision ||
-    (result.count !== undefined &&
-      (!Number.isSafeInteger(result.count) || result.count === fingerprint.count))
-  ) {
-    throw commandError(
-      'failed-precondition',
-      'This stale fighter-wing receipt does not match its observed revision.',
-      'conflict',
-    );
+  } else if (result.status !== 'stale' ||
+      result.currentRevision !== result.revision ||
+      result.revision === fingerprint.expectedRevision ||
+      (result.count !== undefined &&
+        (!Number.isSafeInteger(result.count) || result.count === fingerprint.count))) {
+    return { kind: 'mismatch' };
   }
-
-  ensureVesselActionAuditForReplay(
-    tx, auditSnapshot, auditRef, sessionId, actorUid, 'fighter-wing-count', requestId, result,
-  );
+  return vesselActionReplayAudit(result, actorUid, requestId);
 }
 
 export const createSession = onCall<{
@@ -40947,49 +40823,10 @@ function sameFighterWingCountFingerprint(
   return Object.entries(expected).every(([key, item]) => candidate[key] === item);
 }
 
-function fighterWingCountReceiptReply(
-  prior: DocumentSnapshot,
-  fingerprint: FighterWingCountFingerprint,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  const storedFingerprint = prior.get('fingerprint');
-  if (!sameFighterWingCountFingerprint(storedFingerprint, fingerprint)) {
-    if (
-      typeof storedFingerprint === 'object' && storedFingerprint !== null &&
-      (storedFingerprint as Record<string, unknown>).actorUid !== fingerprint.actorUid
-    ) {
-      throw new HttpsError('permission-denied', 'This fighter-wing request belongs to a different actor.');
-    }
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing request id is bound to a different correction.',
-      'conflict',
-    );
-  }
-  const reply = prior.get('reply');
-  if (typeof reply !== 'object' || reply === null || Array.isArray(reply)) {
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing request has no replayable result.',
-      'conflict',
-    );
-  }
-  const result = reply as Record<string, unknown>;
-  if (!isVesselActionResult(result)) {
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing request has no complete replayable vessel envelope.',
-      'conflict',
-    );
-  }
-  if (result.status !== 'committed' && result.status !== 'stale' && result.status !== 'replayed') {
-    throw commandError(
-      'failed-precondition',
-      'This fighter-wing request has an unsupported replay outcome.',
-      'conflict',
-    );
-  }
-  return result.status === 'stale' ? result : { ...result, status: 'replayed' };
+/** A stored fighter-wing correction reply: a vessel action envelope with a known outcome. */
+function isFighterWingCountReply(value: unknown): value is Record<string, unknown> {
+  return isVesselActionResult(value) &&
+    (value.status === 'committed' || value.status === 'stale' || value.status === 'replayed');
 }
 
 /** Correct one AEGIS fighter-wing count through a GM-owned CAS revision. */
@@ -41009,10 +40846,6 @@ export const setFighterWingCount = onCall<{
   }
   const change = requireFighterWingCountRequest(raw);
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const requestRef = db.doc(
-    `sessions/${change.sessionId}/fighterWingCountRequests/${change.requestId}`,
-  );
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, change.requestId);
   const fingerprint: FighterWingCountFingerprint = {
     sessionId: change.sessionId,
     instanceId: change.instanceId,
@@ -41023,114 +40856,104 @@ export const setFighterWingCount = onCall<{
     actorUid: uid,
   };
   return db.runTransaction(async tx => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, 'aegis', change.instanceId, true,
-    );
-    const [session, prior, actionAudit] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(requestRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const player = await tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`));
-    const replay = fighterWingCountReceiptReply(prior, fingerprint);
-    if (replay) {
-      const receiptReply = prior.get('reply') as Record<string, unknown>;
-      ensureFighterWingCountActionAuditForReplay(
-        tx,
-        actionAudit,
-        actionAuditRef,
-        change.sessionId,
-        uid,
-        change.requestId,
-        fingerprint,
-        receiptReply,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) rejectLegacyEventReplay('fighter-wing count action audit');
-    requireActiveGameplayPhase(session);
-
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, 'aegis', change.instanceId);
+    const { session, player } = command;
     const current = fighterWingCounts(session.get('fighterWingCounts'))[change.wingId];
     const currentRevision = current?.revision ?? 0;
     const capacity = fighterWingCapacity(session.get('shipUpgrades'));
-    if (change.count > capacity) {
-      throw commandError(
-        'failed-precondition',
-        `That correction exceeds the current ${capacity}-fighter capacity.`,
-        'conflict',
-      );
-    }
-    if (currentRevision !== change.expectedRevision) {
-      if (current?.count === change.count) {
-        const reply = {
-          status: 'replayed' as const,
-          sessionId: change.sessionId,
-          requestId: change.requestId,
-          wingId: change.wingId,
-          count: current.count,
-          capacity,
-          ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
-            change.requestId, 'fighter-count'),
-        };
-        tx.set(requestRef, {
-          ...fingerprint,
-          fingerprint,
-          reply,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-        return reply;
-      }
-      const reply = {
-        status: 'stale' as const,
-        sessionId: change.sessionId,
-        requestId: change.requestId,
-        wingId: change.wingId,
-        currentRevision,
-        capacity,
-        ...(current ? { count: current.count } : {}),
-        ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
-          change.requestId, 'fighter-count'),
-      };
-      tx.set(requestRef, {
-        ...fingerprint,
-        fingerprint,
-        reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      return reply;
-    }
-    const revision = currentRevision + 1;
-    const reply = {
-      status: 'committed' as const,
-      sessionId: change.sessionId,
-      requestId: change.requestId,
-      wingId: change.wingId,
-      count: change.count,
-      capacity,
-      ...vesselActionEnvelope(session, player, uid, 'aegis', revision,
-        change.requestId, 'fighter-count'),
-    };
-    tx.update(sessionRef, {
-      [`fighterWingCounts.${change.wingId}`]: { count: change.count, revision },
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    writeVesselActionAudit(
-      tx,
-      actionAuditRef,
-      change.sessionId,
-      uid,
-      reply.actorRoleId,
-      'fighter-wing-count',
-      reply.phase,
-      change.requestId,
-      revision,
-    );
-    tx.set(requestRef, {
-      ...fingerprint,
-      fingerprint,
-      reply,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setFighterWingCount',
+        actor: facilitatorAdmissionActor(uid, command),
+        preconditions: () => {
+          requireActiveGameplayPhase(session);
+          if (change.count > capacity) {
+            throw commandError(
+              'failed-precondition',
+              `That correction exceeds the current ${capacity}-fighter capacity.`,
+              'conflict',
+            );
+          }
+        },
+        revision: {
+          current: currentRevision,
+          // A correction that already matches at a newer revision changes
+          // nothing; its reply is stored, as before, with no audit.
+          stale: () => current?.count === change.count
+            ? {
+              status: 'replayed' as const,
+              sessionId: change.sessionId,
+              requestId: change.requestId,
+              wingId: change.wingId,
+              count: current.count,
+              capacity,
+              ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
+                change.requestId, 'fighter-count'),
+            }
+            : {
+              status: 'stale' as const,
+              sessionId: change.sessionId,
+              requestId: change.requestId,
+              wingId: change.wingId,
+              currentRevision,
+              capacity,
+              ...(current ? { count: current.count } : {}),
+              ...vesselActionEnvelope(session, player, uid, 'aegis', currentRevision,
+                change.requestId, 'fighter-count'),
+            },
+        },
+      },
+      fingerprint: vesselActionFingerprint(
+        'fighter-wing-count', change.sessionId, change.requestId, uid, change.instanceId,
+        change.expectedRevision, { wingId: change.wingId, count: change.count },
+      ),
+      label: 'fighter-wing',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: isFighterWingCountReply,
+      // The receipt keeps its own fingerprint, beside its fields, as before.
+      receiptPath: `sessions/${change.sessionId}/fighterWingCountRequests/${change.requestId}`,
+      resultField: 'reply',
+      storedFingerprint: {
+        value: fingerprint,
+        disposition: (stored) => {
+          if (sameFighterWingCountFingerprint(stored, fingerprint)) return { kind: 'replay' };
+          return typeof stored === 'object' && stored !== null && (stored as Record<string, unknown>).actorUid !== uid
+            ? { kind: 'foreign-actor' } : { kind: 'collision' };
+        },
+      },
+      receiptFields: { record: () => ({ ...fingerprint }), replay: () => undefined },
+      replayed: (stored) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+      audit: {
+        action: 'fighter-wing-count',
+        classifyReplay: (result) => fighterWingCountReplayAudit(
+          result, change.sessionId, uid, change.requestId, fingerprint,
+        ),
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const revision = currentRevision + 1;
+        return {
+          kind: 'commit',
+          reply: {
+            status: 'committed' as const,
+            sessionId: change.sessionId,
+            requestId: change.requestId,
+            wingId: change.wingId,
+            count: change.count,
+            capacity,
+            ...vesselActionEnvelope(session, player, uid, 'aegis', revision,
+              change.requestId, 'fighter-count'),
+          },
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              [`fighterWingCounts.${change.wingId}`]: { count: change.count, revision },
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+          audit: { revision, actorRoleId: vesselActorRoleId(player), phase: vesselActionPhase(session) },
+        };
+      },
     });
     return reply;
   });
@@ -42170,27 +41993,6 @@ function sameHummingbirdHarvestFingerprint(
     value.foodDieIndex === (expected.foodDieIndex ?? undefined);
 }
 
-function hummingbirdHarvestReceiptReply(
-  prior: DocumentSnapshot,
-  fingerprint: HummingbirdHarvestFingerprint,
-  uid: string,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  if (prior.get('actorUid') !== uid ||
-      !sameHummingbirdHarvestFingerprint(prior.get('fingerprint'), fingerprint)) {
-    throw commandError(
-      'failed-precondition',
-      'This request id was already used for a different Hummingbird harvest or actor.',
-      'conflict',
-    );
-  }
-  const reply = prior.get('reply');
-  if (!isRecord(reply)) {
-    throw commandError('failed-precondition', 'This Hummingbird request has no replayable result.', 'conflict');
-  }
-  return reply.status === 'stale' ? reply : { ...reply, status: 'replayed' };
-}
-
 function hummingbirdDocking(
   session: DocumentSnapshot,
   activeVesselIds: readonly string[],
@@ -42253,39 +42055,63 @@ function requireFreshHummingbirdCandidateAuthority(
   requireCandidateVesselsAvailable(session, ['quellon', hostShipId]);
 }
 
-async function requireHummingbirdAuthority(
-  tx: Transaction,
-  sessionId: string,
-  uid: string,
-  enforceActionPhase: boolean,
-): Promise<{ readonly player: DocumentSnapshot; readonly session: DocumentSnapshot; readonly hostShipId: string }> {
-  const sessionRef = db.doc(`sessions/${sessionId}`);
+/** What a Hummingbird harvest command reads before its receipt. */
+type HummingbirdCommand = Readonly<{
+  session: DocumentSnapshot;
+  player: DocumentSnapshot;
+  /** The ship Hummingbird is docked with, when its docking is valid. */
+  hostShipId: string | undefined;
+}>;
+
+async function readHummingbirdCommand(tx: Transaction, sessionId: string, uid: string): Promise<HummingbirdCommand> {
   const [session, player] = await Promise.all([
-    tx.get(sessionRef),
+    tx.get(db.doc(`sessions/${sessionId}`)),
     tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isActivePlayer(player) || player.get('role') !== 'player') {
-    throw new HttpsError('permission-denied', 'Only the connected Quellon Explorer may operate Hummingbird harvesting.');
-  }
-  requirePlayerShipActionAuthority(player);
-  const activeRoleIds = configuredRoleIds(session);
-  const activeRole = player.get('activeConsoleRoleId');
-  if (activeRole !== 'quellon-explorer' || !activeRoleIds.includes('quellon-explorer') ||
-      !replacementAuthorityAllowsRole(
-        player.get('replacementRoleId'), 'quellon-explorer', player.get('replacementStatus'),
-      )) {
-    throw new HttpsError('permission-denied', 'The active Quellon Explorer console is required.');
-  }
+  return { session, player, hostShipId: hummingbirdDocking(session, activeVesselIdsForSession(session))?.shipId };
+}
+
+/**
+ * The Quellon Explorer's actor snapshots. The caller holds the Explorer
+ * console when its active console is the configured Quellon Explorer and no
+ * other replacement role is recorded; a pending replacement is refused by
+ * the authorization that follows, as before.
+ */
+function hummingbirdExplorerActor(uid: string, command: HummingbirdCommand): ActorSnapshots {
+  const { session, player } = command;
+  const replacementRoleId = player.get('replacementRoleId');
+  const holder = player.get('activeConsoleRoleId') === 'quellon-explorer' &&
+    configuredRoleIds(session).includes('quellon-explorer') &&
+    (typeof replacementRoleId !== 'string' || replacementRoleId === 'quellon-explorer');
+  return { uid, player, consoleHolderUid: holder ? uid : undefined, now: new Date() };
+}
+
+/** Hummingbird refusals keep the wording the Quellon Explorer already sees. */
+const HUMMINGBIRD_EXPLORER_DENIALS: Readonly<Partial<Record<AdmissionDenial, string>>> = {
+  ...playerDenials('Only the connected Quellon Explorer may operate Hummingbird harvesting.'),
+  'not-console-holder': 'The active Quellon Explorer console is required.',
+};
+
+/**
+ * The Hummingbird authority a declared row cannot express, run after the
+ * Explorer's admission and before the receipt, in its original order: a
+ * pending replacement, an active Quellon, Hummingbird docked with an active
+ * ship in the Explorer's fleet group and fuelled, active gameplay and the
+ * first-cycle gate.
+ */
+async function requireHummingbirdExplorerAuthority(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  command: HummingbirdCommand,
+): Promise<void> {
+  const { session, player, hostShipId } = command;
+  requirePlayerReplacementSettled(player);
   if (!activeVesselIdsForSession(session).includes('quellon')) {
     throw commandError('failed-precondition', 'Quellon is not active in this session.', 'conflict');
   }
-  const activeVesselIds = activeVesselIdsForSession(session);
-  const docking = hummingbirdDocking(session, activeVesselIds);
-  if (!docking) {
-    throw commandError('failed-precondition', 'Hummingbird must be docked with an active fleet ship.', 'conflict');
-  }
-  if (!activeVesselIds.includes(docking.shipId)) {
+  if (!hostShipId || !activeVesselIdsForSession(session).includes(hostShipId)) {
     throw commandError('failed-precondition', 'Hummingbird must be docked with an active fleet ship.', 'conflict');
   }
   const groupId = player.get('fleetGroupId');
@@ -42295,7 +42121,7 @@ async function requireHummingbirdAuthority(
   const groupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
   const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
   if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-      !group.vesselIds.includes(docking.shipId)) {
+      !group.vesselIds.includes(hostShipId)) {
     throw commandError(
       'failed-precondition',
       'Hummingbird must be docked with an active ship in the Quellon Explorer\u2019s current fleet group.',
@@ -42308,9 +42134,178 @@ async function requireHummingbirdAuthority(
   }
   requireActiveGameplayPhase(session);
   requireTurnOneForGameplay(session);
+}
 
-  if (enforceActionPhase) requireActionPhase(session, 'scouting', 'player');
-  return { player, session, hostShipId: docking.shipId };
+/**
+ * The receipt envelope both Hummingbird harvest steps share: the Explorer's
+ * admission and authority before the receipt, and the receipt they always
+ * stored at hummingbirdHarvestRequests/{requestId} with its own fingerprint
+ * beside its fields and its reply under `reply`. Any mismatch, another
+ * Explorer's request included, is a conflict, as before.
+ */
+function hummingbirdHarvestReceipt(
+  tx: Transaction,
+  uid: string,
+  data: Readonly<{ sessionId: string; requestId: string; expectedRevision: number }>,
+  command: HummingbirdCommand,
+  fingerprint: HummingbirdHarvestFingerprint,
+  action: 'rollHummingbirdHarvest' | 'allocateHummingbirdHarvest',
+  storedFields: (reply: Record<string, unknown>) => Record<string, unknown>,
+) {
+  return {
+    admission: {
+      action,
+      actor: hummingbirdExplorerActor(uid, command),
+      denialWording: HUMMINGBIRD_EXPLORER_DENIALS,
+      authorize: () => requireHummingbirdExplorerAuthority(tx, data.sessionId, uid, command),
+    },
+    fingerprint: vesselActionFingerprint(
+      `hummingbird-harvest-${fingerprint.kind}`, data.sessionId, data.requestId, uid, null, data.expectedRevision,
+      {
+        hostShipId: fingerprint.hostShipId, turn: fingerprint.turn,
+        foodDieIndex: fingerprint.foodDieIndex ?? null,
+      },
+    ),
+    label: 'Hummingbird',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isRecord,
+    receiptPath: hummingbirdHarvestRequestRef(data.sessionId, data.requestId).path,
+    resultField: 'reply' as const,
+    storedFingerprint: {
+      value: fingerprint,
+      disposition: (stored: unknown): CommandReceiptDisposition =>
+        sameHummingbirdHarvestFingerprint(stored, fingerprint) ? { kind: 'replay' } : { kind: 'collision' },
+    },
+    receiptFields: {
+      record: (reply: Record<string, unknown>) => ({
+        ...fingerprint, requestId: data.requestId, actorUid: uid, ...storedFields(reply),
+      }),
+      replay: (stored: Readonly<{ get(field: string): unknown }>) => {
+        if (stored.get('actorUid') !== uid) {
+          throw commandError(
+            'failed-precondition',
+            'This request id was already used for a different Hummingbird harvest or actor.',
+            'conflict',
+          );
+        }
+      },
+    },
+    replayed: (reply: Record<string, unknown>) => reply.status === 'stale' ? reply : { ...reply, status: 'replayed' },
+  };
+}
+
+/** A fresh roll's checks after its receipt, before its Scouting phase: candidate settlement, usable ships, the live cycle. */
+function requireFreshHummingbirdRoll(session: DocumentSnapshot, player: DocumentSnapshot, hostShipId: string): void {
+  requireFreshHummingbirdCandidateAuthority(session, player, hostShipId);
+  requireUsableShip(session, 'quellon');
+  if (hostShipId !== 'quellon') requireUsableShip(session, hostShipId);
+  requireCurrentHummingbirdGameplayCycle(session);
+}
+
+type HummingbirdStaleReply = (state: HummingbirdHarvestState) => Record<string, unknown> | undefined;
+
+/** A stale harvest reply as the callable returns it. */
+function hummingbirdStaleRecord(
+  reply: ReturnType<typeof hummingbirdHarvestStaleReply>,
+): Record<string, unknown> | undefined {
+  return reply === undefined ? undefined : { ...reply };
+}
+
+/**
+ * What a new roll found before it draws dice: a newer same-cycle harvest to
+ * answer with an unstored stale reply, a pending roll at the expected
+ * revision to answer again, or a fresh roll. Anything else is refused.
+ */
+function hummingbirdRollPreflight(
+  current: HummingbirdHarvestState | undefined,
+  turn: number,
+  expectedRevision: number,
+  staleReply: HummingbirdStaleReply,
+): Readonly<{ stale?: Record<string, unknown>; reusePending: boolean }> {
+  if (current && current.turn === turn) {
+    if (current.revision > expectedRevision) {
+      const stale = staleReply(current);
+      if (stale) return { stale, reusePending: false };
+    }
+    if (current.status === 'pending' && current.revision === expectedRevision) return { reusePending: true };
+    throw commandError('failed-precondition', 'Hummingbird harvesting is already resolved this cycle.', 'conflict');
+  }
+  requireNoUnresolvedHummingbirdHarvest(current, turn, expectedRevision);
+  return { reusePending: false };
+}
+
+/** A roll for a new cycle needs the previous harvest resolved at the expected revision. */
+function requireNoUnresolvedHummingbirdHarvest(
+  current: HummingbirdHarvestState | undefined,
+  turn: number,
+  expectedRevision: number,
+): void {
+  if (current && current.status === 'pending' && current.turn !== turn) {
+    throw commandError('failed-precondition', 'Resolve the previous Hummingbird harvest before starting a new cycle.', 'conflict');
+  }
+  if (current && current.revision !== expectedRevision) {
+    throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
+  }
+  if (!current && expectedRevision !== 0) {
+    throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
+  }
+}
+
+/**
+ * A roll's compare-and-set inside its commit transaction: the harvest's
+ * current revision, with either its unstored stale reply, the pending roll
+ * to answer again, or a fresh roll from the dice drawn before it.
+ */
+function assessHummingbirdRoll(
+  current: HummingbirdHarvestState | undefined,
+  turn: number,
+  expectedRevision: number,
+  rolled: boolean,
+  staleReply: HummingbirdStaleReply,
+): UnstoredStaleAssessment<Record<string, unknown>, Readonly<{ pending?: HummingbirdHarvestState }>> {
+  if (current && current.turn === turn) {
+    if (current.status === 'pending') {
+      if (current.revision !== expectedRevision) {
+        const stale = current.revision > expectedRevision ? staleReply(current) : undefined;
+        if (stale) return { current: current.revision, stale };
+        throw commandError('failed-precondition', 'A Hummingbird roll is already waiting for allocation.', 'stale-revision');
+      }
+      return { current: current.revision, pending: current };
+    }
+    const stale = current.revision > expectedRevision ? staleReply(current) : undefined;
+    if (stale) return { current: current.revision, stale };
+    throw commandError('failed-precondition', 'Hummingbird harvesting is already resolved this cycle.', 'conflict');
+  }
+  requireNoUnresolvedHummingbirdHarvest(current, turn, expectedRevision);
+  if (!rolled) {
+    throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
+  }
+  return { current: current?.revision ?? 0 };
+}
+
+/**
+ * An allocation's compare-and-set: the pending roll of this cycle and host at
+ * the expected revision, or an unstored stale reply for a newer one.
+ */
+function assessHummingbirdAllocation(
+  current: HummingbirdHarvestState | undefined,
+  turn: number,
+  hostShipId: string,
+  expectedRevision: number,
+  staleReply: HummingbirdStaleReply,
+): UnstoredStaleAssessment<Record<string, unknown>, Readonly<{ pending: HummingbirdHarvestState }>> {
+  if (!current) {
+    throw commandError('failed-precondition', 'No Hummingbird roll is waiting for allocation.', 'conflict');
+  }
+  if (current.turn !== turn || current.hostShipId !== hostShipId) {
+    throw commandError('failed-precondition', 'The Hummingbird roll is stale after a cycle or docking change.', 'stale-revision');
+  }
+  if (current.status !== 'pending' || current.revision !== expectedRevision) {
+    const stale = current.revision > expectedRevision ? staleReply(current) : undefined;
+    if (stale) return { current: current.revision, stale };
+    throw commandError('failed-precondition', 'The Hummingbird roll is no longer waiting for allocation.', 'stale-revision');
+  }
+  return { current: current.revision, pending: current };
 }
 
 /** Current harvesting and stale replies must belong to the live gameplay clock. */
@@ -42378,122 +42373,87 @@ export const rollHummingbirdHarvest = onCall<{
     throw new HttpsError('invalid-argument', 'Invalid Hummingbird harvest roll request.');
   }
   const data = requireHummingbirdHarvestRequest(raw);
-  const requestRef = hummingbirdHarvestRequestRef(data.sessionId, data.requestId);
   const harvestRef = hummingbirdHarvestRef(data.sessionId, uid);
-  const preflight = await db.runTransaction(async tx => {
-    const prior = await tx.get(requestRef);
-    // Read authority before replay so an exact retry can return its stored
-    // result without re-sampling. Fresh rolls still pass the action-phase
-    // guard before the caller leaves this transaction and reaches RNG.
-    const authority = await requireHummingbirdAuthority(tx, data.sessionId, uid, false);
+  /**
+   * Read the roll command, answer an exact retry from its receipt, and
+   * otherwise run a new roll's checks before its private harvest is read, as
+   * before. The rolls are the dice already drawn, which only a fresh roll stores.
+   */
+  const rollCommand = async (tx: Transaction, rolls?: readonly [number, number]) => {
+    const command = await readHummingbirdCommand(tx, data.sessionId, uid);
+    const hostShipId = command.hostShipId ?? '';
+    const turn = sessionTurn(command.session.get('currentTurn'));
     const fingerprint: HummingbirdHarvestFingerprint = {
       kind: 'roll', sessionId: data.sessionId, actorUid: uid,
-      expectedRevision: data.expectedRevision, hostShipId: authority.hostShipId,
-      turn: sessionTurn(authority.session.get('currentTurn')),
+      expectedRevision: data.expectedRevision, hostShipId, turn,
     };
-    const replay = hummingbirdHarvestReceiptReply(prior, fingerprint, uid);
-    if (replay) return { replay, authority, fingerprint, reusePending: false };
-    requireFreshHummingbirdCandidateAuthority(authority.session, authority.player, authority.hostShipId);
-    requireUsableShip(authority.session, 'quellon');
-    if (authority.hostShipId !== 'quellon') requireUsableShip(authority.session, authority.hostShipId);
-    requireCurrentHummingbirdGameplayCycle(authority.session);
-    requireActionPhase(authority.session, 'scouting', 'player');
-    const stored = await tx.get(harvestRef);
-    const current = storedHummingbirdHarvest(stored, data.sessionId, uid);
-    const turn = sessionTurn(authority.session.get('currentTurn'));
-    if (current && current.turn === turn) {
-      if (current.revision > data.expectedRevision) {
-        const stale = hummingbirdHarvestStaleReply(
-          current, authority.session, uid, data.requestId, data.expectedRevision, authority.hostShipId,
-        );
-        if (stale) return { replay: stale, authority, fingerprint, reusePending: false };
-      }
-      if (current.status === 'pending' && current.revision === data.expectedRevision) return {
-        replay: undefined, authority, fingerprint, current, reusePending: true,
-      };
-      throw commandError('failed-precondition', 'Hummingbird harvesting is already resolved this cycle.', 'conflict');
-    }
-    if (current && current.status === 'pending' && current.turn !== turn) {
-      throw commandError('failed-precondition', 'Resolve the previous Hummingbird harvest before starting a new cycle.', 'conflict');
-    }
-    if (current && current.revision !== data.expectedRevision) {
-      throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
-    }
-    if (!current && data.expectedRevision !== 0) {
-      throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
-    }
-    return { replay: undefined, authority, fingerprint, current, reusePending: false };
+    const receipt = hummingbirdHarvestReceipt(
+      tx, uid, data, command, fingerprint, 'rollHummingbirdHarvest',
+      (reply) => isRecord(reply.harvest) && reply.harvest.requestId === data.requestId && rolls
+        ? { serverRolls: rolls } : {},
+    );
+    const replay = await replayCommandReceipt(tx, db, receipt);
+    if (replay) return { replay: replay.reply } as const;
+    requireFreshHummingbirdRoll(command.session, command.player, hostShipId);
+    requireActionPhase(command.session, 'scouting', 'player');
+    const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
+    const staleReply: HummingbirdStaleReply = (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
+      state, command.session, uid, data.requestId, data.expectedRevision, hostShipId,
+    ));
+    return { replay: undefined, command, hostShipId, turn, receipt, current, staleReply } as const;
+  };
+  // A fresh roll passes its checks before the caller leaves this transaction and reaches RNG.
+  const preflight = await db.runTransaction(async tx => {
+    const roll = await rollCommand(tx);
+    if (roll.replay) return { reply: roll.replay, reusePending: false };
+    const decided = hummingbirdRollPreflight(roll.current, roll.turn, data.expectedRevision, roll.staleReply);
+    return { reply: decided.stale, reusePending: decided.reusePending };
   });
-  if (preflight.replay) return preflight.replay;
+  if (preflight.reply) return preflight.reply;
   const rolls: [number, number] | undefined = preflight.reusePending
     ? undefined
     : [randomInt(1, 7), randomInt(1, 7)];
   const createdAt = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const authority = await requireHummingbirdAuthority(tx, data.sessionId, uid, false);
-    const prior = await tx.get(requestRef);
-    const fingerprint: HummingbirdHarvestFingerprint = {
-      kind: 'roll', sessionId: data.sessionId, actorUid: uid,
-      expectedRevision: data.expectedRevision, hostShipId: authority.hostShipId,
-      turn: sessionTurn(authority.session.get('currentTurn')),
-    };
-    const replay = hummingbirdHarvestReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
-    requireFreshHummingbirdCandidateAuthority(authority.session, authority.player, authority.hostShipId);
-    requireUsableShip(authority.session, 'quellon');
-    if (authority.hostShipId !== 'quellon') requireUsableShip(authority.session, authority.hostShipId);
-    requireCurrentHummingbirdGameplayCycle(authority.session);
-    requireActionPhase(authority.session, 'scouting', 'player');
-    const stored = await tx.get(harvestRef);
-    const current = storedHummingbirdHarvest(stored, data.sessionId, uid);
-    const turn = sessionTurn(authority.session.get('currentTurn'));
-    if (current && current.turn === turn) {
-      if (current.status === 'pending') {
-        if (current.revision !== data.expectedRevision) {
-          if (current.revision > data.expectedRevision) {
-            const stale = hummingbirdHarvestStaleReply(
-              current, authority.session, uid, data.requestId, data.expectedRevision, authority.hostShipId,
-            );
-            if (stale) return stale;
-          }
-          throw commandError('failed-precondition', 'A Hummingbird roll is already waiting for allocation.', 'stale-revision');
+    const roll = await rollCommand(tx, rolls);
+    if (roll.replay) return roll.replay;
+    const { session, player } = roll.command;
+    const assessed = readOnce(() => assessHummingbirdRoll(
+      roll.current, roll.turn, data.expectedRevision, rolls !== undefined, roll.staleReply,
+    ));
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...roll.receipt,
+      admission: {
+        ...roll.receipt.admission,
+        preconditions: () => {
+          requireFreshHummingbirdRoll(session, player, roll.hostShipId);
+          requireActionPhase(session, 'scouting', 'player');
+        },
+        revision: unstoredStaleRevision(assessed),
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const assessment = assessed();
+        if (assessment.stale !== undefined) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { pending } = assessment;
+        if (pending) {
+          return {
+            kind: 'commit',
+            reply: hummingbirdHarvestReply(pending, session, player, uid, data.requestId, 'committed'),
+            writes: [],
+          };
         }
-        const reply = hummingbirdHarvestReply(current, authority.session, authority.player, uid,
-          data.requestId, 'committed');
-        tx.set(requestRef, { ...fingerprint, fingerprint, requestId: data.requestId, actorUid: uid, reply,
-          createdAt: FieldValue.serverTimestamp() });
-        return reply;
-      }
-      if (current.revision > data.expectedRevision) {
-        const stale = hummingbirdHarvestStaleReply(
-          current, authority.session, uid, data.requestId, data.expectedRevision, authority.hostShipId,
-        );
-        if (stale) return stale;
-      }
-      throw commandError('failed-precondition', 'Hummingbird harvesting is already resolved this cycle.', 'conflict');
-    }
-    if (current && current.status === 'pending' && current.turn !== turn) {
-      throw commandError('failed-precondition', 'Resolve the previous Hummingbird harvest before starting a new cycle.', 'conflict');
-    }
-    if (current && current.revision !== data.expectedRevision) {
-      throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
-    }
-    if (!current && data.expectedRevision !== 0) {
-      throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
-    }
-    if (!rolls) {
-      throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
-    }
-    const next: HummingbirdHarvestState = {
-      sessionId: data.sessionId, ownerUid: uid, turn,
-      hostShipId: authority.hostShipId, revision: data.expectedRevision + 1,
-      status: 'pending', rolls, requestId: data.requestId, createdAt,
-    };
-    const reply = hummingbirdHarvestReply(next, authority.session, authority.player, uid,
-      data.requestId, 'committed');
-    tx.set(harvestRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(requestRef, { ...fingerprint, fingerprint, requestId: data.requestId, actorUid: uid,
-      reply, serverRolls: rolls, createdAt: FieldValue.serverTimestamp() });
+        const next: HummingbirdHarvestState = {
+          sessionId: data.sessionId, ownerUid: uid, turn: roll.turn,
+          hostShipId: roll.hostShipId, revision: data.expectedRevision + 1,
+          status: 'pending', rolls: rolls!, requestId: data.requestId, createdAt,
+        };
+        return {
+          kind: 'commit',
+          reply: hummingbirdHarvestReply(next, session, player, uid, data.requestId, 'committed'),
+          writes: [{ kind: 'set', reference: harvestRef, fields: { ...next, updatedAt: FieldValue.serverTimestamp() } }],
+        };
+      },
+    });
     return reply;
   });
 });
@@ -42513,58 +42473,68 @@ export const allocateHummingbirdHarvest = onCall<{
   if (foodDieIndex === undefined) {
     throw new HttpsError('invalid-argument', 'Choose which rolled die becomes food.');
   }
-  const requestRef = hummingbirdHarvestRequestRef(data.sessionId, data.requestId);
   const harvestRef = hummingbirdHarvestRef(data.sessionId, uid);
   return db.runTransaction(async tx => {
-    const prior = await tx.get(requestRef);
-    // Preserve exact request replay even if the phase has since advanced;
-    // every new allocation must pass the current action-phase guard first.
-    const authority = await requireHummingbirdAuthority(tx, data.sessionId, uid, false);
-    const turn = sessionTurn(authority.session.get('currentTurn'));
+    const command = await readHummingbirdCommand(tx, data.sessionId, uid);
+    const { session, player } = command;
+    const hostShipId = command.hostShipId ?? '';
+    const turn = sessionTurn(session.get('currentTurn'));
     const fingerprint: HummingbirdHarvestFingerprint = {
       kind: 'allocate', sessionId: data.sessionId, actorUid: uid,
-      expectedRevision: data.expectedRevision, hostShipId: authority.hostShipId,
-      turn, foodDieIndex,
+      expectedRevision: data.expectedRevision, hostShipId, turn, foodDieIndex,
     };
-    const replay = hummingbirdHarvestReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
-    requireFreshHummingbirdCandidateAuthority(authority.session, authority.player, authority.hostShipId);
-    requireCurrentHummingbirdGameplayCycle(authority.session);
-    requireActionPhase(authority.session, 'scouting', 'player');
-    const stored = await tx.get(harvestRef);
-    const current = storedHummingbirdHarvest(stored, data.sessionId, uid);
-    if (!current) {
-      throw commandError('failed-precondition', 'No Hummingbird roll is waiting for allocation.', 'conflict');
-    }
-    if (current.turn !== turn || current.hostShipId !== authority.hostShipId) {
-      throw commandError('failed-precondition', 'The Hummingbird roll is stale after a cycle or docking change.', 'stale-revision');
-    }
-    if (current.status !== 'pending' || current.revision !== data.expectedRevision) {
-      if (current.revision > data.expectedRevision) {
-        const stale = hummingbirdHarvestStaleReply(
-          current, authority.session, uid, data.requestId, data.expectedRevision, authority.hostShipId,
-        );
-        if (stale) return stale;
-      }
-      throw commandError('failed-precondition', 'The Hummingbird roll is no longer waiting for allocation.', 'stale-revision');
-    }
-    const priorCargo = hummingbirdCargo(authority.session);
-    const cargo = addHarvestToCargo(priorCargo, current.rolls, foodDieIndex);
-    const values = resolvedHarvestValues(current.rolls, foodDieIndex);
-    const next: HummingbirdHarvestState = {
-      ...current, revision: current.revision + 1, status: 'resolved',
-      foodDieIndex, food: values.food, water: values.water,
-      resolvedAt: new Date().toISOString(), requestId: data.requestId,
+    const receipt = hummingbirdHarvestReceipt(
+      tx, uid, data, command, fingerprint, 'allocateHummingbirdHarvest',
+      (reply) => {
+        const harvest = isRecord(reply.harvest) ? reply.harvest : {};
+        return { food: harvest.food, water: harvest.water };
+      },
+    );
+    // An exact retry replays even if the phase has since advanced. Every new
+    // allocation passes the current action-phase guard before its private
+    // harvest is read, as before.
+    const replay = await replayCommandReceipt(tx, db, receipt);
+    if (replay) return replay.reply;
+    const preconditions = () => {
+      requireFreshHummingbirdCandidateAuthority(session, player, hostShipId);
+      requireCurrentHummingbirdGameplayCycle(session);
+      requireActionPhase(session, 'scouting', 'player');
     };
-    const reply = hummingbirdHarvestReply(next, authority.session, authority.player, uid,
-      data.requestId, 'committed', cargo);
-    tx.update(db.doc(`sessions/${data.sessionId}`), {
-      'shuttleCargo.hummingbird': cargo,
-      updatedAt: FieldValue.serverTimestamp(),
+    preconditions();
+    const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
+    const assessed = readOnce(() => assessHummingbirdAllocation(
+      current, turn, hostShipId, data.expectedRevision,
+      (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
+        state, session, uid, data.requestId, data.expectedRevision, hostShipId,
+      )),
+    ));
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...receipt,
+      admission: { ...receipt.admission, preconditions, revision: unstoredStaleRevision(assessed) },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const assessment = assessed();
+        if (assessment.stale !== undefined) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { pending } = assessment;
+        const cargo = addHarvestToCargo(hummingbirdCargo(session), pending.rolls, foodDieIndex);
+        const values = resolvedHarvestValues(pending.rolls, foodDieIndex);
+        const next: HummingbirdHarvestState = {
+          ...pending, revision: pending.revision + 1, status: 'resolved',
+          foodDieIndex, food: values.food, water: values.water,
+          resolvedAt: new Date().toISOString(), requestId: data.requestId,
+        };
+        return {
+          kind: 'commit',
+          reply: hummingbirdHarvestReply(next, session, player, uid, data.requestId, 'committed', cargo),
+          writes: [
+            {
+              kind: 'update', reference: db.doc(`sessions/${data.sessionId}`),
+              fields: { 'shuttleCargo.hummingbird': cargo, updatedAt: FieldValue.serverTimestamp() },
+            },
+            { kind: 'set', reference: harvestRef, fields: { ...next, updatedAt: FieldValue.serverTimestamp() } },
+          ],
+        };
+      },
     });
-    tx.set(harvestRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(requestRef, { ...fingerprint, fingerprint, requestId: data.requestId, actorUid: uid,
-      reply, food: values.food, water: values.water, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -42732,16 +42702,48 @@ async function requireSmallShipCaptainAuthority(
   return { player, session };
 }
 
-async function requireSmallShipHostAuthority(
-  tx: Transaction,
-  sessionId: string,
-  uid: string,
-  instanceId: string | undefined,
-  id: SmallShipId,
-): Promise<{ player: DocumentSnapshot; session: DocumentSnapshot; state: SmallShipState }> {
-  const { player, session } = await requireSmallShipCaptainAuthority(
-    tx, sessionId, uid, instanceId, id,
-  );
+/** What a small-craft command reads before its receipt: the session, the caller and a presented GM instance. */
+async function readSmallShipCommand(
+  tx: Transaction, sessionId: string, uid: string, instanceId: string | undefined,
+): Promise<FacilitatorActor<DocumentSnapshot | undefined>> {
+  const [session, player, instance] = await Promise.all([
+    tx.get(db.doc(`sessions/${sessionId}`)),
+    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    readPresentedGmInstance(tx, sessionId, instanceId),
+  ]);
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  return { session, player, instance };
+}
+
+/**
+ * The small-craft Captain's actor snapshots. A player record holds the
+ * craft's console when it carries that craft's Captain replacement role and
+ * no core console; a pending replacement is refused by the authorization
+ * that follows, as before.
+ */
+function smallShipCaptainActor(uid: string, command: FacilitatorActor<DocumentSnapshot | undefined>, id: SmallShipId) {
+  const { player } = command;
+  const holder = player.get('role') === 'player' &&
+    player.get('replacementRoleId') === SMALL_SHIP_CAPTAIN_ROLE_IDS[id] &&
+    player.get('activeConsoleRoleId') === null;
+  return { ...facilitatorAdmissionActor(uid, command), consoleHolderUid: holder ? uid : undefined };
+}
+
+/** Small-craft Captain refusals keep the wording the crew already sees. */
+function smallShipCaptainDenials(id: SmallShipId): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  const captain = `The active ${SMALL_SHIP_RULES[id].name} Captain replacement role is required.`;
+  return {
+    'missing-player': 'An active small-craft Captain or GM is required.',
+    'kicked': 'An active small-craft Captain or GM is required.',
+    'disconnected': 'An active small-craft Captain or GM is required.',
+    'stale-presence': 'An active small-craft Captain or GM is required.',
+    'not-player-role': captain,
+    'not-console-holder': captain,
+  };
+}
+
+/** The craft's stored state, which must be well formed and docked with an active host. */
+function requireDockedSmallShipState(session: DocumentSnapshot, id: SmallShipId): SmallShipState {
   requireSmallShipMode(session, id);
   const state = storedSmallShipState(session, id);
   if (hasStoredSmallShipState(session, id) && !state) {
@@ -42751,7 +42753,7 @@ async function requireSmallShipHostAuthority(
       !activeVesselIdsForSession(session).includes(state.hostShipId)) {
     throw commandError('failed-precondition', 'Dock the small ship with an active fleet host first.', 'conflict');
   }
-  return { player, session, state };
+  return state;
 }
 
 type SmallShipCommandFingerprint = Readonly<{
@@ -42798,21 +42800,48 @@ function sameSmallShipFingerprint(value: unknown, expected: SmallShipCommandFing
     waterLevelMatch && consolesMatch && productionConsoleMatch && productionOreAmountMatch;
 }
 
-function smallShipReceiptReply(
-  prior: DocumentSnapshot,
-  fingerprint: SmallShipCommandFingerprint,
+/**
+ * The receipt small-craft docking and maintenance always stored at
+ * smallShipRequests/{requestId}: its own fingerprint beside its fields and
+ * its reply under `reply`. Any mismatch, another caller's request included,
+ * is a conflict, as before.
+ */
+function smallShipReceipt(
   uid: string,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  if (prior.get('actorUid') !== uid || !sameSmallShipFingerprint(prior.get('fingerprint'), fingerprint)) {
-    throw commandError('failed-precondition', 'This request id was already used for a different small-ship command or actor.', 'conflict');
-  }
-  const stored = prior.get('reply');
-  if (!isRecord(stored)) throw commandError('failed-precondition', 'This small-ship request has no replayable result.', 'conflict');
-  if (!isVesselActionResult(stored)) {
-    throw commandError('failed-precondition', 'This small-ship request has no complete replayable vessel envelope.', 'conflict');
-  }
-  return stored.status === 'stale' ? stored : { ...stored, status: 'replayed' };
+  sessionId: string,
+  requestId: string,
+  fingerprint: SmallShipCommandFingerprint,
+  storedFields: (reply: Record<string, unknown>) => Record<string, unknown>,
+) {
+  return {
+    fingerprint: vesselActionFingerprint(
+      `small-ship-${fingerprint.kind}`, sessionId, requestId, uid, fingerprint.instanceId,
+      fingerprint.expectedRevision, { smallShipId: fingerprint.smallShipId },
+    ),
+    label: 'small-ship',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isVesselActionResult,
+    receiptPath: `sessions/${sessionId}/smallShipRequests/${requestId}`,
+    resultField: 'reply' as const,
+    storedFingerprint: {
+      value: fingerprint,
+      disposition: (stored: unknown): CommandReceiptDisposition =>
+        sameSmallShipFingerprint(stored, fingerprint) ? { kind: 'replay' } : { kind: 'collision' },
+    },
+    receiptFields: {
+      record: (reply: Record<string, unknown>) => ({ ...fingerprint, requestId, actorUid: uid, ...storedFields(reply) }),
+      replay: (stored: Readonly<{ get(field: string): unknown }>) => {
+        if (stored.get('actorUid') !== uid) {
+          throw commandError(
+            'failed-precondition',
+            'This request id was already used for a different small-ship command or actor.',
+            'conflict',
+          );
+        }
+      },
+    },
+    replayed: (reply: Record<string, unknown>) => reply.status === 'stale' ? reply : { ...reply, status: 'replayed' },
+  };
 }
 
 /** Atomically admit or release one optional small ship from a fleet host. */
@@ -42839,9 +42868,8 @@ export const setSmallShipDocking = onCall<{
     hostShipId: data.hostShipId, docked: data.docked,
   };
   const reply = await db.runTransaction(async tx => {
-    const session = await tx.get(sessionRef);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const player = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
+    const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
+    const { session, player } = command;
     const prior = await tx.get(requestRef);
     requireSmallShipMode(session, id);
     const parsedCurrent = storedSmallShipState(session, id);
@@ -42861,106 +42889,116 @@ export const setSmallShipDocking = onCall<{
         !activeVesselIdsForSession(session).includes(authorityHost)) {
       throw commandError('failed-precondition', 'Small ships must dock with an active fleet host.', 'conflict');
     }
-    // Validate GM/host authority before replay so a receipt cannot disclose
+    // GM authority is validated before replay, so a receipt cannot disclose
     // another session's result. A completed command remains replayable after
     // its docking window advances; phase validation belongs to fresh writes.
-    await requireShipCounterAuthority(tx, data.sessionId, uid, authorityHost, data.instanceId, true);
-    const replay = smallShipReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
-    requireMissionMovementAvailable(session, [id, authorityHost]);
-    if (isSmallShipInMutiny(current)) {
-      throw commandError(
-        'failed-precondition',
-        `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot change docking until a new captain is installed.`,
-        'conflict',
-      );
-    }
-    requireSmallShipDockingPhase(session);
-    if (current.dockingRevision !== data.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, requestId: data.requestId, sessionId: data.sessionId,
-        smallShipId: id, expectedRevision: data.expectedRevision,
-        currentRevision: current.dockingRevision,
-        ...vesselActionEnvelope(session, player, uid, id, current.dockingRevision,
-          data.requestId, 'small-ship-docking', authorityHost),
-      };
-      tx.set(requestRef, { ...fingerprint, requestId: data.requestId, actorUid: uid, fingerprint,
-        authorityHostId: authorityHost, reply: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const hasJumpMovementAuthority = id === 'gorgoneion' || id === 'capybara-small';
-    const movementRef = hasJumpMovementAuthority
-      ? db.doc(smallShipMovementDocumentPath(data.sessionId, id))
-      : undefined;
-    let nextMovement: ReturnType<typeof emptySmallShipMovementState> | undefined;
-    if (movementRef) {
-      const [navigation, movementSnapshot] = await Promise.all([
-        tx.get(navigationStateRef(data.sessionId)),
-        tx.get(movementRef),
-      ]);
-      const coordinates = navigation.get('shipGalacticCoordinates');
-      const hostCoordinate = isRecord(coordinates) ? coordinates[authorityHost] : undefined;
-      if (typeof hostCoordinate !== 'string' || !STAR_CHART_COORDINATES.includes(hostCoordinate)) {
-        throw commandError('failed-precondition', 'The active host coordinate is unavailable for small-craft docking.', 'conflict');
-      }
-      const movement = movementSnapshot.exists
-        ? parseSmallShipMovementState(movementSnapshot.data(), data.sessionId, id)
-        : undefined;
-      if (movementSnapshot.exists && !movement) {
-        throw commandError('failed-precondition', 'The small-craft movement authority is malformed. Refresh before docking.', 'conflict');
-      }
-      // Attached craft travel with their current host. Stored movement coordinates
-      // are authoritative only while detached; they may lag a host jump.
-      const attached = current.hostShipId !== null;
-      const origin = attached && isRecord(coordinates)
-        ? coordinates[current.hostShipId!]
-        : movement?.coordinate;
-      if (attached && (!activeVesselIdsForSession(session).includes(current.hostShipId!) ||
-          typeof origin !== 'string' || !STAR_CHART_COORDINATES.includes(origin))) {
-        throw commandError('failed-precondition', 'The current attached host position is unavailable. Refresh before docking.', 'conflict');
-      }
-      if (!attached && !movement && current.dockingRevision !== 0) {
-        throw commandError('failed-precondition', 'The established detached craft position is unavailable. Restore its movement authority before docking.', 'conflict');
-      }
-      if (data.docked && origin !== undefined && origin !== hostCoordinate) {
-        throw commandError('failed-precondition', 'A small craft may only re-dock with a host at its current coordinate.', 'conflict');
-      }
-      // Only the first GM docking may initialize a never-positioned craft.
-      // Existing attached craft initialize from their actual live host position.
-      const effectiveCoordinate = typeof origin === 'string' ? origin : hostCoordinate;
-      if (!movement) {
-        nextMovement = emptySmallShipMovementState(data.sessionId, id, effectiveCoordinate);
-      } else if (movement.coordinate !== effectiveCoordinate) {
-        if (movement.revision >= Number.MAX_SAFE_INTEGER - 1) {
-          throw commandError('failed-precondition', 'The small-craft movement revision is exhausted.', 'conflict');
+    const { reply: result } = await runCommandReceipt(tx, db, {
+      ...smallShipReceipt(uid, data.sessionId, data.requestId, fingerprint, () => ({ authorityHostId: authorityHost })),
+      admission: {
+        action: 'setSmallShipDocking',
+        actor: facilitatorAdmissionActor(uid, command),
+        preconditions: () => {
+          requireMissionMovementAvailable(session, [id, authorityHost]);
+          if (isSmallShipInMutiny(current)) {
+            throw commandError(
+              'failed-precondition',
+              `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot change docking until a new captain is installed.`,
+              'conflict',
+            );
+          }
+          requireSmallShipDockingPhase(session);
+        },
+        revision: {
+          current: current.dockingRevision,
+          stale: () => ({
+            status: 'stale' as const, requestId: data.requestId, sessionId: data.sessionId,
+            smallShipId: id, expectedRevision: data.expectedRevision,
+            currentRevision: current.dockingRevision,
+            ...vesselActionEnvelope(session, player, uid, id, current.dockingRevision,
+              data.requestId, 'small-ship-docking', authorityHost),
+          }),
+        },
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const hasJumpMovementAuthority = id === 'gorgoneion' || id === 'capybara-small';
+        const movementRef = hasJumpMovementAuthority
+          ? db.doc(smallShipMovementDocumentPath(data.sessionId, id))
+          : undefined;
+        let nextMovement: ReturnType<typeof emptySmallShipMovementState> | undefined;
+        if (movementRef) {
+          const [navigation, movementSnapshot] = await Promise.all([
+            tx.get(navigationStateRef(data.sessionId)),
+            tx.get(movementRef),
+          ]);
+          const coordinates = navigation.get('shipGalacticCoordinates');
+          const hostCoordinate = isRecord(coordinates) ? coordinates[authorityHost] : undefined;
+          if (typeof hostCoordinate !== 'string' || !STAR_CHART_COORDINATES.includes(hostCoordinate)) {
+            throw commandError('failed-precondition', 'The active host coordinate is unavailable for small-craft docking.', 'conflict');
+          }
+          const movement = movementSnapshot.exists
+            ? parseSmallShipMovementState(movementSnapshot.data(), data.sessionId, id)
+            : undefined;
+          if (movementSnapshot.exists && !movement) {
+            throw commandError('failed-precondition', 'The small-craft movement authority is malformed. Refresh before docking.', 'conflict');
+          }
+          // Attached craft travel with their current host. Stored movement coordinates
+          // are authoritative only while detached; they may lag a host jump.
+          const attached = current.hostShipId !== null;
+          const origin = attached && isRecord(coordinates)
+            ? coordinates[current.hostShipId!]
+            : movement?.coordinate;
+          if (attached && (!activeVesselIdsForSession(session).includes(current.hostShipId!) ||
+              typeof origin !== 'string' || !STAR_CHART_COORDINATES.includes(origin))) {
+            throw commandError('failed-precondition', 'The current attached host position is unavailable. Refresh before docking.', 'conflict');
+          }
+          if (!attached && !movement && current.dockingRevision !== 0) {
+            throw commandError('failed-precondition', 'The established detached craft position is unavailable. Restore its movement authority before docking.', 'conflict');
+          }
+          if (data.docked && origin !== undefined && origin !== hostCoordinate) {
+            throw commandError('failed-precondition', 'A small craft may only re-dock with a host at its current coordinate.', 'conflict');
+          }
+          // Only the first GM docking may initialize a never-positioned craft.
+          // Existing attached craft initialize from their actual live host position.
+          const effectiveCoordinate = typeof origin === 'string' ? origin : hostCoordinate;
+          if (!movement) {
+            nextMovement = emptySmallShipMovementState(data.sessionId, id, effectiveCoordinate);
+          } else if (movement.coordinate !== effectiveCoordinate) {
+            if (movement.revision >= Number.MAX_SAFE_INTEGER - 1) {
+              throw commandError('failed-precondition', 'The small-craft movement revision is exhausted.', 'conflict');
+            }
+            nextMovement = { ...movement, coordinate: effectiveCoordinate, revision: movement.revision + 1 };
+          }
         }
-        nextMovement = { ...movement, coordinate: effectiveCoordinate, revision: movement.revision + 1 };
-      }
-    }
-    const next: SmallShipState = {
-      ...current,
-      hostShipId: data.docked ? data.hostShipId : null,
-      dockingRevision: current.dockingRevision + 1,
-    };
-    if (!data.docked && current.cycle.step !== 0) {
-      throw commandError('failed-precondition', 'Finish the small-ship maintenance cycle before undocking.', 'conflict');
-    }
-    const committed = {
-      status: 'committed' as const,
-      requestId: data.requestId, sessionId: data.sessionId, smallShipId: id,
-      hostShipId: next.hostShipId, docked: next.hostShipId !== null,
-      expectedRevision: data.expectedRevision, committedRevision: next.dockingRevision,
-      ...vesselActionEnvelope(session, player, uid, id, next.dockingRevision,
-        data.requestId, 'small-ship-docking', next.hostShipId ?? undefined),
-    };
-    tx.update(sessionRef, {
-      [`smallShipStates.${id}`]: next,
-      updatedAt: FieldValue.serverTimestamp(),
+        const next: SmallShipState = {
+          ...current,
+          hostShipId: data.docked ? data.hostShipId : null,
+          dockingRevision: current.dockingRevision + 1,
+        };
+        if (!data.docked && current.cycle.step !== 0) {
+          throw commandError('failed-precondition', 'Finish the small-ship maintenance cycle before undocking.', 'conflict');
+        }
+        return {
+          kind: 'commit',
+          reply: {
+            status: 'committed' as const,
+            requestId: data.requestId, sessionId: data.sessionId, smallShipId: id,
+            hostShipId: next.hostShipId, docked: next.hostShipId !== null,
+            expectedRevision: data.expectedRevision, committedRevision: next.dockingRevision,
+            ...vesselActionEnvelope(session, player, uid, id, next.dockingRevision,
+              data.requestId, 'small-ship-docking', next.hostShipId ?? undefined),
+          },
+          writes: [
+            {
+              kind: 'update', reference: sessionRef,
+              fields: { [`smallShipStates.${id}`]: next, updatedAt: FieldValue.serverTimestamp() },
+            },
+            ...(movementRef && nextMovement
+              ? [{ kind: 'set' as const, reference: movementRef, fields: { ...nextMovement } }] : []),
+          ],
+        };
+      },
     });
-    if (movementRef && nextMovement) tx.set(movementRef, nextMovement);
-    tx.set(requestRef, { ...fingerprint, requestId: data.requestId, actorUid: uid, fingerprint,
-      authorityHostId: authorityHost, reply: committed, createdAt: FieldValue.serverTimestamp() });
-    return committed;
+    return result;
   });
   return reply;
 });
@@ -43007,116 +43045,138 @@ export const runSmallShipMaintenance = onCall<{
   };
   const requestRef = db.doc(`sessions/${data.sessionId}/smallShipRequests/${data.requestId}`);
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
+  const randomStep = data.action === 'unrest' || data.action === 'riot';
+  /**
+   * The command's receipt envelope. A preflight replays before dice are drawn;
+   * the committing pass stores the event it wrote and the dice it used.
+   */
+  const maintenanceCommand = (
+    command: FacilitatorActor<DocumentSnapshot | undefined>,
+    hostAuthority: (() => SmallShipState) | undefined,
+    stableRolls: readonly number[] = [],
+  ) => ({
+    ...smallShipReceipt(uid, data.sessionId, data.requestId, fingerprint, (reply) => reply.status === 'committed'
+      ? { eventId: `small-maintenance-${data.requestId}`, serverRolls: randomStep ? stableRolls : null } : {}),
+    admission: {
+      action: 'runSmallShipMaintenance' as const,
+      actor: smallShipCaptainActor(uid, command, id),
+      denialWording: smallShipCaptainDenials(id),
+      authorize: () => {
+        requirePlayerReplacementSettled(command.player);
+        hostAuthority?.();
+      },
+    },
+  });
   const preflight = await db.runTransaction(async tx => {
+    const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
     const prior = await tx.get(requestRef);
     // A completed retry may arrive after a mutable small-ship projection has
     // advanced. Bind the authority read to the original host recorded in the
     // receipt, then return the stored result without rereading outcome state.
     const priorReply = isRecord(prior.get('reply')) ? prior.get('reply') : undefined;
     const priorHost = typeof priorReply?.hostShipId === 'string' ? priorReply.hostShipId : undefined;
-    if (priorHost) {
-      await requireSmallShipCaptainAuthority(tx, data.sessionId, uid, data.instanceId, id);
-      const replay = smallShipReceiptReply(prior, fingerprint, uid);
-      if (replay) return { player: undefined, state: undefined, replay };
-    }
-    const { player, state } = await requireSmallShipHostAuthority(
-      tx, data.sessionId, uid, data.instanceId, id,
-    );
-    const replay = smallShipReceiptReply(prior, fingerprint, uid);
-    if (replay) return { player: undefined, state: undefined, replay };
-    return { player, state, replay: undefined };
+    return replayCommandReceipt(tx, db, maintenanceCommand(
+      command, priorHost ? undefined : () => requireDockedSmallShipState(command.session, id),
+    ));
   });
-  if (preflight.replay) return preflight.replay;
-  const randomStep = data.action === 'unrest' || data.action === 'riot';
+  if (preflight) return preflight.reply;
   const stableRolls = randomStep ? [randomInt(1, 7), randomInt(1, 7)] : [];
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const { player, session, state } = await requireSmallShipHostAuthority(
-      tx, data.sessionId, uid, data.instanceId, id,
-    );
-    const prior = await tx.get(requestRef);
-    const replay = smallShipReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
-    if (isSmallShipInMutiny(state)) {
-      throw commandError(
-        'failed-precondition',
-        `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot be used until a new captain is installed.`,
-        'conflict',
-      );
-    }
-    requireTurnOneForGameplay(session);
-    requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
-
-    if (state.cycle.revision !== data.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, requestId: data.requestId, sessionId: data.sessionId,
-        smallShipId: id, action: data.action, expectedRevision: data.expectedRevision,
-        currentRevision: state.cycle.revision,
-        ...vesselActionEnvelope(session, player, uid, id, state.cycle.revision,
-          data.requestId, 'small-ship-maintenance', state.hostShipId ?? undefined),
-      };
-      tx.set(requestRef, { ...fingerprint, requestId: data.requestId, actorUid: uid, fingerprint, reply: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const hostResources = shipResources(session.get('shipResources'))[state.hostShipId!];
-    if (!hostResources) throw commandError('failed-precondition', 'The docked host resource store is unavailable.', 'conflict');
-    let result: ReturnType<typeof advanceSmallShipMaintenance>;
-    try {
-      result = advanceSmallShipMaintenance({
-        state, action: data.action, expectedRevision: data.expectedRevision,
-        currentTurn: sessionTurn(session.get('currentTurn')), hostResources,
-        rolls: stableRolls, foodLevel: data.foodLevel, waterLevel: data.waterLevel,
-        consoles: data.consoles, productionConsoleId,
-        productionOreAmount: productionOreAmount as number | undefined, now: serverTime,
-      });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Invalid small-ship maintenance action.', 'conflict');
-    }
-    const eventId = `small-maintenance-${data.requestId}`;
-    const actorRoleId = typeof player.get('activeConsoleRoleId') === 'string'
-      ? player.get('activeConsoleRoleId') as string : null;
-    const reply = {
-      ...result.state.cycle,
-      status: 'committed' as const, requestId: data.requestId, sessionId: data.sessionId,
-      smallShipId: id, hostShipId: result.state.hostShipId,
-      action: data.action, expectedRevision: data.expectedRevision,
-      committedRevision: result.state.cycle.revision, currentTurn: sessionTurn(session.get('currentTurn')),
-      serverTime, cycle: result.state.cycle,
-      result: { state: result.state, hostResources: result.hostResources },
-      ...vesselActionEnvelope(session, player, uid, id, result.state.cycle.revision,
-        data.requestId, 'small-ship-maintenance', result.state.hostShipId ?? undefined),
-    };
-    tx.update(sessionRef, {
-      [`smallShipStates.${id}`]: result.state,
-      [`shipResources.${state.hostShipId}`]: result.hostResources,
-      updatedAt: FieldValue.serverTimestamp(),
+    const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
+    const { session, player } = command;
+    let docked: SmallShipState | undefined;
+    const envelope = maintenanceCommand(command, () => (docked = requireDockedSmallShipState(session, id)), stableRolls);
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...envelope,
+      admission: {
+        ...envelope.admission,
+        preconditions: () => {
+          if (isSmallShipInMutiny(docked!)) {
+            throw commandError(
+              'failed-precondition',
+              `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot be used until a new captain is installed.`,
+              'conflict',
+            );
+          }
+          requireTurnOneForGameplay(session);
+          requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
+        },
+        revision: {
+          get current() { return docked!.cycle.revision; },
+          stale: () => ({
+            status: 'stale' as const, requestId: data.requestId, sessionId: data.sessionId,
+            smallShipId: id, action: data.action, expectedRevision: data.expectedRevision,
+            currentRevision: docked!.cycle.revision,
+            ...vesselActionEnvelope(session, player, uid, id, docked!.cycle.revision,
+              data.requestId, 'small-ship-maintenance', docked!.hostShipId ?? undefined),
+          }),
+        },
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const state = docked!;
+        const hostResources = shipResources(session.get('shipResources'))[state.hostShipId!];
+        if (!hostResources) throw commandError('failed-precondition', 'The docked host resource store is unavailable.', 'conflict');
+        let result: ReturnType<typeof advanceSmallShipMaintenance>;
+        try {
+          result = advanceSmallShipMaintenance({
+            state, action: data.action, expectedRevision: data.expectedRevision,
+            currentTurn: sessionTurn(session.get('currentTurn')), hostResources,
+            rolls: stableRolls, foodLevel: data.foodLevel, waterLevel: data.waterLevel,
+            consoles: data.consoles, productionConsoleId,
+            productionOreAmount: productionOreAmount as number | undefined, now: serverTime,
+          });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Invalid small-ship maintenance action.', 'conflict');
+        }
+        const eventId = `small-maintenance-${data.requestId}`;
+        const actorRoleId = typeof player.get('activeConsoleRoleId') === 'string'
+          ? player.get('activeConsoleRoleId') as string : null;
+        const reply = {
+          ...result.state.cycle,
+          status: 'committed' as const, requestId: data.requestId, sessionId: data.sessionId,
+          smallShipId: id, hostShipId: result.state.hostShipId,
+          action: data.action, expectedRevision: data.expectedRevision,
+          committedRevision: result.state.cycle.revision, currentTurn: sessionTurn(session.get('currentTurn')),
+          serverTime, cycle: result.state.cycle,
+          result: { state: result.state, hostResources: result.hostResources },
+          ...vesselActionEnvelope(session, player, uid, id, result.state.cycle.revision,
+            data.requestId, 'small-ship-maintenance', result.state.hostShipId ?? undefined),
+        };
+        const writes = recordCommandWrites();
+        writes.update(sessionRef, {
+          [`smallShipStates.${id}`]: result.state,
+          [`shipResources.${state.hostShipId}`]: result.hostResources,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (result.state.population !== state.population) {
+          writePressLogEvent(writes, data.sessionId, buildSurvivorChangePressLogEntry({
+            sourceId: `small-ship-maintenance:${data.requestId}`,
+            cause: 'small-ship-maintenance',
+            vesselId: id,
+            cycle: sessionTurn(session.get('currentTurn')),
+            recordedAt: serverTime,
+            fromPopulation: state.population,
+            toPopulation: result.state.population,
+          }));
+        }
+        writes.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
+          type: 'maintenance',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId: data.sessionId, actorUid: uid, actorRoleId,
+            turn: sessionTurn(session.get('currentTurn')), phase: 'active', type: 'maintenance',
+            requestId: data.requestId, revision: result.state.cycle.revision,
+            serverTime, visibility: EventVisibility.Member,
+          }),
+          payload: projectMaintenanceEvent({
+            shipId: id, shipName: SMALL_SHIP_RULES[id].name, action: data.action,
+            results: result.state.cycle.results,
+          }),
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply, writes: writes.writes };
+      },
     });
-    if (result.state.population !== state.population) {
-      writePressLogEvent(tx, data.sessionId, buildSurvivorChangePressLogEntry({
-        sourceId: `small-ship-maintenance:${data.requestId}`,
-        cause: 'small-ship-maintenance',
-        vesselId: id,
-        cycle: sessionTurn(session.get('currentTurn')),
-        recordedAt: serverTime,
-        fromPopulation: state.population,
-        toPopulation: result.state.population,
-      }));
-    }
-    tx.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
-      type: 'maintenance',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId,
-        turn: sessionTurn(session.get('currentTurn')), phase: 'active', type: 'maintenance',
-        requestId: data.requestId, revision: result.state.cycle.revision,
-        serverTime, visibility: EventVisibility.Member,
-      }),
-      payload: projectMaintenanceEvent({
-        shipId: id, shipName: SMALL_SHIP_RULES[id].name, action: data.action,
-        results: result.state.cycle.results,
-      }),
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(requestRef, { ...fingerprint, requestId: data.requestId, actorUid: uid, fingerprint, reply, eventId, serverRolls: randomStep ? stableRolls : null, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });

@@ -93,6 +93,9 @@ const HANDLER_AUTHORIZATION = {
   PRESS_ENABLED: 'Before the receipt: a pending replacement is refused, and Press must be enabled in a ' +
     'session that is open and in its gameplay phase.',
   REPLACEMENT_SETTLED: 'Before the receipt: a pending replacement is refused.',
+  HUMMINGBIRD_EXPLORER: 'Before the receipt, as before: a pending replacement is refused, Quellon must be ' +
+    'active, and Hummingbird must be docked with an active ship in the Explorer\'s fleet group and fuelled, ' +
+    'during active gameplay after Cycle 0.',
 } as const;
 
 export const ACTION_ADMISSION = {
@@ -229,6 +232,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Same Quellon Explorer and fleet-group authority as the roll; no candidate ' +
       'disposition; Scouting action phase.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.HUMMINGBIRD_EXPLORER,
     openQuestion: 'Unlike rollHummingbirdHarvest, allocation does not call ' +
       'requireUsableShip for Quellon or the host, so a mutinous ship does not block allocation.',
   },
@@ -1289,19 +1293,23 @@ export const ACTION_ADMISSION = {
       'may still jump); a GM needs the scoped GM ship console write grant for that ship.',
   },
   jumpSmallShip: {
-    actor: [
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
-      ['active-player', 'verified-facilitator'],
-    ],
+    // The split-out jump module receives the caller's authority as the
+    // injected small-ship Captain authority (index.ts) and runs it before the
+    // receipt, as before; the actor module cannot read its result.
+    actor: [[]],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: [
       'expectedMovementRevision',
       'expectedDockingRevision',
       'expectedCycleRevision',
+      'expectedOrigin',
     ],
-    callSite: 'Same small-ship Captain replacement authority as the workspace; expectedOrigin is ' +
-      'also bound.',
+    callSite: 'Same small-ship Captain replacement authority as the workspace; the current host ' +
+      'coordinate is compared with expectedOrigin like a revision.',
+    handlerAuthorization: 'Before the receipt, as before: the injected small-ship Captain authority (an active ' +
+      'player; a pending replacement, then an escaping player, refused; a live GM instance or the craft\'s ' +
+      'Captain replacement role), then only the entitled Captain, never a GM, may jump.',
   },
   jumpVoyage33: {
     actor: [
@@ -2117,6 +2125,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must operate the Quellon Explorer console (pending replacement refused) ' +
       'with fuelled Hummingbird docked to a ship in the caller\'s fleet group; no candidate ' +
       'disposition; Quellon and host not in mutiny; Scouting action phase; no GM path.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.HUMMINGBIRD_EXPLORER,
   },
   runHighwallMining: {
     // The holder, dock and group are checked before the receipt by the handler,
@@ -2160,6 +2169,9 @@ export const ACTION_ADMISSION = {
       '(replacementRoleId, activeConsoleRoleId null, no pending replacement); GM path needs no ' +
       'scoped ship grant; craft docked with an active host and not in mutiny; Maintenance action ' +
       'phase.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement is refused, and the craft must be ' +
+      'well formed and docked with an active host, except when a retry\'s receipt binds the host it was ' +
+      'committed with.',
   },
   runVoyage33Maintenance: {
     actor: [
@@ -2342,12 +2354,14 @@ export const ACTION_ADMISSION = {
       'records a stale reply.',
   },
   setFighterWingCount: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'GM-only correction via requireShipCounterAuthority on aegis gmOnly=true; revision ' +
-      'is the per-wing count revision; no scoped GM ship write grant.',
+    callSite: 'GM-only correction on aegis, which must be active in the session; revision is the ' +
+      'per-wing count revision; no scoped GM ship write grant; a new correction must fit the ' +
+      'Construction Bay capacity.',
   },
   setFleetRedAlert: {
     actor: [
@@ -2424,13 +2438,14 @@ export const ACTION_ADMISSION = {
       'selected vessel must be in the locked setup.',
   },
   setSmallShipDocking: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'GM-only via requireShipCounterAuthority gmOnly=true on the host ship; instanceId ' +
-      'required; no scoped GM ship write grant; craft not mission-committed or in mutiny; lifted ' +
-      'airspace when a phase clock exists.',
+    callSite: 'GM-only on an active host ship (for an undock, the host its receipt was bound to); ' +
+      'instanceId required; no scoped GM ship write grant; craft not mission-committed or in ' +
+      'mutiny; lifted airspace when a phase clock exists.',
     openQuestion: 'No Wolf attack-state read; the lifted-airspace requirement may indirectly ' +
       'block docking during an attack.',
   },
