@@ -44350,7 +44350,7 @@ function vipDeckState(snapshot: DocumentSnapshot): VipDeckState {
   return parsed;
 }
 
-function writeVipHand(tx: Transaction, sessionId: string, state: VipDeckState, uid: string): void {
+function writeVipHand(tx: DomainWriter, sessionId: string, state: VipDeckState, uid: string): void {
   const hand = vipHandForState(state, sessionId, uid);
   tx.set(vipHandRef(sessionId, uid), {
     ...hand,
@@ -44360,7 +44360,7 @@ function writeVipHand(tx: Transaction, sessionId: string, state: VipDeckState, u
 }
 
 function vipCardEvent(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   requestId: string,
   player: DocumentSnapshot,
@@ -44511,6 +44511,7 @@ export const drawVipCard = onCall<{
         },
       },
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
         const current = currentCycle();
         requireChargedVipLounge(snapshot, current);
         const deck = vipDeckState(await tx.get(deckRef));
@@ -44531,13 +44532,13 @@ export const drawVipCard = onCall<{
             '5': `${current.results['5'] ?? ''}${current.results['5'] ? ' ' : ''}VIP Lounge used. A private card was drawn.`,
           },
         };
-        tx.set(deckRef, {
+        writes.set(deckRef, {
           revision: drawn.state.revision,
           cards: drawn.state.cards.map((card) => ({ ...card })),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        writeVipHand(tx, data.sessionId, drawn.state, uid);
-        tx.update(sessionRef, {
+        writeVipHand(writes, data.sessionId, drawn.state, uid);
+        writes.update(sessionRef, {
           'maintenanceCycles.dione': nextCycle,
           updatedAt: FieldValue.serverTimestamp(),
         });
@@ -44550,8 +44551,8 @@ export const drawVipCard = onCall<{
           ...vesselActionEnvelope(snapshot, player, uid, data.shipId, nextCycle.revision,
             data.requestId, 'draw-vip-card'),
         };
-        vipCardEvent(tx, data.sessionId, data.requestId, player, uid, snapshot, nextCycle.revision, serverTime, 'drawn');
-        return { kind: 'commit', reply: result, writes: [] };
+        vipCardEvent(writes, data.sessionId, data.requestId, player, uid, snapshot, nextCycle.revision, serverTime, 'drawn');
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -44644,17 +44645,18 @@ export const transferVipCard = onCall<{
       isReply: isVesselActionResult,
       replayed: (stored) => stored.status === 'committed' ? { ...stored, status: 'replayed' } : stored,
       step: (): CommandStepResult<Record<string, unknown>> => {
+        const writes = recordCommandWrites();
         const transferred = transferVipCardState(currentDeck(), uid, data.targetUid, data.cardId);
         if (!transferred) {
           throw commandError('failed-precondition', 'Only the current owner may transfer an unspent VIP card.', 'conflict');
         }
-        tx.set(deckRef, {
+        writes.set(deckRef, {
           revision: transferred.revision,
           cards: transferred.cards.map((card) => ({ ...card })),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        writeVipHand(tx, data.sessionId, transferred, uid);
-        writeVipHand(tx, data.sessionId, transferred, data.targetUid);
+        writeVipHand(writes, data.sessionId, transferred, uid);
+        writeVipHand(writes, data.sessionId, transferred, data.targetUid);
         const result = {
           status: 'committed' as const, sessionId: data.sessionId, action: 'vip-card-transfer',
           cardId: data.cardId, targetUid: data.targetUid, requestId: data.requestId,
@@ -44663,8 +44665,8 @@ export const transferVipCard = onCall<{
           ...vesselActionEnvelope(snapshot, player, uid, 'dione', transferred.revision,
             data.requestId, 'transfer-vip-card'),
         };
-        vipCardEvent(tx, data.sessionId, data.requestId, player, uid, snapshot, transferred.revision, serverTime, 'transferred');
-        return { kind: 'commit', reply: result, writes: [] };
+        vipCardEvent(writes, data.sessionId, data.requestId, player, uid, snapshot, transferred.revision, serverTime, 'transferred');
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -44824,6 +44826,7 @@ export const rerollVipUnrest = onCall<{
         },
       },
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
         const current = await requireVipUnrestRerollWindow(tx, command, currentCycle(), data, uid, deckRef);
         // No die was rolled when the revision was stale before this transaction.
         if (rolledDie === undefined) {
@@ -44845,12 +44848,12 @@ export const rerollVipUnrest = onCall<{
             targetGmInstanceIds, createdAt: serverTime,
           };
         }
-        tx.set(deckRef, {
+        writes.set(deckRef, {
           revision: nextDeck.revision, cards: nextDeck.cards.map((card) => ({ ...card })),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        writeVipHand(tx, data.sessionId, nextDeck, uid);
-        tx.update(sessionRef, {
+        writeVipHand(writes, data.sessionId, nextDeck, uid);
+        writes.update(sessionRef, {
           [`maintenanceCycles.${data.shipId}`]: result.cycle,
           [`shipUnrest.${data.shipId}`]: result.unrest,
           unrestAlerts,
@@ -44867,9 +44870,9 @@ export const rerollVipUnrest = onCall<{
           ...vesselActionEnvelope(snapshot, player, uid, data.shipId, result.cycle.revision,
             data.requestId, 'reroll-vip-unrest'),
         };
-        vipCardEvent(tx, data.sessionId, data.requestId, player, uid, snapshot,
+        vipCardEvent(writes, data.sessionId, data.requestId, player, uid, snapshot,
           result.cycle.revision, serverTime, 'spent');
-        return { kind: 'commit', reply: committed, writes: [] };
+        return { kind: 'commit', reply: committed, writes: writes.writes };
       },
     });
     return reply;
