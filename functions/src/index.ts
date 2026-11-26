@@ -30348,7 +30348,9 @@ export const launchAegisFighterWing = onCall<{
         // The view reads the current attack; the step refuses a launch no
         // attack is accepting once the stale-view checks have passed.
         wolfAttackException: () => { launchView(); },
-        revision: attackViewRevision(() => launchView().revision, staleView),
+        revision: attackViewRevision(() => launchView().revision, staleView, {
+          expectedWingRevision: { expected: expectedWingRevision, get current() { return launchView().wingRevision; } },
+        }),
       },
       fingerprint,
       label: 'AEGIS Fighter Wing launch',
@@ -30356,7 +30358,7 @@ export const launchAegisFighterWing = onCall<{
       isReply: aegisFighterWingLaunchResultIsValid,
       step: (): CommandStepResult<AegisFighterWingLaunchResult> => {
         const view = launchView();
-        if (view.turn !== expectedTurn || view.wingRevision !== expectedWingRevision) throw staleView();
+        if (view.turn !== expectedTurn) throw staleView();
         if (!view.eligible) {
           const message = view.reason === 'already-launched' ? 'This Fighter Wing is already launched for this Wolf attack.'
             : view.reason === 'no-fighters' ? 'No fighters remain in this wing.'
@@ -34434,7 +34436,9 @@ export const launchPdfEscortWing = onCall<{
         // The view reads the current attack; the step refuses a launch no
         // attack is accepting once the stale-view checks have passed.
         wolfAttackException: () => { launchView(); },
-        revision: attackViewRevision(() => launchView().revision, staleView),
+        revision: attackViewRevision(() => launchView().revision, staleView, {
+          expectedWingRevision: { expected: expectedWingRevision, get current() { return launchView().wingRevision; } },
+        }),
       },
       fingerprint,
       label: 'P.D.F. Escort Wing launch',
@@ -34443,7 +34447,7 @@ export const launchPdfEscortWing = onCall<{
       legacyRequestIds: { allowedPaths: [] },
       step: (): CommandStepResult<PdfEscortWingLaunchResult> => {
         const view = launchView();
-        if (view.turn !== expectedTurn || view.wingRevision !== expectedWingRevision) throw staleView();
+        if (view.turn !== expectedTurn) throw staleView();
         if (!view.eligible) {
           const message = view.reason === 'already-launched'
             ? 'The P.D.F. Escort Wing is already launched for this Wolf attack.'
@@ -34546,13 +34550,11 @@ function isWolfFighterLaunchChoiceResult(value: unknown): value is WolfFighterLa
     value.choiceStatus === 'passed';
 }
 
-/** Record a source's explicit pass against its fresh, entitled launch choice. */
-export const passWolfFighterLaunchChoice = onCall<{
-  sessionId?: unknown; requestId?: unknown; sourceId?: unknown; expectedTurn?: unknown;
-  expectedRevision?: unknown; expectedWingRevision?: unknown;
-}>(async (request) => {
-  const uid = requireUid(request.auth);
-  const raw = request.data;
+/** A fighter launch pass request, checked field by field; a Maliades pass carries no wing revision. */
+function parseWolfFighterLaunchPassRequest(raw: unknown): Readonly<{
+  sourceId: WolfFighterLaunchChoiceSourceId; sessionId: string; requestId: string;
+  expectedTurn: number; expectedRevision: number; expectedWingRevision: number | undefined;
+}> {
   const sourceId = isRecord(raw) && (WOLF_FIGHTER_LAUNCH_SOURCE_IDS as readonly unknown[]).includes(raw.sourceId)
     ? raw.sourceId as WolfFighterLaunchChoiceSourceId : null;
   const hasWingRevision = isRecord(raw) && raw.expectedWingRevision !== undefined;
@@ -34572,6 +34574,17 @@ export const passWolfFighterLaunchChoice = onCall<{
   const expectedTurn = raw.expectedTurn as number;
   const expectedRevision = raw.expectedRevision as number;
   const expectedWingRevision = hasWingRevision ? raw.expectedWingRevision as number : undefined;
+  return { sourceId: sourceId!, sessionId, requestId, expectedTurn, expectedRevision, expectedWingRevision };
+}
+
+/** Record a source's explicit pass against its fresh, entitled launch choice. */
+export const passWolfFighterLaunchChoice = onCall<{
+  sessionId?: unknown; requestId?: unknown; sourceId?: unknown; expectedTurn?: unknown;
+  expectedRevision?: unknown; expectedWingRevision?: unknown;
+}>(async (request) => {
+  const uid = requireUid(request.auth);
+  const { sourceId, sessionId, requestId, expectedTurn, expectedRevision, expectedWingRevision } =
+    parseWolfFighterLaunchPassRequest(request.data);
   const actorRoleId = sourceId === 'fighter-wing-alpha' || sourceId === 'fighter-wing-bravo'
     ? 'wing-commander' : sourceId === 'pdf-escort-fighter-wing'
       ? 'refinery-124-pdf-colonel' : 'dione-engineer';
@@ -34637,6 +34650,15 @@ export const passWolfFighterLaunchChoice = onCall<{
         revision: {
           get current() { return launchView!.revision; },
           stale: (): never => { throw staleChoice(); },
+          // The wing revision is a further revision field when the client sends one.
+          ...(expectedWingRevision === undefined ? {} : {
+            fields: {
+              expectedWingRevision: {
+                expected: expectedWingRevision,
+                get current() { return 'wingRevision' in launchView! ? launchView!.wingRevision : undefined; },
+              },
+            },
+          }),
         },
       },
       fingerprint,
@@ -34649,11 +34671,7 @@ export const passWolfFighterLaunchChoice = onCall<{
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<WolfFighterLaunchChoiceResult> => {
         const view = launchView!;
-        // The turn and wing revision are this action's further revision fields.
-        if (view.turn !== expectedTurn || (expectedWingRevision !== undefined &&
-            (!('wingRevision' in view) || view.wingRevision !== expectedWingRevision))) {
-          throw staleChoice();
-        }
+        if (view.turn !== expectedTurn) throw staleChoice();
         if (!view.eligible || choices[sourceId]) {
           throw commandError('failed-precondition', 'This fighter launch choice cannot be passed in its current state.', 'invalid-phase');
         }
@@ -41374,13 +41392,16 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
             );
           }
         },
-        // Alpha is the declared revision; Bravo is compared by the step, and
-        // either change stores the same stale reply. A missing wing never
-        // matches, so its strength refusal follows the hold, as before.
+        // Alpha, then Bravo: either change stores the same stale reply. A
+        // missing wing never matches, so its strength refusal follows the hold,
+        // as before.
         revision: {
           current: alpha?.revision ?? -1,
           expected: change.expectedAlphaRevision,
           stale: () => reply('stale', counts()),
+          fields: {
+            expectedBravoRevision: { expected: change.expectedBravoRevision, current: bravo?.revision ?? -1 },
+          },
         },
       },
       fingerprint,
@@ -41390,9 +41411,6 @@ export const exchangeAegisFighterWings = onCall<unknown>(async request => {
       // The declared hold keeps the wings at the combat table until the attack releases the fleet.
       step: (): CommandStepResult<FighterWingExchangeResult> => {
         const current = counts();
-        if (current['fighter-wing-bravo'].revision !== change.expectedBravoRevision) {
-          return { kind: 'stale', reply: reply('stale', current) };
-        }
         const plan = planFighterWingExchange(current, change.sourceWingId, change.amount, capacity);
         if (!plan.ok) {
           throw commandError(
