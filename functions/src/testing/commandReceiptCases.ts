@@ -184,6 +184,8 @@ type Advance = Readonly<{
   preconditions?: () => void;
   /** Authorization the action's row cannot express, run before the receipt. */
   authorize?: () => void;
+  /** An action that keeps only its own domain records and writes no standardized audit. */
+  unaudited?: boolean;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -232,7 +234,9 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         },
         createdAt: h.serverTimestamp(),
         isReply: isCounterReply,
-        audit: { action: 'fighter-construction', classifyReplay: classifyCounterReplay },
+        ...(options.unaudited ? {} : {
+          audit: { action: 'fighter-construction', classifyReplay: classifyCounterReplay },
+        }),
         ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
         step: async (): Promise<CommandStepResult<CounterReply>> => {
           stepRuns += 1;
@@ -248,10 +252,12 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
             kind: 'commit',
             reply,
             writes: [{ kind: 'update', reference: sessionRef, fields: { counter: counter + 1, revision: revision + 1 } }],
-            audit: {
-              revision: revision + 1, actorRoleId: 'wing-commander', phase: 'active',
-              detail: { choice: command.payload, result: reply },
-            },
+            ...(options.unaudited ? {} : {
+              audit: {
+                revision: revision + 1, actorRoleId: 'wing-commander', phase: 'active',
+                detail: { choice: command.payload, result: reply },
+              },
+            }),
           };
         },
         });
@@ -399,6 +405,25 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
 
       await h.seed(paths().audit, { action: 'fighter-construction', requestId: REQUEST });
       await expect(advance()).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+    });
+
+    // #480: actions that keep only their own domain records run the same envelope without a standardized audit.
+    it('an action with no standardized audit commits its writes and receipt without one, and replays without one', async () => {
+      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
+      expect(await h.read(paths().audit)).toBeUndefined();
+      expect(await h.read(paths().detail)).toBeUndefined();
+
+      stepRuns = 0;
+      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().audit)).toBeUndefined();
+
+      await h.seed(paths().audit, { action: 'fighter-construction', requestId: REQUEST });
+      await expect(advance({ unaudited: true })).rejects.toMatchObject({
         code: 'failed-precondition', details: { commandError: 'conflict' },
       });
     });
