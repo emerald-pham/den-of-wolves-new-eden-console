@@ -42699,16 +42699,48 @@ async function requireSmallShipCaptainAuthority(
   return { player, session };
 }
 
-async function requireSmallShipHostAuthority(
-  tx: Transaction,
-  sessionId: string,
-  uid: string,
-  instanceId: string | undefined,
-  id: SmallShipId,
-): Promise<{ player: DocumentSnapshot; session: DocumentSnapshot; state: SmallShipState }> {
-  const { player, session } = await requireSmallShipCaptainAuthority(
-    tx, sessionId, uid, instanceId, id,
-  );
+/** What a small-craft command reads before its receipt: the session, the caller and a presented GM instance. */
+async function readSmallShipCommand(
+  tx: Transaction, sessionId: string, uid: string, instanceId: string | undefined,
+): Promise<FacilitatorActor<DocumentSnapshot | undefined>> {
+  const [session, player, instance] = await Promise.all([
+    tx.get(db.doc(`sessions/${sessionId}`)),
+    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    readPresentedGmInstance(tx, sessionId, instanceId),
+  ]);
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  return { session, player, instance };
+}
+
+/**
+ * The small-craft Captain's actor snapshots. A player record holds the
+ * craft's console when it carries that craft's Captain replacement role and
+ * no core console; a pending replacement is refused by the authorization
+ * that follows, as before.
+ */
+function smallShipCaptainActor(uid: string, command: FacilitatorActor<DocumentSnapshot | undefined>, id: SmallShipId) {
+  const { player } = command;
+  const holder = player.get('role') === 'player' &&
+    player.get('replacementRoleId') === SMALL_SHIP_CAPTAIN_ROLE_IDS[id] &&
+    player.get('activeConsoleRoleId') === null;
+  return { ...facilitatorAdmissionActor(uid, command), consoleHolderUid: holder ? uid : undefined };
+}
+
+/** Small-craft Captain refusals keep the wording the crew already sees. */
+function smallShipCaptainDenials(id: SmallShipId): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  const captain = `The active ${SMALL_SHIP_RULES[id].name} Captain replacement role is required.`;
+  return {
+    'missing-player': 'An active small-craft Captain or GM is required.',
+    'kicked': 'An active small-craft Captain or GM is required.',
+    'disconnected': 'An active small-craft Captain or GM is required.',
+    'stale-presence': 'An active small-craft Captain or GM is required.',
+    'not-player-role': captain,
+    'not-console-holder': captain,
+  };
+}
+
+/** The craft's stored state, which must be well formed and docked with an active host. */
+function requireDockedSmallShipState(session: DocumentSnapshot, id: SmallShipId): SmallShipState {
   requireSmallShipMode(session, id);
   const state = storedSmallShipState(session, id);
   if (hasStoredSmallShipState(session, id) && !state) {
@@ -42718,7 +42750,7 @@ async function requireSmallShipHostAuthority(
       !activeVesselIdsForSession(session).includes(state.hostShipId)) {
     throw commandError('failed-precondition', 'Dock the small ship with an active fleet host first.', 'conflict');
   }
-  return { player, session, state };
+  return state;
 }
 
 type SmallShipCommandFingerprint = Readonly<{
@@ -42765,21 +42797,48 @@ function sameSmallShipFingerprint(value: unknown, expected: SmallShipCommandFing
     waterLevelMatch && consolesMatch && productionConsoleMatch && productionOreAmountMatch;
 }
 
-function smallShipReceiptReply(
-  prior: DocumentSnapshot,
-  fingerprint: SmallShipCommandFingerprint,
+/**
+ * The receipt small-craft docking and maintenance always stored at
+ * smallShipRequests/{requestId}: its own fingerprint beside its fields and
+ * its reply under `reply`. Any mismatch, another caller's request included,
+ * is a conflict, as before.
+ */
+function smallShipReceipt(
   uid: string,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  if (prior.get('actorUid') !== uid || !sameSmallShipFingerprint(prior.get('fingerprint'), fingerprint)) {
-    throw commandError('failed-precondition', 'This request id was already used for a different small-ship command or actor.', 'conflict');
-  }
-  const stored = prior.get('reply');
-  if (!isRecord(stored)) throw commandError('failed-precondition', 'This small-ship request has no replayable result.', 'conflict');
-  if (!isVesselActionResult(stored)) {
-    throw commandError('failed-precondition', 'This small-ship request has no complete replayable vessel envelope.', 'conflict');
-  }
-  return stored.status === 'stale' ? stored : { ...stored, status: 'replayed' };
+  sessionId: string,
+  requestId: string,
+  fingerprint: SmallShipCommandFingerprint,
+  storedFields: (reply: Record<string, unknown>) => Record<string, unknown>,
+) {
+  return {
+    fingerprint: vesselActionFingerprint(
+      `small-ship-${fingerprint.kind}`, sessionId, requestId, uid, fingerprint.instanceId,
+      fingerprint.expectedRevision, { smallShipId: fingerprint.smallShipId },
+    ),
+    label: 'small-ship',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isVesselActionResult,
+    receiptPath: `sessions/${sessionId}/smallShipRequests/${requestId}`,
+    resultField: 'reply' as const,
+    storedFingerprint: {
+      value: fingerprint,
+      disposition: (stored: unknown): CommandReceiptDisposition =>
+        sameSmallShipFingerprint(stored, fingerprint) ? { kind: 'replay' } : { kind: 'collision' },
+    },
+    receiptFields: {
+      record: (reply: Record<string, unknown>) => ({ ...fingerprint, requestId, actorUid: uid, ...storedFields(reply) }),
+      replay: (stored: Readonly<{ get(field: string): unknown }>) => {
+        if (stored.get('actorUid') !== uid) {
+          throw commandError(
+            'failed-precondition',
+            'This request id was already used for a different small-ship command or actor.',
+            'conflict',
+          );
+        }
+      },
+    },
+    replayed: (reply: Record<string, unknown>) => reply.status === 'stale' ? reply : { ...reply, status: 'replayed' },
+  };
 }
 
 /** Atomically admit or release one optional small ship from a fleet host. */
@@ -42806,9 +42865,8 @@ export const setSmallShipDocking = onCall<{
     hostShipId: data.hostShipId, docked: data.docked,
   };
   const reply = await db.runTransaction(async tx => {
-    const session = await tx.get(sessionRef);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const player = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
+    const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
+    const { session, player } = command;
     const prior = await tx.get(requestRef);
     requireSmallShipMode(session, id);
     const parsedCurrent = storedSmallShipState(session, id);
@@ -42828,106 +42886,116 @@ export const setSmallShipDocking = onCall<{
         !activeVesselIdsForSession(session).includes(authorityHost)) {
       throw commandError('failed-precondition', 'Small ships must dock with an active fleet host.', 'conflict');
     }
-    // Validate GM/host authority before replay so a receipt cannot disclose
+    // GM authority is validated before replay, so a receipt cannot disclose
     // another session's result. A completed command remains replayable after
     // its docking window advances; phase validation belongs to fresh writes.
-    await requireShipCounterAuthority(tx, data.sessionId, uid, authorityHost, data.instanceId, true);
-    const replay = smallShipReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
-    requireMissionMovementAvailable(session, [id, authorityHost]);
-    if (isSmallShipInMutiny(current)) {
-      throw commandError(
-        'failed-precondition',
-        `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot change docking until a new captain is installed.`,
-        'conflict',
-      );
-    }
-    requireSmallShipDockingPhase(session);
-    if (current.dockingRevision !== data.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, requestId: data.requestId, sessionId: data.sessionId,
-        smallShipId: id, expectedRevision: data.expectedRevision,
-        currentRevision: current.dockingRevision,
-        ...vesselActionEnvelope(session, player, uid, id, current.dockingRevision,
-          data.requestId, 'small-ship-docking', authorityHost),
-      };
-      tx.set(requestRef, { ...fingerprint, requestId: data.requestId, actorUid: uid, fingerprint,
-        authorityHostId: authorityHost, reply: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const hasJumpMovementAuthority = id === 'gorgoneion' || id === 'capybara-small';
-    const movementRef = hasJumpMovementAuthority
-      ? db.doc(smallShipMovementDocumentPath(data.sessionId, id))
-      : undefined;
-    let nextMovement: ReturnType<typeof emptySmallShipMovementState> | undefined;
-    if (movementRef) {
-      const [navigation, movementSnapshot] = await Promise.all([
-        tx.get(navigationStateRef(data.sessionId)),
-        tx.get(movementRef),
-      ]);
-      const coordinates = navigation.get('shipGalacticCoordinates');
-      const hostCoordinate = isRecord(coordinates) ? coordinates[authorityHost] : undefined;
-      if (typeof hostCoordinate !== 'string' || !STAR_CHART_COORDINATES.includes(hostCoordinate)) {
-        throw commandError('failed-precondition', 'The active host coordinate is unavailable for small-craft docking.', 'conflict');
-      }
-      const movement = movementSnapshot.exists
-        ? parseSmallShipMovementState(movementSnapshot.data(), data.sessionId, id)
-        : undefined;
-      if (movementSnapshot.exists && !movement) {
-        throw commandError('failed-precondition', 'The small-craft movement authority is malformed. Refresh before docking.', 'conflict');
-      }
-      // Attached craft travel with their current host. Stored movement coordinates
-      // are authoritative only while detached; they may lag a host jump.
-      const attached = current.hostShipId !== null;
-      const origin = attached && isRecord(coordinates)
-        ? coordinates[current.hostShipId!]
-        : movement?.coordinate;
-      if (attached && (!activeVesselIdsForSession(session).includes(current.hostShipId!) ||
-          typeof origin !== 'string' || !STAR_CHART_COORDINATES.includes(origin))) {
-        throw commandError('failed-precondition', 'The current attached host position is unavailable. Refresh before docking.', 'conflict');
-      }
-      if (!attached && !movement && current.dockingRevision !== 0) {
-        throw commandError('failed-precondition', 'The established detached craft position is unavailable. Restore its movement authority before docking.', 'conflict');
-      }
-      if (data.docked && origin !== undefined && origin !== hostCoordinate) {
-        throw commandError('failed-precondition', 'A small craft may only re-dock with a host at its current coordinate.', 'conflict');
-      }
-      // Only the first GM docking may initialize a never-positioned craft.
-      // Existing attached craft initialize from their actual live host position.
-      const effectiveCoordinate = typeof origin === 'string' ? origin : hostCoordinate;
-      if (!movement) {
-        nextMovement = emptySmallShipMovementState(data.sessionId, id, effectiveCoordinate);
-      } else if (movement.coordinate !== effectiveCoordinate) {
-        if (movement.revision >= Number.MAX_SAFE_INTEGER - 1) {
-          throw commandError('failed-precondition', 'The small-craft movement revision is exhausted.', 'conflict');
+    const { reply: result } = await runCommandReceipt(tx, db, {
+      ...smallShipReceipt(uid, data.sessionId, data.requestId, fingerprint, () => ({ authorityHostId: authorityHost })),
+      admission: {
+        action: 'setSmallShipDocking',
+        actor: facilitatorAdmissionActor(uid, command),
+        preconditions: () => {
+          requireMissionMovementAvailable(session, [id, authorityHost]);
+          if (isSmallShipInMutiny(current)) {
+            throw commandError(
+              'failed-precondition',
+              `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot change docking until a new captain is installed.`,
+              'conflict',
+            );
+          }
+          requireSmallShipDockingPhase(session);
+        },
+        revision: {
+          current: current.dockingRevision,
+          stale: () => ({
+            status: 'stale' as const, requestId: data.requestId, sessionId: data.sessionId,
+            smallShipId: id, expectedRevision: data.expectedRevision,
+            currentRevision: current.dockingRevision,
+            ...vesselActionEnvelope(session, player, uid, id, current.dockingRevision,
+              data.requestId, 'small-ship-docking', authorityHost),
+          }),
+        },
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const hasJumpMovementAuthority = id === 'gorgoneion' || id === 'capybara-small';
+        const movementRef = hasJumpMovementAuthority
+          ? db.doc(smallShipMovementDocumentPath(data.sessionId, id))
+          : undefined;
+        let nextMovement: ReturnType<typeof emptySmallShipMovementState> | undefined;
+        if (movementRef) {
+          const [navigation, movementSnapshot] = await Promise.all([
+            tx.get(navigationStateRef(data.sessionId)),
+            tx.get(movementRef),
+          ]);
+          const coordinates = navigation.get('shipGalacticCoordinates');
+          const hostCoordinate = isRecord(coordinates) ? coordinates[authorityHost] : undefined;
+          if (typeof hostCoordinate !== 'string' || !STAR_CHART_COORDINATES.includes(hostCoordinate)) {
+            throw commandError('failed-precondition', 'The active host coordinate is unavailable for small-craft docking.', 'conflict');
+          }
+          const movement = movementSnapshot.exists
+            ? parseSmallShipMovementState(movementSnapshot.data(), data.sessionId, id)
+            : undefined;
+          if (movementSnapshot.exists && !movement) {
+            throw commandError('failed-precondition', 'The small-craft movement authority is malformed. Refresh before docking.', 'conflict');
+          }
+          // Attached craft travel with their current host. Stored movement coordinates
+          // are authoritative only while detached; they may lag a host jump.
+          const attached = current.hostShipId !== null;
+          const origin = attached && isRecord(coordinates)
+            ? coordinates[current.hostShipId!]
+            : movement?.coordinate;
+          if (attached && (!activeVesselIdsForSession(session).includes(current.hostShipId!) ||
+              typeof origin !== 'string' || !STAR_CHART_COORDINATES.includes(origin))) {
+            throw commandError('failed-precondition', 'The current attached host position is unavailable. Refresh before docking.', 'conflict');
+          }
+          if (!attached && !movement && current.dockingRevision !== 0) {
+            throw commandError('failed-precondition', 'The established detached craft position is unavailable. Restore its movement authority before docking.', 'conflict');
+          }
+          if (data.docked && origin !== undefined && origin !== hostCoordinate) {
+            throw commandError('failed-precondition', 'A small craft may only re-dock with a host at its current coordinate.', 'conflict');
+          }
+          // Only the first GM docking may initialize a never-positioned craft.
+          // Existing attached craft initialize from their actual live host position.
+          const effectiveCoordinate = typeof origin === 'string' ? origin : hostCoordinate;
+          if (!movement) {
+            nextMovement = emptySmallShipMovementState(data.sessionId, id, effectiveCoordinate);
+          } else if (movement.coordinate !== effectiveCoordinate) {
+            if (movement.revision >= Number.MAX_SAFE_INTEGER - 1) {
+              throw commandError('failed-precondition', 'The small-craft movement revision is exhausted.', 'conflict');
+            }
+            nextMovement = { ...movement, coordinate: effectiveCoordinate, revision: movement.revision + 1 };
+          }
         }
-        nextMovement = { ...movement, coordinate: effectiveCoordinate, revision: movement.revision + 1 };
-      }
-    }
-    const next: SmallShipState = {
-      ...current,
-      hostShipId: data.docked ? data.hostShipId : null,
-      dockingRevision: current.dockingRevision + 1,
-    };
-    if (!data.docked && current.cycle.step !== 0) {
-      throw commandError('failed-precondition', 'Finish the small-ship maintenance cycle before undocking.', 'conflict');
-    }
-    const committed = {
-      status: 'committed' as const,
-      requestId: data.requestId, sessionId: data.sessionId, smallShipId: id,
-      hostShipId: next.hostShipId, docked: next.hostShipId !== null,
-      expectedRevision: data.expectedRevision, committedRevision: next.dockingRevision,
-      ...vesselActionEnvelope(session, player, uid, id, next.dockingRevision,
-        data.requestId, 'small-ship-docking', next.hostShipId ?? undefined),
-    };
-    tx.update(sessionRef, {
-      [`smallShipStates.${id}`]: next,
-      updatedAt: FieldValue.serverTimestamp(),
+        const next: SmallShipState = {
+          ...current,
+          hostShipId: data.docked ? data.hostShipId : null,
+          dockingRevision: current.dockingRevision + 1,
+        };
+        if (!data.docked && current.cycle.step !== 0) {
+          throw commandError('failed-precondition', 'Finish the small-ship maintenance cycle before undocking.', 'conflict');
+        }
+        return {
+          kind: 'commit',
+          reply: {
+            status: 'committed' as const,
+            requestId: data.requestId, sessionId: data.sessionId, smallShipId: id,
+            hostShipId: next.hostShipId, docked: next.hostShipId !== null,
+            expectedRevision: data.expectedRevision, committedRevision: next.dockingRevision,
+            ...vesselActionEnvelope(session, player, uid, id, next.dockingRevision,
+              data.requestId, 'small-ship-docking', next.hostShipId ?? undefined),
+          },
+          writes: [
+            {
+              kind: 'update', reference: sessionRef,
+              fields: { [`smallShipStates.${id}`]: next, updatedAt: FieldValue.serverTimestamp() },
+            },
+            ...(movementRef && nextMovement
+              ? [{ kind: 'set' as const, reference: movementRef, fields: { ...nextMovement } }] : []),
+          ],
+        };
+      },
     });
-    if (movementRef && nextMovement) tx.set(movementRef, nextMovement);
-    tx.set(requestRef, { ...fingerprint, requestId: data.requestId, actorUid: uid, fingerprint,
-      authorityHostId: authorityHost, reply: committed, createdAt: FieldValue.serverTimestamp() });
-    return committed;
+    return result;
   });
   return reply;
 });
@@ -42974,116 +43042,138 @@ export const runSmallShipMaintenance = onCall<{
   };
   const requestRef = db.doc(`sessions/${data.sessionId}/smallShipRequests/${data.requestId}`);
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
+  const randomStep = data.action === 'unrest' || data.action === 'riot';
+  /**
+   * The command's receipt envelope. A preflight replays before dice are drawn;
+   * the committing pass stores the event it wrote and the dice it used.
+   */
+  const maintenanceCommand = (
+    command: FacilitatorActor<DocumentSnapshot | undefined>,
+    hostAuthority: (() => SmallShipState) | undefined,
+    stableRolls: readonly number[] = [],
+  ) => ({
+    ...smallShipReceipt(uid, data.sessionId, data.requestId, fingerprint, (reply) => reply.status === 'committed'
+      ? { eventId: `small-maintenance-${data.requestId}`, serverRolls: randomStep ? stableRolls : null } : {}),
+    admission: {
+      action: 'runSmallShipMaintenance' as const,
+      actor: smallShipCaptainActor(uid, command, id),
+      denialWording: smallShipCaptainDenials(id),
+      authorize: () => {
+        requirePlayerReplacementSettled(command.player);
+        hostAuthority?.();
+      },
+    },
+  });
   const preflight = await db.runTransaction(async tx => {
+    const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
     const prior = await tx.get(requestRef);
     // A completed retry may arrive after a mutable small-ship projection has
     // advanced. Bind the authority read to the original host recorded in the
     // receipt, then return the stored result without rereading outcome state.
     const priorReply = isRecord(prior.get('reply')) ? prior.get('reply') : undefined;
     const priorHost = typeof priorReply?.hostShipId === 'string' ? priorReply.hostShipId : undefined;
-    if (priorHost) {
-      await requireSmallShipCaptainAuthority(tx, data.sessionId, uid, data.instanceId, id);
-      const replay = smallShipReceiptReply(prior, fingerprint, uid);
-      if (replay) return { player: undefined, state: undefined, replay };
-    }
-    const { player, state } = await requireSmallShipHostAuthority(
-      tx, data.sessionId, uid, data.instanceId, id,
-    );
-    const replay = smallShipReceiptReply(prior, fingerprint, uid);
-    if (replay) return { player: undefined, state: undefined, replay };
-    return { player, state, replay: undefined };
+    return replayCommandReceipt(tx, db, maintenanceCommand(
+      command, priorHost ? undefined : () => requireDockedSmallShipState(command.session, id),
+    ));
   });
-  if (preflight.replay) return preflight.replay;
-  const randomStep = data.action === 'unrest' || data.action === 'riot';
+  if (preflight) return preflight.reply;
   const stableRolls = randomStep ? [randomInt(1, 7), randomInt(1, 7)] : [];
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const { player, session, state } = await requireSmallShipHostAuthority(
-      tx, data.sessionId, uid, data.instanceId, id,
-    );
-    const prior = await tx.get(requestRef);
-    const replay = smallShipReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
-    if (isSmallShipInMutiny(state)) {
-      throw commandError(
-        'failed-precondition',
-        `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot be used until a new captain is installed.`,
-        'conflict',
-      );
-    }
-    requireTurnOneForGameplay(session);
-    requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
-
-    if (state.cycle.revision !== data.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, requestId: data.requestId, sessionId: data.sessionId,
-        smallShipId: id, action: data.action, expectedRevision: data.expectedRevision,
-        currentRevision: state.cycle.revision,
-        ...vesselActionEnvelope(session, player, uid, id, state.cycle.revision,
-          data.requestId, 'small-ship-maintenance', state.hostShipId ?? undefined),
-      };
-      tx.set(requestRef, { ...fingerprint, requestId: data.requestId, actorUid: uid, fingerprint, reply: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const hostResources = shipResources(session.get('shipResources'))[state.hostShipId!];
-    if (!hostResources) throw commandError('failed-precondition', 'The docked host resource store is unavailable.', 'conflict');
-    let result: ReturnType<typeof advanceSmallShipMaintenance>;
-    try {
-      result = advanceSmallShipMaintenance({
-        state, action: data.action, expectedRevision: data.expectedRevision,
-        currentTurn: sessionTurn(session.get('currentTurn')), hostResources,
-        rolls: stableRolls, foodLevel: data.foodLevel, waterLevel: data.waterLevel,
-        consoles: data.consoles, productionConsoleId,
-        productionOreAmount: productionOreAmount as number | undefined, now: serverTime,
-      });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Invalid small-ship maintenance action.', 'conflict');
-    }
-    const eventId = `small-maintenance-${data.requestId}`;
-    const actorRoleId = typeof player.get('activeConsoleRoleId') === 'string'
-      ? player.get('activeConsoleRoleId') as string : null;
-    const reply = {
-      ...result.state.cycle,
-      status: 'committed' as const, requestId: data.requestId, sessionId: data.sessionId,
-      smallShipId: id, hostShipId: result.state.hostShipId,
-      action: data.action, expectedRevision: data.expectedRevision,
-      committedRevision: result.state.cycle.revision, currentTurn: sessionTurn(session.get('currentTurn')),
-      serverTime, cycle: result.state.cycle,
-      result: { state: result.state, hostResources: result.hostResources },
-      ...vesselActionEnvelope(session, player, uid, id, result.state.cycle.revision,
-        data.requestId, 'small-ship-maintenance', result.state.hostShipId ?? undefined),
-    };
-    tx.update(sessionRef, {
-      [`smallShipStates.${id}`]: result.state,
-      [`shipResources.${state.hostShipId}`]: result.hostResources,
-      updatedAt: FieldValue.serverTimestamp(),
+    const command = await readSmallShipCommand(tx, data.sessionId, uid, data.instanceId);
+    const { session, player } = command;
+    let docked: SmallShipState | undefined;
+    const envelope = maintenanceCommand(command, () => (docked = requireDockedSmallShipState(session, id)), stableRolls);
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...envelope,
+      admission: {
+        ...envelope.admission,
+        preconditions: () => {
+          if (isSmallShipInMutiny(docked!)) {
+            throw commandError(
+              'failed-precondition',
+              `${SMALL_SHIP_RULES[id].name} is in mutiny and cannot be used until a new captain is installed.`,
+              'conflict',
+            );
+          }
+          requireTurnOneForGameplay(session);
+          requireActionPhase(session, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
+        },
+        revision: {
+          get current() { return docked!.cycle.revision; },
+          stale: () => ({
+            status: 'stale' as const, requestId: data.requestId, sessionId: data.sessionId,
+            smallShipId: id, action: data.action, expectedRevision: data.expectedRevision,
+            currentRevision: docked!.cycle.revision,
+            ...vesselActionEnvelope(session, player, uid, id, docked!.cycle.revision,
+              data.requestId, 'small-ship-maintenance', docked!.hostShipId ?? undefined),
+          }),
+        },
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const state = docked!;
+        const hostResources = shipResources(session.get('shipResources'))[state.hostShipId!];
+        if (!hostResources) throw commandError('failed-precondition', 'The docked host resource store is unavailable.', 'conflict');
+        let result: ReturnType<typeof advanceSmallShipMaintenance>;
+        try {
+          result = advanceSmallShipMaintenance({
+            state, action: data.action, expectedRevision: data.expectedRevision,
+            currentTurn: sessionTurn(session.get('currentTurn')), hostResources,
+            rolls: stableRolls, foodLevel: data.foodLevel, waterLevel: data.waterLevel,
+            consoles: data.consoles, productionConsoleId,
+            productionOreAmount: productionOreAmount as number | undefined, now: serverTime,
+          });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Invalid small-ship maintenance action.', 'conflict');
+        }
+        const eventId = `small-maintenance-${data.requestId}`;
+        const actorRoleId = typeof player.get('activeConsoleRoleId') === 'string'
+          ? player.get('activeConsoleRoleId') as string : null;
+        const reply = {
+          ...result.state.cycle,
+          status: 'committed' as const, requestId: data.requestId, sessionId: data.sessionId,
+          smallShipId: id, hostShipId: result.state.hostShipId,
+          action: data.action, expectedRevision: data.expectedRevision,
+          committedRevision: result.state.cycle.revision, currentTurn: sessionTurn(session.get('currentTurn')),
+          serverTime, cycle: result.state.cycle,
+          result: { state: result.state, hostResources: result.hostResources },
+          ...vesselActionEnvelope(session, player, uid, id, result.state.cycle.revision,
+            data.requestId, 'small-ship-maintenance', result.state.hostShipId ?? undefined),
+        };
+        const writes = recordCommandWrites();
+        writes.update(sessionRef, {
+          [`smallShipStates.${id}`]: result.state,
+          [`shipResources.${state.hostShipId}`]: result.hostResources,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (result.state.population !== state.population) {
+          writePressLogEvent(writes, data.sessionId, buildSurvivorChangePressLogEntry({
+            sourceId: `small-ship-maintenance:${data.requestId}`,
+            cause: 'small-ship-maintenance',
+            vesselId: id,
+            cycle: sessionTurn(session.get('currentTurn')),
+            recordedAt: serverTime,
+            fromPopulation: state.population,
+            toPopulation: result.state.population,
+          }));
+        }
+        writes.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
+          type: 'maintenance',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId: data.sessionId, actorUid: uid, actorRoleId,
+            turn: sessionTurn(session.get('currentTurn')), phase: 'active', type: 'maintenance',
+            requestId: data.requestId, revision: result.state.cycle.revision,
+            serverTime, visibility: EventVisibility.Member,
+          }),
+          payload: projectMaintenanceEvent({
+            shipId: id, shipName: SMALL_SHIP_RULES[id].name, action: data.action,
+            results: result.state.cycle.results,
+          }),
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply, writes: writes.writes };
+      },
     });
-    if (result.state.population !== state.population) {
-      writePressLogEvent(tx, data.sessionId, buildSurvivorChangePressLogEntry({
-        sourceId: `small-ship-maintenance:${data.requestId}`,
-        cause: 'small-ship-maintenance',
-        vesselId: id,
-        cycle: sessionTurn(session.get('currentTurn')),
-        recordedAt: serverTime,
-        fromPopulation: state.population,
-        toPopulation: result.state.population,
-      }));
-    }
-    tx.set(db.doc(`sessions/${data.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
-      type: 'maintenance',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId,
-        turn: sessionTurn(session.get('currentTurn')), phase: 'active', type: 'maintenance',
-        requestId: data.requestId, revision: result.state.cycle.revision,
-        serverTime, visibility: EventVisibility.Member,
-      }),
-      payload: projectMaintenanceEvent({
-        shipId: id, shipName: SMALL_SHIP_RULES[id].name, action: data.action,
-        results: result.state.cycle.results,
-      }),
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(requestRef, { ...fingerprint, requestId: data.requestId, actorUid: uid, fingerprint, reply, eventId, serverRolls: randomStep ? stableRolls : null, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });

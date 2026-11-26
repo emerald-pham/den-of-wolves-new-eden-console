@@ -2148,6 +2148,9 @@ export const ACTION_ADMISSION = {
       '(replacementRoleId, activeConsoleRoleId null, no pending replacement); GM path needs no ' +
       'scoped ship grant; craft docked with an active host and not in mutiny; Maintenance action ' +
       'phase.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement is refused, and the craft must be ' +
+      'well formed and docked with an active host, except when a retry\'s receipt binds the host it was ' +
+      'committed with.',
   },
   runVoyage33Maintenance: {
     actor: [
@@ -2411,13 +2414,14 @@ export const ACTION_ADMISSION = {
       'selected vessel must be in the locked setup.',
   },
   setSmallShipDocking: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'GM-only via requireShipCounterAuthority gmOnly=true on the host ship; instanceId ' +
-      'required; no scoped GM ship write grant; craft not mission-committed or in mutiny; lifted ' +
-      'airspace when a phase clock exists.',
+    callSite: 'GM-only on an active host ship (for an undock, the host its receipt was bound to); ' +
+      'instanceId required; no scoped GM ship write grant; craft not mission-committed or in ' +
+      'mutiny; lifted airspace when a phase clock exists.',
     openQuestion: 'No Wolf attack-state read; the lifted-airspace requirement may indirectly ' +
       'block docking during an attack.',
   },
