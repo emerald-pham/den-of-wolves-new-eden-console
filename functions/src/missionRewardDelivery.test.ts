@@ -65,6 +65,6 @@ it('delivers the Boa Scrap alongside a kept non-reward effect but never alongsid
     resources: { scrap: 1 }, effects: [{ kind: 'immediateWolfAttack', scope: 'group', unless: 'critical' }],
     bulkHaulageApplied: false }] })).toMatchObject({ boaScrapAwarded: 1, boaScrapCargo: { scrap: 1 } });
   expect(planBoaMissionRewardDelivery({ ...valid, rewards: [{ opportunityId: 'K-1', branch: 'success',
-    resources: { scrap: 1 }, effects: [{ kind: 'upgradeConsoles', count: 1 }],
+    resources: { scrap: 1 }, effects: [{ kind: 'upgradeConsoles', target: 'any', amount: 1 }],
     bulkHaulageApplied: false }] })).toBeNull();
 });
