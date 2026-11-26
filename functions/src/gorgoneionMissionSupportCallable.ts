@@ -1,7 +1,7 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import type { CommandFingerprint } from './commandIdempotency';
 import {
-  runCommandReceipt,
+  commandCallerUid, runCommandReceipt,
   type CommandReceiptTransaction,
   type CommandStepResult,
 } from './commandReceipt';
@@ -15,8 +15,7 @@ import {
   type MissionDeckState,
 } from './missionDeck';
 import { parseSmallShipState } from './smallShip';
-import { requireSignedInUid } from './actor';
-import { isActiveSessionMember } from './actor';
+import { isActiveSessionMember, requireSignedInUid } from './actor';
 
 type Data = Record<string, unknown>;
 type TransactionSnapshot = Readonly<{
@@ -369,7 +368,7 @@ export function createApplyGorgoneionMissionSupportCallable(
   dependencies: GorgoneionMissionSupportCallableDependencies,
 ) {
   return async (request: GorgoneionMissionSupportCallableRequest): Promise<GorgoneionMissionSupportApplyReply> => {
-    const actorUid = requireSignedInUid(request.auth, 'Sign in before using Gorgoneion mission support.');
+    const actorUid = commandCallerUid(request.auth, 'Sign in before using Gorgoneion mission support.');
     const command = parseApplyCommand(request.data);
     if (command.actorUid !== actorUid) {
       throw new HttpsError('permission-denied', 'The inspected Gorgoneion projection belongs to another player.');

@@ -12,7 +12,8 @@ import { isSmallShipInMutiny, parseSmallShipState, type SmallShipId, type SmallS
 import { shipDamage } from './shipDamage';
 import { turnPhaseState } from './turnZero';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import { requireSignedInUid } from './actor';
 import { readOnce } from './commandReceiptAdapters';
 
 type Data = Record<string, unknown>;
@@ -25,7 +26,6 @@ interface RawCallableRequest {
 
 export interface SmallShipJumpCallableDependencies {
   readonly db: MovementDatabase;
-  readonly requireUid: (auth: { readonly uid: string } | undefined) => string;
   readonly requireSmallShipCaptainAuthority: (
     tx: Transaction,
     sessionId: string,
@@ -200,14 +200,6 @@ function parseJumpRequest(value: unknown) {
     expectedDockingRevision: requireRevision(data.expectedDockingRevision, 'expectedDockingRevision'),
     expectedCycleRevision: requireRevision(data.expectedCycleRevision, 'expectedCycleRevision'),
   } as const;
-}
-
-function authenticatedUid(
-  dependencies: SmallShipJumpCallableDependencies,
-  request: RawCallableRequest,
-): string {
-  const uid = request.auth?.uid;
-  return dependencies.requireUid(typeof uid === 'string' && uid.length > 0 ? { uid } : undefined);
 }
 
 type Actor = Awaited<ReturnType<SmallShipJumpCallableDependencies['requireSmallShipCaptainAuthority']>>;
@@ -501,7 +493,7 @@ export function createJumpSmallShipCallable(dependencies: SmallShipJumpCallableD
   return async (request: RawCallableRequest) => {
     try {
       const parsed = parseJumpRequest(request.data);
-      const uid = authenticatedUid(dependencies, request);
+      const uid = commandCallerUid(request.auth);
       const expected = fingerprint({ ...parsed, actorUid: uid, instanceId: parsed.instanceId ?? null });
       const command: CommandFingerprint = {
         action: 'small-craft-jump', sessionId: parsed.sessionId, requestId: parsed.requestId, actorUid: uid,
@@ -714,7 +706,7 @@ export function createSmallShipJumpCallables(dependencies: SmallShipJumpCallable
   const getSmallShipJumpWorkspace = async (request: RawCallableRequest) => {
     try {
       const parsed = parseWorkspaceRequest(request.data);
-      const uid = authenticatedUid(dependencies, request);
+      const uid = requireSignedInUid(request.auth);
       return await dependencies.db.runTransaction(async (tx) => {
         const authority = await dependencies.requireSmallShipCaptainAuthority(
           tx, parsed.sessionId, uid, parsed.instanceId, parsed.smallShipId,

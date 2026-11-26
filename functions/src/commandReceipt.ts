@@ -14,7 +14,7 @@ import {
   type AdmissionPath,
   type DeclaredActionName,
 } from './actionAdmission';
-import { admitActor, type ActorDenial, type ActorSnapshots } from './actor';
+import { admitActor, signedInUid, type ActorDenial, type ActorSnapshots } from './actor';
 import { commandError, REQUEST_RECOVERY_GUIDANCE, type CommandErrorKind } from './commandErrors';
 import {
   commandReceiptDisposition,
@@ -418,9 +418,8 @@ function isFacilitatorPath(path: AdmissionPath): boolean {
  * sign-in wording its players already see.
  */
 export function commandCallerUid(auth: { readonly uid?: unknown } | null | undefined, wording?: string): string {
-  const uid = typeof auth?.uid === 'string' ? auth.uid : undefined;
-  const decision = admitActor([], { uid, now: new Date() });
-  if (decision.admitted) return decision.uid;
+  const uid = signedInUid(auth);
+  if (uid !== undefined) return uid;
   throw admissionDenied('unauthenticated', undefined, wording === undefined ? undefined : { unauthenticated: wording });
 }
 

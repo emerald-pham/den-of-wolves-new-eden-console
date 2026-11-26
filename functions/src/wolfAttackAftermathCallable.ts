@@ -19,14 +19,14 @@ import { shuttleDockingsAreParked, shuttleHostIsAllowed } from './craftOwnership
 import { parseSmallShipState, isSmallShipInMutiny } from './smallShip';
 import { SHUTTLE_CARGO_TYPES } from './shuttleCargoTransfer';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { admitActor, requireSignedInUid } from './actor';
+import { admitActor } from './actor';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
 import { parseRetainedShuttles } from './retainedShuttles';
 import {
   parseAttackScrapPickups, shipIsDestroyed, takeAttackScrapPickup, withCurrentShipDestruction,
 } from './attackScrapPickups';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
-import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import type { CommandFingerprint, CommandReceiptDisposition } from './commandIdempotency';
 
 type RecordValue = Record<string, unknown>;
@@ -340,7 +340,7 @@ export const resolveWolfAttackAftermath = onCall<{
   sessionId?: unknown; attackId?: unknown; requestId?: unknown; action?: unknown;
   selectedShipIds?: unknown; shuttleId?: unknown; targetShipId?: unknown;
 }>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = requireSignedInUid(request.auth, 'Sign in before recording attack aftermath.');
+  const uid = commandCallerUid(request.auth, 'Sign in before recording attack aftermath.');
   const command = parseWolfAttackAftermathCommand(request.data);
   if (!command) throw new HttpsError('invalid-argument', 'Invalid Wolf attack aftermath choice.');
 

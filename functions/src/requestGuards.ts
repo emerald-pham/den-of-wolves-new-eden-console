@@ -24,13 +24,6 @@ import { parseApproachingVesselResponseInput } from './approachingVesselResponse
 import { parseCivilUnrestResolutionInput } from './civilUnrestResolution';
 import type { WolfAttackThreatSiteCode } from './wolfAttackWindow';
 
-export function requireUid(auth: { uid: string } | undefined): string {
-  if (!auth?.uid) {
-    throw commandError('unauthenticated', 'Sign in before joining a session.', 'unauthenticated');
-  }
-  return auth.uid;
-}
-
 /** Reject gameplay writes after a session has reached its terminal phase. */
 export function requireNonterminalSessionPhase(phase: unknown): void {
   if (phase === 'closed' || phase === 'retained-empty') {

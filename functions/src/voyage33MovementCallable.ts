@@ -1,4 +1,5 @@
 import { HttpsError } from 'firebase-functions/v2/https';
+import { requireSignedInUid } from './actor';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
 import { decideActionAuthorization, phaseFromTurnPhase } from './actionMetadata';
@@ -33,7 +34,6 @@ interface RawCallableRequest {
 
 export interface Voyage33MovementCallableDependencies {
   readonly db: MovementDatabase;
-  readonly requireUid: (auth: { readonly uid: string } | undefined) => string;
   /** Reuse the session's established active-player, ship-seat, and GM checks. */
   readonly requireShipCounterAuthority: (
     tx: Transaction,
@@ -105,14 +105,6 @@ function requireExactKeys(value: Data, allowed: readonly string[], label: string
   if (Object.keys(value).some((key) => !allowed.includes(key))) {
     invalid(`The ${label} request contains unsupported fields.`);
   }
-}
-
-function authenticatedUid(
-  dependencies: Voyage33MovementCallableDependencies,
-  request: RawCallableRequest,
-): string {
-  const uid = request.auth?.uid;
-  return dependencies.requireUid(typeof uid === 'string' && uid.length > 0 ? { uid } : undefined);
 }
 
 function parseDockRequest(value: unknown) {
@@ -623,7 +615,7 @@ function maintenanceAfterJump(
 export function createVoyage33MovementCallables(dependencies: Voyage33MovementCallableDependencies) {
   const dockVoyage33 = async (request: RawCallableRequest) => handleErrors(async () => {
     const parsed = parseDockRequest(request.data);
-    const uid = authenticatedUid(dependencies, request);
+    const uid = requireSignedInUid(request.auth);
     const expected = fingerprint(
       'dock', parsed.sessionId, parsed.requestId, uid, parsed.instanceId,
       parsed.expectedMovementRevision, parsed.expectedDockingRevision, parsed.hostShipId, null,
@@ -724,7 +716,7 @@ export function createVoyage33MovementCallables(dependencies: Voyage33MovementCa
 
   const jumpVoyage33 = async (request: RawCallableRequest) => handleErrors(async () => {
     const parsed = parseJumpRequest(request.data);
-    const uid = authenticatedUid(dependencies, request);
+    const uid = requireSignedInUid(request.auth);
     const expected = fingerprint(
       'jump', parsed.sessionId, parsed.requestId, uid, parsed.instanceId,
       parsed.expectedMovementRevision, parsed.expectedDockingRevision, parsed.hostShipId, parsed.destination,

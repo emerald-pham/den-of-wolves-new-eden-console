@@ -1,5 +1,6 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import type { Transaction } from 'firebase-admin/firestore';
+import { requireSignedInUid } from './actor';
 import { boardingSecurityTeamAuthority } from './boardingSecurityTeams';
 
 type Data = Record<string, unknown>;
@@ -23,7 +24,6 @@ export interface BoardingSecurityTeamCallableRequest {
 
 export interface BoardingSecurityTeamCallableDependencies {
   readonly db: BoardingSecurityTeamCallableDatabase;
-  readonly requireUid: (auth: { readonly uid: string } | undefined) => string;
   readonly requireFacilitatorInstance: (
     transaction: Transaction,
     sessionId: string,
@@ -106,7 +106,7 @@ export function createBoardingSecurityTeamCallable(
   return async function getBoardingSecurityTeamLocations(
     request: BoardingSecurityTeamCallableRequest,
   ): Promise<BoardingSecurityTeamLocationsReply> {
-    const actorUid = dependencies.requireUid(request.auth ?? undefined);
+    const actorUid = requireSignedInUid(request.auth);
     const { sessionId, instanceId } = parseRequest(request.data);
 
     return dependencies.db.runTransaction(async (rawTransaction) => {

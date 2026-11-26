@@ -2,9 +2,9 @@ import { randomInt } from 'node:crypto';
 import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
-import { playerRecordMeets, requireSignedInUid } from './actor';
+import { playerRecordMeets } from './actor';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import { endeavourResearchTrack } from './endeavourResearch';
 import { requireEndeavourScienceDeviceBuilt } from './endeavourScienceDevices';
 import { parseWolfAgentDetectorState, reserveWolfAgentDetectorTest } from './endeavourWolfAgentDetector';
@@ -114,7 +114,7 @@ export const runWolfAgentDetectorTest = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedCycle?: unknown;
   expectedRevision?: unknown; targetUid?: unknown;
 }>(async (request) => {
-  const uid = requireSignedInUid(request.auth, 'Sign in before testing the Wolf Agent Detector.');
+  const uid = commandCallerUid(request.auth, 'Sign in before testing the Wolf Agent Detector.');
   const command = validateRequest(request.data);
   if (command.targetUid === uid) throw new HttpsError('invalid-argument', 'Choose another player to test.');
   const db = getFirestore();

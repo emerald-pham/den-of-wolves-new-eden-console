@@ -2,12 +2,12 @@ import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import type { CommandFingerprint } from './commandIdempotency';
-import { REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import { isExtraShipAdmitted } from './extraShipAdmission';
 import { buildAuthoritativeEventEnvelope, EventVisibility } from './eventEnvelope';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { playerRecordMeets, requireSignedInUid } from './actor';
+import { playerRecordMeets } from './actor';
 import {
   parseWarriorRepairDronesState,
   resolveWarriorRepairDrones,
@@ -168,7 +168,7 @@ export const repairWarriorWithDrones = onCall<{
   expectedHostShipId?: unknown;
   systemIds?: unknown;
 }>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = requireSignedInUid(request.auth, 'Sign in before using Warrior Repair Drones.');
+  const uid = commandCallerUid(request.auth, 'Sign in before using Warrior Repair Drones.');
   const command = parseWarriorRepairDronesCommand(request.data);
   if (!command) throw new HttpsError('invalid-argument', 'Invalid Warrior Repair Drones request.');
   const fingerprint = fingerprintFor(uid, command);

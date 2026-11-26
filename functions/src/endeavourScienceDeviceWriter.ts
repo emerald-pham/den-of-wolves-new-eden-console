@@ -2,7 +2,6 @@ import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } fro
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { decideActionAuthorization } from './actionMetadata';
-import { requireSignedInUid } from './actor';
 import {
   endeavourControlRevision,
   endeavourScientistAdmissionWording,
@@ -10,7 +9,7 @@ import {
   requireEndeavourScientist,
 } from './endeavourScientistAuthority';
 import type { CommandFingerprint } from './commandIdempotency';
-import { REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import { parseEndeavourEcmDeviceState } from './endeavourEcmDevice';
 import { endeavourScienceDeviceBuildCost, parseEndeavourScienceDevicesState,
   resolveEndeavourScienceDeviceBuild, type EndeavourScienceDeviceId } from './endeavourScienceDevices';
@@ -128,7 +127,7 @@ function constructionForBuild(construction: DocumentSnapshot, ecm: DocumentSnaps
 
 /** Charge the printed construction price and persist Built in one private transaction. */
 export const buildEndeavourScienceDevice = onCall<Fields>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
-  const uid = requireSignedInUid(request.auth, 'Sign in before purchasing an Endeavour science device.');
+  const uid = commandCallerUid(request.auth, 'Sign in before purchasing an Endeavour science device.');
   const command = commandFor(request.data);
   const fingerprint = fingerprintFor(uid, command);
   const db = getFirestore();

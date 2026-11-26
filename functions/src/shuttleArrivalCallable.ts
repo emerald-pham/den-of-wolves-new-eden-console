@@ -8,7 +8,7 @@ import {
   shuttleMovementConflictForCurrentState,
 } from './shuttleMovementConflict';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import {
   ROLE_OWNED_CRAFT_CATALOG,
   shuttleDockingsAreParked,
@@ -19,7 +19,7 @@ import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { fleetGroupRecord } from './fleetGroups';
 import { isResourceShipId } from './resources';
 import { ROLE_IDS, recommendedRoleIds } from './roleConfiguration';
-import { playerRecordMeets, requireSignedInUid } from './actor';
+import { playerRecordMeets } from './actor';
 import { parseShuttleControl } from './shuttleControl';
 import { parseShuttleArrivalVisitLog, completeShuttleArrival as applyShuttleArrival } from './shuttleArrival';
 import { parseShuttleTransitAuthority } from './shuttleTransit';
@@ -127,7 +127,7 @@ export function createCompleteShuttleArrivalCallable() {
   transitRequestId?: unknown;
   expectedControlRevision?: unknown;
   }>(async request => {
-  const uid = requireSignedInUid(request.auth, 'Sign in before completing shuttle arrival.');
+  const uid = commandCallerUid(request.auth, 'Sign in before completing shuttle arrival.');
   const raw = request.data;
   const allowed = new Set(['sessionId', 'shuttleId', 'transitRequestId', 'expectedControlRevision']);
   if (!isRecord(raw) || Object.keys(raw).some((key) => !allowed.has(key)) ||

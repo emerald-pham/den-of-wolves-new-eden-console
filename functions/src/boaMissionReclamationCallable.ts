@@ -1,7 +1,7 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import type { CommandFingerprint } from './commandIdempotency';
 import {
-  runCommandReceipt,
+  commandCallerUid, runCommandReceipt,
   type CommandReceiptTransaction,
   type CommandStepResult,
   type CommandWrite,
@@ -10,8 +10,7 @@ import { missionCardForCode } from './missionCards';
 import { laterCycleMissionOpportunityIds, missionOpportunityDocumentPath, missionStartDocumentPaths,
   parseStoredMissionOpportunity, type MissionOpportunityEligibility } from './missionEligibility';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
-import { requireSignedInUid } from './actor';
-import { isActiveSessionMember } from './actor';
+import { isActiveSessionMember, requireSignedInUid } from './actor';
 import { createBoaChoiceStore, type BoaChoiceTransaction } from './boaChoiceStore';
 import type {
   BoaMissionReclamationChoiceReply,
@@ -382,7 +381,7 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
 ) {
   const boaChoices = createBoaChoiceStore(dependencies.db);
   return async (request: BoaMissionReclamationCallableRequest): Promise<BoaMissionReclamationChoiceReply> => {
-    const actorUid = requireSignedInUid(request.auth, 'Sign in before using the Boa mission procedure.');
+    const actorUid = commandCallerUid(request.auth, 'Sign in before using the Boa mission procedure.');
     const command = parseChoiceCommand(request.data);
     const expectedFingerprint = fingerprint(actorUid, command);
     return dependencies.db.runTransaction(async (rawTransaction) => {

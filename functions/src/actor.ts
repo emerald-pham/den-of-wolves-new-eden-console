@@ -72,7 +72,8 @@ export type ActorDecision =
   | Readonly<{ admitted: true; uid: string }>
   | Readonly<{ admitted: false; denial: ActorDenial }>;
 
-function signedInUid(auth: { readonly uid?: unknown } | null | undefined): string | undefined {
+/** The signed-in uid a callable request carries, if any; it refuses nothing. */
+export function signedInUid(auth: { readonly uid?: unknown } | null | undefined): string | undefined {
   return typeof auth?.uid === 'string' && auth.uid.length > 0 ? auth.uid : undefined;
 }
 
