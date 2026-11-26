@@ -25,8 +25,20 @@ function CapacityWarning({ align }: { align: 'start' | 'end' }) {
   const open = hovered || focused || tapped;
   const tooltipRef = useRef<HTMLSpanElement>(null);
 
+  // Measured on opening, then again while open whenever the window resizes (a phone
+  // rotating) or the tooltip's own size changes (its rem width follows the text size).
   useLayoutEffect(() => {
-    if (open && tooltipRef.current) keepInsideViewport(tooltipRef.current);
+    const tooltip = tooltipRef.current;
+    if (!open || !tooltip) return undefined;
+    const remeasure = () => keepInsideViewport(tooltip);
+    remeasure();
+    window.addEventListener('resize', remeasure);
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(remeasure);
+    observer?.observe(tooltip);
+    return () => {
+      window.removeEventListener('resize', remeasure);
+      observer?.disconnect();
+    };
   }, [open]);
 
   return (
