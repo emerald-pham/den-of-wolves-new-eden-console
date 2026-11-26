@@ -145,6 +145,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Boa recycling': ['recycleWithBoa'],
   'Endeavour field upgrades': ['upgradeEndeavourFieldTargets'],
   'scout taxi transfer': ['sendScoutTaxiTransfer'],
+  'hosted maintenance reroll': ['rerollHostedShipMaintenance'],
 };
 
 describe('command-receipt module adoption', () => {
