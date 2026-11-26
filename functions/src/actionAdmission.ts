@@ -605,7 +605,7 @@ export const ACTION_ADMISSION = {
     wolfAttack: { exception: 'Requires the declared attack at its boarding step with restricted, ' +
       'unpaused airspace.' },
     revision: 'required',
-    revisionFields: ['expectedRevision'],
+    revisionFields: ['expectedRevision', 'expectedControlRevision'],
     callSite: 'By choice kind: commander needs the Wolf Commander replacement; relocation and ' +
       'Pallas reroll need current Pallas/Chepu custody (holder and control revision); AEGIS reroll ' +
       'needs the EO console aboard AEGIS with no replacement role; militia needs the Rosal Militia ' +

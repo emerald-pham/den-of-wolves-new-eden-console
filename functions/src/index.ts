@@ -33571,6 +33571,16 @@ export const commitWolfBoardingSpecialChoice = onCall<{
         revision: {
           get current() { return boardingSnapshot().inputs.revision; },
           stale: (): never => { throw staleChoice(); },
+          // A relocation, and no other choice kind, is bound to its shuttle's control revision.
+          ...(kind === 'relocation' ? { fields: { expectedControlRevision: {
+            expected: choice.expectedControlRevision,
+            get current() {
+              return boardingSnapshot().supportCraft.find(({ shuttleId }) => shuttleId === choice.craftId)?.controlRevision;
+            },
+            stale: (): never => {
+              throw commandError('failed-precondition', 'The current shuttle holder, host, or revision changed.', 'stale-revision');
+            },
+          } } } : {}),
         },
       },
       fingerprint,
@@ -33640,7 +33650,8 @@ export const commitWolfBoardingSpecialChoice = onCall<{
           }
           requireWolfBoardingSpecialPlayer(player, uid);
           const authority = snapshot.supportCraft.find(({ shuttleId }) => shuttleId === stage.craftId);
-          if (!authority || authority.holderUid !== uid || authority.controlRevision !== choice.expectedControlRevision) {
+          // The module compared the shuttle's control revision before this step.
+          if (!authority || authority.holderUid !== uid) {
             throw commandError('failed-precondition', 'The current shuttle holder, host, or revision changed.', 'stale-revision');
           }
           const activeRoleIds = sessionActiveRoleIds(session);
