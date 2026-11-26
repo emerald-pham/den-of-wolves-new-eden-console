@@ -208,6 +208,13 @@ export type CommandRevisionField<R> = Readonly<{
   current: unknown;
   /** The action's stale reply for this field, when it is not `revision.stale()`. */
   stale?(): R;
+  /**
+   * Compare this field right after the action's authorization, before the
+   * receipt is read, as an action that compared it in its own authorization
+   * always did: a retry is refused once it has moved, and it decides before
+   * the expected revision. Its stale reply is never stored.
+   */
+  beforeReceipt?: true;
 }>;
 
 export type CommandReceiptInput<R> = Readonly<{
@@ -433,11 +440,7 @@ function enforceDeclaredRevision<R>(
     throw new Error(`${admission.action} declares a ${row.revision} revision but supplied no current revision.`);
   }
   const { revision } = admission;
-  const fields = Object.entries(revision.fields ?? {});
-  const undeclared = fields.map(([field]) => field).filter((field) => !row.revisionFields.includes(field));
-  if (undeclared.length) {
-    throw new Error(`${admission.action} compares revision fields its row does not declare: ${undeclared.join(', ')}.`);
-  }
+  const fields = declaredRevisionFields(row, admission).filter(([, field]) => !field.beforeReceipt);
   const expected = revision.expected === undefined ? fingerprintExpected : revision.expected;
   const kind = revision.unstored ? 'stale-unstored' : 'stale';
   if (expected !== null || row.revision !== 'legacy-optional') {
@@ -449,6 +452,29 @@ function enforceDeclaredRevision<R>(
   const moved = fields.find(([, field]) => field.expected !== field.current)?.[1];
   if (!moved) return undefined;
   return { kind, reply: moved.stale ? moved.stale() : revision.stale() };
+}
+
+/** The action's further revision fields, each named by its row; an undeclared one fails closed. */
+function declaredRevisionFields<R>(
+  row: ActionAdmissionDeclaration,
+  admission: CommandAdmission<R>,
+): Array<readonly [string, CommandRevisionField<R>]> {
+  const fields = Object.entries(admission.revision?.fields ?? {});
+  const undeclared = fields.map(([field]) => field).filter((field) => !row.revisionFields.includes(field));
+  if (undeclared.length) {
+    throw new Error(`${admission.action} compares revision fields its row does not declare: ${undeclared.join(', ')}.`);
+  }
+  return fields;
+}
+
+/** The stale reply of a field compared before the receipt that has moved on; undefined when none has. */
+function staleBeforeReceipt<R>(row: ActionAdmissionDeclaration, admission: CommandAdmission<R>): R | undefined {
+  if (row.revision === 'not-applicable' || !admission.revision) return undefined;
+  const { revision } = admission;
+  const moved = declaredRevisionFields(row, admission)
+    .find(([, field]) => field.beforeReceipt && field.expected !== field.current)?.[1];
+  if (!moved) return undefined;
+  return moved.stale ? moved.stale() : revision.stale();
 }
 
 function conflict(message: string) {
@@ -540,6 +566,8 @@ export async function runCommandWithoutReceipt<R>(
 ): Promise<CommandReceiptOutcome<R>> {
   const { command, label } = input;
   const row = await admitCommand(input.admission, command.actorUid);
+  const movedBeforeReceipt = staleBeforeReceipt(row, input.admission);
+  if (movedBeforeReceipt !== undefined) return { outcome: 'stale', reply: movedBeforeReceipt };
   const attack = row.wolfAttack === 'allowed'
     ? undefined
     : await tx.get(db.doc(`sessions/${command.sessionId}/wolfAttackState/current`));
@@ -598,6 +626,9 @@ async function runEnvelope<R>(
   // Who may act is decided before the receipt, so a caller who lost admission
   // cannot read back an earlier reply either.
   const row = await admitCommand(input.admission, fingerprint.actorUid);
+  // A field compared before the receipt refuses a retry too, and stores nothing.
+  const movedBeforeReceipt = staleBeforeReceipt(row, input.admission);
+  if (movedBeforeReceipt !== undefined) return { outcome: 'stale', reply: movedBeforeReceipt };
   const bound = { ...fingerprint, sessionId };
   const receiptRef = db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
