@@ -45143,6 +45143,7 @@ export const recordPresidentActionCommand = onCall<{
       isReply: isPresidentWorkspaceStateResult,
       legacyRequestIds: { allowedPaths: [] },
       step: (): CommandStepResult<ReturnType<typeof presidentWorkspaceState>> => {
+    const writes = recordCommandWrites();
     if (!current) throw new Error('A President action passed its preconditions without its workspace.');
     if (data.kind === 'address' && current.entries.some(entry => entry.kind === 'address' && entry.cycle === sessionTurn(session.get('currentTurn')))) {
       throw commandError('failed-precondition', 'The President has already given this cycle’s fleet address.', 'conflict');
@@ -45157,18 +45158,18 @@ export const recordPresidentActionCommand = onCall<{
       cycle: sessionTurn(session.get('currentTurn')),
       recordedAt: serverTime,
     });
-    tx.update(sessionRef, {
+    writes.update(sessionRef, {
       presidentWorkspace: next,
       updatedAt: FieldValue.serverTimestamp(),
     });
-    writePressLogEvent(tx, data.sessionId, buildPresidentActionPressLogEntry({
+    writePressLogEvent(writes, data.sessionId, buildPresidentActionPressLogEntry({
       sourceId: `president-action:${data.requestId}`,
       actionKind: data.kind,
       text: data.text,
       cycle: sessionTurn(session.get('currentTurn')),
       recordedAt: serverTime,
     }));
-    tx.set(
+    writes.set(
       eventRef,
       buildPrivacySafeEventRecord({
         type: 'president-action',
@@ -45181,7 +45182,7 @@ export const recordPresidentActionCommand = onCall<{
         createdAt: FieldValue.serverTimestamp(),
       }),
     );
-    return { kind: 'commit', reply: next, writes: [] };
+    return { kind: 'commit', reply: next, writes: writes.writes };
       },
     });
     return reply;
@@ -45330,6 +45331,7 @@ export const recordPresidentialVisit = onCall<{
       isReply: (value): value is PresidentialVisitResult => isPresidentialVisitResult(value, data.sessionId),
       legacyRequestIds: { allowedPaths: [] },
       step: (): CommandStepResult<PresidentialVisitResult> => {
+    const writes = recordCommandWrites();
     if (!currentCapital || !turnState || unrestResult.kind === 'blocked') {
       throw new Error('A presidential visit passed its preconditions without its capital, turn or unrest change.');
     }
@@ -45353,7 +45355,7 @@ export const recordPresidentialVisit = onCall<{
       shipId: data.shipId, turn: turnState.currentTurn, unrest: unrestResult.amount,
       vesselRevision, politicalCapital: nextCapital,
     };
-    tx.update(sessionRef, {
+    writes.update(sessionRef, {
       politicalCapital: nextCapital,
       [`shipUnrest.${data.shipId}`]: unrestResult.amount,
       unrestAlerts,
@@ -45367,8 +45369,8 @@ export const recordPresidentialVisit = onCall<{
       politicalCapitalRevision: nextCapital.revision, politicalCapitalBalance: nextCapital.balance,
       vesselRevision, actorUid: uid, createdAt: FieldValue.serverTimestamp(),
     };
-    tx.set(auditRef, record);
-    tx.set(eventRef, buildPrivacySafeEventRecord({
+    writes.set(auditRef, record);
+    writes.set(eventRef, buildPrivacySafeEventRecord({
       type: 'presidential-visit',
       envelope: buildAuthoritativeEventEnvelope({
         sessionId: data.sessionId, actorUid: uid, actorRoleId: 'dione-president',
@@ -45383,7 +45385,7 @@ export const recordPresidentialVisit = onCall<{
       },
       createdAt: FieldValue.serverTimestamp(),
     }));
-    return { kind: 'commit', reply: result, writes: [] };
+    return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -46015,6 +46017,7 @@ export const updatePoliticalCapital = onCall<{
       isReply: isPoliticalCapitalStateResult,
       legacyRequestIds: { allowedPaths: [] },
       step: (): CommandStepResult<PoliticalCapitalState> => {
+    const writes = recordCommandWrites();
     if (!current) throw new Error('A political capital command passed its preconditions without its capital.');
     if (event.exists) rejectLegacyEventReplay('political capital');
     if (data.action === 'gain' && crisis.get('capitalGranted') === true) {
@@ -46040,14 +46043,14 @@ export const updatePoliticalCapital = onCall<{
         'conflict',
       );
     }
-    tx.update(sessionRef, { politicalCapital: next, updatedAt: FieldValue.serverTimestamp() });
+    writes.update(sessionRef, { politicalCapital: next, updatedAt: FieldValue.serverTimestamp() });
     if (data.action === 'gain') {
-      tx.update(outcomeRef, {
+      writes.update(outcomeRef, {
         capitalGranted: true,
         capitalGrantedAt: FieldValue.serverTimestamp(),
       });
     }
-    tx.set(eventRef, buildPrivacySafeEventRecord({
+    writes.set(eventRef, buildPrivacySafeEventRecord({
       type: 'political-capital',
       payload: {
         action: data.action, amount: 1, balance: next.balance, revision: next.revision,
@@ -46056,7 +46059,7 @@ export const updatePoliticalCapital = onCall<{
       },
       createdAt: FieldValue.serverTimestamp(),
     }));
-    return { kind: 'commit', reply: next, writes: [] };
+    return { kind: 'commit', reply: next, writes: writes.writes };
       },
     });
     return reply;
