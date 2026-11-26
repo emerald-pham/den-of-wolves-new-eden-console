@@ -660,6 +660,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Named role: single currently assigned Wolf Commander who already addressed the ' +
       'fleet this cycle; target ship must have exactly one current captain; no unresolved prior ' +
       'offer.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role as the single assigned Commander.',
   },
   dealPrivateInitialCards: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1523,6 +1525,8 @@ export const ACTION_ADMISSION = {
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'Active gameplay phase; offer must be ready for a facilitator ruling.',
+    handlerAuthorization: 'Before the receipt: a current amnesty offer must exist, so a retry is ' +
+      'refused once it is gone.',
   },
   recordZealotryResponse: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1829,6 +1833,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Console: must be the offer\'s target uid and currently Captain (Admiral for aegis) ' +
       'of the offered ship; pending replacement refused.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, a current offer ' +
+      'must exist, and the caller must be its target uid.',
     openQuestion: 'Escape state is not checked for the responding captain.',
   },
   resumeSession: {
