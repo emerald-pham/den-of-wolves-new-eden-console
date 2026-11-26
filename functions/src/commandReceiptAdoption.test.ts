@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ACTION_ADMISSION } from './actionAdmission';
 
 /**
  * #479: an action that runs through the command-receipt module has its declared
@@ -28,6 +29,27 @@ function moduleCallables(): ReadonlyArray<readonly [string, string]> {
     .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const);
 }
 
+/**
+ * #482: session, seat, setup and facilitator actions moved onto the module, one
+ * family at a time. Each must be declared, run the module, and keep none of the
+ * hand-written receipt, replay, legacy request-id or facilitator checks.
+ */
+const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
+  casting: ['setShipPreference', 'assignRole', 'releaseRole'],
+};
+
+const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
+  ['receipt reference', /\bcommandReceiptRef\(/],
+  ['receipt replay', /\breplayBoundCommand\(|\bvesselActionReceiptReply\(/],
+  ['legacy request-id check', /\brejectForeignLegacyM1Command(BeforeReplay)?\(|\brejectLegacyEventReplay\(/],
+  ['facilitator instance check', /\brequireFacilitatorInstance\(/],
+];
+
+function callableBlock(name: string): string | undefined {
+  const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
+  return source.split(/\n(?=export const )/).find((block) => block.startsWith(`export const ${name} `));
+}
+
 describe('command-receipt module adoption', () => {
   it('finds the actions that run through the command-receipt module', () => {
     // Guards the scan itself: an empty list would make the next test vacuous.
@@ -38,6 +60,21 @@ describe('command-receipt module adoption', () => {
     const offenders = moduleCallables().flatMap(([name, block]) => INLINE_ADMISSION_CHECK
       .filter(([, pattern]) => pattern.test(block))
       .map(([check]) => `${name}: ${check}`));
+    expect(offenders).toEqual([]);
+  });
+
+  it.each(Object.entries(MOVED_TO_MODULE))('the %s family runs only through the module', (_family, names) => {
+    const offenders = names.flatMap((name) => {
+      const block = callableBlock(name);
+      if (!block) return [`${name}: not exported`];
+      return [
+        ...(name in ACTION_ADMISSION ? [] : [`${name}: no admission row`]),
+        ...(/\brunCommandReceipt\(/.test(block) ? [] : [`${name}: does not run the module`]),
+        ...[...HAND_WRITTEN_ENVELOPE, ...INLINE_ADMISSION_CHECK]
+          .filter(([, pattern]) => pattern.test(block))
+          .map(([check]) => `${name}: ${check}`),
+      ];
+    });
     expect(offenders).toEqual([]);
   });
 });
