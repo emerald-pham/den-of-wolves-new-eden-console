@@ -120,6 +120,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'requestShuttleDeparture', 'beginShuttleTransit', 'evacuateShuttleSurvivorsCommand',
   ],
   'known-system sharing': ['shareKnownSystemDetails'],
+  'scout requests': ['requestScout'],
   'destroyed-ship escape and fleet red alert': ['fleeDestroyedShip', 'setFleetRedAlert'],
   'shuttle retarget': ['retargetShuttleTransit'],
   'small-ship repair drones': ['repairWarriorWithDrones', 'repairGorgoneionWithDrones'],
