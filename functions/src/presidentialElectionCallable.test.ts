@@ -417,7 +417,20 @@ it('checks current membership before ballot replay and preserves a valid retry a
 
   session.turnState = { ...(session.turnState as Fields), phase: 'team' };
 
+  // A voter whose ship was destroyed after the ballot committed cannot read it back either.
   const player = mock.documents.get('sessions/s1/players/u2')!;
+  player.escapeState = { status: 'fled', shipId: 'dione', destructionEventId: 'damage-destroyed-dione', revision: 4 };
+  const beforeEscapingReplay = JSON.stringify([...mock.documents]);
+  mock.set.mockClear();
+  mock.update.mockClear();
+  await expect(castPresidentialBallot.run(request(ballot, 'u2'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Only a current connected player may submit a ballot.',
+  });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(beforeEscapingReplay);
+  delete player.escapeState;
+
   player.connected = false;
   player.kickedAt = 'revoked';
   mock.set.mockClear();
