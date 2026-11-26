@@ -356,6 +356,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Holder of both the shuttle control and the pending departure, in its fleet group; ' +
       'craft not committed to a mission; expectedDepartureRequestId and expectedCycle also ' +
       'compared.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the SNN Press ' +
+      'shuttle while Press is disabled.',
   },
   buildEndeavourScienceDevice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -806,6 +808,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Current shuttle holder in a fleet group containing the docked source; Coordination ' +
       'phase and expectedCycle; refused while a survivor alert is open on the source or destination ' +
       'ship.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused.',
   },
   exchangeAegisFighterWings: {
     actor: [
@@ -1168,6 +1171,9 @@ export const ACTION_ADMISSION = {
     openQuestion: 'Role is not checked on the non-GM path, so the escape/replacement refusal only ' +
       'applies while role is player; a non-gm, non-player record holding a ship console role would ' +
       'bypass it.',
+    handlerAuthorization: 'Before the receipt: a non-facilitator needs a configured active role aboard ' +
+      'the named ship that its replacement still allows, with no pending replacement (a mutinous ship ' +
+      'may still jump); a GM needs the scoped GM ship console write grant for that ship.',
   },
   jumpSmallShip: {
     actor: [
@@ -1298,7 +1304,8 @@ export const ACTION_ADMISSION = {
       'caller; demotes to player only when the caller is active and has no other instance.',
   },
   moveShipToLocation: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'holds',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -1743,6 +1750,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Current shuttle holder in its fleet group; craft not committed to an away mission; ' +
       'SNN Press shuttle refused when Press is disabled; open airspace or Press access; ' +
       'expectedCycle also compared.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the SNN Press ' +
+      'shuttle while Press is disabled.',
   },
   rerollHostedShipMaintenance: {
     actor: [
@@ -2163,6 +2172,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Player must operate the AEGIS Admiral console via requireConsoleAuthority (another ' +
       'AEGIS role may operate it when the crew is not fully connected); GM path needs a scoped ' +
       'AEGIS write grant; raising has a 10-minute cooldown; requestId is optional.',
+    handlerAuthorization: 'Before the receipt: a player must operate the Admiral console under ' +
+      'requireConsoleAuthority (pending replacement, mutinous AEGIS, replacement and crew rules); a GM ' +
+      'needs the scoped AEGIS write grant.',
   },
   setGmControlsLocked: {
     actor: [['active-player', 'verified-facilitator']],
@@ -2211,6 +2223,9 @@ export const ACTION_ADMISSION = {
       'pending replacement refused; active gameplay phase.',
     openQuestion: 'Role is not checked on the non-GM path, so the escape/replacement refusal only ' +
       'applies while role is player.',
+    handlerAuthorization: 'Before the receipt: a non-facilitator needs a configured active role aboard ' +
+      'the named ship that its replacement still allows, with no pending replacement and the ship not ' +
+      'in mutiny; a GM needs the scoped GM ship console write grant for that ship.',
   },
   setShipPreference: {
     actor: [['active-player']],
@@ -2257,6 +2272,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedNavigationRevision'],
     callSite: 'Pending replacement refused; caller\'s ship must be in the expected current fleet ' +
       'group and the coordinate known to it.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the sender must ' +
+      'still be in the expected fleet group with its ship in that group.',
   },
   stageWolfAttackPreparation: {
     actor: [['active-player', 'verified-facilitator']],
