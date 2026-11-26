@@ -295,7 +295,8 @@ it('restores the current-turn ATC baseline after the last Press dispatch is dism
   mock.turnPhase = {
     turn: 1,
     teamPhaseEndsAt: '2026-09-06T12:10:00.000Z',
-    openAirspaceEndsAt: '2026-09-06T12:30:00.000Z',
+    // The open window must still be running at the real test clock.
+    openAirspaceEndsAt: '2099-09-06T12:30:00.000Z',
     airspace: { state: 'lifted', tickerActive: false, pressAccess: false },
   };
   mock.fleetTicker = {
