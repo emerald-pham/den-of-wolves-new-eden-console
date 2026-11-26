@@ -12114,7 +12114,15 @@ export const setReplacementEligibility = onCall<{
             throw commandError('failed-precondition', 'Only a player record can receive replacement eligibility.', 'conflict');
           }
         },
-        revision: { current: currentRevision, stale },
+        revision: {
+          current: currentRevision, stale,
+          fields: {
+            expectedSetupRevision: {
+              expected: decision.expectedSetupRevision,
+              get current() { return setupRevision(authority.session); },
+            },
+          },
+        },
       },
       fingerprint,
       label: 'replacement eligibility',
@@ -12123,7 +12131,6 @@ export const setReplacementEligibility = onCall<{
         isReplayableReplacementMutationResult(value, decision.sessionId),
       replayed: (stored, storedAt) => replayedReplacementMutation(stored, storedAt, uid, 'replacement eligibility'),
       step: (): CommandStepResult<ReplacementMutationResult> => {
-    if (setupRevision(authority.session) !== decision.expectedSetupRevision) return { kind: 'stale', reply: stale() };
         const writes = recordCommandWrites();
         const result = {
           status: 'committed' as const, sessionId: decision.sessionId,
@@ -12228,7 +12235,6 @@ export const assignReplacementRole = onCall<{
       tx.get(targetSecretRef),
     ]);
     const currentRevision = replacementRevision(eligibility);
-    const setupStale = setupRevision(authority.session) !== assignment.expectedSetupRevision;
     const stale = (): ReplacementMutationResult => ({
       status: 'stale', sessionId: assignment.sessionId,
       targetUid: assignment.targetUid, revision: currentRevision,
@@ -12243,14 +12249,21 @@ export const assignReplacementRole = onCall<{
         actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => requireActiveGameplayPhase(authority.session),
+        // A changed setup stores the stale reply first; otherwise the role and
+        // target checks come before the eligibility refusal, as they always have.
         revision: {
-          current: currentRevision,
-          // A changed setup stores the stale reply first; otherwise the role and
-          // target checks come before the eligibility refusal, as they always have.
-          stale: () => {
-            if (setupStale) return stale();
-            requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
-            throw noLiveEligibility();
+          expected: assignment.expectedSetupRevision,
+          get current() { return setupRevision(authority.session); },
+          stale,
+          fields: {
+            expectedRevision: {
+              expected: assignment.expectedRevision,
+              current: currentRevision,
+              stale: () => {
+                requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
+                throw noLiveEligibility();
+              },
+            },
           },
         },
       },
@@ -12261,7 +12274,6 @@ export const assignReplacementRole = onCall<{
         isReplayableReplacementMutationResult(value, assignment.sessionId),
       replayed: (stored, storedAt) => replayedReplacementMutation(stored, storedAt, uid, 'replacement assignment'),
       step: async (): Promise<CommandStepResult<ReplacementMutationResult>> => {
-    if (setupStale) return { kind: 'stale', reply: stale() };
     const { role, activeVesselIds } = requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
     if (eligibility.get('eligible') !== true) throw noLiveEligibility();
         const writes = recordCommandWrites();
@@ -13345,6 +13357,9 @@ export const resolveArrestCaseDisposition = onCall<{
       stored.targetUid === command.targetUid && stored.status === 'pending-resolution' && stored.outcome === 'arrested' &&
       Number.isSafeInteger(deadlineCycle) && (deadlineCycle as number) >= 2 &&
       Number.isSafeInteger(caseRevision) && (caseRevision as number) < Number.MAX_SAFE_INTEGER ? stored : undefined;
+    const staleCycleOrSetup = (): never => {
+      throw commandError('failed-precondition', 'The current cycle or setup changed; refresh the prisoner case.', 'stale-revision');
+    };
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'resolveArrestCaseDisposition',
@@ -13353,15 +13368,24 @@ export const resolveArrestCaseDisposition = onCall<{
         preconditions: () => {
           if (audit.exists) rejectLegacyEventReplay('arrest-case disposition');
           requireActiveGameplayPhase(authority.session);
-          if (currentTurn !== command.expectedCycle || setupRevisionBefore !== command.expectedSetupRevision) {
-            throw commandError('failed-precondition', 'The current cycle or setup changed; refresh the prisoner case.', 'stale-revision');
-          }
         },
+        // The cycle and setup are compared before the case revision, as they always were.
         revision: {
-          // A case that is not pending has no revision this disposition can match.
-          current: pendingCase ? caseRevision as number : -1,
-          stale: () => {
-            throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
+          expected: command.expectedCycle,
+          current: currentTurn,
+          stale: staleCycleOrSetup,
+          fields: {
+            expectedSetupRevision: {
+              expected: command.expectedSetupRevision, current: setupRevisionBefore, stale: staleCycleOrSetup,
+            },
+            expectedRevision: {
+              expected: command.expectedRevision,
+              // A case that is not pending has no revision this disposition can match.
+              current: pendingCase ? caseRevision as number : -1,
+              stale: () => {
+                throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
+              },
+            },
           },
         },
       },
@@ -15513,6 +15537,11 @@ export const setDiseaseQuarantine = onCall<{
       'The quarantine policy changed. Refresh before trying again.',
       'stale-revision',
     );
+    const outbreakRequired = () => commandError(
+      'failed-precondition',
+      'A delivered current Disease Outbreak is required to change quarantine.',
+      'conflict',
+    );
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'setDiseaseQuarantine',
@@ -15523,19 +15552,27 @@ export const setDiseaseQuarantine = onCall<{
           if (!crisis.exists || crisis.get('type') !== 'crisis-state' ||
               crisis.get('crisisKind') !== 'disease-outbreak' ||
               !isCrisisState(crisisState) || crisisState === 'draft' || crisisState === 'closed' ||
-              typeof crisisId !== 'string' || crisisId.length === 0 ||
-              crisisRevision !== data.expectedCrisisRevision || !outbreak) {
-            throw commandError(
-              'failed-precondition',
-              'A delivered current Disease Outbreak is required to change quarantine.',
-              'conflict',
-            );
+              typeof crisisId !== 'string' || crisisId.length === 0 || !outbreak) {
+            throw outbreakRequired();
           }
           if (stored !== undefined && !existing) {
             throw commandError('failed-precondition', 'The quarantine docking state is malformed.', 'conflict');
           }
         },
-        revision: { current: existing?.revision ?? 0, stale: () => { throw policyChanged(); } },
+        // The delivered crisis revision is compared first, then the quarantine revision.
+        revision: {
+          expected: data.expectedCrisisRevision,
+          // A malformed stored crisis revision matches no expected revision.
+          current: Number.isSafeInteger(crisisRevision) ? crisisRevision as number : -1,
+          stale: () => { throw outbreakRequired(); },
+          fields: {
+            expectedQuarantineRevision: {
+              expected: data.expectedQuarantineRevision,
+              current: existing?.revision ?? 0,
+              stale: () => { throw policyChanged(); },
+            },
+          },
+        },
       },
       fingerprint,
       label: 'disease quarantine',
@@ -15978,6 +16015,8 @@ export const recordApproachingVesselResponse = onCall<{
       tx.get(crisisRef), tx.get(responseRef), tx.get(reportRef),
     ]);
     const crisisRevision = crisisSnapshot.get('revision');
+    const prior = currentResponseSnapshot.exists
+      ? parseStoredApproachingVesselResponse(currentResponseSnapshot.data()) : null;
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'recordApproachingVesselResponse',
@@ -15997,6 +16036,15 @@ export const recordApproachingVesselResponse = onCall<{
           stale: () => {
             throw commandError('failed-precondition', 'The Approaching Vessel crisis changed. Refresh before recording this response.', 'stale-revision');
           },
+          fields: {
+            expectedResponseRevision: {
+              expected: decision.expectedResponseRevision,
+              current: prior?.revision ?? 0,
+              stale: () => {
+                throw commandError('failed-precondition', 'The facilitator response changed. Refresh and review the recorded decision.', 'stale-revision');
+              },
+            },
+          },
         },
       },
       fingerprint,
@@ -16010,15 +16058,10 @@ export const recordApproachingVesselResponse = onCall<{
             reportSnapshot.get('crisisId') !== decision.crisisId || reportSnapshot.get('crisisKind') !== 'approaching-vessel') {
           throw commandError('failed-precondition', 'The member crisis report is unavailable; refresh before recording this response.', 'conflict');
         }
-        const prior = currentResponseSnapshot.exists
-          ? parseStoredApproachingVesselResponse(currentResponseSnapshot.data()) : null;
         if (currentResponseSnapshot.exists && (!prior || prior.sessionId !== decision.sessionId || prior.crisisId !== decision.crisisId)) {
           throw commandError('failed-precondition', 'The current Approaching Vessel response is malformed; refresh before retrying.', 'malformed-input');
         }
         const priorRevision = prior?.revision ?? 0;
-        if (priorRevision !== decision.expectedResponseRevision) {
-          throw commandError('failed-precondition', 'The facilitator response changed. Refresh and review the recorded decision.', 'stale-revision');
-        }
         const revision = priorRevision + 1;
         const stored: StoredApproachingVesselResponse = {
           type: 'approaching-vessel-response', sessionId: decision.sessionId, crisisId: decision.crisisId,
@@ -45205,8 +45248,6 @@ export const recordPresidentialVisit = onCall<{
         action: 'recordPresidentialVisit',
         ...presidentOfficeAdmission(tx, data.sessionId, uid, actor, data.instanceId,
           'Only the active Dione President may make a presidential visit.'),
-        // The vessel revision is the second revision this visit names; it keeps
-        // today's refusal here, before the declared capital revision.
         preconditions: () => {
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     if (event.exists || audit.exists) rejectLegacyEventReplay('presidential visit');
@@ -45217,9 +45258,6 @@ export const recordPresidentialVisit = onCall<{
     }
     if (!activeVesselIdsForSession(session).includes(data.shipId)) {
       throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
-    }
-    if (currentVesselRevision !== data.expectedVesselRevision) {
-      throw commandError('failed-precondition', 'That ship changed. Refresh before recording the visit.', 'stale-revision');
     }
     if (currentUnrest <= 0) {
       throw commandError('failed-precondition', 'This ship has no unrest to reduce.', 'conflict');
@@ -45235,6 +45273,16 @@ export const recordPresidentialVisit = onCall<{
           current: currentCapital?.revision ?? -1,
           stale: () => {
             throw commandError('failed-precondition', 'Political capital changed. Wait for the live update and try again.', 'stale-revision');
+          },
+          // The vessel revision is the second revision this visit names.
+          fields: {
+            expectedVesselRevision: {
+              expected: data.expectedVesselRevision,
+              current: currentVesselRevision,
+              stale: () => {
+                throw commandError('failed-precondition', 'That ship changed. Refresh before recording the visit.', 'stale-revision');
+              },
+            },
           },
         },
       },
@@ -45870,13 +45918,16 @@ export const updatePoliticalCapital = onCall<{
     } catch {
       current = undefined;
     }
+    const crisisOutcomeChanged = () => commandError(
+      'failed-precondition',
+      'The resolved crisis outcome changed. Refresh before updating political capital.',
+      'stale-revision',
+    );
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'updatePoliticalCapital',
         ...presidentOfficeAdmission(tx, data.sessionId, uid, actor, data.instanceId,
           'Only the active Dione President may update political capital.'),
-        // crisisRevision is the second revision this command names; it keeps
-        // today's refusal here, before the declared capital revision.
         preconditions: () => {
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     if (session.get('phase') === 'closed') {
@@ -45889,14 +45940,9 @@ export const updatePoliticalCapital = onCall<{
     requireTurnOneForGameplay(session);
     if (!crisis.exists || crisis.get('type') !== 'crisis-outcome' ||
         crisis.get('sessionId') !== data.sessionId || crisis.get('crisisId') !== data.crisisId ||
-        crisis.get('revision') !== data.crisisRevision ||
         typeof crisis.get('capitalGranted') !== 'boolean' ||
         typeof crisis.get('title') !== 'string' || !crisis.get('title') || crisis.get('title').length > 160) {
-      throw commandError(
-        'failed-precondition',
-        'The resolved crisis outcome changed. Refresh before updating political capital.',
-        'stale-revision',
-      );
+      throw crisisOutcomeChanged();
     }
     if (!current) {
       throw commandError(
@@ -45906,10 +45952,19 @@ export const updatePoliticalCapital = onCall<{
       );
     }
         },
+        // The crisis outcome revision is compared first, as it always was.
         revision: {
-          current: current?.revision ?? -1,
-          stale: () => {
-            throw commandError('failed-precondition', 'Political capital changed. Wait for the live update and try again.', 'stale-revision');
+          expected: data.crisisRevision,
+          current: Number.isSafeInteger(crisis.get('revision')) ? crisis.get('revision') as number : -1,
+          stale: () => { throw crisisOutcomeChanged(); },
+          fields: {
+            expectedRevision: {
+              expected: data.expectedRevision,
+              current: current?.revision ?? -1,
+              stale: () => {
+                throw commandError('failed-precondition', 'Political capital changed. Wait for the live update and try again.', 'stale-revision');
+              },
+            },
           },
         },
       },

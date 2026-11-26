@@ -1925,8 +1925,8 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedRevision', 'expectedSetupRevision'],
-    callSite: 'Also requires expectedCycle to equal the current turn.',
+    revisionFields: ['expectedCycle', 'expectedSetupRevision', 'expectedRevision'],
+    callSite: 'The cycle and setup revision are compared before the case revision.',
   },
   resolveArrestPosse: {
     actor: [['active-player', 'verified-facilitator']],
