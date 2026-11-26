@@ -253,8 +253,8 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
-    callSite: 'GM-only via requireShipCounterAuthority gmOnly=true; instanceId required by ' +
-      'request guard; no scoped GM ship write grant.',
+    callSite: 'GM-only through the declared facilitator path; instanceId required by the ' +
+      'request guard; the ship must be active in the session; no scoped GM ship write grant.',
   },
   applyWolfCommanderRangeTargetAdjustment: {
     actor: [['active-player', 'player-role']],
@@ -783,8 +783,8 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
-    callSite: 'GM-only via requireShipCounterAuthority gmOnly=true; instanceId required by ' +
-      'request guard; no scoped GM ship write grant.',
+    callSite: 'GM-only through the declared facilitator path; instanceId required by the ' +
+      'request guard; the ship must be active in the session; no scoped GM ship write grant.',
   },
   dockVoyage33: {
     actor: [
@@ -1873,7 +1873,9 @@ export const ACTION_ADMISSION = {
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedEligibilityRevision'],
-    callSite: 'Facilitator-only via requireFacilitatorInstance; expectedEligibilityRevision is ' +
+    callSite: 'Facilitator-only through the declared facilitator path; the revision compared is ' +
+      'the recovery mode\'s own (small craft or Voyage 33-0 cycle revision, else the ship\'s ' +
+      'vessel revision); expectedEligibilityRevision is ' +
       'required only for replacement-transfer mode and must be absent otherwise; new captain must ' +
       'be an active non-escaping player with no replacement role.',
   },
