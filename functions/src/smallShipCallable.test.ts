@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { emptySmallShipState } from './smallShip';
 import { navigationStateDocumentPath } from './navigationProjection';
@@ -26,7 +26,7 @@ vi.mock('firebase-admin/firestore', () => ({
   Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
 }));
 
-import { runSmallShipMaintenance, runVulcanAdditionalLabour, setSmallShipDocking } from './index';
+import { jumpSmallShip, runSmallShipMaintenance, runVulcanAdditionalLabour, setSmallShipDocking } from './index';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
   return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
@@ -91,6 +91,34 @@ beforeEach(() => {
       return snapshot({ uid: mock.owner, connected: mock.connected, lastSeenAt: new Date() });
     }
     return snapshot(mock.session);
+  });
+});
+
+describe('jumpSmallShip admission through the main file\'s Captain authority (#481)', () => {
+  // The row declares no actor path ([[]]), so the Captain authority index.ts
+  // injects is the whole admission; it must refuse before any receipt is read.
+  const jump = {
+    sessionId: 's1', smallShipId: 'gorgoneion', hostShipId: 'aegis', instanceId: 'gm1',
+    destination: '5143', expectedOrigin: '0000', requestId: 'jump-1', expectedMovementRevision: 0,
+    expectedDockingRevision: 1, expectedCycleRevision: 8,
+  };
+  const receiptReads = () => mock.get.mock.calls.filter(([path]) => String(path).includes('/commandReceipts/'));
+
+  it('refuses a verified GM, who may not jump the craft, before any receipt is read', async () => {
+    await expect(jumpSmallShip.run(request(jump))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the entitled small-craft Captain may jump this vessel.',
+    });
+    expect(receiptReads()).toEqual([]);
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a player who is not the craft\'s Captain before any receipt is read', async () => {
+    mock.role = 'player';
+    await expect(jumpSmallShip.run(request({ ...jump, instanceId: undefined }))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'The active Gorgoneion Captain replacement role is required.',
+    });
+    expect(receiptReads()).toEqual([]);
+    expect(mock.set).not.toHaveBeenCalled(); expect(mock.update).not.toHaveBeenCalled();
   });
 });
 

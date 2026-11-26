@@ -82,7 +82,7 @@ function actionWithHandlerAuthorization(): DeclaredActionName {
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
     // This case supplies no Wolf-attack predicate, so it needs a row without its own attack rule.
-    return row.handlerAuthorization !== undefined && holdKind(row) !== 'exception' &&
+    return row.handlerAuthorization !== undefined && holdKind(row) !== 'exception' && !checksActorAfterReceipt(row) &&
       row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
   });
   if (!found) throw new Error('No declared action records authorization its actor paths cannot express.');
@@ -95,7 +95,31 @@ function actionWithHandlerAuthorization(): DeclaredActionName {
  * the case that covers that rule picks one.
  */
 function modelledByGenericCases(name: DeclaredActionName): boolean {
-  return !('handlerAuthorization' in ACTION_ADMISSION[name]);
+  return !('handlerAuthorization' in ACTION_ADMISSION[name]) && !checksActorAfterReceipt(ACTION_ADMISSION[name]);
+}
+
+/**
+ * #469: a row whose actor rule runs after the receipt needs the action's own
+ * after-receipt authorization, which only the cases that cover it model.
+ */
+function checksActorAfterReceipt(row: ActionAdmissionDeclaration): boolean {
+  return (row as { actorAfterReceipt?: unknown }).actorAfterReceipt !== undefined;
+}
+
+/**
+ * #469: the first declared player action whose row says its actor rule runs
+ * after the receipt, with a pass-through authorize when its row also records
+ * handler authorization. A Wolf attack holds it, with no attack rule of its own.
+ */
+function actionWithActorAfterReceipt(): Readonly<{ action: DeclaredActionName; authorize?: () => void }> {
+  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
+  const found = names.find((name) => {
+    const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
+    return checksActorAfterReceipt(row) && holdKind(row) === 'holds' && row.revision === 'required' &&
+      row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
+  });
+  if (!found) throw new Error('No declared action checks its actor after the receipt.');
+  return 'handlerAuthorization' in ACTION_ADMISSION[found] ? { action: found, authorize: () => undefined } : { action: found };
 }
 
 /** The first declared action whose actor paths are exactly these. */
@@ -179,7 +203,7 @@ function actionWith(hold: HoldKind, revision: RevisionRule): Readonly<{
   const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
-    return holdKind(row) === hold && row.revision === revision &&
+    return holdKind(row) === hold && row.revision === revision && !checksActorAfterReceipt(row) &&
       row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
   });
   if (!found) throw new Error(`No declared player action has hold ${hold} and revision ${revision}.`);
@@ -199,7 +223,7 @@ function actionWithSecondRevisionField(): Readonly<{
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
     return holdKind(row) === 'allowed' && row.revision === 'required' && row.revisionFields.length > 1 &&
-      row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
+      !checksActorAfterReceipt(row) && row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
   });
   if (!found) throw new Error('No declared player action names more than one revision field.');
   const field = ACTION_ADMISSION[found].revisionFields[1]!;
@@ -245,6 +269,8 @@ type Advance = Readonly<{
   preconditions?: () => void;
   /** Authorization the action's row cannot express, run before the receipt. */
   authorize?: () => void;
+  /** #469: the action's actor rule that runs after the receipt, before its step. */
+  authorizeAfterReceipt?: () => void;
   /** #482: the step also deletes the marker document. */
   clearMarker?: boolean;
   /** #482: the step also merges a note into the marker document. */
@@ -398,6 +424,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
           ...(options.preconditions ? { preconditions: options.preconditions } : {}),
           ...(options.authorize ? { authorize: options.authorize } : {}),
+          ...(options.authorizeAfterReceipt ? { authorizeAfterReceipt: options.authorizeAfterReceipt } : {}),
         },
         createdAt: h.serverTimestamp(),
         isReply: isCounterReply,
@@ -804,7 +831,9 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
 
     // #480: an older client may still send a command with no request id; it gets
     // the same admission, hold and revision rule, and no receipt or audit.
-    function advanceWithoutReceipt(options: Pick<Advance, 'actor' | 'expectedRevision' | 'action' | 'authorize'> = {}) {
+    function advanceWithoutReceipt(
+      options: Pick<Advance, 'actor' | 'expectedRevision' | 'action' | 'authorize' | 'authorizeAfterReceipt'> = {},
+    ) {
       return h.run(async (tx) => {
         const sessionRef = h.db.doc(paths().session);
         const current = await tx.get(sessionRef);
@@ -817,6 +846,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
             actor: options.actor ?? caller(),
             revision: { current: revision, stale: () => ({ ...base, status: 'stale', counter, revision }) },
             ...(options.authorize ? { authorize: options.authorize } : {}),
+            ...(options.authorizeAfterReceipt ? { authorizeAfterReceipt: options.authorizeAfterReceipt } : {}),
           },
           command: {
             sessionId: h.sessionId, actorUid: 'u1',
@@ -1452,6 +1482,67 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       stepRuns = 0;
       await expect(advance({ action, authorize: refused })).rejects.toThrow('Only the session owner may do this.');
       expect(stepRuns).toBe(0);
+    });
+
+    // #469: an actor rule a row declares to run after the receipt. An exact
+    // retry replays before it, as these actions always did, so a former holder
+    // still reads back their own command; a new command is refused by it with
+    // the action's own code and wording.
+    const notHolder = Object.assign(new Error('Only the current holder may advance this counter.'), {
+      code: 'failed-precondition', details: { commandError: 'conflict' },
+    });
+    const refuseNotHolder = () => { throw notHolder; };
+
+    it('an action whose row checks its actor after the receipt must supply that check, and no other action may', async () => {
+      const picked = actionWithActorAfterReceipt();
+      await expect(advance(picked)).rejects.toThrow(/authorizeAfterReceipt/);
+      await expect(advance({ authorizeAfterReceipt: () => undefined })).rejects.toThrow(/actorAfterReceipt/);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    it('an after-receipt actor rule refuses a new command with its own error before the step, writing nothing', async () => {
+      await expect(advance({ ...actionWithActorAfterReceipt(), authorizeAfterReceipt: refuseNotHolder }))
+        .rejects.toBe(notHolder);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    it('an exact retry replays its stored reply before the after-receipt actor rule', async () => {
+      const picked = actionWithActorAfterReceipt();
+      await expect(advance({ ...picked, authorizeAfterReceipt: () => undefined }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+      stepRuns = 0;
+      await expect(advance({ ...picked, authorizeAfterReceipt: refuseNotHolder }))
+        .resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('an after-receipt actor rule runs after the call-site preconditions and hold, and before the revision rule', async () => {
+      const picked = actionWithActorAfterReceipt();
+      const closed = () => { throw new Error('The counter window is closed.'); };
+      await expect(advance({ ...picked, preconditions: closed, authorizeAfterReceipt: refuseNotHolder }))
+        .rejects.toThrow('The counter window is closed.');
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+      await expect(advance({ ...picked, authorizeAfterReceipt: refuseNotHolder }))
+        .rejects.toMatchObject({ details: { admissionDenial: 'wolf-attack-hold' } });
+      await h.remove(paths().attack);
+      // A caller the rule refuses is never shown, or stored, a stale reply carrying current state.
+      await expect(advance({ ...picked, expectedRevision: 4, authorizeAfterReceipt: refuseNotHolder }))
+        .rejects.toBe(notHolder);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    it('an after-receipt actor rule refuses a command with no request id and a preflight that checks a new command', async () => {
+      const picked = actionWithActorAfterReceipt();
+      await expect(advanceWithoutReceipt({ ...picked, authorizeAfterReceipt: refuseNotHolder })).rejects.toBe(notHolder);
+      await expect(advance({ ...picked, preflight: true, checkNew: true, authorizeAfterReceipt: refuseNotHolder }))
+        .rejects.toBe(notHolder);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
     });
   });
 }

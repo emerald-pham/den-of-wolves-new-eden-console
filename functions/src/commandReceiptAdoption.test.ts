@@ -62,34 +62,41 @@ const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
 
 /**
  * #483 (spec review 2, a1): module actions whose declared row admits the caller
- * without the holder or actor check the action needs, which instead runs in
- * `preconditions` or the domain step, after the receipt is read. An exact retry
- * therefore replays before that check (a former holder still reads back their
- * command), while a new command is refused there with its original code. Each
- * is an open gap until its check moves into the row or `authorize`; the list
- * may only shrink.
+ * without the holder or actor check the action needs, which instead runs by
+ * hand in `preconditions` or the domain step. #469: none is left; each such
+ * rule is declared in its row (`actorAfterReceipt`) and run by the module after
+ * the receipt (the admission's `authorizeAfterReceipt`), so the list is empty
+ * and may not grow.
  */
-const ACTOR_CHECKED_AFTER_RECEIPT: Readonly<Record<string, string>> = {
-  requestShuttleDeparture: 'shuttle holder, in the domain step',
-  beginShuttleTransit: 'shuttle and departure holder, in the domain step',
-  evacuateShuttleSurvivorsCommand: 'shuttle holder, in the domain step',
-  retargetShuttleTransit: 'transit and shuttle holder, in the domain step',
-  completeShuttleArrival: 'transit holder, in the arrival step',
-  transferShuttleCargoCommand: 'shuttle holder, in the transfer assessment',
-  rechargeHostConsoleFromShuttle: 'shuttle holder, in the recharge assessment and on replay',
-  repairConsolesFromBlacksmith: 'Engineer console and Blacksmith holder, in the repair assessment',
-  repairConsolesFromChacau: 'Engineer console and Chacau holder, in the repair assessment',
-  recycleWithBoa: 'Capybara Recycler and Boa holder, in the recycling assessment',
-  upgradeEndeavourFieldTargets: 'Scientist and Endeavour holder, in the upgrade assessment',
-  sendScoutTaxiTransfer: 'taxi owner and holder, in the taxi plan',
-  sendScoutTaxiCourier: 'taxi owner and holder, in the courier plan, which a replay re-runs',
-  chooseBoaMissionReclamationOpportunity: 'every actor check (row `[[]]`): Recycler and Boa holder, in preconditions',
-  submitWolfHomingBeacon: 'Wolf authority (loyalty, cover role, escape), in the step',
-  submitWolfIntelligence: 'Wolf authority (loyalty, cover role, escape), in the step',
-  submitWolfSupplySabotage: 'Wolf authority (loyalty, cover role, escape), in the step',
-  commitPdfFighterAceCombat: 'unique current Ace, escape included, in the step',
-  discardPrivateMissionCard: 'recorded mission participant, in the step',
-};
+const ACTOR_CHECKED_AFTER_RECEIPT: Readonly<Record<string, string>> = {};
+
+/**
+ * #469: the actions whose actor rule runs after the receipt: an exact retry
+ * replays before it, so a former holder still reads back a command they
+ * committed, while a new command is refused by it with its original code and
+ * wording. Each declares the rule in its row and hands it to the module.
+ */
+const ACTOR_RULE_AFTER_RECEIPT: readonly string[] = [
+  'requestShuttleDeparture',
+  'beginShuttleTransit',
+  'evacuateShuttleSurvivorsCommand',
+  'retargetShuttleTransit',
+  'completeShuttleArrival',
+  'transferShuttleCargoCommand',
+  'rechargeHostConsoleFromShuttle',
+  'repairConsolesFromBlacksmith',
+  'repairConsolesFromChacau',
+  'recycleWithBoa',
+  'upgradeEndeavourFieldTargets',
+  'sendScoutTaxiTransfer',
+  'sendScoutTaxiCourier',
+  'chooseBoaMissionReclamationOpportunity',
+  'submitWolfHomingBeacon',
+  'submitWolfIntelligence',
+  'submitWolfSupplySabotage',
+  'commitPdfFighterAceCombat',
+  'discardPrivateMissionCard',
+];
 
 /** Split-out action modules that import the command-receipt module directly (#467). */
 const SPLIT_MODULE_FILES: readonly string[] = [
@@ -397,8 +404,21 @@ describe('command-receipt module adoption', () => {
     const listed = Object.keys(ACTOR_CHECKED_AFTER_RECEIPT);
     expect(listed.filter((name) => !(name in ACTION_ADMISSION) || !blocks.has(name) ||
       'ownReceipt' in ACTION_ADMISSION[name as keyof typeof ACTION_ADMISSION])).toEqual([]);
-    // Shrink only: a new action admits its caller in its row or `authorize`.
-    expect(listed.length).toBeLessThanOrEqual(19);
+    // Shrink only: a new action admits its caller in its row, `authorize` or a declared after-receipt rule.
+    expect(listed.length).toBeLessThanOrEqual(0);
+  });
+
+  it('declares in its row, and hands to the module, every actor rule that runs after the receipt', () => {
+    const blocks = new Map(allModuleCallables());
+    const declares = (name: string) => {
+      const row = ACTION_ADMISSION[name as keyof typeof ACTION_ADMISSION] as { actorAfterReceipt?: unknown } | undefined;
+      return typeof row?.actorAfterReceipt === 'string' && row.actorAfterReceipt.length > 0;
+    };
+    const supplies = (name: string) => /\bauthorizeAfterReceipt\s*:/.test(blocks.get(name) ?? '');
+    expect(ACTOR_RULE_AFTER_RECEIPT.filter((name) => !blocks.has(name) || !declares(name) || !supplies(name)))
+      .toEqual([]);
+    // Only a declared row runs a rule after the receipt.
+    expect([...blocks.keys()].filter((name) => supplies(name) !== declares(name))).toEqual([]);
   });
 
   it.each(Object.entries(MOVED_TO_MODULE))('the %s family runs only through the module', (_family, names) => {
