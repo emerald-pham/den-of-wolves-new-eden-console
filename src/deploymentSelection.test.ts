@@ -209,6 +209,29 @@ describe('Functions deployment selection from the import graph', () => {
     expect(result.deployOnly).toBe('hosting,firestore,functions:loadCargo,functions:repairHull,functions:rollDice');
   });
 
+  // #551 review S1: deletion trusts this analysis to see every exported
+  // Function, so an entrypoint that writes `exports` directly must be refused,
+  // or a live Function would be planned for deletion.
+  it('refuses an entrypoint that writes exports directly, for manual and automatic releases', () => {
+    const index = BASE_TREE['functions/src/index.ts'] ?? '';
+    const declared = 'export const rollDice = onCall(async () => rollDie());\n';
+    for (const direct of [
+      'exports.rollDice = onCall(async () => rollDie());\n',
+      'Object.assign(exports, { rollDice: onCall(async () => rollDie()) });\n',
+      'module.exports.rollDice = onCall(async () => rollDie());\n',
+    ]) {
+      const after = withChanges({ 'functions/src/index.ts': index.replace(declared, direct) });
+      const read = (revision: string, file: string) => (revision === 'candidate' ? after : BASE_TREE)[file] ?? '';
+      expect(() => classifyDeploymentRange({
+        after: 'candidate', currentMainTip: 'candidate', manual: true, sourceAtRevision: read,
+      }), direct).toThrow(/Cannot safely attribute Functions source functions\/src\/index\.ts: .*writes exports directly/);
+      expect(() => deploymentPlan({
+        before: 'base', after: 'candidate', targets: ['hosting', 'functions'],
+        files: changedFiles(BASE_TREE, after), sourceAtRevision: read, isAncestor: () => false,
+      }), direct).toThrow(/writes exports directly/);
+    }
+  });
+
   it('fails closed with an explanation when a changed module has a shape it cannot attribute', () => {
     const lazyImport = withChanges({
       'functions/src/cargo.ts': `import { clamp } from './math';
