@@ -387,6 +387,13 @@
             "const uid = requireSignedInUid(request.auth)",
             "await consumeJoinCodeAttempt(uid)"
           ]
+        },
+        {
+          "file": "functions/src/actor.ts",
+          "contains": [
+            "export function requireSignedInUid(",
+            "throw commandError('unauthenticated', message, 'unauthenticated')"
+          ]
         }
       ],
       "testChecks": [
