@@ -251,7 +251,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       };
     }
 
-    function advance(options: Advance = {}): Promise<CommandReceiptOutcome<CounterReply>> {
+    function advance(options: Advance = {}): Promise<CommandReceiptOutcome<CounterReply> | undefined> {
       const command = fingerprint(options);
       const base = { requestId: REQUEST, actorRoleId: 'wing-commander', phase: 'active' } as const;
       return h.run(async (tx) => {
