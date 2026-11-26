@@ -42,6 +42,10 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'passAegisCommandAndControl', 'launchPdfEscortWing', 'grantPdfFighterAcePermission',
     'commitPdfFighterAceCombat', 'launchDioneMaliades',
   ],
+  'audited repairs and shuttle service': [
+    'repairConsolesFromBlacksmith', 'repairConsolesFromPhilia', 'repairConsolesFromMacaw',
+    'repairConsolesFromChacau', 'transferShuttleCargoCommand', 'rechargeHostConsoleFromShuttle', 'runHighwallMining',
+  ],
 };
 
 describe('command-receipt module adoption', () => {
