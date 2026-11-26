@@ -9,7 +9,7 @@ const CONFIG = resolve(process.cwd(), 'scripts/tsconfig.functions-tests.json');
 // The Functions test type-check excludes files that failed it when it was
 // introduced (#529). Lower this when #532 or #533 clear files from the list;
 // never raise it: a new type error is fixed, not excluded.
-const MAX_EXCLUSIONS = 9;
+const MAX_EXCLUSIONS = 4;
 
 function readExclusions(): string[] {
   const { config, error } = ts.parseConfigFileTextToJson(CONFIG, readFileSync(CONFIG, 'utf8'));

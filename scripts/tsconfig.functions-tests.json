@@ -20,11 +20,6 @@
     "../functions/src/gameSetup.test.ts",
     "../functions/src/maintenanceCallable.test.ts",
     "../functions/src/wolfAttackDeclarationCallable.test.ts",
-    "../functions/src/wolfAttackParking.test.ts",
     "../functions/src/wolfAttackRangeCallable.test.ts",
-    "../functions/src/wolfBoardingCallable.test.ts",
-    "../functions/src/wolfBoardingSupport.test.ts",
-    "../functions/src/wolfCombatMath.test.ts",
-    "../functions/src/wolfPreRangeReplay.test.ts"
   ]
 }
