@@ -355,7 +355,10 @@ export const ACTION_ADMISSION = {
       'airspace-closed timer ends and while the timer is not paused; idempotent once lifted.',
   },
   beginShuttleTransit: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is checked by the domain step of a new command, with
+    // the failed-precondition conflict it always gave; a former holder still
+    // reads back a command they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
@@ -824,7 +827,10 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: 'The first path admits only the session owner (ownerUid).',
   },
   evacuateShuttleSurvivorsCommand: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is checked by the domain step of a new command, with
+    // the failed-precondition conflict it always gave; a former holder still
+    // reads back a command they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedEvacuationRevision'],
@@ -1773,7 +1779,10 @@ export const ACTION_ADMISSION = {
       'path.',
   },
   requestShuttleDeparture: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is checked by the domain step of a new command, with
+    // the failed-precondition conflict it always gave; a former holder still
+    // reads back a command they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],

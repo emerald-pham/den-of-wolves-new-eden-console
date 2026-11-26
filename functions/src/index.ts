@@ -9832,7 +9832,8 @@ function isShuttleDepartureReply(value: unknown, sessionId: string): value is Sh
 
 /**
  * A shuttle action's actor snapshots: the caller's record and the uid holding
- * the shuttle's control, which the declared console-holder requirement checks.
+ * the shuttle's control. The shuttle rows declare no console-holder
+ * requirement: their domain step refuses a non-holder, as it always did.
  */
 function shuttleHolderActor(
   uid: string,
