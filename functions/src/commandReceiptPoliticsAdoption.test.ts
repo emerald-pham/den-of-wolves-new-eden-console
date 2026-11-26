@@ -27,6 +27,7 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'submitWolfSupplySabotage',
   ],
   'President office': ['recordPresidentActionCommand', 'recordPresidentialVisit', 'updatePoliticalCapital'],
+  'Civil Unrest grievance and Android proof': ['submitCivilUnrestGrievance', 'revealAndroidProof'],
 };
 
 /** Each exported callable in the main callables file, with its source block. */
