@@ -7676,16 +7676,19 @@ export const rechargeHostConsoleFromShuttle = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/service-recharge-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new recharge checks, through its compare-and-set over the
+    const rechargeRejected = (cause: unknown) => commandError(
+      'failed-precondition',
+      cause instanceof Error ? cause.message : 'Service-shuttle recharge was rejected.',
+      'conflict',
+    );
+    // Everything a new recharge checks before its compare-and-set over the
     // control and maintenance revisions, in the order it always ran.
-    const assessed = readOnce((): UnstoredStaleAssessment<ServiceShuttleRechargeStaleReply, Readonly<{
-      fresh: ReturnType<typeof resolveServiceShuttleRecharge>; currentCycle: number;
-    }>> => {
+    const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError(
           'failed-precondition',
@@ -7765,55 +7768,61 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           productionScrap: data.productionScrap,
           productionOreAmount: data.productionOreAmount,
         } as const;
-        const stale = currentControl.revision !== data.expectedControlRevision ||
-          maintenanceCycle.revision !== data.expectedMaintenanceRevision;
-        if (stale) {
-          if (currentControl.revision < data.expectedControlRevision ||
-              maintenanceCycle.revision < data.expectedMaintenanceRevision) {
-            throw new Error('The authoritative service-shuttle revision is behind the submitted request.');
-          }
-          // Re-evaluate the unchanged procedure with current CAS values. This confirms
-          // the holder, fuel, host, cycle, selected console, and production choices
-          // remain eligible before any current revision is returned to the client.
-          resolveServiceShuttleRecharge(resolverInput);
-          const staleReply: ServiceShuttleRechargeStaleReply = {
-            status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-            actorUid: uid, shuttleId: data.shuttleId,
-            expectedHostShipId: data.expectedHostShipId, hostShipId,
-            consoleId: data.consoleId,
-            expectedControlRevision: data.expectedControlRevision,
-            currentControlRevision: currentControl.revision,
-            expectedMaintenanceRevision: data.expectedMaintenanceRevision,
-            currentMaintenanceRevision: maintenanceCycle.revision,
-            expectedCycle: data.expectedCycle, currentCycle: currentCycle as number,
-            productionScrap: data.productionScrap ?? null,
-            productionOreAmount: data.productionOreAmount ?? null,
-          };
-          return { current: maintenanceCycle.revision, stale: staleReply };
-        }
-        return { current: maintenanceCycle.revision, fresh: resolveServiceShuttleRecharge({
-          ...resolverInput,
-          expectedControlRevision: data.expectedControlRevision,
-          expectedMaintenanceRevision: data.expectedMaintenanceRevision,
-        }), currentCycle: currentCycle as number };
+        return {
+          currentCycle: currentCycle as number, hostShipId, control: currentControl, maintenanceCycle, resolverInput,
+        };
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Service-shuttle recharge was rejected.',
-          'conflict',
-        );
+        throw rechargeRejected(cause);
       }
     });
+    // The unstored stale reply, once the module finds either revision moved on.
+    const staleReply = (): ServiceShuttleRechargeStaleReply => {
+      const { currentCycle, hostShipId, control: currentControl, maintenanceCycle, resolverInput } = read();
+      try {
+        if (currentControl.revision < data.expectedControlRevision ||
+            maintenanceCycle.revision < data.expectedMaintenanceRevision) {
+          throw new Error('The authoritative service-shuttle revision is behind the submitted request.');
+        }
+        // Re-evaluate the unchanged procedure with current CAS values. This confirms
+        // the holder, fuel, host, cycle, selected console, and production choices
+        // remain eligible before any current revision is returned to the client.
+        resolveServiceShuttleRecharge(resolverInput);
+      } catch (cause) {
+        throw rechargeRejected(cause);
+      }
+      return {
+        status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+        actorUid: uid, shuttleId: data.shuttleId,
+        expectedHostShipId: data.expectedHostShipId, hostShipId,
+        consoleId: data.consoleId,
+        expectedControlRevision: data.expectedControlRevision,
+        currentControlRevision: currentControl.revision,
+        expectedMaintenanceRevision: data.expectedMaintenanceRevision,
+        currentMaintenanceRevision: maintenanceCycle.revision,
+        expectedCycle: data.expectedCycle, currentCycle,
+        productionScrap: data.productionScrap ?? null,
+        productionOreAmount: data.productionOreAmount ?? null,
+      };
+    };
     const outcome = await runCommandReceipt<ServiceShuttleRechargeReply | ServiceShuttleRechargeStaleReply>(tx, db, {
       admission: {
         action: 'rechargeHostConsoleFromShuttle',
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected shuttle holder may recharge a console.'),
         authorize: () => requirePlayerReplacementSettled(actor),
-        preconditions: () => {
-          if (event.exists) rejectLegacyEventReplay('service-shuttle recharge');
+        // The maintenance revision, then the control revision: either moved on
+        // gives the unstored stale reply.
+        revision: {
+          get current() { return read().maintenanceCycle.revision; },
+          stale: staleReply,
+          unstored: true,
+          fields: {
+            expectedControlRevision: {
+              expected: data.expectedControlRevision,
+              get current() { return read().control.revision; },
+            },
+          },
         },
-        revision: unstoredStaleRevision(assessed),
       },
       fingerprint,
       label: 'service-shuttle recharge',
@@ -7825,10 +7834,19 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           actionAudit, (replay as ServiceShuttleRechargeReply).rechargeRevision,
         ),
       },
+      unboundRecords: [eventRef.path],
       step: (): CommandStepResult<ServiceShuttleRechargeReply | ServiceShuttleRechargeStaleReply> => {
-        const assessment = assessed();
-        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
-        const { fresh: result, currentCycle } = assessment;
+        const { resolverInput, currentCycle } = read();
+        let result: ReturnType<typeof resolveServiceShuttleRecharge>;
+        try {
+          result = resolveServiceShuttleRecharge({
+            ...resolverInput,
+            expectedControlRevision: data.expectedControlRevision,
+            expectedMaintenanceRevision: data.expectedMaintenanceRevision,
+          });
+        } catch (cause) {
+          throw rechargeRejected(cause);
+        }
         const reply: ServiceShuttleRechargeReply = {
           status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
           shuttleId: data.shuttleId, hostShipId: result.hostShipId, consoleId: data.consoleId,
@@ -7997,15 +8015,18 @@ export const repairConsolesFromBlacksmith = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/blacksmith-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new repair checks, through its compare-and-set, in the order it always ran.
-    const assessed = readOnce((): UnstoredStaleAssessment<CoordinationRepairStaleReply<'blacksmith'>, Readonly<{
-      fresh: ReturnType<typeof resolveBlacksmithRepair>; currentCycle: number;
-    }>> => {
+    const repairRejected = (cause: unknown) => commandError(
+      'failed-precondition',
+      cause instanceof Error ? cause.message : 'Blacksmith repair was rejected.',
+      'conflict',
+    );
+    // Everything a new repair checks before its compare-and-set, in the order it always ran.
+    const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Blacksmith repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -8055,68 +8076,74 @@ export const repairConsolesFromBlacksmith = onCall<{
         const deck = SHIP_DAMAGE_DECKS[hostShipId];
         if (!damage || !resources || !deck) throw new Error('The docked host repair state is unavailable.');
         const currentControlRevision = control.blacksmith!.revision;
-        const stale = currentControlRevision !== data.expectedControlRevision ||
-          ledger.revision !== data.expectedRepairRevision || currentCycle !== data.expectedCycle;
-        if (stale) {
-          if (currentControlRevision < data.expectedControlRevision ||
-              ledger.revision < data.expectedRepairRevision || currentCycle < data.expectedCycle) {
-            throw new Error('The authoritative Blacksmith revision is behind the submitted request.');
-          }
-          // Recheck every current repair condition before disclosing the retry CAS.
-          // This call is read-only and uses the unchanged domain resolver.
-          resolveBlacksmithRepair({
-            actorUid: uid, currentCycle,
-            expectedControlRevision: currentControlRevision,
-            expectedRepairRevision: ledger.revision,
-            systemIds: canonicalSystemIds,
-            control: control.blacksmith!, dockings: rawDockings,
-            fuelled: fuelled.blacksmith === true,
-            damage, materials: resources.materials ?? 0,
-            knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
-          });
-          return { current: ledger.revision, stale: {
-            status: 'stale' as const,
-            sessionId: data.sessionId,
-            requestId: data.requestId,
-            shuttleId: 'blacksmith' as const,
-            expectedHostShipId: data.expectedHostShipId,
-            systemIds: canonicalSystemIds,
-            expectedControlRevision: data.expectedControlRevision,
-            currentControlRevision,
-            expectedRepairRevision: data.expectedRepairRevision,
-            currentRepairRevision: ledger.revision,
-            expectedCycle: data.expectedCycle,
-            currentCycle,
-          } };
-        }
-        return { current: ledger.revision, fresh: resolveBlacksmithRepair({
-          actorUid: uid, currentCycle: currentCycle as number,
-          expectedControlRevision: data.expectedControlRevision,
-          expectedRepairRevision: data.expectedRepairRevision,
-          systemIds: canonicalSystemIds,
-          control: control.blacksmith!, dockings: rawDockings,
-          fuelled: fuelled.blacksmith === true,
-          damage, materials: resources.materials ?? 0,
-          knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
-        }), currentCycle: currentCycle as number };
+        return {
+          currentCycle, currentControlRevision, ledger, control: control.blacksmith!, rawDockings,
+          fuelled: fuelled.blacksmith === true, damage, materials: resources.materials ?? 0,
+          knownSystemIds: deck.map(({ systemId }) => systemId),
+        };
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Blacksmith repair was rejected.',
-          'conflict',
-        );
+        throw repairRejected(cause);
       }
     });
+    // The unstored stale reply, once the module finds the repair, control or cycle moved on.
+    const staleReply = (): CoordinationRepairStaleReply<'blacksmith'> => {
+      const current = read();
+      const { currentCycle, currentControlRevision, ledger } = current;
+      try {
+        if (currentControlRevision < data.expectedControlRevision ||
+            ledger.revision < data.expectedRepairRevision || currentCycle < data.expectedCycle) {
+          throw new Error('The authoritative Blacksmith revision is behind the submitted request.');
+        }
+        // Recheck every current repair condition before disclosing the retry CAS.
+        // This call is read-only and uses the unchanged domain resolver.
+        resolveBlacksmithRepair({
+          actorUid: uid, currentCycle,
+          expectedControlRevision: currentControlRevision,
+          expectedRepairRevision: ledger.revision,
+          systemIds: canonicalSystemIds,
+          control: current.control, dockings: current.rawDockings,
+          fuelled: current.fuelled,
+          damage: current.damage, materials: current.materials,
+          knownSystemIds: current.knownSystemIds, ledger,
+        });
+      } catch (cause) {
+        throw repairRejected(cause);
+      }
+      return {
+        status: 'stale' as const,
+        sessionId: data.sessionId,
+        requestId: data.requestId,
+        shuttleId: 'blacksmith' as const,
+        expectedHostShipId: data.expectedHostShipId,
+        systemIds: canonicalSystemIds,
+        expectedControlRevision: data.expectedControlRevision,
+        currentControlRevision,
+        expectedRepairRevision: data.expectedRepairRevision,
+        currentRepairRevision: ledger.revision,
+        expectedCycle: data.expectedCycle,
+        currentCycle,
+      };
+    };
     const outcome = await runCommandReceipt<BlacksmithRepairReply | CoordinationRepairStaleReply<'blacksmith'>>(tx, db, {
       admission: {
         action: 'repairConsolesFromBlacksmith',
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Blacksmith holder may repair consoles.'),
         authorize: () => requirePlayerReplacementSettled(actor),
-        preconditions: () => {
-          if (event.exists) rejectLegacyEventReplay('Blacksmith repair');
+        // The repair revision, then the control revision and cycle: any moved on
+        // gives the unstored stale reply.
+        revision: {
+          get current() { return read().ledger.revision; },
+          stale: staleReply,
+          unstored: true,
+          fields: {
+            expectedControlRevision: {
+              expected: data.expectedControlRevision,
+              get current() { return read().currentControlRevision; },
+            },
+            expectedCycle: { expected: data.expectedCycle, get current() { return read().currentCycle; } },
+          },
         },
-        revision: unstoredStaleRevision(assessed),
       },
       fingerprint,
       label: 'Blacksmith repair',
@@ -8127,10 +8154,25 @@ export const repairConsolesFromBlacksmith = onCall<{
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as BlacksmithRepairReply).repairRevision),
       },
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
       step: (): CommandStepResult<BlacksmithRepairReply | CoordinationRepairStaleReply<'blacksmith'>> => {
-        const assessment = assessed();
-        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
-        const { fresh: result, currentCycle } = assessment;
+        const current = read();
+        const { currentCycle } = current;
+        let result: ReturnType<typeof resolveBlacksmithRepair>;
+        try {
+          result = resolveBlacksmithRepair({
+            actorUid: uid, currentCycle,
+            expectedControlRevision: data.expectedControlRevision,
+            expectedRepairRevision: data.expectedRepairRevision,
+            systemIds: canonicalSystemIds,
+            control: current.control, dockings: current.rawDockings,
+            fuelled: current.fuelled,
+            damage: current.damage, materials: current.materials,
+            knownSystemIds: current.knownSystemIds, ledger: current.ledger,
+          });
+        } catch (cause) {
+          throw repairRejected(cause);
+        }
         const reply: BlacksmithRepairReply = {
           status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
           shuttleId: 'blacksmith', hostShipId: result.hostShipId,
@@ -8255,15 +8297,18 @@ export const repairConsolesFromPhilia = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/philia-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new repair checks, through its compare-and-set, in the order it always ran.
-    const assessed = readOnce((): UnstoredStaleAssessment<CoordinationRepairStaleReply<'philia'>, Readonly<{
-      fresh: ReturnType<typeof resolvePhiliaRepair>; currentCycle: number;
-    }>> => {
+    const repairRejected = (cause: unknown) => commandError(
+      'failed-precondition',
+      cause instanceof Error ? cause.message : 'Philia repair was rejected.',
+      'conflict',
+    );
+    // Everything a new repair checks before its compare-and-set, in the order it always ran.
+    const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Philia repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -8325,68 +8370,73 @@ export const repairConsolesFromPhilia = onCall<{
         const deck = SHIP_DAMAGE_DECKS[hostShipId];
         if (!damage || !resources || !deck) throw new Error('The docked host repair state is unavailable.');
         const currentControlRevision = control.philia.revision;
-        const stale = currentControlRevision !== data.expectedControlRevision ||
-          ledger.revision !== data.expectedRepairRevision || currentCycle !== data.expectedCycle;
-        if (stale) {
-          if (currentControlRevision < data.expectedControlRevision ||
-              ledger.revision < data.expectedRepairRevision || currentCycle < data.expectedCycle) {
-            throw new Error('The authoritative Philia revision is behind the submitted request.');
-          }
-          // Run the unchanged resolver against current state before disclosing a retry CAS.
-          // This confirms the same selected consoles remain eligible and affordable.
-          resolvePhiliaRepair({
-            actorUid: uid, currentCycle,
-            expectedControlRevision: currentControlRevision,
-            expectedRepairRevision: ledger.revision,
-            systemIds: canonicalSystemIds,
-            control: control.philia, dockings: rawDockings as AuthoritativeShuttleDocking[],
-            fuelled: fuelled.philia,
-            damage, materials: resources.materials,
-            knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
-          });
-          return { current: ledger.revision, stale: {
-            status: 'stale' as const,
-            sessionId: data.sessionId,
-            requestId: data.requestId,
-            shuttleId: 'philia' as const,
-            expectedHostShipId: data.expectedHostShipId,
-            systemIds: canonicalSystemIds,
-            expectedControlRevision: data.expectedControlRevision,
-            currentControlRevision,
-            expectedRepairRevision: data.expectedRepairRevision,
-            currentRepairRevision: ledger.revision,
-            expectedCycle: data.expectedCycle,
-            currentCycle,
-          } };
-        }
-        return { current: ledger.revision, fresh: resolvePhiliaRepair({
-          actorUid: uid, currentCycle: currentCycle as number,
-          expectedControlRevision: data.expectedControlRevision,
-          expectedRepairRevision: data.expectedRepairRevision,
-          systemIds: canonicalSystemIds,
-          control: control.philia!, dockings: rawDockings,
-          fuelled: fuelled.philia === true,
-          damage, materials: resources.materials ?? 0,
-          knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
-        }), currentCycle: currentCycle as number };
+        return {
+          currentCycle, currentControlRevision, ledger, control: control.philia, rawDockings,
+          fuelled: fuelled.philia, damage, resources, knownSystemIds: deck.map(({ systemId }) => systemId),
+        };
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Philia repair was rejected.',
-          'conflict',
-        );
+        throw repairRejected(cause);
       }
     });
+    // The unstored stale reply, once the module finds the repair, control or cycle moved on.
+    const staleReply = (): CoordinationRepairStaleReply<'philia'> => {
+      const current = read();
+      const { currentCycle, currentControlRevision, ledger } = current;
+      try {
+        if (currentControlRevision < data.expectedControlRevision ||
+            ledger.revision < data.expectedRepairRevision || currentCycle < data.expectedCycle) {
+          throw new Error('The authoritative Philia revision is behind the submitted request.');
+        }
+        // Run the unchanged resolver against current state before disclosing a retry CAS.
+        // This confirms the same selected consoles remain eligible and affordable.
+        resolvePhiliaRepair({
+          actorUid: uid, currentCycle,
+          expectedControlRevision: currentControlRevision,
+          expectedRepairRevision: ledger.revision,
+          systemIds: canonicalSystemIds,
+          control: current.control, dockings: current.rawDockings as AuthoritativeShuttleDocking[],
+          fuelled: current.fuelled,
+          damage: current.damage, materials: current.resources.materials,
+          knownSystemIds: current.knownSystemIds, ledger,
+        });
+      } catch (cause) {
+        throw repairRejected(cause);
+      }
+      return {
+        status: 'stale' as const,
+        sessionId: data.sessionId,
+        requestId: data.requestId,
+        shuttleId: 'philia' as const,
+        expectedHostShipId: data.expectedHostShipId,
+        systemIds: canonicalSystemIds,
+        expectedControlRevision: data.expectedControlRevision,
+        currentControlRevision,
+        expectedRepairRevision: data.expectedRepairRevision,
+        currentRepairRevision: ledger.revision,
+        expectedCycle: data.expectedCycle,
+        currentCycle,
+      };
+    };
     const outcome = await runCommandReceipt<PhiliaRepairReply | CoordinationRepairStaleReply<'philia'>>(tx, db, {
       admission: {
         action: 'repairConsolesFromPhilia',
         actor: coreConsoleActor(uid, actor, 'dione-engineer'),
         denialWording: consoleHolderDenials('The active Dione Engineer console is required.'),
         authorize: () => requireConsoleCrewSettled(actor),
-        preconditions: () => {
-          if (event.exists) rejectLegacyEventReplay('Philia repair');
+        // The repair revision, then the control revision and cycle: any moved on
+        // gives the unstored stale reply.
+        revision: {
+          get current() { return read().ledger.revision; },
+          stale: staleReply,
+          unstored: true,
+          fields: {
+            expectedControlRevision: {
+              expected: data.expectedControlRevision,
+              get current() { return read().currentControlRevision; },
+            },
+            expectedCycle: { expected: data.expectedCycle, get current() { return read().currentCycle; } },
+          },
         },
-        revision: unstoredStaleRevision(assessed),
       },
       fingerprint,
       label: 'Philia repair',
@@ -8397,10 +8447,25 @@ export const repairConsolesFromPhilia = onCall<{
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as PhiliaRepairReply).repairRevision),
       },
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
       step: (): CommandStepResult<PhiliaRepairReply | CoordinationRepairStaleReply<'philia'>> => {
-        const assessment = assessed();
-        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
-        const { fresh: result, currentCycle } = assessment;
+        const current = read();
+        const { currentCycle } = current;
+        let result: ReturnType<typeof resolvePhiliaRepair>;
+        try {
+          result = resolvePhiliaRepair({
+            actorUid: uid, currentCycle,
+            expectedControlRevision: data.expectedControlRevision,
+            expectedRepairRevision: data.expectedRepairRevision,
+            systemIds: canonicalSystemIds,
+            control: current.control, dockings: current.rawDockings,
+            fuelled: current.fuelled === true,
+            damage: current.damage, materials: current.resources.materials ?? 0,
+            knownSystemIds: current.knownSystemIds, ledger: current.ledger,
+          });
+        } catch (cause) {
+          throw repairRejected(cause);
+        }
         const reply: PhiliaRepairReply = {
           status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
           shuttleId: 'philia', hostShipId: result.hostShipId,
@@ -8461,8 +8526,8 @@ export const repairConsolesFromMacaw = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/macaw-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
@@ -8569,9 +8634,6 @@ export const repairConsolesFromMacaw = onCall<{
         },
         denialWording: consoleHolderDenials('Only a connected Macaw holder may repair consoles.'),
         authorize: () => requireConsoleCrewSettled(actor),
-        preconditions: () => {
-          if (event.exists) rejectLegacyEventReplay('Macaw repair');
-        },
         revision: unstoredStaleRevision(assessed),
       },
       fingerprint: fingerprint as CommandFingerprint,
@@ -8583,6 +8645,7 @@ export const repairConsolesFromMacaw = onCall<{
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as MacawRepairCallableReply).repairRevision),
       },
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
       step: (): CommandStepResult<MacawRepairCallableReply | CoordinationRepairStaleReply<'macaw'>> => {
         const assessment = assessed();
         if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
@@ -8650,10 +8713,13 @@ export const recycleWithBoa = onCall<{
     const [session, actor] = await Promise.all([tx.get(sessionRef), tx.get(actorRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new recycling checks, through its compare-and-set, in the order it always ran.
-    const assessed = readOnce((): UnstoredStaleAssessment<BoaRecyclingCallableStaleReply, Readonly<{
-      fresh: ReturnType<typeof resolveBoaRecycling>; currentCycle: number;
-    }>> => {
+    const recyclingRejected = (cause: unknown) => commandError(
+      'failed-precondition',
+      cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
+      'conflict',
+    );
+    // Everything a new recycling checks before its compare-and-set, in the order it always ran.
+    const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Boa recycling is available only during active gameplay.', 'invalid-phase');
       }
@@ -8708,59 +8774,83 @@ export const recycleWithBoa = onCall<{
         if (!resources || !isRecord(cargoRoot) && cargoRoot !== undefined) {
           throw new Error('The authoritative docked host or Boa cargo inventory is malformed.');
         }
-        const stale = data.expectedControlRevision !== control.boa.revision ||
-          data.expectedRecyclingRevision !== ledger.revision || data.expectedCycle !== currentCycle;
-        const monotonic = data.expectedControlRevision <= control.boa.revision &&
-          data.expectedRecyclingRevision <= ledger.revision && data.expectedCycle <= currentCycle;
-        // Only disclose CAS progress after validating the current actor, host,
-        // phase, quota, recipe and balances against the live transaction state.
-        const fresh = resolveBoaRecycling({
-          actorUid: uid,
-          actorRoleId,
-          currentCycle: currentCycle as number,
-          expectedCycle: stale && monotonic ? currentCycle as number : data.expectedCycle,
-          expectedControlRevision: stale && monotonic ? control.boa.revision : data.expectedControlRevision,
-          expectedLedgerRevision: stale && monotonic ? ledger.revision : data.expectedRecyclingRevision,
-          expectedHostShipId: data.expectedHostShipId,
-          fleetGroupVesselIds: group.vesselIds,
-          control: control.boa,
-          dockings: rawDockings as AuthoritativeShuttleDocking[],
-          phase: 'coordination',
-          fuelled: fuelled.boa === true,
-          recipeId: data.recipeId,
-          resources,
-          boaCargo,
-          ledger,
-        });
-        if (stale) {
-          return { current: ledger.revision, stale: {
-            status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-            shuttleId: 'boa', recipeId: data.recipeId,
-            expectedHostShipId: data.expectedHostShipId,
-            expectedControlRevision: data.expectedControlRevision,
-            currentControlRevision: control.boa.revision,
-            expectedRecyclingRevision: data.expectedRecyclingRevision,
-            currentRecyclingRevision: ledger.revision,
-            expectedCycle: data.expectedCycle,
-            currentCycle: currentCycle as number,
-          } };
-        }
-        return { current: ledger.revision, fresh, currentCycle: currentCycle as number };
+        return {
+          currentCycle: currentCycle as number, actorRoleId, group, control: control.boa, rawDockings, fuelled,
+          resources, boaCargo, ledger,
+        };
       } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Boa recycling was rejected.',
-          'conflict',
-        );
+        throw recyclingRejected(cause);
       }
     });
+    // The recycling against the given compare-and-set values. Only disclose CAS
+    // progress after validating the current actor, host, phase, quota, recipe
+    // and balances against the live transaction state.
+    const resolve = (cas: Readonly<{ cycle: number; control: number; ledger: number }>) => {
+      const current = read();
+      try {
+        return resolveBoaRecycling({
+          actorUid: uid,
+          actorRoleId: current.actorRoleId,
+          currentCycle: current.currentCycle,
+          expectedCycle: cas.cycle,
+          expectedControlRevision: cas.control,
+          expectedLedgerRevision: cas.ledger,
+          expectedHostShipId: data.expectedHostShipId,
+          fleetGroupVesselIds: current.group.vesselIds,
+          control: current.control,
+          dockings: current.rawDockings as AuthoritativeShuttleDocking[],
+          phase: 'coordination',
+          fuelled: current.fuelled.boa === true,
+          recipeId: data.recipeId,
+          resources: current.resources,
+          boaCargo: current.boaCargo,
+          ledger: current.ledger,
+        });
+      } catch (cause) {
+        throw recyclingRejected(cause);
+      }
+    };
+    const requested = {
+      cycle: data.expectedCycle, control: data.expectedControlRevision, ledger: data.expectedRecyclingRevision,
+    };
+    // The unstored stale reply, once the module finds the recycling, control or cycle moved on.
+    const staleReply = (): BoaRecyclingCallableStaleReply => {
+      const { currentCycle, control, ledger } = read();
+      const monotonic = data.expectedControlRevision <= control.revision &&
+        data.expectedRecyclingRevision <= ledger.revision && data.expectedCycle <= currentCycle;
+      resolve(monotonic ? { cycle: currentCycle, control: control.revision, ledger: ledger.revision } : requested);
+      return {
+        status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+        shuttleId: 'boa', recipeId: data.recipeId,
+        expectedHostShipId: data.expectedHostShipId,
+        expectedControlRevision: data.expectedControlRevision,
+        currentControlRevision: control.revision,
+        expectedRecyclingRevision: data.expectedRecyclingRevision,
+        currentRecyclingRevision: ledger.revision,
+        expectedCycle: data.expectedCycle,
+        currentCycle,
+      };
+    };
     const outcome = await runCommandReceipt<BoaRecyclingCallableReply | BoaRecyclingCallableStaleReply>(tx, db, {
       admission: {
         action: 'recycleWithBoa',
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Capybara Recycler may use Boa recycling.'),
         authorize: () => requirePlayerReplacementSettled(actor),
-        revision: unstoredStaleRevision(assessed),
+        // The recycling revision, then the control revision and cycle: any moved
+        // on gives the unstored stale reply.
+        revision: {
+          get current() { return read().ledger.revision; },
+          stale: staleReply,
+          unstored: true,
+          fields: {
+            expectedControlRevision: {
+              expected: data.expectedControlRevision,
+              get current() { return read().control.revision; },
+            },
+            expectedCycle: { expected: data.expectedCycle, get current() { return read().currentCycle; } },
+          },
+        },
       },
       fingerprint,
       label: 'Boa recycling',
@@ -8769,9 +8859,8 @@ export const recycleWithBoa = onCall<{
       legacyRequestIds: { allowedPaths: [] },
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<BoaRecyclingCallableReply | BoaRecyclingCallableStaleReply> => {
-        const assessment = assessed();
-        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
-        const { fresh: result, currentCycle } = assessment;
+        const { currentCycle } = read();
+        const result = resolve(requested);
         const reply: BoaRecyclingCallableReply = {
           status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
           shuttleId: 'boa', hostShipId: result.hostShipId, recipeId: result.recipeId,
@@ -8868,15 +8957,13 @@ export const repairConsolesFromChacau = onCall(async request => {
   const eventRef = db.doc(`sessions/${data.sessionId}/events/chacau-repair-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   return db.runTransaction(async tx => {
-    const [session, actor, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new repair checks, through its compare-and-set, in the order it always ran.
-    const assessed = readOnce((): UnstoredStaleAssessment<ChacauRepairStaleReply, Readonly<{
-      fresh: ReturnType<typeof resolveChacauRepair>; currentCycle: number;
-    }>> => {
+    // Everything a new repair checks before its compare-and-set, in the order it always ran.
+    const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Chacau repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -8933,70 +9020,82 @@ export const repairConsolesFromChacau = onCall(async request => {
         throw commandError('failed-precondition', 'The docked host is outside the holder’s current fleet group.', 'conflict');
       }
 
-      const currentControlRevision = control.chacau.revision;
-      const currentRepairRevision = ledger.revision;
-      const stale = currentCycle !== data.expectedCycle ||
-        currentControlRevision !== data.expectedControlRevision ||
-        currentRepairRevision !== data.expectedRepairRevision;
-      if (stale) {
-        const countersAreMonotonic = currentCycle >= data.expectedCycle &&
-          currentControlRevision >= data.expectedControlRevision &&
-          currentRepairRevision >= data.expectedRepairRevision;
-        const stateAdvanced = currentCycle > data.expectedCycle ||
-          currentControlRevision > data.expectedControlRevision ||
-          currentRepairRevision > data.expectedRepairRevision;
-        if (!countersAreMonotonic || !stateAdvanced) {
-          throw commandError('failed-precondition', 'Chacau repair state does not match the current authoritative revision.', 'conflict');
-        }
-      }
-      let result: ReturnType<typeof resolveChacauRepair>;
+      return {
+        currentCycle: currentCycle as number, currentControlRevision: control.chacau.revision,
+        currentRepairRevision: ledger.revision, ledger, control: control.chacau, group, rawDockings, fuelled, hostShipId,
+      };
+    });
+    // The repair against the given compare-and-set values: the current ones for a
+    // stale request, so it receives a fresh CAS only if its requested action
+    // would still be eligible against the state read in this transaction.
+    const resolve = (cas: Readonly<{ cycle: number; control: number; repair: number }>) => {
+      const current = read();
       try {
-        const damage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
-        const resources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
-        const deck = SHIP_DAMAGE_DECKS[hostShipId];
+        const damage = serviceRechargeDamageState(session.get('shipDamage'), current.hostShipId);
+        const resources = serviceRechargeResourceState(session.get('shipResources'), current.hostShipId);
+        const deck = SHIP_DAMAGE_DECKS[current.hostShipId];
         if (!damage || !resources || !deck) throw new Error('The docked host repair state is unavailable.');
-        result = resolveChacauRepair({
+        return resolveChacauRepair({
           actorUid: uid, actorRoleId: actor.get('assignedRoleId') as string,
-          currentCycle: currentCycle as number,
-          // A stale request can receive a fresh CAS only if its requested action
-          // would still be eligible against the state read in this transaction.
-          expectedCycle: stale ? currentCycle as number : data.expectedCycle,
-          expectedControlRevision: stale ? currentControlRevision : data.expectedControlRevision,
-          expectedRepairRevision: stale ? currentRepairRevision : data.expectedRepairRevision,
+          currentCycle: current.currentCycle,
+          expectedCycle: cas.cycle,
+          expectedControlRevision: cas.control,
+          expectedRepairRevision: cas.repair,
           expectedHostShipId: data.expectedHostShipId,
-          fleetGroupVesselIds: group.vesselIds,
-          systemIds: data.systemIds, control: control.chacau!, dockings: rawDockings,
-          fuelled: fuelled.chacau === true, damage, materials: resources.materials ?? 0,
-          knownSystemIds: deck.map(({ systemId }) => systemId), ledger,
+          fleetGroupVesselIds: current.group.vesselIds,
+          systemIds: data.systemIds, control: current.control, dockings: current.rawDockings,
+          fuelled: current.fuelled.chacau === true, damage, materials: resources.materials ?? 0,
+          knownSystemIds: deck.map(({ systemId }) => systemId), ledger: current.ledger,
         });
       } catch (cause) {
         throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Chacau repair was rejected.', 'conflict');
       }
-      if (stale) {
-        return { current: ledger.revision, stale: {
-          status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-          shuttleId: 'chacau', expectedHostShipId: data.expectedHostShipId,
-          systemIds: data.systemIds,
-          expectedControlRevision: data.expectedControlRevision,
-          currentControlRevision,
-          expectedRepairRevision: data.expectedRepairRevision,
-          currentRepairRevision,
-          expectedCycle: data.expectedCycle,
-          currentCycle: currentCycle as number,
-        } };
+    };
+    // The unstored stale reply, once the module finds the repair, cycle or control moved on.
+    const staleReply = (): ChacauRepairStaleReply => {
+      const { currentCycle, currentControlRevision, currentRepairRevision } = read();
+      const countersAreMonotonic = currentCycle >= data.expectedCycle &&
+        currentControlRevision >= data.expectedControlRevision &&
+        currentRepairRevision >= data.expectedRepairRevision;
+      const stateAdvanced = currentCycle > data.expectedCycle ||
+        currentControlRevision > data.expectedControlRevision ||
+        currentRepairRevision > data.expectedRepairRevision;
+      if (!countersAreMonotonic || !stateAdvanced) {
+        throw commandError('failed-precondition', 'Chacau repair state does not match the current authoritative revision.', 'conflict');
       }
-      return { current: ledger.revision, fresh: result, currentCycle: currentCycle as number };
-    });
+      resolve({ cycle: currentCycle, control: currentControlRevision, repair: currentRepairRevision });
+      return {
+        status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+        shuttleId: 'chacau', expectedHostShipId: data.expectedHostShipId,
+        systemIds: data.systemIds,
+        expectedControlRevision: data.expectedControlRevision,
+        currentControlRevision,
+        expectedRepairRevision: data.expectedRepairRevision,
+        currentRepairRevision,
+        expectedCycle: data.expectedCycle,
+        currentCycle,
+      };
+    };
     const outcome = await runCommandReceipt<ChacauRepairReply | ChacauRepairStaleReply>(tx, db, {
       admission: {
         action: 'repairConsolesFromChacau',
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Refinery 124 Engineer may repair consoles with Chacau.'),
         authorize: () => requirePlayerReplacementSettled(actor),
-        preconditions: () => {
-          if (event.exists) rejectLegacyEventReplay('Chacau repair');
+        // The repair revision, then the cycle and control revision: any moved on
+        // gives the unstored stale reply.
+        revision: {
+          get current() { return read().currentRepairRevision; },
+          stale: staleReply,
+          unstored: true,
+          fields: {
+            expectedCycle: { expected: data.expectedCycle, get current() { return read().currentCycle; } },
+            expectedControlRevision: {
+              expected: data.expectedControlRevision,
+              get current() { return read().currentControlRevision; },
+            },
+          },
         },
-        revision: unstoredStaleRevision(assessed),
       },
       fingerprint,
       label: 'Chacau repair',
@@ -9007,10 +9106,12 @@ export const repairConsolesFromChacau = onCall(async request => {
         classifyReplay: (reply) => receiptBoundReplayAudit(actionAudit, (reply as ChacauRepairReply).repairRevision),
       },
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
       step: (): CommandStepResult<ChacauRepairReply | ChacauRepairStaleReply> => {
-        const assessment = assessed();
-        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
-        const { fresh: result, currentCycle } = assessment;
+        const { currentCycle } = read();
+        const result = resolve({
+          cycle: data.expectedCycle, control: data.expectedControlRevision, repair: data.expectedRepairRevision,
+        });
         const reply: ChacauRepairReply = {
           status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
           shuttleId: 'chacau', hostShipId: result.hostShipId,
@@ -9178,13 +9279,8 @@ export const upgradeEndeavourFieldTargets = onCall<{
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new upgrade checks, through its compare-and-set, in the order it always ran.
-    const assessed = readOnce((): UnstoredStaleAssessment<EndeavourFieldUpgradeStaleReply, Readonly<{
-      result: ReturnType<typeof resolveEndeavourFieldUpgrades>;
-      currentCycle: number;
-      targetShipIds: readonly string[];
-      shipUpgradesByShip: Readonly<Record<string, readonly string[]>>;
-    }>> => {
+    // Everything a new upgrade checks before its compare-and-set, in the order it always ran.
+    const read = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Endeavour upgrades are available only during active gameplay.', 'invalid-phase');
       }
@@ -9284,24 +9380,9 @@ export const upgradeEndeavourFieldTargets = onCall<{
             data.expectedUpgradeRevision > currentUpgradeRevision) {
           throw commandError('failed-precondition', 'The requested Endeavour revision is ahead of current authority.', 'conflict');
         }
-        if (data.expectedCycle !== currentCycle ||
-            data.expectedControlRevision !== control.endeavour.revision ||
-            data.expectedUpgradeRevision !== currentUpgradeRevision) {
-          return { current: currentUpgradeRevision, stale: {
-            status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-            shuttleId: 'endeavour',
-            targets: canonicalTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
-            expectedControlRevision: data.expectedControlRevision,
-            currentControlRevision: control.endeavour.revision,
-            expectedUpgradeRevision: data.expectedUpgradeRevision,
-            currentUpgradeRevision,
-            expectedCycle: data.expectedCycle,
-            currentCycle: currentCycle as number,
-          } };
-        }
         return {
-          current: currentUpgradeRevision, result, currentCycle: currentCycle as number,
-          targetShipIds, shipUpgradesByShip,
+          currentUpgradeRevision, currentControlRevision: control.endeavour.revision, result,
+          currentCycle: currentCycle as number, targetShipIds, shipUpgradesByShip,
         };
       } catch (cause) {
         throw commandError(
@@ -9317,7 +9398,33 @@ export const upgradeEndeavourFieldTargets = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Endeavour holder may upgrade consoles.'),
         authorize: () => requirePlayerReplacementSettled(actor),
-        revision: unstoredStaleRevision(assessed),
+        // The upgrade revision, then the control revision and cycle: any moved on
+        // gives the unstored stale reply.
+        revision: {
+          get current() { return read().currentUpgradeRevision; },
+          stale: (): EndeavourFieldUpgradeStaleReply => {
+            const { currentUpgradeRevision, currentControlRevision, currentCycle } = read();
+            return {
+              status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+              shuttleId: 'endeavour',
+              targets: canonicalTargets.map(({ shipId, systemId }) => ({ shipId, systemId })),
+              expectedControlRevision: data.expectedControlRevision,
+              currentControlRevision,
+              expectedUpgradeRevision: data.expectedUpgradeRevision,
+              currentUpgradeRevision,
+              expectedCycle: data.expectedCycle,
+              currentCycle,
+            };
+          },
+          unstored: true,
+          fields: {
+            expectedControlRevision: {
+              expected: data.expectedControlRevision,
+              get current() { return read().currentControlRevision; },
+            },
+            expectedCycle: { expected: data.expectedCycle, get current() { return read().currentCycle; } },
+          },
+        },
       },
       fingerprint,
       label: 'Endeavour upgrade',
@@ -9326,9 +9433,7 @@ export const upgradeEndeavourFieldTargets = onCall<{
       legacyRequestIds: { allowedPaths: [] },
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<EndeavourFieldUpgradeReply | EndeavourFieldUpgradeStaleReply> => {
-        const assessment = assessed();
-        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
-        const { result, currentCycle, targetShipIds, shipUpgradesByShip } = assessment;
+        const { result, currentCycle, targetShipIds, shipUpgradesByShip } = read();
         const reply: EndeavourFieldUpgradeReply = {
           status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
           shuttleId: 'endeavour', cycle: currentCycle,
@@ -13239,9 +13344,9 @@ export const resolveArrestCaseDisposition = onCall<{
       ruling: command.ruling ?? null },
   };
   return db.runTransaction(async (tx): Promise<ArrestCaseDispositionResult> => {
-    const [authority, currentCase, eligibility, audit] = await Promise.all([
+    const [authority, currentCase, eligibility] = await Promise.all([
       readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
-      tx.get(caseRef), tx.get(eligibilityRef), tx.get(auditRef),
+      tx.get(caseRef), tx.get(eligibilityRef),
     ]);
     const currentTurn = sessionTurn(authority.session.get('currentTurn'));
     const setupRevisionBefore = setupRevision(authority.session);
@@ -13261,7 +13366,6 @@ export const resolveArrestCaseDisposition = onCall<{
         actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('arrest-case disposition');
           requireActiveGameplayPhase(authority.session);
         },
         // The cycle and setup are compared before the case revision, as they always were.
@@ -13289,6 +13393,7 @@ export const resolveArrestCaseDisposition = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ArrestCaseDispositionResult => isArrestCaseDispositionResult(value, command.sessionId),
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<ArrestCaseDispositionResult> => {
         if (!pendingCase) {
           throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
@@ -13416,24 +13521,22 @@ export const attestVipHostVisit = onCall<{
     expectedRevision: 0, payload: { expectedCycle, shipId },
   };
   return db.runTransaction(async (tx): Promise<VipHostVisitResult> => {
-    const [authority, visit, existingGrant, audit, players] = await Promise.all([
+    const [authority, visit, existingGrant, players] = await Promise.all([
       readFacilitatorActor(tx, sessionId, uid, instanceId), tx.get(visitRef), tx.get(grantRef),
-      tx.get(auditRef), tx.get(playersRef),
+      tx.get(playersRef),
     ]);
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'attestVipHostVisit',
         actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
-        preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('VIP Host visit');
-        },
       },
       fingerprint,
       label: 'VIP Host visit',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is VipHostVisitResult => isVipHostVisitResult(value, sessionId),
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<VipHostVisitResult> => {
     const checkedAt = new Date();
         const session = authority.session;
@@ -13565,10 +13668,18 @@ export const rerollHostedShipMaintenance = onCall<{
     isReply: (value: unknown): value is HostedShipMaintenanceRerollResult =>
       isHostedShipMaintenanceRerollResult(value, sessionId),
   };
-  /** The declared maintenance admission, then, before the receipt as before, the grant's cycle. */
-  const admission = (tx: Transaction, command: MaintenanceActorCommand) => {
+  /**
+   * The declared maintenance admission, then, before the receipt as before, the
+   * grant's cycle; a new reroll's maintenance window phase, then its maintenance
+   * and grant revisions, each refused when it moved on and never stored.
+   */
+  const admission = (tx: Transaction, command: MaintenanceActorCommand, grant: DocumentSnapshot) => {
     const declared = maintenanceAdmission(tx, 'rerollHostedShipMaintenance', command,
       { sessionId, shipId, instanceId, consoleRoleId }, uid, false);
+    const currentCycleRecord = () => {
+      const cycles = isRecord(command.snapshot.get('maintenanceCycles')) ? command.snapshot.get('maintenanceCycles') : {};
+      return parseMaintenanceCycle(cycles[shipId]);
+    };
     return {
       ...declared,
       authorize: async () => {
@@ -13578,9 +13689,28 @@ export const rerollHostedShipMaintenance = onCall<{
           throw commandError('failed-precondition', 'The hosted maintenance grant belongs to another cycle.', 'stale-revision');
         }
       },
+      preconditions: () => requireActionPhase(
+        command.snapshot, 'maintenance', command.player.get('role') === 'gm' ? 'facilitator' : 'player',
+      ),
+      // A moved maintenance cycle closes this reroll window; a moved grant is refused too.
+      revision: {
+        get current() { return currentCycleRecord()?.revision ?? -1; },
+        stale: (): never => {
+          throw commandError('failed-precondition', 'The current maintenance unrest reroll window is unavailable.', 'invalid-phase');
+        },
+        fields: {
+          expectedGrantRevision: {
+            expected: expectedGrantRevision,
+            get current() { return grant.exists ? grant.data()?.revision : undefined; },
+            stale: (): never => {
+              throw commandError('failed-precondition', 'The hosted maintenance grant changed. Refresh before rerolling.', 'stale-revision');
+            },
+          },
+        },
+      },
     };
   };
-  const validate = async (tx: Transaction, authority: MaintenanceAuthority) => {
+  const validate = (authority: MaintenanceAuthority, grantSnapshot: DocumentSnapshot) => {
     const session = authority.snapshot;
     requireActionPhase(session, 'maintenance', authority.player.get('role') === 'gm' ? 'facilitator' : 'player');
     const currentTurn = sessionTurn(session.get('currentTurn'));
@@ -13589,15 +13719,15 @@ export const rerollHostedShipMaintenance = onCall<{
     }
     const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
     const cycle = parseMaintenanceCycle(cycles[shipId]);
-    if (!cycle || cycle.turn !== currentTurn || cycle.revision !== expectedMaintenanceRevision ||
+    if (!cycle || cycle.turn !== currentTurn ||
         cycle.step !== 4 || cycle.results['4'] !== undefined || !cycle.unrestRolls) {
       throw commandError('failed-precondition', 'The current maintenance unrest reroll window is unavailable.', 'invalid-phase');
     }
     const unrest = shipUnrest(session.get('shipUnrest'))[shipId];
     if (unrest === undefined) throw commandError('failed-precondition', 'The current ship unrest record is unavailable.', 'conflict');
-    const grantSnapshot = await tx.get(grantRef);
     const grantValue = grantSnapshot.exists ? grantSnapshot.data() : undefined;
-    if (!grantValue || grantValue.revision !== expectedGrantRevision) {
+    // The module has compared the grant revision; a missing grant never matches it.
+    if (!grantValue) {
       throw commandError('failed-precondition', 'The hosted maintenance grant changed. Refresh before rerolling.', 'stale-revision');
     }
     try {
@@ -13612,9 +13742,12 @@ export const rerollHostedShipMaintenance = onCall<{
   // maintenance revision and grant are checked before it is drawn.
   const preflight = await db.runTransaction(async (tx) => {
     const command = await readMaintenanceCommand(tx, sessionId, uid, instanceId);
-    const replay = await replayCommandReceipt(tx, db, { ...receipt, admission: admission(tx, command) });
+    const grant = await tx.get(grantRef);
+    const replay = await replayCommandReceipt(tx, db, {
+      ...receipt, admission: admission(tx, command, grant), checkNew: true,
+    });
     if (replay) return { replay: { ...replay.reply, status: 'replayed' as const } };
-    await validate(tx, command);
+    validate(command, grant);
     return { replay: undefined };
   });
   if (preflight.replay) return preflight.replay;
@@ -13622,27 +13755,12 @@ export const rerollHostedShipMaintenance = onCall<{
   return db.runTransaction(async (tx) => {
     const command = await readMaintenanceCommand(tx, sessionId, uid, instanceId);
     const authority: MaintenanceAuthority = command;
-    const currentCycleRecord = () => {
-      const cycles = isRecord(command.snapshot.get('maintenanceCycles')) ? command.snapshot.get('maintenanceCycles') : {};
-      return parseMaintenanceCycle(cycles[shipId]);
-    };
+    const grantSnapshot = await tx.get(grantRef);
     const { outcome, reply } = await runCommandReceipt<HostedShipMaintenanceRerollResult>(tx, db, {
-      admission: {
-        ...admission(tx, command),
-        preconditions: () => requireActionPhase(
-          command.snapshot, 'maintenance', command.player.get('role') === 'gm' ? 'facilitator' : 'player',
-        ),
-        // A moved maintenance cycle closes this reroll window; it is refused, never stored.
-        revision: {
-          get current() { return currentCycleRecord()?.revision ?? -1; },
-          stale: (): never => {
-            throw commandError('failed-precondition', 'The current maintenance unrest reroll window is unavailable.', 'invalid-phase');
-          },
-        },
-      },
+      admission: admission(tx, command, grantSnapshot),
       ...receipt,
       step: async (): Promise<CommandStepResult<HostedShipMaintenanceRerollResult>> => {
-        const current = await validate(tx, authority);
+        const current = validate(authority, grantSnapshot);
         if (!current.cycle.unrestRolls) throw commandError('failed-precondition', 'The unrest dice are unavailable.', 'conflict');
         let result: ReturnType<typeof rerollMaintenanceUnrest>;
         let grant;
@@ -14222,9 +14340,9 @@ export const grantPdfFighterAcePermission = onCall<{
   const staleOrClosed = () => commandError('failed-precondition',
     'The source permission is stale or the Wolf range is not open.', 'stale-revision');
   return db.runTransaction(async (tx: Transaction): Promise<PdfFighterAcePermissionResult> => {
-    const [session, officer, state, pdfWing, players, fleetGroups, audit] = await Promise.all([
+    const [session, officer, state, pdfWing, players, fleetGroups] = await Promise.all([
       tx.get(sessionRef), tx.get(officerRef), tx.get(stateRef), tx.get(pdfWingRef),
-      tx.get(playersRef), tx.get(fleetGroupsRef), tx.get(auditRef),
+      tx.get(playersRef), tx.get(fleetGroupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     // The open range this permission is for; a closed or moved-on range reads as a stale view.
@@ -14248,7 +14366,6 @@ export const grantPdfFighterAcePermission = onCall<{
           : 'The active AEGIS Wing Commander console is required.'),
         authorize: () => requireConsoleCrewSettled(officer),
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('P.D.F. Fighter Ace permission');
           requireActiveGameplayPhase(session);
           requireUsableShip(session, sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis');
         },
@@ -14260,6 +14377,7 @@ export const grantPdfFighterAcePermission = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is PdfFighterAcePermissionResult => isPdfFighterAcePermissionResult(value, sessionId),
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<PdfFighterAcePermissionResult> => {
         const current = openRange();
         requireFighterAceRangeUnlocked(state, current.range);
@@ -16214,11 +16332,10 @@ export const recordCivilUnrestResolution = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CivilUnrestResolutionResult> => {
-    const [authority, crisisSnapshot, currentResolutionSnapshot, audit, ...grievances] = await Promise.all([
+    const [authority, crisisSnapshot, currentResolutionSnapshot, ...grievances] = await Promise.all([
       readFacilitatorActor(tx, response.sessionId, uid, response.instanceId),
       tx.get(currentCrisisRef),
       tx.get(currentResolutionRef),
-      tx.get(auditRef),
       ...grievanceRefs.map((ref) => tx.get(ref)),
     ]);
     const label = 'Civil Unrest resolution';
@@ -16230,7 +16347,6 @@ export const recordCivilUnrestResolution = onCall<{
         actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay(label);
           requireActiveGameplayPhase(authority.session);
           if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
               crisisSnapshot.get('sessionId') !== response.sessionId || crisisSnapshot.get('crisisId') !== response.crisisId ||
@@ -16247,6 +16363,7 @@ export const recordCivilUnrestResolution = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is CivilUnrestResolutionResult => isCivilUnrestResolutionResult(value, response.sessionId),
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<CivilUnrestResolutionResult> => {
     const priorResolution = currentResolutionSnapshot.exists
       ? parseStoredCivilUnrestResolution(currentResolutionSnapshot.data()) : null;
@@ -17456,8 +17573,8 @@ export const revealAndroidProof = onCall<{
     payload: {},
   };
   return db.runTransaction(async (tx) => {
-    const [session, player, secret, legacyEvent] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(secretRef), tx.get(eventRef),
+    const [session, player, secret] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(secretRef),
     ]);
     const notAndroidHolder = 'Only the active Android holder may disclose Android proof.';
     if (!session.exists) throw new HttpsError('permission-denied', notAndroidHolder);
@@ -17489,10 +17606,10 @@ export const revealAndroidProof = onCall<{
       isReply: (value): value is { disclosed: true } =>
         typeof value === 'object' && value !== null &&
         (value as { disclosed?: unknown }).disclosed === true,
-      legacyRequestIds: { allowedPaths: [eventRef.path] },
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
       step: (): CommandStepResult<{ disclosed: true }> => {
     const writes = recordCommandWrites();
-    if (legacyEvent.exists) rejectLegacyEventReplay('Android disclosure');
     if ((payload as Record<string, unknown>).proofRevealed === true) {
       throw commandError(
         'failed-precondition',
@@ -20061,13 +20178,12 @@ export const setPressEnabled = onCall<{
   };
 
   const result = await db.runTransaction(async (tx) => {
-    const [session, player, instance, players, secrets, legacyEvent, wolfSecret, census] = await Promise.all([
+    const [session, player, instance, players, secrets, wolfSecret, census] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(instanceRef),
       tx.get(playersRef),
       tx.get(secretsRef),
-      tx.get(eventRef),
       tx.get(wolfSecretRef),
       tx.get(censusRef),
     ]);
@@ -20085,9 +20201,6 @@ export const setPressEnabled = onCall<{
         // Before the receipt, as before: no retry outside the gameplay phase.
         authorize: () => requireActiveGameplayPhase(session),
         denialWording: politicsActorWording('This GM instance is no longer active.'),
-        preconditions: () => {
-          if (legacyEvent.exists) rejectLegacyEventReplay('Press availability');
-        },
         revision: {
           current: currentRevision,
           // A stale request that asks for the current setting is already satisfied.
@@ -20108,7 +20221,8 @@ export const setPressEnabled = onCall<{
         typeof value === 'object' && value !== null && !Array.isArray(value) &&
         typeof (value as { pressEnabled?: unknown }).pressEnabled === 'boolean' &&
         Number.isSafeInteger((value as { revision?: unknown }).revision),
-      legacyRequestIds: { allowedPaths: [eventRef.path] },
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
       step: (): CommandStepResult<{ pressEnabled: boolean; revision: number }> => {
         if (setting.pressEnabled === currentEnabled) return { kind: 'no-op', reply: unchanged };
 
@@ -23608,9 +23722,9 @@ export const publishWolfCommanderAddress = onCall<{
   };
 
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, players, address, event, audit] = await Promise.all([
+    const [session, player, players, address, event] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(addressRef),
-      tx.get(eventRef), tx.get(auditRef),
+      tx.get(eventRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const { reply } = await runCommandReceipt(tx, db, {
@@ -23620,7 +23734,6 @@ export const publishWolfCommanderAddress = onCall<{
         authorize: () => requireAssignedWolfCommander(player, uid, players),
         denialWording: politicsActorWording('Only the active Wolf Commander player may use this action.'),
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('Wolf Commander address');
           requireActiveGameplayPhase(session);
         },
         revision: {
@@ -23636,6 +23749,7 @@ export const publishWolfCommanderAddress = onCall<{
       isReply: (value): value is Record<string, unknown> => isRecord(value) &&
         value.type === 'wolf-commander-address-result' && value.status === 'committed' &&
         value.sessionId === sessionId && value.cycle === cycle && value.eventId === eventId,
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<Record<string, unknown>> => {
         const writes = recordCommandWrites();
         const phase = turnPhaseState(session.get('turnPhase'));
@@ -23715,9 +23829,9 @@ export const createWolfAmnestyOffer = onCall<{
     payload: { expectedCycle: cycle, targetShipId, responseDeadlineMinutes: deadlineMinutes },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, players, address, current, audit] = await Promise.all([
+    const [session, player, players, address, current] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(addressRef),
-      tx.get(offerRef), tx.get(auditRef),
+      tx.get(offerRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const { reply } = await runCommandReceipt(tx, db, {
@@ -23727,7 +23841,6 @@ export const createWolfAmnestyOffer = onCall<{
         authorize: () => requireAssignedWolfCommander(player, uid, players),
         denialWording: politicsActorWording('Only the active Wolf Commander player may use this action.'),
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty offer');
           requireActiveGameplayPhase(session);
         },
         revision: {
@@ -23742,6 +23855,7 @@ export const createWolfAmnestyOffer = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
         value.sessionId === sessionId && value.commanderUid === uid,
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<Record<string, unknown>> => {
         const phase = turnPhaseState(session.get('turnPhase'));
         if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || Date.now() >= Date.parse(phase.openAirspaceEndsAt)) {
@@ -23833,8 +23947,8 @@ export const respondToWolfAmnesty = onCall<{
     payload: { answer },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, offerSnapshot, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(offerRef), tx.get(auditRef),
+    const [session, player, offerSnapshot] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(offerRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const current = offerSnapshot.exists ? wolfAmnestyStoredOffer(offerSnapshot.data()) : undefined;
@@ -23865,7 +23979,6 @@ export const respondToWolfAmnesty = onCall<{
           'not-console-holder': 'Only the current captain of the offered ship may respond.',
         },
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty response');
           requireActiveGameplayPhase(session);
         },
         revision: {
@@ -23880,6 +23993,7 @@ export const respondToWolfAmnesty = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
         value.sessionId === sessionId && value.offerId === current?.offerId && value.response === answer,
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<Record<string, unknown>> => {
         if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to answer.', 'invalid-phase');
         let resolved: WolfAmnestyOffer;
@@ -23956,8 +24070,8 @@ export const recordWolfAmnestyConsequence = onCall<{
     payload: { text },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, instance, offerSnapshot, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(offerRef), tx.get(auditRef),
+    const [session, player, instance, offerSnapshot] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(offerRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const current = offerSnapshot.exists ? wolfAmnestyStoredOffer(offerSnapshot.data()) : undefined;
@@ -23971,7 +24085,6 @@ export const recordWolfAmnestyConsequence = onCall<{
         },
         denialWording: politicsActorWording('An active facilitator instance is required.'),
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty consequence');
           requireActiveGameplayPhase(session);
         },
         revision: {
@@ -23986,6 +24099,7 @@ export const recordWolfAmnestyConsequence = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
         value.sessionId === sessionId && value.offerId === current?.offerId && value.status === 'facilitator-ruled',
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<Record<string, unknown>> => {
         if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to adjudicate.', 'invalid-phase');
         let resolved: WolfAmnestyOffer;
@@ -30385,8 +30499,8 @@ export const launchAegisFighterWing = onCall<{
   const staleView = () => commandError('failed-precondition',
     'The AEGIS Fighter Wing launch view is stale. Refresh the current Wolf attack.', 'stale-revision');
   const result = await db.runTransaction(async (tx: Transaction): Promise<AegisFighterWingLaunchResult> => {
-    const [session, player, attack, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(attackRef), tx.get(auditRef),
+    const [session, player, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const launchView = readOnce(() => aegisFighterWingLaunchView(sessionId, session, attack, wingId));
@@ -30397,7 +30511,6 @@ export const launchAegisFighterWing = onCall<{
         denialWording: consoleHolderDenials('The active AEGIS Wing Commander console is required.'),
         authorize: () => requireAegisAttackBerth(tx, sessionId, player, uid),
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('AEGIS Fighter Wing launch');
           requireActiveGameplayPhase(session);
           requireUsableShip(session, 'aegis');
         },
@@ -30412,6 +30525,7 @@ export const launchAegisFighterWing = onCall<{
       label: 'AEGIS Fighter Wing launch',
       createdAt: FieldValue.serverTimestamp(),
       isReply: aegisFighterWingLaunchResultIsValid,
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<AegisFighterWingLaunchResult> => {
         const view = launchView();
         if (view.turn !== expectedTurn) throw staleView();
@@ -34171,8 +34285,8 @@ export const launchDioneMaliades = onCall<{
     'stale-revision',
   );
   const result = await db.runTransaction(async (tx: Transaction): Promise<DioneMaliadesLaunchResult> => {
-    const [session, player, state, audit, event] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(auditRef), tx.get(eventRef),
+    const [session, player, state] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const launchView = readOnce(() => dioneMaliadesLaunchView(sessionId, session, state));
@@ -34184,7 +34298,6 @@ export const launchDioneMaliades = onCall<{
         authorize: () => requireConsoleCrewSettled(player),
         preconditions: () => {
           requireUsableShip(session, 'dione');
-          if (audit.exists || event.exists) rejectLegacyEventReplay('Maliades launch');
           requireActiveGameplayPhase(session);
         },
         // The view reads the current attack; the step refuses a launch no
@@ -34197,6 +34310,7 @@ export const launchDioneMaliades = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isDioneMaliadesLaunchResult,
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path, eventRef.path],
       step: (): CommandStepResult<DioneMaliadesLaunchResult> => {
         const view = launchView();
         if (view.turn !== expectedTurn) throw staleView();
@@ -34491,8 +34605,8 @@ export const launchPdfEscortWing = onCall<{
   const staleView = () => commandError('failed-precondition',
     'The P.D.F. Escort Wing launch view is stale. Refresh the current Wolf attack.', 'stale-revision');
   const result = await db.runTransaction(async (tx: Transaction): Promise<PdfEscortWingLaunchResult> => {
-    const [session, player, attack, wing, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(attackRef), tx.get(wingRef), tx.get(auditRef),
+    const [session, player, attack, wing] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(attackRef), tx.get(wingRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const launchView = readOnce(() => pdfEscortWingLaunchView(sessionId, session, attack, wing));
@@ -34505,7 +34619,6 @@ export const launchPdfEscortWing = onCall<{
         preconditions: () => {
           requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
           requireUsableShip(session, 'refinery-124');
-          if (audit.exists) rejectLegacyEventReplay('P.D.F. Escort Wing launch');
           requireActiveGameplayPhase(session);
         },
         // The view reads the current attack; the step refuses a launch no
@@ -34520,6 +34633,7 @@ export const launchPdfEscortWing = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isPdfEscortWingLaunchResult,
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<PdfEscortWingLaunchResult> => {
         const view = launchView();
         if (view.turn !== expectedTurn) throw staleView();
@@ -41761,8 +41875,8 @@ export const runHighwallMining = onCall<{
    * committing pass uses them, as before.
    */
   const attempt = (rolls?: readonly number[]) => db.runTransaction(async (tx: Transaction) => {
-    const [session, player, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(eventRef), tx.get(actionAuditRef),
+    const [session, player, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     let authority: HighwallMiningAuthority | undefined;
@@ -41770,7 +41884,6 @@ export const runHighwallMining = onCall<{
     const assess = readOnce((): UnstoredStaleAssessment<HighwallMiningResult, { cycle: number }> => {
       const current = authority!;
       requireUsableShip(current.session, current.hostShipId);
-      if (event.exists) rejectLegacyEventReplay('Highwall mining');
       const cycle = requireLiveHighwallMiningWindow(current.session);
       const stale = highwallMiningStaleCas({
         sessionId: data.sessionId, requestId: data.requestId, resource: data.resource,
@@ -41844,6 +41957,7 @@ export const runHighwallMining = onCall<{
         record: () => ({ serverRolls: [...rolls!] }),
         replay: () => undefined,
       },
+      unboundRecords: [eventRef.path],
       step: (): CommandStepResult<HighwallMiningResult> => {
         const assessed = assess();
         if (assessed.stale) return { kind: 'stale-unstored', reply: assessed.stale };
@@ -45617,8 +45731,10 @@ export const recordPresidentialVisit = onCall<{
     expectedVesselRevision: Number(raw.expectedVesselRevision), instanceId: raw.instanceId as string | undefined,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const eventRef = db.doc(`sessions/${data.sessionId}/events/presidential-visit-${data.requestId}`);
-  const auditRef = db.doc(`sessions/${data.sessionId}/presidentialVisits/${data.requestId}`);
+  const eventPath = `sessions/${data.sessionId}/events/presidential-visit-${data.requestId}`;
+  const auditPath = `sessions/${data.sessionId}/presidentialVisits/${data.requestId}`;
+  const eventRef = db.doc(eventPath);
+  const auditRef = db.doc(auditPath);
   const fingerprint: CommandFingerprint = {
     action: 'record-presidential-visit', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId ?? null,
@@ -45628,9 +45744,7 @@ export const recordPresidentialVisit = onCall<{
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
     const actor = await readPresidentOfficeActor(tx, data.sessionId, uid, data.instanceId);
-    const [session, event, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(eventRef), tx.get(auditRef),
-    ]);
+    const session = await tx.get(sessionRef);
     let currentCapital: PoliticalCapitalState | undefined;
     // Parsed once here; malformed capital is refused in order, after the ship checks.
     try {
@@ -45654,7 +45768,6 @@ export const recordPresidentialVisit = onCall<{
           'Only the active Dione President may make a presidential visit.'),
         preconditions: () => {
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (event.exists || audit.exists) rejectLegacyEventReplay('presidential visit');
     requireActiveGameplayPhase(session);
     requireTurnOneForGameplay(session);
     if (!phase || !turnState || phase.turn !== sessionTurn(session.get('currentTurn')) || turnState.phase !== 'coordination') {
@@ -45695,6 +45808,7 @@ export const recordPresidentialVisit = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is PresidentialVisitResult => isPresidentialVisitResult(value, data.sessionId),
       legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventPath, auditPath],
       step: (): CommandStepResult<PresidentialVisitResult> => {
     const writes = recordCommandWrites();
     if (!currentCapital || !turnState || unrestResult.kind === 'blocked') {
@@ -45713,7 +45827,6 @@ export const recordPresidentialVisit = onCall<{
     } catch (error) {
       throw commandError('failed-precondition', error instanceof Error ? error.message : 'Political capital could not be spent.', 'conflict');
     }
-    if (event.exists || audit.exists) rejectLegacyEventReplay('presidential visit');
     const vesselRevision = currentVesselRevision + 1;
     const result: PresidentialVisitResult = {
       status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
@@ -45892,8 +46005,8 @@ export const configurePresidentialElection = onCall<{
   return db.runTransaction(async tx => {
     const authority = await readFacilitatorActor(tx, data.sessionId, uid, data.instanceId);
     const { session } = authority;
-    const [election, audit, players] = await Promise.all([
-      tx.get(electionRef), tx.get(auditRef), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
+    const [election, players] = await Promise.all([
+      tx.get(electionRef), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
     ]);
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
@@ -45901,7 +46014,6 @@ export const configurePresidentialElection = onCall<{
         actor: facilitatorAdmissionActor(uid, authority),
         denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('election policy');
           if (session.get('phase') !== 'active') throw commandError('failed-precondition', 'Configure elections during active gameplay.', 'invalid-phase');
         },
         revision: {
@@ -45916,6 +46028,7 @@ export const configurePresidentialElection = onCall<{
       label: 'election policy',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isElectionCommandReply,
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<Record<string, unknown>> => {
         const writes = recordCommandWrites();
         const voters = electionRoster(players.docs, session);
@@ -46076,8 +46189,8 @@ export const resolvePresidentialElection = onCall<{
   return db.runTransaction(async tx => {
     const authority = await readFacilitatorActor(tx, data.sessionId, uid, data.instanceId);
     const { session } = authority;
-    const [electionSnap, audit, ballots, players] = await Promise.all([
-      tx.get(electionRef), tx.get(auditRef), tx.get(ballotsRef), tx.get(playersRef),
+    const [electionSnap, ballots, players] = await Promise.all([
+      tx.get(electionRef), tx.get(ballotsRef), tx.get(playersRef),
     ]);
     const election = electionSnap.exists ? storedElection(electionSnap.data(), data.sessionId) : undefined;
     const { reply } = await runCommandReceipt(tx, db, {
@@ -46101,7 +46214,6 @@ export const resolvePresidentialElection = onCall<{
         },
         denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
         preconditions: () => {
-          if (audit.exists) rejectLegacyEventReplay('election resolution');
           if (!election || !['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
         },
         revision: {
@@ -46115,6 +46227,7 @@ export const resolvePresidentialElection = onCall<{
       label: 'election resolution',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isElectionCommandReply,
+      unboundRecords: [auditRef.path],
       step: (): CommandStepResult<Record<string, unknown>> => {
         const writes = recordCommandWrites();
     if (!election) throw new Error('An election resolution passed authorization without its election.');
