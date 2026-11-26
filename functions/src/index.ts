@@ -13660,10 +13660,18 @@ export const rerollHostedShipMaintenance = onCall<{
     isReply: (value: unknown): value is HostedShipMaintenanceRerollResult =>
       isHostedShipMaintenanceRerollResult(value, sessionId),
   };
-  /** The declared maintenance admission, then, before the receipt as before, the grant's cycle. */
-  const admission = (tx: Transaction, command: MaintenanceActorCommand) => {
+  /**
+   * The declared maintenance admission, then, before the receipt as before, the
+   * grant's cycle; a new reroll's maintenance window phase, then its maintenance
+   * and grant revisions, each refused when it moved on and never stored.
+   */
+  const admission = (tx: Transaction, command: MaintenanceActorCommand, grant: DocumentSnapshot) => {
     const declared = maintenanceAdmission(tx, 'rerollHostedShipMaintenance', command,
       { sessionId, shipId, instanceId, consoleRoleId }, uid, false);
+    const currentCycleRecord = () => {
+      const cycles = isRecord(command.snapshot.get('maintenanceCycles')) ? command.snapshot.get('maintenanceCycles') : {};
+      return parseMaintenanceCycle(cycles[shipId]);
+    };
     return {
       ...declared,
       authorize: async () => {
@@ -13673,9 +13681,28 @@ export const rerollHostedShipMaintenance = onCall<{
           throw commandError('failed-precondition', 'The hosted maintenance grant belongs to another cycle.', 'stale-revision');
         }
       },
+      preconditions: () => requireActionPhase(
+        command.snapshot, 'maintenance', command.player.get('role') === 'gm' ? 'facilitator' : 'player',
+      ),
+      // A moved maintenance cycle closes this reroll window; a moved grant is refused too.
+      revision: {
+        get current() { return currentCycleRecord()?.revision ?? -1; },
+        stale: (): never => {
+          throw commandError('failed-precondition', 'The current maintenance unrest reroll window is unavailable.', 'invalid-phase');
+        },
+        fields: {
+          expectedGrantRevision: {
+            expected: expectedGrantRevision,
+            get current() { return grant.exists ? grant.data()?.revision : undefined; },
+            stale: (): never => {
+              throw commandError('failed-precondition', 'The hosted maintenance grant changed. Refresh before rerolling.', 'stale-revision');
+            },
+          },
+        },
+      },
     };
   };
-  const validate = async (tx: Transaction, authority: MaintenanceAuthority) => {
+  const validate = (authority: MaintenanceAuthority, grantSnapshot: DocumentSnapshot) => {
     const session = authority.snapshot;
     requireActionPhase(session, 'maintenance', authority.player.get('role') === 'gm' ? 'facilitator' : 'player');
     const currentTurn = sessionTurn(session.get('currentTurn'));
@@ -13684,15 +13711,15 @@ export const rerollHostedShipMaintenance = onCall<{
     }
     const cycles = isRecord(session.get('maintenanceCycles')) ? session.get('maintenanceCycles') : {};
     const cycle = parseMaintenanceCycle(cycles[shipId]);
-    if (!cycle || cycle.turn !== currentTurn || cycle.revision !== expectedMaintenanceRevision ||
+    if (!cycle || cycle.turn !== currentTurn ||
         cycle.step !== 4 || cycle.results['4'] !== undefined || !cycle.unrestRolls) {
       throw commandError('failed-precondition', 'The current maintenance unrest reroll window is unavailable.', 'invalid-phase');
     }
     const unrest = shipUnrest(session.get('shipUnrest'))[shipId];
     if (unrest === undefined) throw commandError('failed-precondition', 'The current ship unrest record is unavailable.', 'conflict');
-    const grantSnapshot = await tx.get(grantRef);
     const grantValue = grantSnapshot.exists ? grantSnapshot.data() : undefined;
-    if (!grantValue || grantValue.revision !== expectedGrantRevision) {
+    // The module has compared the grant revision; a missing grant never matches it.
+    if (!grantValue) {
       throw commandError('failed-precondition', 'The hosted maintenance grant changed. Refresh before rerolling.', 'stale-revision');
     }
     try {
@@ -13707,9 +13734,12 @@ export const rerollHostedShipMaintenance = onCall<{
   // maintenance revision and grant are checked before it is drawn.
   const preflight = await db.runTransaction(async (tx) => {
     const command = await readMaintenanceCommand(tx, sessionId, uid, instanceId);
-    const replay = await replayCommandReceipt(tx, db, { ...receipt, admission: admission(tx, command) });
+    const grant = await tx.get(grantRef);
+    const replay = await replayCommandReceipt(tx, db, {
+      ...receipt, admission: admission(tx, command, grant), checkNew: true,
+    });
     if (replay) return { replay: { ...replay.reply, status: 'replayed' as const } };
-    await validate(tx, command);
+    validate(command, grant);
     return { replay: undefined };
   });
   if (preflight.replay) return preflight.replay;
@@ -13717,27 +13747,12 @@ export const rerollHostedShipMaintenance = onCall<{
   return db.runTransaction(async (tx) => {
     const command = await readMaintenanceCommand(tx, sessionId, uid, instanceId);
     const authority: MaintenanceAuthority = command;
-    const currentCycleRecord = () => {
-      const cycles = isRecord(command.snapshot.get('maintenanceCycles')) ? command.snapshot.get('maintenanceCycles') : {};
-      return parseMaintenanceCycle(cycles[shipId]);
-    };
+    const grantSnapshot = await tx.get(grantRef);
     const { outcome, reply } = await runCommandReceipt<HostedShipMaintenanceRerollResult>(tx, db, {
-      admission: {
-        ...admission(tx, command),
-        preconditions: () => requireActionPhase(
-          command.snapshot, 'maintenance', command.player.get('role') === 'gm' ? 'facilitator' : 'player',
-        ),
-        // A moved maintenance cycle closes this reroll window; it is refused, never stored.
-        revision: {
-          get current() { return currentCycleRecord()?.revision ?? -1; },
-          stale: (): never => {
-            throw commandError('failed-precondition', 'The current maintenance unrest reroll window is unavailable.', 'invalid-phase');
-          },
-        },
-      },
+      admission: admission(tx, command, grantSnapshot),
       ...receipt,
       step: async (): Promise<CommandStepResult<HostedShipMaintenanceRerollResult>> => {
-        const current = await validate(tx, authority);
+        const current = validate(authority, grantSnapshot);
         if (!current.cycle.unrestRolls) throw commandError('failed-precondition', 'The unrest dice are unavailable.', 'conflict');
         let result: ReturnType<typeof rerollMaintenanceUnrest>;
         let grant;
