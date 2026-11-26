@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import CicNotice from '@/components/CicNotice';
 import { normalizeCommandError } from '@/lib/commandErrors';
 import { beginOpenAirspacePhase } from '@/lib/sessionService';
 import { phaseForSession } from '@/lib/turnPhase';
@@ -151,23 +152,21 @@ export default function TurnPhaseCoordinator() {
   if (!windowKey || dismissedKey === windowKey) return null;
   if (lapsedKey === windowKey) {
     return (
-      <aside className="airspace-wait cic-frame" role="status">
-        <strong>Airspace window closed</strong>
+      <CicNotice role="status" tone="caution" heading="Airspace window closed"
+        dismissLabel="Dismiss airspace notice" onDismiss={() => setDismissedKey(windowKey)}>
         <span>This console reached the handoff after the airspace window closed. Wait for the next cycle.</span>
-        <button type="button" aria-label="Dismiss airspace notice" onClick={() => setDismissedKey(windowKey)}>×</button>
-      </aside>
+      </CicNotice>
     );
   }
   if (exhaustedKey === windowKey) {
     return (
-      <aside className="airspace-wait cic-frame" role="status">
-        <strong>Airspace handoff stopped</strong>
+      <CicNotice role="status" tone="caution" heading="Airspace handoff stopped"
+        dismissLabel="Dismiss airspace notice" onDismiss={() => setDismissedKey(windowKey)}>
         <span>
           This console stopped trying to open airspace after repeated failures.
           Reload this console to try again, or wait for the next cycle.
         </span>
-        <button type="button" aria-label="Dismiss airspace notice" onClick={() => setDismissedKey(windowKey)}>×</button>
-      </aside>
+      </CicNotice>
     );
   }
   return null;
