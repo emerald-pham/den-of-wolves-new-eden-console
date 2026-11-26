@@ -68,10 +68,18 @@ function classifyCounterReplay(reply: CounterReply): CommandReplayAudit {
   return { kind: 'unaudited' };
 }
 
-/** The first declared action whose row says its handler authorizes more than its actor paths express. */
+/**
+ * The first declared action whose row says its handler authorizes more than
+ * its actor paths express, and which the default caller, a seated player
+ * holding the console, can reach.
+ */
 function actionWithHandlerAuthorization(): DeclaredActionName {
   const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
-  const found = names.find((name) => 'handlerAuthorization' in ACTION_ADMISSION[name]);
+  const found = names.find((name) => {
+    const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
+    return row.handlerAuthorization !== undefined &&
+      row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
+  });
   if (!found) throw new Error('No declared action records authorization its actor paths cannot express.');
   return found;
 }
