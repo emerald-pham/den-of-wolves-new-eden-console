@@ -488,8 +488,23 @@ async function admitCommand<R>(admission: CommandAdmission<R>, actorUid: string)
 
 /**
  * A new command's call-site preconditions, then its declared Wolf-attack hold
- * and revision rule, then its domain step: the order every action shares,
- * with or without a receipt.
+ * and revision rule: a stale step result, or undefined to run the domain step.
+ */
+function checkDeclared<R>(
+  row: ActionAdmissionDeclaration,
+  admission: CommandAdmission<R>,
+  attack: CommandReceiptSnapshot | undefined,
+  label: string,
+  expectedRevision: unknown,
+): CommandStepResult<R> | undefined {
+  admission.preconditions?.();
+  enforceDeclaredHold(row, admission, attack, label);
+  return enforceDeclaredRevision(row, admission, expectedRevision);
+}
+
+/**
+ * A new command's declared checks, then its domain step: the order every
+ * action shares, with or without a receipt.
  */
 async function runDeclaredStep<R>(
   row: ActionAdmissionDeclaration,
@@ -499,9 +514,7 @@ async function runDeclaredStep<R>(
   expectedRevision: unknown,
   step: () => CommandStepResult<R> | Promise<CommandStepResult<R>>,
 ): Promise<CommandStepResult<R>> {
-  admission.preconditions?.();
-  enforceDeclaredHold(row, admission, attack, label);
-  return enforceDeclaredRevision(row, admission, expectedRevision) ?? await step();
+  return checkDeclared(row, admission, attack, label, expectedRevision) ?? await step();
 }
 
 function applyWrites(tx: CommandReceiptTransaction, writes: readonly CommandWrite[]): void {
@@ -573,11 +586,17 @@ export interface CommandReceiptReader {
  * to the replay. It never writes: a new command, or a replay whose audit needs
  * a backfill, answers undefined, and the action's transaction then runs the
  * whole envelope, replay included.
+ *
+ * `checkNew`: a new command's call-site preconditions, declared Wolf-attack
+ * hold and revision rule are also checked, as the transaction checks them
+ * before its step, so work the action does between the two, such as drawing
+ * entropy, never happens for a command they refuse. A stale reply the module
+ * would store is still left to the transaction.
  */
 export async function replayCommandReceipt<R>(
   reader: CommandReceiptReader,
   db: CommandReceiptDatabase,
-  input: Omit<CommandReceiptInput<R>, 'step'>,
+  input: Omit<CommandReceiptInput<R>, 'step'> & Readonly<{ checkNew?: true }>,
 ): Promise<CommandReceiptOutcome<R> | undefined> {
   return runEnvelope(reader, undefined, db, {
     ...input,
@@ -590,7 +609,7 @@ async function runEnvelope<R>(
   reader: CommandReceiptReader,
   writer: CommandReceiptTransaction | undefined,
   db: CommandReceiptDatabase,
-  input: CommandReceiptInput<R>,
+  input: CommandReceiptInput<R> & Readonly<{ checkNew?: true }>,
 ): Promise<CommandReceiptOutcome<R> | undefined> {
   const { fingerprint, label } = input;
   const { sessionId, requestId } = fingerprint;
@@ -614,7 +633,7 @@ async function runEnvelope<R>(
       ownLegacy ? reader.get(db.doc(ownLegacy.path)) : Promise.resolve(undefined),
     ]),
     input.audit ? reader.get(auditRef) : Promise.resolve(undefined),
-    row.wolfAttack === 'allowed' || !writer
+    row.wolfAttack === 'allowed' || (!writer && !input.checkNew)
       ? Promise.resolve(undefined)
       : reader.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
   ]);
@@ -652,7 +671,10 @@ async function runEnvelope<R>(
   if (unbound.some((snapshot) => snapshot.exists)) {
     throw conflict(`This ${label} request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`);
   }
-  if (!writer) return undefined;
+  if (!writer) {
+    if (input.checkNew) checkDeclared(row, input.admission, attack, label, fingerprint.expectedRevision);
+    return undefined;
+  }
   const tx = writer;
 
   const result = await runDeclaredStep(row, input.admission, attack, label, fingerprint.expectedRevision, input.step);
