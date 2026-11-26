@@ -49,8 +49,9 @@ import type { ActorRequirement } from './actor';
  *   replays before it, so a former holder still reads back their own command,
  *   while a new command is refused by it with the action's own code and
  *   wording. The module runs it, as the admission's `authorizeAfterReceipt`,
- *   after the call-site preconditions, Wolf-attack hold and revision rule and
- *   right before the domain step, and requires it exactly for such a row.
+ *   after the call-site preconditions and Wolf-attack hold and before the
+ *   revision rule, so a caller it refuses never hears a stale reply, and
+ *   requires it exactly for such a row.
  */
 
 export type AdmissionPath = readonly ActorRequirement[];

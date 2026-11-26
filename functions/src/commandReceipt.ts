@@ -35,9 +35,9 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * 5. refuse an audit, or a record the action writes beside its receipt, that
  *    has no bound receipt (an action outside the audit contract reads no audit);
  * 6. run the action's call-site preconditions, then its declared Wolf-attack
- *    hold and revision rule, then refuse a record keyed by the revision the
- *    command commits that has no bound receipt, then run an actor rule its row
- *    declares to check after the receipt;
+ *    hold, an actor rule its row declares to check after the receipt, and its
+ *    revision rule, then refuse a record keyed by the revision the command
+ *    commits that has no bound receipt;
  * 7. run the action's domain step, which commits or is a terminal no-op;
  * 8. write the domain writes, audit, facilitator detail and receipt together.
  *
@@ -207,9 +207,9 @@ export type CommandAdmission<R> = Readonly<{
    * The actor rule the row declares as `actorAfterReceipt` (#469), such as a
    * holder check the action has always made in its domain step. The module
    * runs it after the receipt, once a new command has passed its call-site
-   * preconditions, Wolf-attack hold and revision rule, right before the step:
-   * an exact retry replays first, so a former holder still reads back a
-   * command they committed, and a stale command hears its stale reply. It
+   * preconditions and Wolf-attack hold, and before its revision rule: an exact
+   * retry replays first, so a former holder still reads back a command they
+   * committed, while a caller it refuses is never shown a stale reply. It
    * throws the action's own refusal, so its code and wording are unchanged.
    * Required exactly when the row declares `actorAfterReceipt`.
    */
@@ -568,24 +568,27 @@ async function admitCommand<R>(admission: CommandAdmission<R>, actorUid: string)
 }
 
 /**
- * A new command's call-site preconditions, then its declared Wolf-attack hold
- * and revision rule: a stale step result, or undefined to run the domain step.
+ * A new command's call-site preconditions, then its declared Wolf-attack hold,
+ * its declared after-receipt actor rule and its revision rule: a stale step
+ * result, or undefined to run the domain step. The actor rule comes before the
+ * revision rule, so a caller it refuses is never shown a stale reply.
  */
-function checkDeclared<R>(
+async function checkDeclared<R>(
   row: ActionAdmissionDeclaration,
   admission: CommandAdmission<R>,
   attack: CommandReceiptSnapshot | undefined,
   label: string,
   expectedRevision: unknown,
-): CommandStepResult<R> | undefined {
+): Promise<CommandStepResult<R> | undefined> {
   admission.preconditions?.();
   enforceDeclaredHold(row, admission, attack, label);
+  await admission.authorizeAfterReceipt?.();
   return enforceDeclaredRevision(row, admission, expectedRevision);
 }
 
 /**
- * A new command's declared checks, then its declared after-receipt actor rule,
- * then its domain step: the order every action shares, with or without a receipt.
+ * A new command's declared checks, then its domain step: the order every
+ * action shares, with or without a receipt.
  */
 async function runDeclaredStep<R>(
   row: ActionAdmissionDeclaration,
@@ -596,10 +599,9 @@ async function runDeclaredStep<R>(
   revisionKeyedUnbound: readonly CommandReceiptSnapshot[],
   step: () => CommandStepResult<R> | Promise<CommandStepResult<R>>,
 ): Promise<CommandStepResult<R>> {
-  const stale = checkDeclared(row, admission, attack, label, expectedRevision);
+  const stale = await checkDeclared(row, admission, attack, label, expectedRevision);
   if (stale) return stale;
   refuseUnbound(revisionKeyedUnbound, label);
-  await admission.authorizeAfterReceipt?.();
   return step();
 }
 
@@ -776,9 +778,8 @@ async function runEnvelope<R>(
   if (audit?.exists) throw conflict(`This ${label} request has a standardized audit without its bound receipt.`);
   refuseUnbound(unbound, label);
   if (!writer) {
-    if (input.checkNew && !checkDeclared(row, input.admission, attack, label, fingerprint.expectedRevision)) {
+    if (input.checkNew && !await checkDeclared(row, input.admission, attack, label, fingerprint.expectedRevision)) {
       refuseUnbound(revisionKeyedUnbound, label);
-      await input.admission.authorizeAfterReceipt?.();
     }
     return undefined;
   }
