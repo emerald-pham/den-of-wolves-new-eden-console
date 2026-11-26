@@ -33,8 +33,6 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
  *   unstored stale reply;
  * - rerollHostedShipMaintenance compares in its preflight transaction, before
  *   it draws entropy;
- * - advanceTurn compares the pursuit emergency window's navigation revision on
- *   one of its paths;
  * - resolveShipMutiny compares the eligibility of a Captain the step chooses;
  * - submitCivilUnrestGrievance compares its crisis revision before the receipt,
  *   so a retry is refused too, which no declared revision does;
@@ -44,7 +42,7 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
  * must leave it.
  */
 const REVISIONS_STILL_INLINE: readonly string[] = [
-  'advanceTurn', 'commitWolfBoardingSpecialChoice', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
+  'commitWolfBoardingSpecialChoice', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
   'repairConsolesFromBlacksmith', 'repairConsolesFromChacau', 'repairConsolesFromPhilia', 'rerollHostedShipMaintenance',
   'resolveShipMutiny', 'submitCivilUnrestGrievance', 'upgradeEndeavourFieldTargets',
 ];
@@ -307,7 +305,7 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
  * listed action that no longer does either must leave it.
  */
 const STEP_WRITES_STILL_DIRECT: readonly string[] = [
-  'advanceTurn', 'advanceWolfAttackToLongRange',
+  'advanceWolfAttackToLongRange',
   'applyWolfCommanderRangeTargetAdjustment', 'applyWolfCommanderTargetRerolls', 'assignWolfRangeTargets',
   'chooseBoaMissionReclamationOpportunity', 'clearTurnAdvanceInterstitial',
   'commitWolfBoardingDefenceChoice', 'commitWolfBoardingSpecialChoice', 'commitWolfCommanderAttackDial',
@@ -317,7 +315,7 @@ const STEP_WRITES_STILL_DIRECT: readonly string[] = [
   'finishWolfCommanderTargetingRerolls',
   'passWolfFighterLaunchChoice', 'resolveShipMutiny',
   'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage',
-  'setEmergencyTimerPaused', 'setWolfAttackWindow',
+  'setWolfAttackWindow',
   'stageWolfAttackPreparation', 'submitCivilUnrestGrievance',
   'submitWolfHomingBeacon', 'submitWolfIntelligence', 'submitWolfSupplySabotage', 'activateEndeavourEcmDevice',
 ];
