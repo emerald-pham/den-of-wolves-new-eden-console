@@ -599,3 +599,36 @@ test('at 390x844, enlarging the text after load lays out the jump drive and refu
   assert.deepEqual({onlyChanged, onlyLoaded}, {onlyChanged: [], onlyLoaded: []},
     'boxes that differ between a text-size change after load and loading at that size');
 });
+
+// How far the page scrolls sideways, and which elements reach past the right edge
+// of the viewport with nothing around them clipping or scrolling them.
+async function measurePageScroll(page) {
+  return page.evaluate(() => {
+    const scroll = document.documentElement.scrollWidth - innerWidth;
+    const reaching = [];
+    for (const element of document.body.querySelectorAll('*')) {
+      const box = element.getBoundingClientRect();
+      if (box.width === 0 || box.right <= innerWidth + 0.5) continue;
+      let contained = false;
+      for (let clip = element.parentElement; clip && clip !== document.body && !contained; clip = clip.parentElement) {
+        contained = getComputedStyle(clip).overflowX !== 'visible';
+      }
+      if (contained) continue;
+      const name = `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().split(/\s+/)[0]}` : ''}`;
+      reaching.push(`${name} "${(element.getAttribute('aria-label') ?? element.textContent).trim().replace(/\s+/g, ' ').slice(0, 32)}" ends at ${Math.round(box.right)}px`);
+    }
+    return {scroll, reaching};
+  });
+}
+
+test('at 320x844 with 200% text, no console page scrolls sideways', async () => {
+  const failures = [];
+  for (const target of PAGES) {
+    await withConsolePage(target, NARROW_PHONE, async (page) => {
+      await setRootFontSize(page, '32px');
+      const {scroll, reaching} = await measurePageScroll(page);
+      if (scroll > 0) failures.push(`${target.name} scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(failures, [], `Pages wider than a 320px phone with a 32px root:\n${failures.join('\n')}`);
+});
