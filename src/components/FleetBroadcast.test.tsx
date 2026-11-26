@@ -330,3 +330,15 @@ it('keeps a reopened AIRSPACE OPEN repeating inside the window after its first p
   expect(props.fallback?.text).toBe(openText);
   expect(props.fallback).not.toHaveProperty('passes');
 });
+
+it('replaces a reopened AIRSPACE OPEN with AIRSPACE CLOSED once the window deadline passes', () => {
+  showCycleOneAirspace({
+    now: '2026-09-13T16:26:00.000Z',
+    sourceId: 'wolf-attack-airspace-reopened:1',
+    text: 'AIRSPACE CONTROL // AIRSPACE OPEN',
+    queuedClosed: true,
+  });
+  const props = (renderTicker.mock.calls.at(-1) as unknown[])[0];
+  expect(lastTickerText()).toBe(AIRSPACE_CLOSED_TEXT);
+  expect(JSON.stringify(props)).not.toContain('AIRSPACE OPEN');
+});
