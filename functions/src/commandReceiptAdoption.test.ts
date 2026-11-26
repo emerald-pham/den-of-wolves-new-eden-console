@@ -139,11 +139,21 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
  * receipts too; each is read with its split-out module.
  */
 const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
+  // #481 part 6: permissioned dismantling and same-table trades key their
+  // retries on a domain record, not a command receipt; see each row's reason.
+  acceptSameTableTradeOffer: 'sameTableTradeCallable.ts',
+  applyPermissionedDismantling: 'permissionedDismantlingCallable.ts',
+  attestPlayerHeldTokenBaseline: 'sameTableTradeCallable.ts',
   commitAwayMissionLifecycleCommand: 'awayMissionLifecycleCallable.ts',
+  consentToPermissionedDismantling: 'permissionedDismantlingCallable.ts',
+  createSameTableTradeOffer: 'sameTableTradeCallable.ts',
   createSession: undefined,
+  declinePermissionedDismantling: 'permissionedDismantlingCallable.ts',
   dockVoyage33: 'voyage33MovementCallable.ts',
   jumpVoyage33: 'voyage33MovementCallable.ts',
+  proposePermissionedDismantling: 'permissionedDismantlingCallable.ts',
   releaseGmInstance: undefined,
+  revokePermissionedDismantlingConsent: 'permissionedDismantlingCallable.ts',
 };
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
