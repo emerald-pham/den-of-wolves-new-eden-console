@@ -422,11 +422,17 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().audit)).toBeUndefined();
+    });
 
+    // Such an action never read the standardized audit before the module, and
+    // many of its callable fixtures answer every unknown path as an existing
+    // document, so the module leaves that record alone for it.
+    it('an action with no standardized audit neither checks nor writes one under its request id', async () => {
       await h.seed(paths().audit, { action: 'fighter-construction', requestId: REQUEST });
-      await expect(advance({ unaudited: true })).rejects.toMatchObject({
-        code: 'failed-precondition', details: { commandError: 'conflict' },
-      });
+
+      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().audit)).toEqual({ action: 'fighter-construction', requestId: REQUEST });
     });
 
     // #480: an older client may still send a command with no request id; it gets
