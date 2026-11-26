@@ -37273,6 +37273,7 @@ async function requirePresidentActionAuthority(
   sessionId: string,
   player: DocumentSnapshot,
   instanceId?: string,
+  actorAdmitted = false,
 ): Promise<void> {
   const session = await tx.get(db.doc(`sessions/${sessionId}`));
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
@@ -37290,8 +37291,54 @@ async function requirePresidentActionAuthority(
     );
   }
   if (player.get('role') === 'gm' || isStationPresident) {
-    await requireConsoleAuthority(tx, sessionId, player, 'dione-president', instanceId);
+    await requireConsoleAuthority(tx, sessionId, player, 'dione-president', instanceId, false, actorAdmitted);
   }
+}
+
+/**
+ * The President office checks an admission row cannot express, for an action
+ * whose declared actor path already refused an inactive or escaping caller:
+ * the elected office or bound Dione President station, and the console rules
+ * (or a GM's live instance and scoped Dione write grant) behind it.
+ */
+function requirePresidentSpecificAuthority(
+  tx: Transaction, sessionId: string, player: DocumentSnapshot, instanceId?: string,
+): Promise<void> {
+  return requirePresidentActionAuthority(tx, sessionId, player, instanceId, true);
+}
+
+/** Read the caller and any GM instance it presented, for a President office action's admission. */
+async function readPresidentOfficeActor(
+  tx: Transaction, sessionId: string, uid: string, instanceId?: string,
+): Promise<{ player: DocumentSnapshot; instance: DocumentSnapshot | undefined }> {
+  const [player, instance] = await Promise.all([
+    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    instanceId === undefined ? Promise.resolve(undefined) : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+  ]);
+  return { player, instance };
+}
+
+/**
+ * The admission every President office action declares: the caller's row
+ * paths, the office authority before the receipt, and the refusals its
+ * players already know.
+ */
+function presidentOfficeAdmission(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  actor: { player: DocumentSnapshot; instance: DocumentSnapshot | undefined },
+  instanceId: string | undefined,
+  refusal: string,
+) {
+  return {
+    actor: { uid, player: actor.player, facilitatorInstance: actor.instance, now: new Date() },
+    authorize: () => requirePresidentSpecificAuthority(tx, sessionId, actor.player, instanceId),
+    denialWording: {
+      ...politicsActorWording(refusal, ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-gm-role']),
+      'not-verified-facilitator': 'Active GM instance required.',
+    },
+  };
 }
 
 type StoredUnrestAlert = {
@@ -43233,7 +43280,6 @@ export const recordPresidentActionCommand = onCall<{
     instanceId: raw.instanceId as string | undefined,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(
     `sessions/${data.sessionId}/events/president-action-${data.expectedRevision + 1}`,
   );
@@ -43245,24 +43291,22 @@ export const recordPresidentActionCommand = onCall<{
   };
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const player = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-      throw new HttpsError('permission-denied', 'Only the active Dione President may record President actions.');
+    const actor = await readPresidentOfficeActor(tx, data.sessionId, uid, data.instanceId);
+    const [session, event] = await Promise.all([tx.get(sessionRef), tx.get(eventRef)]);
+    let current: ReturnType<typeof presidentWorkspaceState> | undefined;
+    // Parsed once here; a malformed workspace is refused in order, after the phase checks.
+    try {
+      current = presidentWorkspaceState(session.get('presidentWorkspace'));
+    } catch {
+      current = undefined;
     }
-    await requirePresidentActionAuthority(tx, data.sessionId, player, data.instanceId);
-    const [session, receipt, event] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(receiptRef),
-      tx.get(eventRef),
-    ]);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'recordPresidentActionCommand',
+        ...presidentOfficeAdmission(tx, data.sessionId, uid, actor, data.instanceId,
+          'Only the active Dione President may record President actions.'),
+        preconditions: () => {
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    await rejectForeignLegacyM1Command(
-      tx, data.sessionId, data.requestId, 'President action', [],
-    );
-    const replay = replayBoundCommand(
-      receipt, fingerprint, isPresidentWorkspaceStateResult, 'President action',
-    );
-    if (replay) return replay;
     if (session.get('phase') === 'closed') {
       throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
     }
@@ -43285,23 +43329,32 @@ export const recordPresidentActionCommand = onCall<{
         throw commandError('failed-precondition', 'A presidential fleet address is available only during Team Phase.', 'invalid-phase');
       }
     }
-    let current: ReturnType<typeof presidentWorkspaceState>;
-    try {
-      current = presidentWorkspaceState(session.get('presidentWorkspace'));
-    } catch {
+    if (!current) {
       throw commandError(
         'failed-precondition',
         'Stored President workspace state is invalid. Ask the facilitator to recover the session.',
         'conflict',
       );
     }
-    if (current.revision !== data.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'President workspace changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
+        },
+        revision: {
+          current: current?.revision ?? -1,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'President workspace changed. Wait for the live update and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
+      fingerprint,
+      label: 'President action',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isPresidentWorkspaceStateResult,
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<ReturnType<typeof presidentWorkspaceState>> => {
+    if (!current) throw new Error('A President action passed its preconditions without its workspace.');
     if (data.kind === 'address' && current.entries.some(entry => entry.kind === 'address' && entry.cycle === sessionTurn(session.get('currentTurn')))) {
       throw commandError('failed-precondition', 'The President has already given this cycle’s fleet address.', 'conflict');
     }
@@ -43339,8 +43392,10 @@ export const recordPresidentActionCommand = onCall<{
         createdAt: FieldValue.serverTimestamp(),
       }),
     );
-    tx.set(receiptRef, { fingerprint, result: next, createdAt: FieldValue.serverTimestamp() });
-    return next;
+    return { kind: 'commit', reply: next, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -43407,7 +43462,6 @@ export const recordPresidentialVisit = onCall<{
     expectedVesselRevision: Number(raw.expectedVesselRevision), instanceId: raw.instanceId as string | undefined,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/presidential-visit-${data.requestId}`);
   const auditRef = db.doc(`sessions/${data.sessionId}/presidentialVisits/${data.requestId}`);
   const fingerprint: CommandFingerprint = {
@@ -43418,57 +43472,72 @@ export const recordPresidentialVisit = onCall<{
   };
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const player = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-      throw new HttpsError('permission-denied', 'Only the active Dione President may make a presidential visit.');
-    }
-    await requirePresidentActionAuthority(tx, data.sessionId, player, data.instanceId);
-    const [session, receipt, event, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(receiptRef), tx.get(eventRef), tx.get(auditRef),
+    const actor = await readPresidentOfficeActor(tx, data.sessionId, uid, data.instanceId);
+    const [session, event, audit] = await Promise.all([
+      tx.get(sessionRef), tx.get(eventRef), tx.get(auditRef),
     ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'presidential visit', []);
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is PresidentialVisitResult => isPresidentialVisitResult(value, data.sessionId),
-      'presidential visit',
-    );
-    if (replay) return replay;
-    if (event.exists || audit.exists) rejectLegacyEventReplay('presidential visit');
-    requireActiveGameplayPhase(session);
-    requireTurnOneForGameplay(session);
+    let currentCapital: PoliticalCapitalState | undefined;
+    // Parsed once here; malformed capital is refused in order, after the ship checks.
+    try {
+      currentCapital = politicalCapitalState(session.get('politicalCapital'));
+    } catch {
+      currentCapital = undefined;
+    }
     const phase = turnPhaseState(session.get('turnPhase'));
     const turnState = turnStateForPhaseContext(
       session.get('turnState'), phase, session.get('currentTurn'), sessionTurnLimit(session),
     );
+    const currentVesselRevision = vesselActionRevision(session, data.shipId);
+    const currentUnrest = shipUnrest(session.get('shipUnrest'))[data.shipId] ?? 0;
+    const unrestAlerts = isRecord(session.get('unrestAlerts'))
+      ? session.get('unrestAlerts') as Record<string, StoredUnrestAlert> : {};
+    const unrestResult = unrestChange(currentUnrest, -1, Boolean(unrestAlerts[data.shipId]));
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'recordPresidentialVisit',
+        ...presidentOfficeAdmission(tx, data.sessionId, uid, actor, data.instanceId,
+          'Only the active Dione President may make a presidential visit.'),
+        // The vessel revision is the second revision this visit names; it keeps
+        // today's refusal here, before the declared capital revision.
+        preconditions: () => {
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    if (event.exists || audit.exists) rejectLegacyEventReplay('presidential visit');
+    requireActiveGameplayPhase(session);
+    requireTurnOneForGameplay(session);
     if (!phase || !turnState || phase.turn !== sessionTurn(session.get('currentTurn')) || turnState.phase !== 'coordination') {
       throw commandError('failed-precondition', 'A presidential visit is available only during Coordination.', 'invalid-phase');
     }
     if (!activeVesselIdsForSession(session).includes(data.shipId)) {
       throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
     }
-    const currentVesselRevision = vesselActionRevision(session, data.shipId);
     if (currentVesselRevision !== data.expectedVesselRevision) {
       throw commandError('failed-precondition', 'That ship changed. Refresh before recording the visit.', 'stale-revision');
     }
-    const currentUnrest = shipUnrest(session.get('shipUnrest'))[data.shipId] ?? 0;
     if (currentUnrest <= 0) {
       throw commandError('failed-precondition', 'This ship has no unrest to reduce.', 'conflict');
     }
-    const unrestAlerts = isRecord(session.get('unrestAlerts'))
-      ? session.get('unrestAlerts') as Record<string, StoredUnrestAlert> : {};
-    const unrestResult = unrestChange(currentUnrest, -1, Boolean(unrestAlerts[data.shipId]));
     if (unrestResult.kind === 'blocked' || unrestResult.amount !== currentUnrest - 1) {
       throw commandError('failed-precondition', 'Resolve the current unrest alert before the visit can reduce unrest.', 'conflict');
     }
-    let currentCapital: PoliticalCapitalState;
-    try {
-      currentCapital = politicalCapitalState(session.get('politicalCapital'));
-    } catch {
+    if (!currentCapital) {
       throw commandError('failed-precondition', 'Stored political capital is invalid. Ask the facilitator to recover the session.', 'conflict');
     }
-    if (currentCapital.revision !== data.expectedCapitalRevision) {
-      throw commandError('failed-precondition', 'Political capital changed. Wait for the live update and try again.', 'stale-revision');
+        },
+        revision: {
+          current: currentCapital?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Political capital changed. Wait for the live update and try again.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'presidential visit',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is PresidentialVisitResult => isPresidentialVisitResult(value, data.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<PresidentialVisitResult> => {
+    if (!currentCapital || !turnState || unrestResult.kind === 'blocked') {
+      throw new Error('A presidential visit passed its preconditions without its capital, turn or unrest change.');
     }
     let nextCapital: PoliticalCapitalState;
     try {
@@ -43520,8 +43589,10 @@ export const recordPresidentialVisit = onCall<{
       },
       createdAt: FieldValue.serverTimestamp(),
     }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -43599,9 +43670,10 @@ function storedElection(value: unknown, sessionId: string): StoredPresidentialEl
 
 function electionRoster(players: readonly DocumentSnapshot[], session: DocumentSnapshot): ElectionEligibleVoter[] {
   const activeRoles = sessionActiveRoleIds(session);
+  const checkedAt = new Date();
   return players.flatMap(player => {
-    if (!isActivePlayer(player) || player.get('role') !== 'player' ||
-        player.get('replacementStatus') != null || player.get('escapeState') != null) return [];
+    if (!playerRecordMeets(['active-player', 'player-role', 'not-escaping'], player, checkedAt) ||
+        player.get('replacementStatus') != null) return [];
     const roleId = boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId'));
     if (!roleId || roleId === 'press-officer' || !activeRoles.includes(roleId)) return [];
     const shipId = shipForRole(roleId);
@@ -44070,7 +44142,6 @@ export const updatePoliticalCapital = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const outcomeRef = db.doc(`sessions/${data.sessionId}/crisisOutcomes/${data.crisisId}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/political-capital-${data.expectedRevision + 1}`);
   const fingerprint: CommandFingerprint = {
     action: 'update-political-capital', sessionId: data.sessionId,
@@ -44080,18 +44151,26 @@ export const updatePoliticalCapital = onCall<{
   };
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const player = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-      throw new HttpsError('permission-denied', 'Only the active Dione President may update political capital.');
-    }
-    await requirePresidentActionAuthority(tx, data.sessionId, player, data.instanceId);
-    const [session, crisis, receipt, event] = await Promise.all([
-      tx.get(sessionRef), tx.get(outcomeRef), tx.get(receiptRef), tx.get(eventRef),
+    const actor = await readPresidentOfficeActor(tx, data.sessionId, uid, data.instanceId);
+    const [session, crisis, event] = await Promise.all([
+      tx.get(sessionRef), tx.get(outcomeRef), tx.get(eventRef),
     ]);
+    let current: PoliticalCapitalState | undefined;
+    // Parsed once here; malformed capital is refused in order, after the crisis outcome check.
+    try {
+      current = politicalCapitalState(session.get('politicalCapital'));
+    } catch {
+      current = undefined;
+    }
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'updatePoliticalCapital',
+        ...presidentOfficeAdmission(tx, data.sessionId, uid, actor, data.instanceId,
+          'Only the active Dione President may update political capital.'),
+        // crisisRevision is the second revision this command names; it keeps
+        // today's refusal here, before the declared capital revision.
+        preconditions: () => {
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    await rejectForeignLegacyM1Command(tx, data.sessionId, data.requestId, 'political capital', []);
-    const replay = replayBoundCommand(receipt, fingerprint, isPoliticalCapitalStateResult, 'political capital');
-    if (replay) return replay;
     if (session.get('phase') === 'closed') {
       throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
     }
@@ -44111,19 +44190,28 @@ export const updatePoliticalCapital = onCall<{
         'stale-revision',
       );
     }
-    let current: PoliticalCapitalState;
-    try {
-      current = politicalCapitalState(session.get('politicalCapital'));
-    } catch {
+    if (!current) {
       throw commandError(
         'failed-precondition',
         'Stored political capital is invalid. Ask the facilitator to recover the session.',
         'conflict',
       );
     }
-    if (current.revision !== data.expectedRevision) {
-      throw commandError('failed-precondition', 'Political capital changed. Wait for the live update and try again.', 'stale-revision');
-    }
+        },
+        revision: {
+          current: current?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Political capital changed. Wait for the live update and try again.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'political capital',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isPoliticalCapitalStateResult,
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<PoliticalCapitalState> => {
+    if (!current) throw new Error('A political capital command passed its preconditions without its capital.');
     if (event.exists) rejectLegacyEventReplay('political capital');
     if (data.action === 'gain' && crisis.get('capitalGranted') === true) {
       throw commandError(
@@ -44164,8 +44252,10 @@ export const updatePoliticalCapital = onCall<{
       },
       createdAt: FieldValue.serverTimestamp(),
     }));
-    tx.set(receiptRef, { fingerprint, result: next, createdAt: FieldValue.serverTimestamp() });
-    return next;
+    return { kind: 'commit', reply: next, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
