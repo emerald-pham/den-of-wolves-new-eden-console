@@ -43,6 +43,7 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Wolf support and Force Field choices': ['commitWolfRangeSupportActionChoice', 'commitWolfForceFieldChoice'],
   'Wolf fighter launch pass': ['passWolfFighterLaunchChoice'],
   'unrest alert and mutiny recovery': ['dismissUnrestAlert', 'resolveShipMutiny'],
+  'Commissar purge': ['consentCommissarPurge', 'applyCommissarPurge'],
 };
 
 /**
