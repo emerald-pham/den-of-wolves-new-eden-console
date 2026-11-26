@@ -411,6 +411,20 @@ function isFacilitatorPath(path: AdmissionPath): boolean {
 }
 
 /**
+ * The caller's uid for a callable on this module: the signed-in uid every
+ * declared actor path requires implicitly. A request with none is refused with
+ * the module's shared unauthenticated denial before the action reads anything,
+ * so no callable on the module checks sign-in by hand. An action may keep the
+ * sign-in wording its players already see.
+ */
+export function commandCallerUid(auth: { readonly uid?: unknown } | null | undefined, wording?: string): string {
+  const uid = typeof auth?.uid === 'string' ? auth.uid : undefined;
+  const decision = admitActor([], { uid, now: new Date() });
+  if (decision.admitted) return decision.uid;
+  throw admissionDenied('unauthenticated', undefined, wording === undefined ? undefined : { unauthenticated: wording });
+}
+
+/**
  * Admit the caller through any one declared path. When every path refuses,
  * report the path meant for the caller's own role, so a facilitator hears the
  * facilitator reason and a player the player reason.
