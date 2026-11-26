@@ -2561,9 +2561,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Team Phase only; pending replacement refused (no role resolves); the caller\'s ' +
       'current role must belong to an affected active ship team.',
     openQuestion: 'No escape-state check on this player path.',
-    handlerAuthorization: 'Before the receipt: Team Phase, the Civil Unrest crisis at the expected ' +
-      'crisis revision, and the caller\'s current role on an affected active ship team, so a retry is ' +
-      'refused once any of them has changed.',
+    handlerAuthorization: 'Before the receipt: Team Phase, the Civil Unrest crisis, and the caller\'s ' +
+      'current role on an affected active ship team, so a retry is refused once any of them has changed; ' +
+      'the crisis revision is a declared field the module compares before the receipt too.',
   },
   submitWolfHomingBeacon: {
     actor: [['active-player', 'player-role']],
