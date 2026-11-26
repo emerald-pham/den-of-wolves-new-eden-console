@@ -1763,8 +1763,6 @@ export const ACTION_ADMISSION = {
       'revision.',
   },
   recycleWithBoa: {
-    // The Recycler role and the Boa holder are preconditions of a new
-    // recycling only: a former holder still reads back a recycling they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
@@ -1772,6 +1770,10 @@ export const ACTION_ADMISSION = {
     callSite: 'Assigned Capybara Recycler holding Boa control, fleet group membership, Capybara ' +
       'enabled, live Coordination window; expectedCycle also compared.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
+    actorAfterReceipt: 'The assigned Capybara Recycler, refused with permission-denied, then the current Boa ' +
+      'holder, refused with the failed-precondition conflict its recycling procedure always gave; a former holder ' +
+      'still reads back a recycling they committed, and a stale command from either is refused by the procedure ' +
+      'its stale reply re-runs.',
   },
   refreshWolfAttackDecisionSummaryOnPlayerChange: {
     actor: [],

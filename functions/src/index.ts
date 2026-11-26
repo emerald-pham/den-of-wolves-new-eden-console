@@ -8761,7 +8761,8 @@ export const recycleWithBoa = onCall<{
       }
       const groupId = actor.get('fleetGroupId');
       const actorRoleId = actor.get('assignedRoleId');
-      if (!callerGroup || actorRoleId !== 'capybara-recycler') {
+      // The Recycler role itself is the declared after-receipt rule.
+      if (!callerGroup) {
         throw new HttpsError('permission-denied', 'The Capybara Recycler has no Boa recycling authority.');
       }
       const groupSnapshot = callerGroup.snapshot;
@@ -8857,6 +8858,19 @@ export const recycleWithBoa = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Capybara Recycler may use Boa recycling.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared Recycler and Boa holder rule, with the refusals a new
+        // recycling always gave.
+        authorizeAfterReceipt: () => {
+          const { actorRoleId, control } = read();
+          if (actorRoleId !== 'capybara-recycler') {
+            throw new HttpsError('permission-denied', 'The Capybara Recycler has no Boa recycling authority.');
+          }
+          if (control.holderUid !== uid) {
+            throw commandError(
+              'failed-precondition', 'Only the current Capybara Recycler holding Boa may recycle resources.', 'conflict',
+            );
+          }
+        },
         // The recycling revision, then the control revision and cycle: any moved
         // on gives the unstored stale reply.
         revision: {
