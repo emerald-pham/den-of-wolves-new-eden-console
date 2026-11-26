@@ -266,6 +266,26 @@ function nextCadence(
 }
 
 /**
+ * The scout taxi's owner and holder rule (#469), as the plan below checks it:
+ * the caller sits in the shuttle's printed owner role with no replacement role,
+ * and owns and holds its control. A callable runs it after the receipt, so a
+ * former holder still reads back a taxi they committed.
+ */
+export function isScoutTaxiOwnerAndHolder(input: Readonly<{
+  shuttleId: ScoutTaxiShuttleId;
+  actorUid: string;
+  actor: Pick<ScoutTaxiActorAuthority, 'assignedRoleId' | 'seatId' | 'replacementRoleId'>;
+  shuttleControl: unknown;
+}>): boolean {
+  const craft = SHUTTLE_AUTHORITY[input.shuttleId];
+  const control = parseShuttleControl(input.shuttleControl)?.[input.shuttleId];
+  return input.actor.assignedRoleId === craft.ownerRoleId && input.actor.seatId === craft.ownerRoleId &&
+    input.actor.replacementRoleId == null && control !== undefined && control.shuttleId === input.shuttleId &&
+    control.ownerRoleId === craft.ownerRoleId && control.ownerUid === input.actorUid &&
+    control.holderUid === input.actorUid;
+}
+
+/**
  * Resolve one cross-group courier note against current server authority. This
  * consumes the shuttle's ordinary scout attempt; it never moves a player or
  * craft, transports cargo, or changes chart knowledge or pursuit state.

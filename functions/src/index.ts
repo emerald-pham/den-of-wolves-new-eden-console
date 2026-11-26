@@ -860,7 +860,7 @@ import {
 } from './scoutEntitlements';
 import { neighborsForCoordinate, STAR_CHART_COORDINATES } from './starChartGraph';
 import { authorizeCurrentScoutScan, parseScoutCadence, type AuthorizedScoutScan } from './scoutRequestCadence';
-import { planScoutTaxiCommunication } from './scoutTaxiCommunication';
+import { isScoutTaxiOwnerAndHolder, planScoutTaxiCommunication } from './scoutTaxiCommunication';
 import {
   parseHighwallMiningState,
   resolveHighwallMining,
@@ -11559,6 +11559,14 @@ export const discardPrivateMissionCard = onCall<{
             currentSetupRevision,
           }),
         },
+        // The declared participant rule, with the refusal its step always gave; a missing or
+        // malformed participant snapshot is the step's own refusal.
+        authorizeAfterReceipt: () => {
+          const participants = awayMissionParticipantSnapshots(missionSnapshot.get('participantSnapshots'));
+          if (participants && !participants.some((candidate) => candidate.uid === uid)) {
+            throw new HttpsError('permission-denied', 'Only a current mission participant may discard that hand.');
+          }
+        },
       },
       fingerprint: markerFingerprint,
       label: 'away-mission-discard',
@@ -11588,10 +11596,6 @@ export const discardPrivateMissionCard = onCall<{
         const participants = awayMissionParticipantSnapshots(missionSnapshot.get('participantSnapshots'));
         if (!participants) {
           throw commandError('failed-precondition', 'The away-mission participant snapshot is malformed.', 'malformed-input');
-        }
-        const participant = participants.find((candidate) => candidate.uid === uid);
-        if (!participant) {
-          throw new HttpsError('permission-denied', 'Only a current mission participant may discard that hand.');
         }
         if (!pointerSnapshot.exists || pointerSnapshot.get('sessionId') !== command.sessionId ||
             pointerSnapshot.get('participantUid') !== uid || pointerSnapshot.get('missionId') !== command.missionId ||
@@ -14677,6 +14681,13 @@ export const commitPdfFighterAceCombat = onCall<{
           },
           wolfAttackException: () => { openRange(); },
           revision: attackViewRevision(() => state.get('revision') as number, staleView),
+          // The declared unique-current-Ace rule, escape included, with the refusal its step always gave.
+          authorizeAfterReceipt: () => {
+            const owners = currentPdfFighterAceOwners(players.docs);
+            if (owners.length !== 1 || owners[0]?.id !== uid) {
+              throw new HttpsError('permission-denied', 'Only the unique current P.D.F. Fighter Ace may take this action.');
+            }
+          },
         },
         fingerprint,
         label: 'P.D.F. Fighter Ace combat',
@@ -14696,10 +14707,6 @@ export const commitPdfFighterAceCombat = onCall<{
           const extraTarget = extraTargetIndex === undefined ? undefined : current.roster[extraTargetIndex];
           if (!target || (extraTargetIndex !== undefined && !extraTarget)) {
             throw commandError('failed-precondition', 'Choose current attack contacts.', 'conflict');
-          }
-          const owners = currentPdfFighterAceOwners(players.docs);
-          if (owners.length !== 1 || owners[0]?.id !== uid) {
-            throw new HttpsError('permission-denied', 'Only the unique current P.D.F. Fighter Ace may take this action.');
           }
           const permissions = pdfFighterAcePermissionMap(state);
           const permission = permissions[sourceId];
@@ -18382,6 +18389,14 @@ export const sendScoutTaxiCourier = onCall(async request => {
           },
           unstored: true,
         },
+        // The declared owner and holder rule of a delivery, with its plan's own refusal;
+        // reconciling delivers nothing and never planned, so it is not checked.
+        authorizeAfterReceipt: () => {
+          if (!reconcileOnly && !isScoutTaxiOwnerAndHolder({ shuttleId: data.shuttleId, actorUid: uid,
+            actor: scoutActorFields(actor), shuttleControl: controls })) {
+            throw scoutTaxiCourierPlanUnavailable();
+          }
+        },
       },
       fingerprint,
       label: 'scout taxi courier',
@@ -18612,6 +18627,13 @@ export const sendScoutTaxiTransfer = onCall(async request => {
             },
           },
         },
+        // The declared owner and holder rule, with the taxi plan's own refusal.
+        authorizeAfterReceipt: () => {
+          if (!isScoutTaxiOwnerAndHolder({ shuttleId: data.shuttleId, actorUid: uid, actor: scoutActorFields(actor),
+            shuttleControl: session.get('shuttleControl') })) {
+            throw scoutTaxiTransferPlanUnavailable();
+          }
+        },
       },
       fingerprint,
       label: 'scout taxi transfer',
@@ -18654,7 +18676,7 @@ export const sendScoutTaxiTransfer = onCall(async request => {
             maintenanceCycles: session.get('maintenanceCycles'), shuttleFuelled: session.get('shuttleFuelled'),
           });
         } catch {
-          throw new HttpsError('failed-precondition', 'The current taxi owner, range, shuttle, or one-round-trip authority is unavailable.');
+          throw scoutTaxiTransferPlanUnavailable();
         }
         requireNavigableShip(session, route.anchorShipId);
         requireNavigableShip(session, route.target.shipId);
@@ -18769,6 +18791,10 @@ export const sendScoutTaxiTransfer = onCall(async request => {
     return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
+
+function scoutTaxiTransferPlanUnavailable(): HttpsError {
+  return new HttpsError('failed-precondition', 'The current taxi owner, range, shuttle, or one-round-trip authority is unavailable.');
+}
 
 function scoutTaxiMembershipChanged() {
   return commandError('failed-precondition', 'Fleet membership or navigation changed; refresh before sending the taxi.', 'conflict');
@@ -35019,6 +35045,39 @@ function wolfPlayerActionAuthorization(
   });
 }
 
+type WolfActionAuthority = Readonly<{ coverRoleId: string }>;
+
+/**
+ * A new Wolf action's declared after-receipt rule (#469): a live active Wolf in
+ * its assigned cover role, whose Press cover holds the enabled Press station.
+ * It refuses with the permission-denied wording the Wolf actions always gave,
+ * and returns the cover role the action's step records.
+ */
+function requireWolfActionAuthority(
+  uid: string,
+  session: DocumentSnapshot,
+  player: DocumentSnapshot,
+  loyalty: DocumentSnapshot,
+  assignment: DocumentSnapshot,
+): WolfActionAuthority {
+  const authorization = wolfPlayerActionAuthorization(uid, player, loyalty, assignment);
+  if (!authorization.allowed) {
+    throw commandError(
+      'permission-denied',
+      'Only a live active Wolf in its assigned cover role may use this action.',
+      'unauthorized',
+    );
+  }
+  const pressHolderUid = session.get('pressHolderUid');
+  if (authorization.coverRoleId === 'press-officer' && (
+    session.get('pressEnabled') !== true ||
+    (pressHolderUid !== undefined && pressHolderUid !== null && pressHolderUid !== uid)
+  )) {
+    throw commandError('permission-denied', 'The Press station is not active for this session.', 'unauthorized');
+  }
+  return { coverRoleId: authorization.coverRoleId };
+}
+
 /** Begin the physical ten-second adjacency observation under live GM authority. */
 export const startWolfConsoleVisit = onCall<{
   sessionId?: unknown;
@@ -35648,11 +35707,16 @@ export const submitWolfSupplySabotage = onCall<{
       tx.get(suspicionHistoryRef), tx.get(playerNoticeFeedRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    let wolfAuthority: WolfActionAuthority | undefined;
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'submitWolfSupplySabotage',
         actor: { uid, player, now: new Date() },
         denialWording: politicsActorWording('Only a live active Wolf in its assigned cover role may use this action.'),
+        // The declared Wolf authority, with the refusals its step always gave.
+        authorizeAfterReceipt: () => {
+          wolfAuthority = requireWolfActionAuthority(uid, session, player, loyalty, assignment);
+        },
       },
       fingerprint,
       label: 'Wolf supply sabotage',
@@ -35678,25 +35742,8 @@ export const submitWolfSupplySabotage = onCall<{
         'stale-revision',
       );
     }
-    const authorization = wolfPlayerActionAuthorization(uid, player, loyalty, assignment);
-    if (!authorization.allowed) {
-      throw commandError(
-        'permission-denied',
-        'Only a live active Wolf in its assigned cover role may use this action.',
-        'unauthorized',
-      );
-    }
-    const pressHolderUid = session.get('pressHolderUid');
-    if (authorization.coverRoleId === 'press-officer' && (
-      session.get('pressEnabled') !== true ||
-      (pressHolderUid !== undefined && pressHolderUid !== null && pressHolderUid !== uid)
-    )) {
-      throw commandError(
-        'permission-denied',
-        'The Press station is not active for this session.',
-        'unauthorized',
-      );
-    }
+    // The declared after-receipt Wolf authority, already run by the module.
+    const authorization = wolfAuthority!;
     const activeRoleIds = sessionActiveRoleIds(session);
     if (!isValidRoleConfiguration(activeRoleIds)) {
       throw commandError(
@@ -36388,11 +36435,16 @@ export const submitWolfHomingBeacon = onCall<{
         tx.get(censusRef), tx.get(navigationRef), tx.get(actionRef), tx.get(scheduleRef),
       ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    let wolfAuthority: WolfActionAuthority | undefined;
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'submitWolfHomingBeacon',
         actor: { uid, player, now: new Date() },
         denialWording: politicsActorWording('Only a live active Wolf in its assigned cover role may use this action.'),
+        // The declared Wolf authority, with the refusals its step always gave.
+        authorizeAfterReceipt: () => {
+          wolfAuthority = requireWolfActionAuthority(uid, session, player, loyalty, assignment);
+        },
       },
       fingerprint,
       label: 'Wolf homing beacon',
@@ -36419,25 +36471,8 @@ export const submitWolfHomingBeacon = onCall<{
         'stale-revision',
       );
     }
-    const authorization = wolfPlayerActionAuthorization(uid, player, loyalty, assignment);
-    if (!authorization.allowed) {
-      throw commandError(
-        'permission-denied',
-        'Only a live active Wolf in its assigned cover role may use this action.',
-        'unauthorized',
-      );
-    }
-    const pressHolderUid = session.get('pressHolderUid');
-    if (authorization.coverRoleId === 'press-officer' && (
-      session.get('pressEnabled') !== true ||
-      (pressHolderUid !== undefined && pressHolderUid !== null && pressHolderUid !== uid)
-    )) {
-      throw commandError(
-        'permission-denied',
-        'The Press station is not active for this session.',
-        'unauthorized',
-      );
-    }
+    // The declared after-receipt Wolf authority, already run by the module.
+    const authorization = wolfAuthority!;
     const activeRoleIds = sessionActiveRoleIds(session);
     if (!isValidRoleConfiguration(activeRoleIds)) {
       throw commandError(
@@ -36677,11 +36712,22 @@ export const submitWolfIntelligence = onCall<{
       tx.get(censusRef), tx.get(actionRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    let wolfAuthority: WolfActionAuthority | undefined;
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'submitWolfIntelligence',
         actor: { uid, player, now: new Date() },
         denialWording: politicsActorWording('Only a live active Wolf in its assigned cover role may use this action.'),
+        // The declared Wolf authority, with the refusals its step always gave; its cover
+        // role must also be active, where a malformed roster is the step's own refusal.
+        authorizeAfterReceipt: () => {
+          wolfAuthority = requireWolfActionAuthority(uid, session, player, loyalty, assignment);
+          const activeRoleIds = sessionActiveRoleIds(session);
+          if (wolfAuthority.coverRoleId !== 'press-officer' && isValidRoleConfiguration(activeRoleIds) &&
+              !activeRoleIds.includes(wolfAuthority.coverRoleId)) {
+            throw commandError('permission-denied', 'The Wolf cover role is not active in this session.', 'unauthorized');
+          }
+        },
       },
       fingerprint,
       label: 'Wolf intelligence',
@@ -36701,35 +36747,14 @@ export const submitWolfIntelligence = onCall<{
         'stale-revision',
       );
     }
-    const authorization = wolfPlayerActionAuthorization(uid, player, loyalty, assignment);
-    if (!authorization.allowed) {
-      throw commandError(
-        'permission-denied',
-        'Only a live active Wolf in its assigned cover role may use this action.',
-        'unauthorized',
-      );
-    }
-    const pressHolderUid = session.get('pressHolderUid');
-    if (authorization.coverRoleId === 'press-officer' && (
-      session.get('pressEnabled') !== true ||
-      (pressHolderUid !== undefined && pressHolderUid !== null && pressHolderUid !== uid)
-    )) {
-      throw commandError('permission-denied', 'The Press station is not active for this session.', 'unauthorized');
-    }
+    // The declared after-receipt Wolf authority, already run by the module.
+    const authorization = wolfAuthority!;
     const activeRoleIds = sessionActiveRoleIds(session);
     if (!isValidRoleConfiguration(activeRoleIds)) {
       throw commandError(
         'failed-precondition',
         'The active role roster is malformed. Ask the facilitator to repair it.',
         'malformed-input',
-      );
-    }
-    if (authorization.coverRoleId !== 'press-officer' &&
-        !activeRoleIds.includes(authorization.coverRoleId)) {
-      throw commandError(
-        'permission-denied',
-        'The Wolf cover role is not active in this session.',
-        'unauthorized',
       );
     }
     let revision = 0;

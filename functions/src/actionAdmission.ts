@@ -525,9 +525,6 @@ export const ACTION_ADMISSION = {
       'cycles, so a retry outside them is refused.',
   },
   chooseBoaMissionReclamationOpportunity: {
-    // An exact retry has always replayed before any actor check, even after the
-    // Recycler disconnects or the session closes; the Recycler checks below gate
-    // a new choice only, after the receipt.
     actor: [[]],
     wolfAttack: 'allowed',
     revision: 'required',
@@ -535,6 +532,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Same Boa Recycler and Boa control holder checks as the workspace read (an active, ' +
       'non-escaping player holding Boa), for a new choice only; expectedCycle must also match and ' +
       'the opportunity must belong to the caller\'s fleet group.',
+    actorAfterReceipt: 'The current active Boa Recycler holding Boa in their fleet group, refused with the ' +
+      'permission-denied (or session, disposition and vessel refusal) its preconditions always gave; an exact ' +
+      'retry still replays after the Recycler leaves, disconnects or the session closes.',
   },
   claimGmInstance: {
     actor: [['active-player']],
@@ -597,8 +597,6 @@ export const ACTION_ADMISSION = {
       'module\'s older-receipt option reads a per-request document and would overwrite the mission.',
   },
   commitPdfFighterAceCombat: {
-    // An escaping Ace still reads back an earlier action; a new one is refused
-    // by the unique-current-Ace check in the step, as before.
     actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires a declared Wolf attack with airspace locked, the matching ' +
       'attackId, the selected open range not yet locked, and an unused Ace action.' },
@@ -611,6 +609,8 @@ export const ACTION_ADMISSION = {
       'not from requirePlayerShipActionAuthority; ' +
       'getPdfFighterAceCombatView has no such refusal. permissionRevision is bound through ' +
       'requirePdfFighterAcePermission and was not traced further.',
+    actorAfterReceipt: 'The unique current P.D.F. Fighter Ace, escape included, refused with the ' +
+      'permission-denied its step always gave; an escaping Ace still reads back an earlier action.',
   },
   commitWolfBoardingDefenceChoice: {
     // Escape is refused only through the stage actor set, so the path does not declare it.
@@ -874,6 +874,8 @@ export const ACTION_ADMISSION = {
       'reply.',
     openQuestion: 'Disagrees with commitAwayMissionLifecycleCommand discardCard, which does not ' +
       'require role player.',
+    actorAfterReceipt: 'A recorded participant of the mission, refused with the permission-denied its step ' +
+      'always gave; an exact retry still replays before it.',
   },
   disconnectFromSession: {
     actor: [[]],
@@ -2332,8 +2334,6 @@ export const ACTION_ADMISSION = {
       'are not checked.',
   },
   sendScoutTaxiCourier: {
-    // The shuttle holder is checked by the courier's plan, which a replay also
-    // re-runs; reconciling a prior courier checks its saved audience instead.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: { exception: 'A delivery, and the replay of one, waits until the attack releases the ' +
       'fleet; reconcileOnly delivers nothing and is never held.' },
@@ -2345,10 +2345,11 @@ export const ACTION_ADMISSION = {
       'reconcileOnly path skips phase and attack checks but delivers nothing.',
     handlerAuthorization: 'Before the receipt: a pending replacement, the scout rosters and fleet ' +
       'groups, and the locked navigation authority are refused.',
+    actorAfterReceipt: 'The shuttle\'s printed owner who owns and holds its control, for a delivery, refused ' +
+      'with the failed-precondition its courier plan always gave; a replay re-runs that plan, and reconciling ' +
+      'a prior courier checks its saved audience instead.',
   },
   sendScoutTaxiTransfer: {
-    // The shuttle holder is a precondition of a new taxi only (its planner
-    // checks it): a former holder still reads back a taxi they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
     revision: 'required',
@@ -2362,6 +2363,8 @@ export const ACTION_ADMISSION = {
       'expectedCycle must match; Coordination with airspace lifted.',
     handlerAuthorization: 'Before the receipt: a pending replacement and an unlocked or missing ' +
       'navigation authority are refused.',
+    actorAfterReceipt: 'The shuttle\'s printed owner who owns and holds its control, refused with the ' +
+      'failed-precondition its taxi plan always gave; a former holder still reads back a taxi they committed.',
   },
   setActiveRoleConfiguration: {
     actor: [[]],
@@ -2628,6 +2631,8 @@ export const ACTION_ADMISSION = {
       'an attack.',
     openQuestion: 'expectedCycle is a required cycle guard, not a state revision; classified ' +
       'not-applicable.',
+    actorAfterReceipt: 'The live active Wolf in its assigned cover role, a Press cover holding the enabled ' +
+      'Press station, refused with the permission-denied its step always gave; an earlier action still replays.',
   },
   submitWolfIntelligence: {
     actor: [['active-player', 'player-role']],
@@ -2640,6 +2645,9 @@ export const ACTION_ADMISSION = {
       'expectedCycle must equal the current cycle.',
     openQuestion: 'expectedCycle is a required cycle guard, not a state revision; classified ' +
       'not-applicable.',
+    actorAfterReceipt: 'The live active Wolf in its assigned, active cover role, a Press cover holding the ' +
+      'enabled Press station, refused with the permission-denied its step always gave; an earlier action still ' +
+      'replays.',
   },
   submitWolfSupplySabotage: {
     actor: [['active-player', 'player-role']],
@@ -2654,6 +2662,8 @@ export const ACTION_ADMISSION = {
     openQuestion: 'expectedCycle is a required cycle guard, not a state revision; classified ' +
       'not-applicable. The cover-role console check passes when no console is open, so ' +
       'console-holder is not listed.',
+    actorAfterReceipt: 'The live active Wolf in its assigned cover role, a Press cover holding the enabled ' +
+      'Press station, refused with the permission-denied its step always gave; an earlier action still replays.',
   },
   transferBaseCapybaraCargo: {
     // The Captain is a replacement role with no console, so the handler checks it.
