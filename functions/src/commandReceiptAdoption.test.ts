@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ACTION_ADMISSION } from './actionAdmission';
 
 /**
  * #479: an action that runs through the command-receipt module has its declared
@@ -20,17 +21,43 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
   ['GM-instance check', /\bisLiveGmInstance\(/],
 ];
 
-/**
- * Each exported callable in the main callables file that runs the
- * command-receipt module. A block ends at the callable's closing line, so
- * helpers declared after it are not read as part of it.
- */
+/** Each exported callable in the main callables file that runs the command-receipt module. */
 function moduleCallables(): ReadonlyArray<readonly [string, string]> {
   const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
-  return source.split(/\n(?=export const )/)
-    .map((block) => block.split(/\n\}\);\n/)[0]!)
-    .filter((block) => /\brunCommandReceipt\(/.test(block))
+  // Each block ends at the next top-level declaration, so a helper declared
+  // after a callable is not read as part of it.
+  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    .filter((block) => block.startsWith('export const ') && /\brunCommandReceipt\(/.test(block))
     .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const);
+}
+
+/**
+ * #482: session, seat, setup and facilitator actions moved onto the module, one
+ * family at a time. Each must be declared, run the module, and keep none of the
+ * hand-written receipt, replay, legacy request-id or facilitator checks.
+ */
+const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
+  casting: ['setShipPreference', 'assignRole', 'releaseRole'],
+  'facilitator records': [
+    'setFacilitatorCensusNote', 'recordApproachingVesselResponse', 'recordZealotryResponse', 'setDiseaseQuarantine',
+  ],
+  'facilitator authoring': ['authorArbourVision', 'transitionCrisis', 'setCandidatePlanCheckpoint'],
+  replacement: ['setReplacementEligibility', 'assignReplacementRole'],
+  'away-mission discards': ['openPrivateMissionDiscards', 'discardPrivateMissionCard'],
+};
+
+const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
+  ['receipt reference', /\bcommandReceiptRef\(/],
+  ['receipt replay', /\breplayBoundCommand\(|\bvesselActionReceiptReply\(/],
+  ['legacy request-id check', /\brejectForeignLegacyM1Command(BeforeReplay)?\(|\brejectLegacyEventReplay\(/],
+  ['facilitator instance check', /\brequireFacilitatorInstance\(/],
+];
+
+/** One callable's own source, up to the next top-level declaration. */
+function callableBlock(name: string): string | undefined {
+  const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
+  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    .find((block) => block.startsWith(`export const ${name} `));
 }
 
 /**
@@ -54,6 +81,21 @@ describe('command-receipt module adoption', () => {
     const offenders = moduleCallables().flatMap(([name, block]) => INLINE_ADMISSION_CHECK
       .filter(([, pattern]) => pattern.test(block))
       .map(([check]) => `${name}: ${check}`));
+    expect(offenders).toEqual([]);
+  });
+
+  it.each(Object.entries(MOVED_TO_MODULE))('the %s family runs only through the module', (_family, names) => {
+    const offenders = names.flatMap((name) => {
+      const block = callableBlock(name);
+      if (!block) return [`${name}: not exported`];
+      return [
+        ...(name in ACTION_ADMISSION ? [] : [`${name}: no admission row`]),
+        ...(/\brunCommandReceipt\(/.test(block) ? [] : [`${name}: does not run the module`]),
+        ...[...HAND_WRITTEN_ENVELOPE, ...INLINE_ADMISSION_CHECK]
+          .filter(([, pattern]) => pattern.test(block))
+          .map(([check]) => `${name}: ${check}`),
+      ];
+    });
     expect(offenders).toEqual([]);
   });
 

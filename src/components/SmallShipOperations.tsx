@@ -4,7 +4,8 @@ import type { SmallShipId, SmallShipState } from '@/types/game';
 import { runSmallShipMaintenance, setSmallShipDocking } from '@/lib/smallShipService';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { commandErrorGuidance } from '@/lib/commandErrors';
+import { caughtErrorMessage } from '@/lib/commandClient';
 import { VULCAN_ADDITIONAL_LABOUR_CONSOLES } from '@/data/vulcanLabour';
 
 const SMALL_SHIP_IDS: readonly SmallShipId[] = ['gorgoneion', 'capybara-small', 'warrior', 'vulcan'];
@@ -91,7 +92,7 @@ function SmallShipCard({ id, state, currentTurn, activeHostShipIds, available, c
       await runSmallShipMaintenance(id, action, cycle?.revision ?? 0, choices, undefined, commands.transport);
       setConsoles([]);
     } catch (cause) {
-      setError(normalizeCommandError(cause).message);
+      setError(caughtErrorMessage(cause, commandErrorGuidance('unknown')));
     } finally {
       setPending(false);
     }
@@ -103,7 +104,7 @@ function SmallShipCard({ id, state, currentTurn, activeHostShipIds, available, c
     try {
       await setSmallShipDocking(id, docked ? hostShipId : null, docked, state?.dockingRevision ?? 0, undefined, commands.transport);
     } catch (cause) {
-      setError(normalizeCommandError(cause).message);
+      setError(caughtErrorMessage(cause, commandErrorGuidance('unknown')));
     } finally {
       setPending(false);
     }
