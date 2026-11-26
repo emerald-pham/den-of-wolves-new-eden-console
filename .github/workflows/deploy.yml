@@ -38,6 +38,7 @@ jobs:
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
       deploy_only: ${{ steps.targets.outputs.deploy_only }}
+      delete_functions: ${{ steps.targets.outputs.delete_functions }}
       function_names: ${{ steps.targets.outputs.function_names }}
       has_targets: ${{ steps.targets.outputs.has_targets }}
       verification_required: ${{ steps.targets.outputs.root_install }}
@@ -347,17 +348,21 @@ jobs:
             --output "$REVISION_FILE"
 
       # Every deployment, an owner's manual full deployment included, checks
-      # the Hosting dist and deploys named Functions in batches of ten. A manual
-      # full deployment names every Function in source, so it also deletes the
-      # Firebase-deployed Functions that source no longer has.
+      # the Hosting dist and deploys named Functions in batches of ten. First it
+      # deletes the Firebase-deployed Functions source no longer has: for a
+      # manual full deployment every one it does not name, for an automatic
+      # release the ones its range removed (the CLI refuses to name them).
       - name: Deploy affected Firebase surfaces
         env:
           CI_VERIFIED_ARTIFACTS: '1'
           DEPLOY_ONLY: ${{ needs.determine-targets.outputs.deploy_only }}
+          DELETE_FUNCTIONS: ${{ needs.determine-targets.outputs.delete_functions }}
           FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
         run: |
           if [[ "$MANUAL_DEPLOY" == "true" ]]; then
             node scripts/deploy-firebase-surfaces.mjs "$FIREBASE_PROJECT_ID" "$DEPLOY_ONLY" --delete-functions-missing-from-source
+          elif [[ -n "$DELETE_FUNCTIONS" ]]; then
+            node scripts/deploy-firebase-surfaces.mjs "$FIREBASE_PROJECT_ID" "$DEPLOY_ONLY" --delete-functions "$DELETE_FUNCTIONS"
           else
             node scripts/deploy-firebase-surfaces.mjs "$FIREBASE_PROJECT_ID" "$DEPLOY_ONLY"
           fi

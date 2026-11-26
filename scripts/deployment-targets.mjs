@@ -337,15 +337,16 @@ export function classifyDeploymentRange({
   if (classification.targets.includes('functions') && !classification.targets.includes('hosting')) {
     classification.targets = ['hosting', ...classification.targets];
   }
-  const deployOnly = deploymentSelector({
+  const { deployOnly, deleteFunctions } = deploymentPlan({
     before, after, files, targets: classification.targets, cwd, firebaseJsonChange, sourceAtRevision, explain,
   });
-  if (!deployOnly.split(',').some(target => target.startsWith('functions:'))) {
+  if (!deleteFunctions.length && !deployOnly.split(',').some(target => target.startsWith('functions:'))) {
     classification.targets = classification.targets.filter(target => target !== 'functions');
   }
   return {
     ...classification,
     deployOnly,
+    deleteFunctions,
     currentTip: true,
     staleRun: false,
     baselineAncestry: true,
@@ -1430,7 +1431,8 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   }
   const names = [...reasons.keys()].sort();
   if (explain) for (const name of names) for (const reason of [...reasons.get(name)].sort()) explain(name, reason);
-  return { names, unreached };
+  const removed = [...previousFunctions.keys()].filter(name => !currentFunctions.has(name)).sort();
+  return { names, unreached, removed };
 }
 
 function firebaseJsonFromSources(before, after, cwd, sourceAtRevision) {
@@ -1441,8 +1443,17 @@ function firebaseJsonFromSources(before, after, cwd, sourceAtRevision) {
   return { beforeFirebase: parse(before), afterFirebase: parse(after) };
 }
 
-export function deploymentSelector({ before, after, files, targets, cwd = process.cwd(), manual = false, sourceAtRevision = null, isAncestor = (ancestor, descendant) => revisionIsAncestor(ancestor, descendant, cwd), filesSinceBaseline, firebaseJsonChange, explain = null } = {}) {
-  if (!targets?.includes('functions')) return (targets ?? []).join(',');
+export function deploymentSelector(options = {}) {
+  return deploymentPlan(options).deployOnly;
+}
+
+/**
+ * The Firebase selector for a range, and the Functions it removed from the
+ * entrypoint. The pinned CLI refuses `--only functions:<name>` for a Function
+ * gone from source, so a removed Function is never named: Deploy deletes it.
+ */
+export function deploymentPlan({ before, after, files, targets, cwd = process.cwd(), manual = false, sourceAtRevision = null, isAncestor = (ancestor, descendant) => revisionIsAncestor(ancestor, descendant, cwd), filesSinceBaseline, firebaseJsonChange, explain = null } = {}) {
+  if (!targets?.includes('functions')) return { deployOnly: (targets ?? []).join(','), deleteFunctions: [] };
   if (manual) throw new Error('Manual deployment with Functions requires an audited named-function selector.');
   if (!before || !after) throw new Error('Functions deployment requires a known successful deployment baseline.');
   const everyFunctionInputs = [];
@@ -1465,7 +1476,7 @@ export function deploymentSelector({ before, after, files, targets, cwd = proces
     break;
   }
   const rangeFiles = callableBaseline === before ? files : filesSinceBaseline ?? filesFromGit(callableBaseline, after, cwd);
-  const { names: selected, unreached } = callablesChangedInRange({
+  const { names: selected, unreached, removed } = callablesChangedInRange({
     before: callableBaseline, after, files: rangeFiles, cwd, sourceAtRevision, everyFunctionInputs, explain,
   });
   const deployTargets = (targets ?? []).filter((target) => target !== 'functions');
@@ -1479,8 +1490,8 @@ export function deploymentSelector({ before, after, files, targets, cwd = proces
     }
   }
   if (!deployTargets.includes('hosting')) deployTargets.unshift('hosting');
-  deployTargets.push(...selected.map((name) => `functions:${name}`));
-  return deployTargets.join(',');
+  deployTargets.push(...selected.filter((name) => !removed.includes(name)).map((name) => `functions:${name}`));
+  return { deployOnly: deployTargets.join(','), deleteFunctions: removed };
 }
 
 /**
@@ -1501,6 +1512,7 @@ export function formatGitHubOutputs(result) {
     `targets=${result.targets.join(',')}`,
     `deploy_only=${result.deployOnly ?? result.targets.join(',')}`,
     `function_names=${(result.deployOnly ?? '').split(',').filter((target) => target.startsWith('functions:')).map((target) => target.slice('functions:'.length)).join(',')}`,
+    `delete_functions=${(result.deleteFunctions ?? []).join(',')}`,
     `has_targets=${result.targets.length > 0}`,
     `unknown_files=${JSON.stringify(result.unknownFiles)}`,
     `ignored_files=${JSON.stringify(result.ignoredFiles)}`,
