@@ -3369,7 +3369,8 @@ it('settles a single-player demo whose Cycle 1 window lapsed while its device sl
       current: expect.objectContaining({ sourceId: 'airspace:1:restricted', text: 'AIRSPACE CONTROL // AIRSPACE CLOSED' }),
     }),
   }));
-  const { queued } = mock.fleetTicker as { queued: Array<{ text: string }> };
+  const [, written] = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')!;
+  const { queued } = (written as { fleetTicker: { queued: Array<{ text: string }> } }).fleetTicker;
   expect(queued.map(({ text }) => text)).not.toContain('AIRSPACE CONTROL // AIRSPACE OPEN');
 });
 
