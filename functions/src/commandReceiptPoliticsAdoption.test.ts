@@ -22,6 +22,10 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Wolf attack facilitator timing': [
     'setWolfAttackWindow', 'stageWolfAttackPreparation', 'advanceWolfAttackToLongRange',
   ],
+  'Wolf Commander combat': [
+    'commitWolfCommanderAttackDial', 'applyWolfCommanderTargetRerolls', 'finishWolfCommanderTargetingRerolls',
+    'applyWolfCommanderRangeTargetAdjustment',
+  ],
 };
 
 /**
