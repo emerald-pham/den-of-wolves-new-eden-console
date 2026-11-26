@@ -205,6 +205,61 @@ async function measureSelectChoices(page, {allOptions}) {
 const truncatedChoices = (choices) => choices.filter(({needed, shown}) => needed > shown + 0.5)
   .map(({select, choice, needed, shown}) => `select "${select}" cuts "${choice}" (${needed}px needed, ${shown}px shown)`);
 
+// Chooses `choice` in the select named `selectName` the way a player's pick reaches
+// React, then reports where that choice can be read in full on screen: inside the
+// closed select, and in any other text near it (its fieldset) whose every character
+// is drawn inside the viewport and inside each clipping box around it.
+async function chooseAndFindChoice(page, selectName, choice) {
+  return page.evaluate(async ({selectName, choice}) => {
+    const select = document.querySelector(`.console-workspace select[aria-label="${selectName}"]`);
+    if (!select) return {error: `no select "${selectName}"`};
+    const option = [...select.options].find(({text}) => text === choice);
+    if (!option) return {error: `select "${selectName}" has no option "${choice}" (has ${[...select.options].map(({text}) => text).join(', ')})`};
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, option.value);
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const chosen = select.options[select.selectedIndex]?.text;
+    const style = getComputedStyle(select);
+    const probe = document.createElement('select');
+    probe.append(new Option(choice));
+    for (const property of ['font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch',
+      'font-variant', 'line-height', 'letter-spacing', 'text-transform', 'box-sizing', 'appearance',
+      'padding-left', 'padding-right', 'border-left-width', 'border-right-width', 'border-left-style', 'border-right-style']) {
+      probe.style.setProperty(property, style.getPropertyValue(property));
+    }
+    Object.assign(probe.style, {position: 'absolute', left: '0', top: '0', width: 'auto', minWidth: '0', maxWidth: 'none'});
+    document.body.append(probe);
+    const needed = Math.round(probe.getBoundingClientRect().width);
+    probe.remove();
+    const shown = Math.round(select.getBoundingClientRect().width);
+    const readouts = [];
+    const near = select.closest('fieldset') ?? select.parentElement;
+    const walker = document.createTreeWalker(near, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const holder = node.parentElement;
+      if (holder.closest('select') || !holder.checkVisibility({visibilityProperty: true})) continue;
+      const at = node.data.indexOf(choice);
+      if (at < 0) continue;
+      let drawn = true;
+      for (let index = at; index < at + choice.length && drawn; index += 1) {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        const rect = range.getClientRects()[0];
+        if (!rect || (rect.width === 0 && choice[index - at].trim())) { drawn = false; break; }
+        if (rect.left < -0.5 || rect.right > innerWidth + 0.5) drawn = false;
+        for (let clip = holder; clip && drawn; clip = clip.parentElement) {
+          if (getComputedStyle(clip).overflowX === 'visible') continue;
+          const bounds = clip.getBoundingClientRect();
+          if (rect.left < bounds.left - 0.5 || rect.right > bounds.right + 0.5) drawn = false;
+        }
+      }
+      readouts.push({tag: holder.tagName.toLowerCase(), drawn});
+    }
+    return {chosen, needed, shown, readouts};
+  }, {selectName, choice});
+}
+
 const scoutTaxiFontSize = (page) => page.evaluate(() => {
   const button = document.querySelector('.scout-taxi-courier .scout-request__submit');
   return button ? Number.parseFloat(getComputedStyle(button).fontSize) : null;
@@ -362,6 +417,38 @@ test('at 390x844 with 200% text, each select shows its current choice in full', 
     });
   }
   assert.deepEqual(failures, [], `Select choices cut off at 390x844, 32px root:\n${failures.join('\n')}`);
+});
+
+// The longest docked ship name on the Shepherd's refuelling select.
+const LONGEST_REFUEL_CHOICE = {select: 'Shuttle Bay refuelling', choice: 'R.S.S. Black Sheep'};
+
+test('at 390x844 with 200% text, the longest ship name chosen for refuelling reads in full on screen', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  await withConsolePage(shepherd, PHONE, async (page) => {
+    await setRootFontSize(page, '32px');
+    const found = await chooseAndFindChoice(page, LONGEST_REFUEL_CHOICE.select, LONGEST_REFUEL_CHOICE.choice);
+    assert.equal(found.error, undefined, found.error);
+    assert.equal(found.chosen, LONGEST_REFUEL_CHOICE.choice, 'the refuelling select holds the chosen ship');
+    const inSelect = found.needed <= found.shown + 0.5;
+    const readout = found.readouts.some(({drawn}) => drawn);
+    assert.ok(inSelect || readout,
+      `"${LONGEST_REFUEL_CHOICE.choice}" needs ${found.needed}px in a ${found.shown}px select and no other ` +
+      `text beside it shows it in full (${JSON.stringify(found.readouts)})`);
+  });
+});
+
+test('at default text on 390 and 320 px phones, a chosen refuelling ship shows only in its select', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  for (const viewport of [PHONE, NARROW_PHONE]) {
+    await withConsolePage(shepherd, viewport, async (page) => {
+      await setRootFontSize(page, '16px');
+      const found = await chooseAndFindChoice(page, LONGEST_REFUEL_CHOICE.select, LONGEST_REFUEL_CHOICE.choice);
+      assert.equal(found.error, undefined, found.error);
+      assert.ok(found.needed <= found.shown + 0.5,
+        `${viewport.width}px: the select shows "${LONGEST_REFUEL_CHOICE.choice}" in full (${found.needed}px in ${found.shown}px)`);
+      assert.deepEqual(found.readouts, [], `${viewport.width}px: default text adds no second readout of the choice`);
+    });
+  }
 });
 
 test('at default text on 390 and 320 px phones, no select cuts off any of its choices', async () => {
