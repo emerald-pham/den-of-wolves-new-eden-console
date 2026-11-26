@@ -46,17 +46,21 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Commissar purge': ['consentCommissarPurge', 'applyCommissarPurge'],
   'VIP card transfer': ['transferVipCard'],
   'Wolf boarding special choice': ['commitWolfBoardingSpecialChoice'],
+  'Wolf attack aftermath': ['resolveWolfAttackAftermath'],
 };
 
+/** Split-out politics action modules, read beside the main callables file. */
+const SPLIT_MODULE_FILES: readonly string[] = ['wolfAttackAftermathCallable.ts'];
+
 /**
- * Each exported callable in the main callables file, with its source block.
- * A block ends at the callable's closing line, so helpers declared after it
- * are not read as part of it.
+ * Each exported callable in the main callables file or a split-out politics
+ * module, with its source block. A block ends at the callable's closing line,
+ * so helpers declared after it are not read as part of it.
  */
 function callableBlocks(): ReadonlyMap<string, string> {
-  const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
-  return new Map(source.split(/\n(?=export const )/)
-    .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block.split(/\n\}\);\n/)[0]!] as const));
+  return new Map(['index.ts', ...SPLIT_MODULE_FILES].flatMap((file) => readFileSync(join(__dirname, file), 'utf8')
+    .split(/\n(?=export const )/)
+    .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block.split(/\n\}\);\n/)[0]!] as const)));
 }
 
 describe('fleet politics actions on the command-receipt module', () => {

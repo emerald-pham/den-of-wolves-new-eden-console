@@ -34,7 +34,7 @@ const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /** Split-out action modules that import the command-receipt module directly (#467). */
-const SPLIT_MODULE_FILES: readonly string[] = ['allyRepairCallable.ts'];
+const SPLIT_MODULE_FILES: readonly string[] = ['allyRepairCallable.ts', 'wolfAttackAftermathCallable.ts'];
 
 /**
  * Each exported callable in the main callables file, or in a split-out action
