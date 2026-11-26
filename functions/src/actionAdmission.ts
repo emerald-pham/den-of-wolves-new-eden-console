@@ -2620,6 +2620,8 @@ export const ACTION_ADMISSION = {
       'an attack.',
     openQuestion: 'expectedCycle is a required cycle guard, not a state revision; classified ' +
       'not-applicable.',
+    actorAfterReceipt: 'The live active Wolf in its assigned cover role, a Press cover holding the enabled ' +
+      'Press station, refused with the permission-denied its step always gave; an earlier action still replays.',
   },
   submitWolfIntelligence: {
     actor: [['active-player', 'player-role']],
@@ -2632,6 +2634,9 @@ export const ACTION_ADMISSION = {
       'expectedCycle must equal the current cycle.',
     openQuestion: 'expectedCycle is a required cycle guard, not a state revision; classified ' +
       'not-applicable.',
+    actorAfterReceipt: 'The live active Wolf in its assigned, active cover role, a Press cover holding the ' +
+      'enabled Press station, refused with the permission-denied its step always gave; an earlier action still ' +
+      'replays.',
   },
   submitWolfSupplySabotage: {
     actor: [['active-player', 'player-role']],
@@ -2646,6 +2651,8 @@ export const ACTION_ADMISSION = {
     openQuestion: 'expectedCycle is a required cycle guard, not a state revision; classified ' +
       'not-applicable. The cover-role console check passes when no console is open, so ' +
       'console-holder is not listed.',
+    actorAfterReceipt: 'The live active Wolf in its assigned cover role, a Press cover holding the enabled ' +
+      'Press station, refused with the permission-denied its step always gave; an earlier action still replays.',
   },
   transferBaseCapybaraCargo: {
     // The Captain is a replacement role with no console, so the handler checks it.
