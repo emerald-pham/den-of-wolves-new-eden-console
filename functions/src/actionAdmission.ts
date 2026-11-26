@@ -34,7 +34,8 @@ import type { ActorRequirement } from './actor';
  *   handler, so they are necessary, never sufficient.
  *
  * The command-receipt module enforces a row for each action that runs through
- * it (`runCommandReceipt` in `commandReceipt.ts`). Every other action still
+ * it (`runCommandReceipt` in `commandReceipt.ts`, or `runCommandWithoutReceipt`
+ * for an action that keeps no receipt). Every other action still
  * applies its own checks until a migration ticket routes it through that
  * module, so for those actions the row is a declaration, not enforcement.
  *
