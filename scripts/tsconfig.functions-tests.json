@@ -15,8 +15,7 @@
     "types": ["node", "vite/client", "vitest/globals"]
   },
   "include": ["../functions/src"],
-  // Pre-existing failures (#529). This list only shrinks: follow-up tickets clear it.
-  "exclude": [
-    "../functions/src/gameSetup.test.ts"
-  ]
+  // Pre-existing failures (#529), all cleared by #533 and #549. The list stays
+  // empty: a new type error is fixed, not excluded.
+  "exclude": []
 }
