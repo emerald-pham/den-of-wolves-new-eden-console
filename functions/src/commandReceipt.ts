@@ -16,7 +16,11 @@ import {
 } from './actionAdmission';
 import { admitActor, type ActorDenial, type ActorSnapshots } from './actor';
 import { commandError, REQUEST_RECOVERY_GUIDANCE, type CommandErrorKind } from './commandErrors';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import {
+  commandReceiptDisposition,
+  type CommandFingerprint,
+  type CommandReceiptDisposition,
+} from './commandIdempotency';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 
 /**
@@ -51,7 +55,10 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * Stored shapes are the wire contract: the receipt at
  * `sessions/{sessionId}/commandReceipts/{requestId}` is
  * `{ fingerprint, result, createdAt }`, and the audit and detail keep the
- * shapes in `actionAudit.ts`.
+ * shapes in `actionAudit.ts`. An action whose receipts were stored differently
+ * before the module (its own fingerprint shape, fields beside the wire fields,
+ * create semantics or its own receipt document) declares that, so its stored
+ * receipts keep replaying and keep their shape.
  */
 
 type Fields = Record<string, unknown>;
@@ -69,6 +76,8 @@ export interface CommandReceiptTransaction {
   set(reference: unknown, fields: Fields, options?: { merge: boolean } | { mergeFields: string[] }): unknown;
   update(reference: unknown, fields: Fields): unknown;
   delete(reference: unknown): unknown;
+  /** Required only by an action that writes its receipt with create semantics. */
+  create?(reference: unknown, fields: Fields): unknown;
 }
 
 export interface CommandReceiptDatabase {
@@ -211,6 +220,35 @@ export type CommandReceiptInput<R> = Readonly<{
    * writing beside the shared receipt and which still answers its retries.
    */
   legacyReceipt?: CommandLegacyReceipt<R>;
+  /**
+   * The fingerprint the action's receipts already store, when it is not the
+   * shared `CommandFingerprint`, and how a stored one compares with this
+   * command. New receipts keep that shape, so a receipt any release stored
+   * still replays. `fingerprint` above stays the command's identity for the
+   * revision rule, the audit and the refusals.
+   */
+  storedFingerprint?: Readonly<{
+    value: Fields;
+    disposition(stored: unknown): CommandReceiptDisposition;
+  }>;
+  /**
+   * Fields the action stores on its receipt beside `fingerprint`, `result`
+   * and `createdAt`, such as the role or event a command was bound to, and
+   * checks when a retry replays that receipt.
+   */
+  receiptFields?: Readonly<{
+    /** The fields stored with this reply, for every stored reply. */
+    record(reply: R): Fields;
+    /** Check the stored receipt of a replay, after its reply is recognised; throw to refuse. */
+    replay(stored: CommandReceiptSnapshot, reply: R): void | Promise<void>;
+  }>;
+  /** `create`: never overwrite a receipt another writer stored after this transaction read it. */
+  receiptWrite?: 'create';
+  /**
+   * The action's receipt document, when its receipts never lived at
+   * `sessions/{sessionId}/commandReceipts/{requestId}`.
+   */
+  receiptPath?: string;
   step(): CommandStepResult<R> | Promise<CommandStepResult<R>>;
 }>;
 
@@ -467,7 +505,7 @@ export async function runCommandReceipt<R>(
   // cannot read back an earlier reply either.
   const row = await admitCommand(input.admission, fingerprint.actorUid);
   const bound = { ...fingerprint, sessionId };
-  const receiptRef = db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
+  const receiptRef = db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
   const audited = input.audit;
   const unboundPaths = input.unboundRecords ?? [];
@@ -495,7 +533,9 @@ export async function runCommandReceipt<R>(
   }
 
   if (receipt.exists) {
-    const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
+    const disposition = input.storedFingerprint
+      ? input.storedFingerprint.disposition(receipt.get('fingerprint'))
+      : commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
     if (disposition.kind === 'foreign-actor') {
       throw commandError('permission-denied', `This ${label} request belongs to a different actor.`, 'unauthorized');
     }
@@ -506,6 +546,7 @@ export async function runCommandReceipt<R>(
     }
     const reply = receipt.get('result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
+    await input.receiptFields?.replay(receipt, reply);
     if (audited && audit) replayAudit(tx, auditRef, audit, bound, audited, label, reply, input.createdAt);
     return { outcome: 'replayed', reply: input.replayed ? input.replayed(reply, receipt.get('createdAt')) : reply };
   }
@@ -539,11 +580,37 @@ export async function runCommandReceipt<R>(
     }
   }
   if (ownLegacy) tx.set(db.doc(ownLegacy.path), ownLegacy.record(result.reply));
-  tx.set(receiptRef, { fingerprint, result: result.reply, createdAt: input.createdAt });
+  writeReceipt(tx, receiptRef, input, result.reply);
   return {
     outcome: result.kind === 'commit' ? 'committed' : result.kind,
     reply: result.reply,
   };
+}
+
+const RECEIPT_WIRE_FIELDS = ['fingerprint', 'result', 'createdAt'];
+
+function writeReceipt<R>(
+  tx: CommandReceiptTransaction,
+  receiptRef: unknown,
+  input: CommandReceiptInput<R>,
+  reply: R,
+): void {
+  const own = input.receiptFields?.record(reply) ?? {};
+  if (Object.keys(own).some((field) => RECEIPT_WIRE_FIELDS.includes(field))) {
+    throw new Error(`A ${input.label} receipt field may not replace a shared receipt field.`);
+  }
+  const fields = {
+    ...own,
+    fingerprint: input.storedFingerprint?.value ?? input.fingerprint,
+    result: reply,
+    createdAt: input.createdAt,
+  };
+  if (input.receiptWrite !== 'create') {
+    tx.set(receiptRef, fields);
+    return;
+  }
+  if (!tx.create) throw new Error(`A ${input.label} receipt needs a transaction that can create documents.`);
+  tx.create(receiptRef, fields);
 }
 
 function replayAudit<R>(
