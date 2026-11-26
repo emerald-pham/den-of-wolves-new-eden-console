@@ -65,7 +65,7 @@ export interface CommandReceiptSnapshot {
 /** The subset of a Firestore transaction the envelope uses. */
 export interface CommandReceiptTransaction {
   get(reference: unknown): Promise<CommandReceiptSnapshot>;
-  set(reference: unknown, fields: Fields, options?: { merge: boolean }): unknown;
+  set(reference: unknown, fields: Fields, options?: { merge: boolean } | { mergeFields: string[] }): unknown;
   update(reference: unknown, fields: Fields): unknown;
   delete(reference: unknown): unknown;
 }
@@ -76,8 +76,11 @@ export interface CommandReceiptDatabase {
 
 /** One domain write, applied by the envelope after its reads. */
 export type CommandWrite =
-  /** `merge` deep-merges into the document, creating it when absent. */
-  | Readonly<{ kind: 'set'; reference: unknown; fields: Fields; merge?: true }>
+  /**
+   * `merge` deep-merges into the document and `mergeFields` replaces only the
+   * named fields; both create a missing document.
+   */
+  | Readonly<{ kind: 'set'; reference: unknown; fields: Fields; merge?: true; mergeFields?: readonly string[] }>
   | Readonly<{ kind: 'update'; reference: unknown; fields: Fields }>
   | Readonly<{ kind: 'delete'; reference: unknown }>;
 
@@ -405,6 +408,7 @@ export async function runCommandReceipt<R>(
     for (const write of result.writes) {
       if (write.kind === 'set') {
         if (write.merge) tx.set(write.reference, write.fields, { merge: true });
+        else if (write.mergeFields) tx.set(write.reference, write.fields, { mergeFields: [...write.mergeFields] });
         else tx.set(write.reference, write.fields);
       }
       else if (write.kind === 'update') tx.update(write.reference, write.fields);

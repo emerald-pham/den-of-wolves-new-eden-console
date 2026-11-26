@@ -6508,7 +6508,11 @@ async function readFacilitatorActor(
 
 /** The writes a domain helper makes, to a transaction or to a command-write recorder. */
 type DomainWriter = {
-  set(reference: DocumentReference, fields: FirebaseFirestore.DocumentData, options?: { merge: boolean }): unknown;
+  set(
+    reference: DocumentReference,
+    fields: FirebaseFirestore.DocumentData,
+    options?: { merge: boolean } | { mergeFields: string[] },
+  ): unknown;
   update(reference: DocumentReference, fields: FirebaseFirestore.DocumentData): unknown;
   delete(reference: DocumentReference): unknown;
 };
@@ -6519,7 +6523,9 @@ function recordCommandWrites(): DomainWriter & { readonly writes: readonly Comma
   return {
     writes,
     set: (reference, fields, options) => writes.push({
-      kind: 'set', reference, fields, ...(options?.merge ? { merge: true as const } : {}),
+      kind: 'set', reference, fields,
+      ...(options && 'merge' in options && options.merge ? { merge: true as const } : {}),
+      ...(options && 'mergeFields' in options ? { mergeFields: options.mergeFields } : {}),
     }),
     update: (reference, fields) => writes.push({ kind: 'update', reference, fields }),
     delete: (reference) => writes.push({ kind: 'delete', reference }),
