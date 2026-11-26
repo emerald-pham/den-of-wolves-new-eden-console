@@ -887,7 +887,9 @@ describe('recorded real-history Functions selections', () => {
     // #481 part 6 moved the fighter-wing correction onto the module.
     expect(selected, 'the fighter-wing correction runs through the command-receipt module')
       .toContain('functions:setFighterWingCount');
-    for (const name of ['releaseGmInstance', 'dismissPopulationAlert', 'expireStalePlayers']) {
+    // releaseGmInstance and applyPermissionedDismantling are declared own-receipt exceptions, so they never
+    // run the module.
+    for (const name of ['releaseGmInstance', 'applyPermissionedDismantling', 'expireStalePlayers']) {
       expect(selected, `${name} keeps its hand-written envelope`).not.toContain(`functions:${name}`);
     }
   }, HISTORY_TIMEOUT);
