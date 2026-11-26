@@ -26,6 +26,9 @@ import type { CallableRequest, Request } from 'firebase-functions/v2/https';
 import type { Change, DocumentSnapshot, FirestoreEvent } from 'firebase-functions/v2/firestore';
 import type { ScheduledEvent } from 'firebase-functions/v2/scheduler';
 
+/** The App Check result on a callable request; firebase-functions/v2 does not export it by name. */
+type AppCheckData = NonNullable<CallableRequest['app']>;
+
 const TEST_PROJECT = 'den-of-wolves-test';
 const TEST_EPOCH_SECONDS = Date.parse('2026-01-01T00:00:00.000Z') / 1000;
 
@@ -43,9 +46,28 @@ export function decodedIdToken(uid: string): DecodedIdToken {
   };
 }
 
+/** The verified App Check claims the callable transport attaches for `appId`. */
+export function appCheckData(appId: string): AppCheckData {
+  return {
+    appId,
+    token: {
+      iss: `https://firebaseappcheck.googleapis.com/${TEST_PROJECT}`,
+      sub: appId,
+      aud: [`projects/${TEST_PROJECT}`],
+      exp: TEST_EPOCH_SECONDS + 3600,
+      iat: TEST_EPOCH_SECONDS,
+      app_id: appId,
+    },
+  };
+}
+
 export type CallableRequestOptions = Readonly<{
   /** Raw HTTP headers on the underlying request, such as `authorization`. */
   headers?: Readonly<Record<string, string>>;
+  /** The client address the underlying request arrived from. */
+  ip?: string;
+  /** The App Check app the request was verified for; absent when unverified. */
+  appId?: string;
 }>;
 
 /**
@@ -60,6 +82,7 @@ export function callableRequest<T = never>(
   const rawRequest: Partial<Request> = {
     headers: { ...options.headers },
     rawBody: Buffer.alloc(0),
+    ...(options.ip === undefined ? {} : { ip: options.ip }),
   };
   return {
     // The transport delivers unvalidated client JSON under the handler's
@@ -70,6 +93,7 @@ export function callableRequest<T = never>(
     ...(typeof uid === 'string'
       ? { auth: { uid, token: decodedIdToken(uid), rawToken: `test-id-token:${uid}` } }
       : {}),
+    ...(options.appId === undefined ? {} : { app: appCheckData(options.appId) }),
   };
 }
 
