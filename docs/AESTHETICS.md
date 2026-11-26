@@ -1112,7 +1112,11 @@ whole words are kept rather than relying on `hyphens: auto`: on phones, display
 headings and maintenance select text stop growing at a `vw` size that equals
 their rem size at 320px, so they never shrink at default text. Maintenance
 action button text stops at 6vw, so words such as REFUELLING stay whole on a
-320px phone at 200% text. The jump drive is
+320px phone at 200% text. Outside the console frame, the permissioned
+dismantling panel's gutter stops at its default-text size and its heading stops
+at 8.5vw, and a ship's capacity warning wraps under its value (an end-column
+warning keeps to the right edge, so its touch area and tooltip stay on screen).
+The jump drive is
 a `jump-drive` inline-size container measured in rem: when enlarged text no
 longer fits, its stage labels stack in place along the rail, its status readouts
 take one column and its title takes its own line. When a narrow phone cannot
@@ -1130,7 +1134,8 @@ load. `npm run test:console-text:browser` checks two shuttle consoles and a
 ship console at 390x844 with a 32px root font, select choices, whole words and
 the digit bank at default text on 390px and 320px phones, the refuelling
 controls at 320px with a 32px root, and that a text-size change after load lays
-out the jump drive and refuelling choice as loading at that size does.
+out the jump drive and refuelling choice as loading at that size does, and
+that no console page scrolls sideways at 320px with a 32px root.
 
 ### Mobile session ticket occupancy
 

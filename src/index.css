@@ -5700,7 +5700,11 @@ body {
   font-family: var(--cic-mono);
 }
 .ship-specifications dt { color: var(--cic-amber); font-size: 0.65rem; text-transform: uppercase; }
-.ship-specifications dd { display: flex; align-items: center; gap: 0.4rem; margin: 0.2rem 0 0; color: var(--cic-cyan); }
+/* The capacity warning wraps under its value when enlarged text leaves no room
+   beside it; a wrapped end-column warning keeps to the column's right edge so
+   its touch area and tooltip stay on screen. The value hugs its content, so
+   on one line the warning still sits beside it. */
+.ship-specifications dd { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; width: fit-content; max-width: 100%; margin: 0.2rem 0 0; color: var(--cic-cyan); }
 .ship-capacity-warning {
   position: relative;
   display: inline-grid;
@@ -5744,6 +5748,7 @@ body {
 }
 .ship-capacity-warning[data-align="start"] .ship-capacity-warning__tooltip { left: -0.825rem; }
 .ship-capacity-warning[data-align="end"] .ship-capacity-warning__tooltip { right: -0.825rem; }
+.ship-capacity-warning[data-align="end"] { margin-inline-start: auto; }
 .population-track { min-width: 0; font-family: var(--cic-mono); }
 .population-track__reading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.4rem; font-size: 0.7rem; color: var(--cic-amber); }
 .population-track__reading strong { color: var(--cic-cyan); }

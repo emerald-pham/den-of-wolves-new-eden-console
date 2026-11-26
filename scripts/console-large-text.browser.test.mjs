@@ -599,3 +599,80 @@ test('at 390x844, enlarging the text after load lays out the jump drive and refu
   assert.deepEqual({onlyChanged, onlyLoaded}, {onlyChanged: [], onlyLoaded: []},
     'boxes that differ between a text-size change after load and loading at that size');
 });
+
+// How far the page scrolls sideways, and which elements reach past the right edge
+// of the viewport with nothing around them clipping or scrolling them.
+async function measurePageScroll(page) {
+  return page.evaluate(() => {
+    const scroll = document.documentElement.scrollWidth - innerWidth;
+    const reaching = [];
+    for (const element of document.body.querySelectorAll('*')) {
+      const box = element.getBoundingClientRect();
+      if (box.width === 0 || box.right <= innerWidth + 0.5) continue;
+      let contained = false;
+      for (let clip = element.parentElement; clip && clip !== document.body && !contained; clip = clip.parentElement) {
+        contained = getComputedStyle(clip).overflowX !== 'visible';
+      }
+      if (contained) continue;
+      const name = `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().split(/\s+/)[0]}` : ''}`;
+      reaching.push(`${name} "${(element.getAttribute('aria-label') ?? element.textContent).trim().replace(/\s+/g, ' ').slice(0, 32)}" ends at ${Math.round(box.right)}px`);
+    }
+    return {scroll, reaching};
+  });
+}
+
+test('at 320x844 with 200% text, no console page scrolls sideways', async () => {
+  const failures = [];
+  for (const target of PAGES) {
+    await withConsolePage(target, NARROW_PHONE, async (page) => {
+      await setRootFontSize(page, '32px');
+      const {scroll, reaching} = await measurePageScroll(page);
+      if (scroll > 0) failures.push(`${target.name} scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(failures, [], `Pages wider than a 320px phone with a 32px root:\n${failures.join('\n')}`);
+});
+
+// Opens each crew and passenger capacity warning with keyboard focus, as a player
+// tabbing to it does, and reports any whose tooltip reaches outside the viewport
+// or makes the page scroll sideways.
+async function measureCapacityTooltips(page) {
+  const problems = [];
+  const warnings = page.getByRole('button', {name: /crew and passenger capacity exceeded/i});
+  const count = await warnings.count();
+  if (count === 0) problems.push('no capacity warning to open');
+  for (let index = 0; index < count; index += 1) {
+    await warnings.nth(index).focus();
+    const tooltip = page.getByRole('tooltip');
+    await tooltip.waitFor({state: 'visible', timeout: 2_000});
+    const measured = await page.evaluate(async () => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const box = document.querySelector('[role="tooltip"]').getBoundingClientRect();
+      const width = document.documentElement.clientWidth;
+      return {left: Math.round(box.left), right: Math.round(box.right), width,
+        scroll: document.documentElement.scrollWidth - width, scrollX: Math.round(scrollX)};
+    });
+    if (measured.scroll > 0 || measured.scrollX !== 0) {
+      problems.push(`warning ${index + 1}: the page scrolls ${measured.scroll}px sideways (scrolled to ${measured.scrollX}px)`);
+    }
+    if (measured.left < 0 || measured.right > measured.width) {
+      problems.push(`warning ${index + 1}: tooltip spans ${measured.left}-${measured.right}px in a ${measured.width}px viewport`);
+    }
+    await page.keyboard.press('Escape');
+    await tooltip.waitFor({state: 'hidden', timeout: 2_000});
+  }
+  return problems;
+}
+
+test('at 320x844, an open capacity tooltip stays inside the viewport and never scrolls the page sideways', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  const failures = [];
+  for (const rootFontSize of ['16px', '32px']) {
+    await withConsolePage(shepherd, NARROW_PHONE, async (page) => {
+      await setRootFontSize(page, rootFontSize);
+      const problems = await measureCapacityTooltips(page);
+      if (problems.length > 0) failures.push(`${rootFontSize} root:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize});
+  }
+  assert.deepEqual(failures, [], `Capacity tooltips outside a 320x844 viewport:\n${failures.join('\n')}`);
+});
