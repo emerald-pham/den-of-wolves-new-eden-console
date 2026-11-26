@@ -512,7 +512,8 @@ export interface SetupSeatDocument {
   readonly id: SeatId;
   readonly roleId: RoleId;
   readonly label: string;
-  readonly factionId: VesselId;
+  /** Matches StableSeatRecord; readiness rejects any faction, null included, that differs from the role's. */
+  readonly factionId: VesselId | null;
   readonly status: 'open' | 'claimed' | 'locked';
   readonly holderUid: PlayerId | null;
   readonly claimedAt?: string | number | Date | null;
@@ -524,12 +525,17 @@ export interface SetupPlayerSeatPointer {
   readonly seatId: SeatId | null;
 }
 
+/** A stored Firestore Timestamp, read through its `toMillis`. */
+export interface SetupTimestampLike {
+  readonly toMillis: () => number;
+}
+
 /** Minimal normalized GM instance input used by the pure readiness policy. */
 export interface SetupGmInstance {
   readonly id: string;
   readonly uid: PlayerId;
   readonly connected: boolean;
-  readonly lastSeenAt?: string | number | Date | null;
+  readonly lastSeenAt?: string | number | Date | SetupTimestampLike | null;
   readonly responsibilities?: readonly ('main' | 'assistant')[];
   readonly responsibility?: 'main' | 'assistant' | null;
 }
