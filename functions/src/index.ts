@@ -809,7 +809,7 @@ import {
   type CommandWrite,
 } from './commandReceipt';
 import { runCommandWithoutReceipt } from './commandReceipt';
-import { playerRecordMeets } from './actor';
+import { admitActor, playerRecordMeets } from './actor';
 import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
@@ -36743,6 +36743,47 @@ function sameSeatMutationFingerprint(value: unknown, expected: SeatMutationFinge
   return Object.entries(expected).every(([key, item]) => candidate[key] === item);
 }
 
+/** A seat command's own older receipt, replayed exactly as before commandReceipts. */
+function replaySeatMutation(
+  prior: Pick<DocumentSnapshot, 'get'>,
+  fingerprint: SeatMutationFingerprint,
+): SeatMutationReceipt {
+  if (
+    prior.get('action') !== fingerprint.action ||
+    prior.get('sessionId') !== fingerprint.sessionId ||
+    prior.get('seatId') !== fingerprint.seatId ||
+    prior.get('actorUid') !== fingerprint.actorUid ||
+    !sameSeatMutationFingerprint(prior.get('fingerprint'), fingerprint)
+  ) {
+    throw commandError('failed-precondition', 'This request id belongs to a different seat command.', 'conflict');
+  }
+  const reply = prior.get('reply');
+  if (typeof reply !== 'object' || reply === null) {
+    throw commandError('failed-precondition', 'This seat request has no replayable result.', 'conflict');
+  }
+  if ((reply as SeatMutationReceipt).status === 'stale') return reply as SeatMutationReceipt;
+  const committedReply = reply as Omit<Extract<SeatMutationReceipt, { status: 'committed' | 'replayed' }>, 'status'>;
+  return { ...committedReply, status: 'replayed' };
+}
+
+function isSeatMutationReceipt(value: unknown): value is SeatMutationReceipt {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function staleSeatReceipt(
+  parsed: ReturnType<typeof requireSessionSeatRequest>,
+  session: DocumentSnapshot,
+): StaleAuthorityReceipt {
+  return {
+    status: 'stale',
+    requestId: parsed.requestId,
+    entity: 'seat',
+    seatId: parsed.seatId,
+    expectedRevision: parsed.expectedSetupRevision,
+    currentRevision: setupRevision(session),
+  };
+}
+
 /** Claim an open seat. First transaction wins; losers get a clean error. */
 export const claimSeat = onCall<{
   sessionId: string;
@@ -36753,139 +36794,114 @@ export const claimSeat = onCall<{
   async (request) => {
     const uid = requireUid(request.auth);
     const parsed = requireSessionSeatRequest(request.data ?? {});
-    const { sessionId, seatId } = parsed;
-    const revisioned = parsed;
+    const { sessionId, seatId, requestId } = parsed;
 
     const seatRef = db.doc(`sessions/${sessionId}/seats/${seatId}`);
     const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
-
     const sessionRef = db.doc(`sessions/${sessionId}`);
-    const requestRef = db.doc(`sessions/${sessionId}/seatMutationRequests/${revisioned.requestId}`);
-    const markerRef = commandReceiptRef(sessionId, revisioned.requestId);
-    const eventRef = db.doc(`sessions/${sessionId}/events/seat-claim-${revisioned.requestId}`);
+    const requestRef = db.doc(`sessions/${sessionId}/seatMutationRequests/${requestId}`);
+    const eventRef = db.doc(`sessions/${sessionId}/events/seat-claim-${requestId}`);
     const fingerprint = seatMutationFingerprint('claim', parsed, uid);
     const markerFingerprint: CommandFingerprint = {
       action: 'claim-seat',
       sessionId,
-      requestId: revisioned.requestId,
+      requestId,
       actorUid: uid,
       instanceId: null,
-      expectedRevision: revisioned.expectedSetupRevision,
+      expectedRevision: parsed.expectedSetupRevision,
       payload: { seatId },
     };
     return db.runTransaction(async (tx): Promise<SeatMutationReceipt> => {
-        const [prior, marker, session, seat, player, legacyEvent] = await Promise.all([
-          tx.get(requestRef), tx.get(markerRef), tx.get(sessionRef), tx.get(seatRef), tx.get(playerRef),
-          tx.get(eventRef),
-        ]);
-        if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-        if (!isActivePlayer(player)) {
-          throw new HttpsError('permission-denied', 'Join the session first.');
-        }
-        if (player.get('role') === 'player' && playerEscapeState(player)) {
-          throw commandError(
-            'failed-precondition',
-            'Flee the destroyed ship before claiming another station.',
-            'conflict',
-          );
-        }
-        if (player.get('role') === 'gm') {
-          throw new HttpsError('permission-denied', 'GMs cannot claim core seats.');
-        }
-        await rejectForeignLegacyM1Command(
-          tx, sessionId, revisioned.requestId, 'seat claim', [requestRef.path, eventRef.path],
-        );
-        if (hasCompatibleCommandMarker(marker, markerFingerprint, 'seat') && !prior.exists) {
-          throw commandError('failed-precondition', 'This seat request has a marker without a replayable receipt.', 'conflict');
-        }
-        if (!prior.exists && legacyEvent.exists) rejectLegacyEventReplay('seat claim');
-        if (prior.exists) {
-          if (
-            prior.get('action') !== 'claim' ||
-            prior.get('sessionId') !== sessionId ||
-            prior.get('seatId') !== seatId ||
-            prior.get('actorUid') !== uid ||
-            !sameSeatMutationFingerprint(prior.get('fingerprint'), fingerprint)
-          ) {
-            throw commandError('failed-precondition', 'This request id belongs to a different seat command.', 'conflict');
-          }
-          const reply = prior.get('reply');
-          if (typeof reply !== 'object' || reply === null) {
-          throw commandError('failed-precondition', 'This seat request has no replayable result.', 'conflict');
-          }
-          if (reply.status === 'stale') return reply as SeatMutationReceipt;
-          const committedReply = reply as Omit<Extract<SeatMutationReceipt, { status: 'committed' | 'replayed' }>, 'status'>;
-          return { ...committedReply, status: 'replayed' };
-        }
-        requireCastingWindow(session);
-        if (!canClaimSeat(player.get('seatId'))) {
-          throw commandError('failed-precondition', 'Release your current seat before claiming another.', 'conflict');
-        }
-        if (setupRevision(session) !== revisioned.expectedSetupRevision) {
-          const reply = {
-            status: 'stale',
-            requestId: revisioned.requestId,
-            entity: 'seat',
-            seatId,
-            expectedRevision: revisioned.expectedSetupRevision,
-            currentRevision: setupRevision(session),
-          } satisfies StaleAuthorityReceipt;
-          tx.set(requestRef, {
-            requestId: revisioned.requestId, action: 'claim', sessionId, seatId, actorUid: uid,
-            fingerprint, reply, createdAt: FieldValue.serverTimestamp(),
-          });
-          tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-          return reply;
-        }
-        const configuredRoles = session.get('activeRoleIds');
-        if (!Array.isArray(configuredRoles) || !configuredRoles.includes(seatId)) {
-          throw commandError('failed-precondition', 'That seat is not part of the active roster.', 'conflict');
-        }
-        if (!seat.exists) throw new HttpsError('not-found', 'No such seat.');
-        if (seat.get('roleId') !== seatId) {
-          throw commandError('failed-precondition', 'That seat record does not match its stable role id.', 'unavailable-service');
-        }
-        if (seatId === 'press-officer' || seat.get('roleId') === 'press-officer') {
-          throw commandError('failed-precondition', 'Press is optional and cannot be claimed as a core seat.', 'malformed-input');
-        }
-        if (seat.get('status') !== 'open' || seat.get('holderUid') !== null) {
-          throw new HttpsError('aborted', 'That seat was just taken.');
-        }
-        const assignedRoleId = player.get('assignedRoleId');
-        if (typeof assignedRoleId === 'string' && assignedRoleId !== seatId) {
-          throw commandError('failed-precondition', 'Your assigned role does not match that seat.', 'conflict');
-        }
-
-        const nextRevision = revisioned.expectedSetupRevision + 1;
-        const reply: SeatMutationReceipt = {
-          status: 'committed',
-          requestId: revisioned.requestId,
-          setupRevision: nextRevision,
-          seatId,
-          holderUid: uid,
-        };
-        tx.update(seatRef, {
-          status: 'claimed', holderUid: uid, claimedAt: FieldValue.serverTimestamp(),
-        });
-        tx.update(playerRef, { seatId });
-        tx.update(sessionRef, { setupRevision: nextRevision, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
-          type: 'seat-claim',
-          payload: {
-            seatId, actorUid: uid, revision: nextRevision,
-            requestId: revisioned.requestId, expectedSetupRevision: revisioned.expectedSetupRevision,
+      const [session, seat, player] = await Promise.all([tx.get(sessionRef), tx.get(seatRef), tx.get(playerRef)]);
+      if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      const { reply } = await runCommandReceipt(tx, db, {
+        admission: {
+          action: 'claimSeat',
+          actor: { uid, player, now: new Date() },
+          denialWording: { ...JOIN_SESSION_WORDING, escaping: 'Flee the destroyed ship before claiming another station.' },
+          // A GM never holds a core seat, so a GM's retry is refused rather than replayed.
+          authorize: () => {
+            if (player.get('role') === 'gm') throw new HttpsError('permission-denied', 'GMs cannot claim core seats.');
           },
-          createdAt: FieldValue.serverTimestamp(),
-        }));
-        tx.set(requestRef, {
-          requestId: revisioned.requestId, action: 'claim', sessionId, seatId, actorUid: uid,
-          fingerprint, reply, createdAt: FieldValue.serverTimestamp(),
-        });
-        tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-        return reply;
+          preconditions: () => {
+            requireCastingWindow(session);
+            if (!canClaimSeat(player.get('seatId'))) {
+              throw commandError('failed-precondition', 'Release your current seat before claiming another.', 'conflict');
+            }
+          },
+          revision: { current: setupRevision(session), stale: () => staleSeatReceipt(parsed, session) },
+        },
+        fingerprint: markerFingerprint,
+        label: 'seat claim',
+        createdAt: FieldValue.serverTimestamp(),
+        isReply: isSeatMutationReceipt,
+        legacyRequestIds: { allowedPaths: [] },
+        unboundRecords: [eventRef.path],
+        legacyReceipt: {
+          path: requestRef.path,
+          replay: (prior) => replaySeatMutation(prior, fingerprint),
+          record: (reply) => ({
+            requestId, action: 'claim', sessionId, seatId, actorUid: uid,
+            fingerprint, reply, createdAt: FieldValue.serverTimestamp(),
+          }),
+        },
+        step: (): CommandStepResult<SeatMutationReceipt> => {
+          const configuredRoles = session.get('activeRoleIds');
+          if (!Array.isArray(configuredRoles) || !configuredRoles.includes(seatId)) {
+            throw commandError('failed-precondition', 'That seat is not part of the active roster.', 'conflict');
+          }
+          if (!seat.exists) throw new HttpsError('not-found', 'No such seat.');
+          if (seat.get('roleId') !== seatId) {
+            throw commandError('failed-precondition', 'That seat record does not match its stable role id.', 'unavailable-service');
+          }
+          if (seatId === 'press-officer' || seat.get('roleId') === 'press-officer') {
+            throw commandError('failed-precondition', 'Press is optional and cannot be claimed as a core seat.', 'malformed-input');
+          }
+          if (seat.get('status') !== 'open' || seat.get('holderUid') !== null) {
+            throw new HttpsError('aborted', 'That seat was just taken.');
+          }
+          const assignedRoleId = player.get('assignedRoleId');
+          if (typeof assignedRoleId === 'string' && assignedRoleId !== seatId) {
+            throw commandError('failed-precondition', 'Your assigned role does not match that seat.', 'conflict');
+          }
+
+          const nextRevision = parsed.expectedSetupRevision + 1;
+          const reply: SeatMutationReceipt = {
+            status: 'committed',
+            requestId,
+            setupRevision: nextRevision,
+            seatId,
+            holderUid: uid,
+          };
+          return {
+            kind: 'commit',
+            reply,
+            writes: [
+              { kind: 'update', reference: seatRef, fields: {
+                status: 'claimed', holderUid: uid, claimedAt: FieldValue.serverTimestamp(),
+              } },
+              { kind: 'update', reference: playerRef, fields: { seatId } },
+              { kind: 'update', reference: sessionRef, fields: {
+                setupRevision: nextRevision, updatedAt: FieldValue.serverTimestamp(),
+              } },
+              { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+                type: 'seat-claim',
+                payload: {
+                  seatId, actorUid: uid, revision: nextRevision,
+                  requestId, expectedSetupRevision: parsed.expectedSetupRevision,
+                },
+                createdAt: FieldValue.serverTimestamp(),
+              }) },
+            ],
+          };
+        },
+      });
+      return reply;
     });
   },
 );
+
+const GM_SEAT_RELEASE_REQUIRED = 'A live GM instance and release reason are required.';
 
 /** Release a seat you hold, or -- as GM -- any seat. */
 export const releaseSeat = onCall<{
@@ -36899,150 +36915,124 @@ export const releaseSeat = onCall<{
   async (request) => {
     const uid = requireUid(request.auth);
     const parsed = requireSessionSeatRequest(request.data ?? {});
-    const { sessionId, seatId } = parsed;
-    const revisioned = parsed;
+    const { sessionId, seatId, requestId, instanceId, reason } = parsed;
 
     const seatRef = db.doc(`sessions/${sessionId}/seats/${seatId}`);
     const sessionRef = db.doc(`sessions/${sessionId}`);
-    const requestRef = db.doc(`sessions/${sessionId}/seatMutationRequests/${revisioned.requestId}`);
-    const markerRef = commandReceiptRef(sessionId, revisioned.requestId);
-    const eventRef = db.doc(`sessions/${sessionId}/events/seat-release-${revisioned.requestId}`);
+    const requestRef = db.doc(`sessions/${sessionId}/seatMutationRequests/${requestId}`);
+    const eventRef = db.doc(`sessions/${sessionId}/events/seat-release-${requestId}`);
     const fingerprint = seatMutationFingerprint('release', parsed, uid);
     const markerFingerprint: CommandFingerprint = {
       action: 'release-seat',
       sessionId,
-      requestId: revisioned.requestId,
+      requestId,
       actorUid: uid,
-      instanceId: revisioned.instanceId ?? null,
-      expectedRevision: revisioned.expectedSetupRevision,
-      payload: { seatId, reason: revisioned.reason ?? null },
+      instanceId: instanceId ?? null,
+      expectedRevision: parsed.expectedSetupRevision,
+      payload: { seatId, reason: reason ?? null },
     };
+    // A GM intervention presents its instance and a reason; it is verified
+    // before any receipt, so a lost instance cannot replay one either.
+    const intervention = instanceId !== undefined || reason !== undefined;
     return db.runTransaction(async (tx): Promise<SeatMutationReceipt> => {
-        const actorRef = db.doc(`sessions/${sessionId}/players/${uid}`);
-        const [prior, marker, session, seat, actor, legacyEvent] = await Promise.all([
-          tx.get(requestRef), tx.get(markerRef), tx.get(sessionRef), tx.get(seatRef), tx.get(actorRef),
-          tx.get(eventRef),
-        ]);
-        if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-        if (!isActivePlayer(actor)) throw new HttpsError('permission-denied', 'Join the session first.');
-        let gmInstance: FirebaseFirestore.DocumentSnapshot | null = null;
-        if (revisioned.instanceId || revisioned.reason) {
-          if (actor.get('role') !== 'gm' || !revisioned.instanceId || !revisioned.reason) {
-            throw new HttpsError('permission-denied', 'A live GM instance and release reason are required.');
-          }
-          gmInstance = (await requireFacilitatorInstance(
-            tx, sessionId, uid, revisioned.instanceId,
-          )).instance;
-        }
-        await rejectForeignLegacyM1Command(
-          tx, sessionId, revisioned.requestId, 'seat release', [requestRef.path, eventRef.path],
-        );
-        if (hasCompatibleCommandMarker(marker, markerFingerprint, 'seat') && !prior.exists) {
-          throw commandError('failed-precondition', 'This seat request has a marker without a replayable receipt.', 'conflict');
-        }
-        if (!prior.exists && legacyEvent.exists) rejectLegacyEventReplay('seat release');
-        if (prior.exists) {
-          if (
-            prior.get('action') !== 'release' ||
-            prior.get('sessionId') !== sessionId ||
-            prior.get('seatId') !== seatId ||
-            prior.get('actorUid') !== uid ||
-            !sameSeatMutationFingerprint(prior.get('fingerprint'), fingerprint)
-          ) {
-            throw commandError('failed-precondition', 'This request id belongs to a different seat command.', 'conflict');
-          }
-          const reply = prior.get('reply');
-          if (typeof reply !== 'object' || reply === null) {
-          throw commandError('failed-precondition', 'This seat request has no replayable result.', 'conflict');
-          }
-          if (reply.status === 'stale') return reply as SeatMutationReceipt;
-          const committedReply = reply as Omit<Extract<SeatMutationReceipt, { status: 'committed' | 'replayed' }>, 'status'>;
-          return { ...committedReply, status: 'replayed' };
-        }
-        requireCastingWindow(session);
-        if (!seat.exists) throw new HttpsError('not-found', 'No such seat.');
-
-        const configuredRoles = session.get('activeRoleIds');
-        if (!Array.isArray(configuredRoles) || !configuredRoles.includes(seatId)) {
-          throw commandError('failed-precondition', 'That seat is not part of the active roster.', 'conflict');
-        }
-        if (seat.get('roleId') !== seatId) {
-          throw commandError('failed-precondition', 'That seat record does not match its stable role id.', 'unavailable-service');
-        }
-        if (seatId === 'press-officer' || seat.get('roleId') === 'press-officer') {
-          throw commandError('failed-precondition', 'Press is optional and cannot be released as a core seat.', 'malformed-input');
-        }
-        if (seat.get('status') !== 'claimed' || typeof seat.get('holderUid') !== 'string') {
-          throw commandError('failed-precondition', 'That seat is not currently claimed.', 'conflict');
-        }
-
-        const holderUid = seat.get('holderUid') as string;
-        // Establish actor authority before reading the holder record. An ordinary
-        // non-holder must not learn whether another player's seat pointer is stale.
-        if (holderUid !== uid) {
-          if (actor.get('role') !== 'gm' || !revisioned.instanceId || !revisioned.reason) {
-            throw new HttpsError('permission-denied', 'A live GM instance and release reason are required.');
-          }
-          if (!gmInstance) {
-            gmInstance = (await requireFacilitatorInstance(
-              tx, sessionId, uid, revisioned.instanceId,
-            )).instance;
-          }
-        }
-        if (setupRevision(session) !== revisioned.expectedSetupRevision) {
-          const reply = {
-            status: 'stale',
-            requestId: revisioned.requestId,
-            entity: 'seat',
-            seatId,
-            expectedRevision: revisioned.expectedSetupRevision,
-            currentRevision: setupRevision(session),
-          } satisfies StaleAuthorityReceipt;
-          tx.set(requestRef, {
-            requestId: revisioned.requestId, action: 'release', sessionId, seatId, actorUid: uid,
-            reason: revisioned.reason ?? null,
-            fingerprint, reply, createdAt: FieldValue.serverTimestamp(),
-          });
-          tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-          return reply;
-        }
-        const holderRef = db.doc(`sessions/${sessionId}/players/${holderUid}`);
-        const holder = await tx.get(holderRef);
-        const staleHolder = !holder.exists || !isActivePlayer(holder) || holder.get('seatId') !== seatId;
-        if (staleHolder && !gmInstance) {
-          if (actor.get('role') !== 'gm' || !revisioned.instanceId || !revisioned.reason) {
+      const [session, seat, actor, instance] = await Promise.all([
+        tx.get(sessionRef), tx.get(seatRef), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+        instanceId === undefined ? Promise.resolve(undefined) : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+      ]);
+      if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      const actorSnapshots = { uid, player: actor, ...(instance ? { facilitatorInstance: instance } : {}), now: new Date() };
+      const gmIntervenes = actor.get('role') === 'gm' && instanceId !== undefined && reason !== undefined;
+      const { reply } = await runCommandReceipt(tx, db, {
+        admission: {
+          action: 'releaseSeat',
+          actor: actorSnapshots,
+          denialWording: JOIN_SESSION_WORDING,
+          authorize: () => {
+            if (!intervention) return;
+            if (!gmIntervenes) throw new HttpsError('permission-denied', GM_SEAT_RELEASE_REQUIRED);
+            if (!admitActor(['active-player', 'verified-facilitator'], actorSnapshots).admitted) {
+              throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
+            }
+          },
+          preconditions: () => {
+            requireCastingWindow(session);
+            if (!seat.exists) throw new HttpsError('not-found', 'No such seat.');
+            const configuredRoles = session.get('activeRoleIds');
+            if (!Array.isArray(configuredRoles) || !configuredRoles.includes(seatId)) {
+              throw commandError('failed-precondition', 'That seat is not part of the active roster.', 'conflict');
+            }
+            if (seat.get('roleId') !== seatId) {
+              throw commandError('failed-precondition', 'That seat record does not match its stable role id.', 'unavailable-service');
+            }
+            if (seatId === 'press-officer' || seat.get('roleId') === 'press-officer') {
+              throw commandError('failed-precondition', 'Press is optional and cannot be released as a core seat.', 'malformed-input');
+            }
+            if (seat.get('status') !== 'claimed' || typeof seat.get('holderUid') !== 'string') {
+              throw commandError('failed-precondition', 'That seat is not currently claimed.', 'conflict');
+            }
+            // Establish actor authority before reading the holder record. An
+            // ordinary non-holder must not learn whether another player's seat
+            // pointer is stale. As before, a retry replays without this check.
+            if (seat.get('holderUid') !== uid && !gmIntervenes) {
+              throw new HttpsError('permission-denied', GM_SEAT_RELEASE_REQUIRED);
+            }
+          },
+          revision: { current: setupRevision(session), stale: () => staleSeatReceipt(parsed, session) },
+        },
+        fingerprint: markerFingerprint,
+        label: 'seat release',
+        createdAt: FieldValue.serverTimestamp(),
+        isReply: isSeatMutationReceipt,
+        legacyRequestIds: { allowedPaths: [] },
+        unboundRecords: [eventRef.path],
+        legacyReceipt: {
+          path: requestRef.path,
+          replay: (prior) => replaySeatMutation(prior, fingerprint),
+          record: (stored) => ({
+            requestId, action: 'release', sessionId, seatId, actorUid: uid,
+            reason: reason ?? null,
+            fingerprint, reply: stored, createdAt: FieldValue.serverTimestamp(),
+          }),
+        },
+        step: async (): Promise<CommandStepResult<SeatMutationReceipt>> => {
+          const holderUid = seat.get('holderUid') as string;
+          const holderRef = db.doc(`sessions/${sessionId}/players/${holderUid}`);
+          const holder = await tx.get(holderRef);
+          const staleHolder = !playerRecordMeets(['active-player'], holder, new Date()) ||
+            holder.get('seatId') !== seatId;
+          if (staleHolder && !intervention) {
             throw commandError('failed-precondition', 'The claimed holder and seat pointer do not agree.', 'unavailable-service');
           }
-          gmInstance = (await requireFacilitatorInstance(
-            tx, sessionId, uid, revisioned.instanceId,
-          )).instance;
-        }
-        const nextRevision = revisioned.expectedSetupRevision + 1;
-        const reply: SeatMutationReceipt = {
-          status: 'committed', requestId: revisioned.requestId,
-          setupRevision: nextRevision, seatId,
-        };
-        tx.update(seatRef, { status: 'open', holderUid: null, claimedAt: null });
-        if (!staleHolder && shouldClearSeatPointer(holder.get('seatId'), seatId)) {
-          tx.update(holderRef, { seatId: null });
-        }
-        tx.update(sessionRef, { setupRevision: nextRevision, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
-          type: 'seat-release',
-          payload: {
-            seatId, actorUid: uid, revision: nextRevision,
-            requestId: revisioned.requestId, reason: revisioned.reason ?? null,
-            expectedSetupRevision: revisioned.expectedSetupRevision,
-          },
-          createdAt: FieldValue.serverTimestamp(),
-        }));
-        tx.set(requestRef, {
-          requestId: revisioned.requestId, action: 'release', sessionId, seatId, actorUid: uid,
-          reason: revisioned.reason ?? null,
-          fingerprint, reply, createdAt: FieldValue.serverTimestamp(),
-        });
-        tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-        return reply;
+          const nextRevision = parsed.expectedSetupRevision + 1;
+          const committed: SeatMutationReceipt = {
+            status: 'committed', requestId,
+            setupRevision: nextRevision, seatId,
+          };
+          return {
+            kind: 'commit',
+            reply: committed,
+            writes: [
+              { kind: 'update', reference: seatRef, fields: { status: 'open', holderUid: null, claimedAt: null } },
+              ...(!staleHolder && shouldClearSeatPointer(holder.get('seatId'), seatId)
+                ? [{ kind: 'update' as const, reference: holderRef, fields: { seatId: null } }]
+                : []),
+              { kind: 'update', reference: sessionRef, fields: {
+                setupRevision: nextRevision, updatedAt: FieldValue.serverTimestamp(),
+              } },
+              { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+                type: 'seat-release',
+                payload: {
+                  seatId, actorUid: uid, revision: nextRevision,
+                  requestId, reason: reason ?? null,
+                  expectedSetupRevision: parsed.expectedSetupRevision,
+                },
+                createdAt: FieldValue.serverTimestamp(),
+              }) },
+            ],
+          };
+        },
+      });
+      return reply;
     });
   },
 );
