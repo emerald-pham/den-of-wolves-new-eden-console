@@ -89,3 +89,32 @@ it('rejects malformed current docking or ownership manifests without repairing u
   await expect(handler(request())).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(writes).toHaveLength(0);
 });
+it('replays a Union craft starting host receipt as the previous release (0.5.87) stored it', async () => {
+  // 0.5.87's receipt and reply, captured from this file's harness (requestId host1, facilitator gm on bridge).
+  const committed = { status: 'committed', sessionId: 's1', requestId: 'host1', craftId: 'wobbly', hostShipId: 'quellon', setupRevision: 5 };
+  const receipt = {
+    fingerprint: { action: 'set-union-craft-starting-host', sessionId: 's1', instanceId: 'bridge', requestId: 'host1',
+      actorUid: 'gm', expectedRevision: 4, payload: { craftId: 'wobbly', hostShipId: 'quellon' } },
+    result: committed, createdAt: 'server-time',
+  };
+  // The session and manifest as 0.5.87's commit left them (checked against its capture).
+  const dockings = [...initialShuttleDockingsForRoles(roles), { shuttleId: 'wobbly', shipId: 'quellon', dockedAt: 'SESSION START' }];
+  const storedByPrevious: Record<string, Record<string, unknown>> = {
+    ...structuredClone(docs),
+    'sessions/s1': { ...structuredClone(docs['sessions/s1']!), shuttleDockings: dockings,
+      shuttleVisitLog: [...initialShuttleVisitsForDockings(initialShuttleDockingsForRoles(roles)), ...initialShuttleVisitsForDockings([dockings.at(-1)!])],
+      setupRevision: 5, updatedAt: 'server-time' },
+    'sessions/s1/craftOwnership/manifest': { ...roleOwnedCraftManifestForSetup(roles, 'core'),
+      startingCraft: craftStartingManifestForSetup(roles, 'core', dockings), setupRevision: 5, updatedAt: 'server-time' },
+    'sessions/s1/commandReceipts/host1': receipt,
+  };
+  // A fresh commit on this branch stores 0.5.87's receipt and the same domain state.
+  expect(await handler(request())).toEqual(committed);
+  expect(docs['sessions/s1/commandReceipts/host1']).toEqual(receipt);
+  expect(docs).toEqual(storedByPrevious);
+  // 0.5.87's stored receipt replays with 0.5.87's own replay reply and no write.
+  docs = structuredClone(storedByPrevious); writes = [];
+  expect(await handler(request())).toEqual(committed);
+  expect(writes).toEqual([]);
+  expect(JSON.stringify(docs)).toBe(JSON.stringify(storedByPrevious));
+});
