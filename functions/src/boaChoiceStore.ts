@@ -29,6 +29,9 @@ export interface BoaChoiceTransaction {
   delete(reference: unknown): unknown;
 }
 
+/** The writes a write-only store method makes: to a transaction, or to a command-write recorder. */
+export type BoaChoiceWriter = Pick<BoaChoiceTransaction, 'set' | 'update'>;
+
 /** The mission location a choice is bound to. */
 export interface BoaChoiceLocation {
   readonly id: string;
@@ -148,7 +151,7 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
     },
 
     /** Record the Recycler's selected task and flag the location for the facilitator's deal preview. */
-    createChoice(transaction: BoaChoiceTransaction, input: CreateBoaChoiceInput): void {
+    createChoice(transaction: BoaChoiceWriter, input: CreateBoaChoiceInput): void {
       const { sessionId, opportunity } = input;
       transaction.set(db.doc(choicePath(sessionId, opportunity.id)), {
         type: 'boa-mission-reclamation-choice', schemaVersion: 1, status: 'selected',

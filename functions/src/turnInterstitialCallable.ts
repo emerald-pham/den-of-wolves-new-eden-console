@@ -2,7 +2,7 @@ import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { commandError } from './commandErrors';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type AdmissionDenial, type CommandReceiptTransaction, type CommandStepResult } from './commandReceipt';
+import { NO_DOMAIN_WRITES, runCommandReceipt, type AdmissionDenial, type CommandReceiptTransaction, type CommandStepResult } from './commandReceipt';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { clearHeldTurnAdvancePhase } from './turnInterstitial';
 import { turnPhaseState, turnStateForPhaseContext, updateTurnStateForPhase, type TurnPhase, type TurnState } from './turnZero';
@@ -97,7 +97,7 @@ export function createTurnInterstitialHandler(deps: Dependencies) {
           if (hold.get('status') === 'cleared') {
             const original = resultState(hold.get('result'),cycle,pausedAt);
             if (!original) throw commandError('failed-precondition','The briefing clear receipt is unavailable.','conflict');
-            return { kind: 'commit', reply: currentResult(original), writes: [], receipt: 'none' };
+            return { kind: 'commit', reply: currentResult(original), writes: NO_DOMAIN_WRITES, receipt: 'none' };
           }
           if (hold.get('status') !== 'held') briefingChanged();
           const now = deps.now?.() ?? Date.now();

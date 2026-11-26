@@ -415,12 +415,11 @@ export const resolveWolfAttackAftermath = onCall<{
           const reply = { status: 'committed', sessionId: command.sessionId, attackId: command.attackId,
             requestId: command.requestId, action: command.action, targetShipId: custody.targetShipId,
             shuttleId: custody.shuttleId, scrapGained: 1 };
-          tx.update(sessionRef, {
+          return { kind: 'commit', reply, writes: [{ kind: 'update', reference: sessionRef, fields: {
             shuttleCargo: cargoWithOneMoreScrap(sessionData, custody.shuttleId),
             attackScrapPickups: taken!.ledger,
             updatedAt: FieldValue.serverTimestamp(),
-          });
-          return { kind: 'commit', reply, writes: [] };
+          } }] };
         }
         if (!revisionBinding) throw new Error('A current resolved attack carries its finalization binding.');
         if (command.action === 'collect-scrap') {
@@ -597,10 +596,11 @@ export const resolveWolfAttackAftermath = onCall<{
             ...(command.action === 'doctor' ? { mitigated: privateResult.mitigated } :
               { targetShipId: privateResult.targetShipId, shuttleId: privateResult.shuttleId, scrapGained: 1 }) };
 
-        tx.update(sessionRef, sessionPatch);
-        tx.update(stateRef, nextState);
-        tx.set(audienceRef, publicView);
-        return { kind: 'commit', reply, writes: [] };
+        return { kind: 'commit', reply, writes: [
+          { kind: 'update', reference: sessionRef, fields: sessionPatch },
+          { kind: 'update', reference: stateRef, fields: nextState },
+          { kind: 'set', reference: audienceRef, fields: publicView },
+        ] };
       },
     });
     // A Scrap pickup has no expiry, so its committed receipt stays replayable
