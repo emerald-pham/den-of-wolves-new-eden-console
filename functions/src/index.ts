@@ -14384,7 +14384,7 @@ export const grantPdfFighterAcePermission = onCall<{
         denialWording: consoleHolderDenials(sourceId === 'pdf-escort-fighter-wing'
           ? 'The active P.D.F. Colonel console is required.'
           : 'The active AEGIS Wing Commander console is required.'),
-        authorize: () => requirePlayerReplacementSettled(officer),
+        authorize: () => requireConsoleCrewSettled(officer),
         preconditions: () => {
           if (audit.exists) rejectLegacyEventReplay('P.D.F. Fighter Ace permission');
           requireActiveGameplayPhase(session);
@@ -28129,11 +28129,20 @@ function consoleHolderDenials(message: string): Readonly<Partial<Record<Admissio
   };
 }
 
-/** The console checks an AEGIS attack action's row cannot express: a settled role and a current AEGIS berth. */
+/**
+ * What a console action checks after its console, before the receipt, as it
+ * always did: a pending replacement, then an escaping player
+ * (failed-precondition). A caller off the console hears the console refusal first.
+ */
+function requireConsoleCrewSettled(player: DocumentSnapshot): void {
+  requirePlayerShipActionAuthority(player);
+}
+
+/** The console checks an AEGIS attack action's row cannot express: a settled crew member and a current AEGIS berth. */
 async function requireAegisAttackBerth(
   tx: Transaction, sessionId: string, player: DocumentSnapshot, uid: string,
 ): Promise<void> {
-  requirePlayerReplacementSettled(player);
+  requireConsoleCrewSettled(player);
   const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
   requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
 }
@@ -33831,7 +33840,7 @@ export const launchDioneMaliades = onCall<{
         action: 'launchDioneMaliades',
         actor: coreConsoleActor(uid, player, 'dione-engineer'),
         denialWording: consoleHolderDenials('The active Dione Engineer console is required.'),
-        authorize: () => requirePlayerReplacementSettled(player),
+        authorize: () => requireConsoleCrewSettled(player),
         preconditions: () => {
           requireUsableShip(session, 'dione');
           if (audit.exists || event.exists) rejectLegacyEventReplay('Maliades launch');
@@ -34151,7 +34160,7 @@ export const launchPdfEscortWing = onCall<{
         action: 'launchPdfEscortWing',
         actor: coreConsoleActor(uid, player, 'refinery-124-pdf-colonel'),
         denialWording: consoleHolderDenials('The active P.D.F. Colonel console is required.'),
-        authorize: () => requirePlayerReplacementSettled(player),
+        authorize: () => requireConsoleCrewSettled(player),
         preconditions: () => {
           requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
           requireUsableShip(session, 'refinery-124');
