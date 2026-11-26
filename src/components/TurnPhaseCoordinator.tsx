@@ -1,9 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
+import CicNotice from '@/components/CicNotice';
 import { normalizeCommandError } from '@/lib/commandErrors';
 import { beginOpenAirspacePhase } from '@/lib/sessionService';
 import { phaseForSession } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { WolfAttackMemberView } from '@/types/game';
+
+/**
+ * A failed handoff retries with bounded backoff (5 s, 10 s, 20 s, 40 s, then 60 s)
+ * and stops after this many failed attempts for one window, about two minutes in
+ * all, so a failure that keeps recurring cannot cost a transaction every few
+ * seconds for the rest of the cycle.
+ */
+const HANDOFF_ATTEMPT_BUDGET = 6;
+const HANDOFF_FIRST_RETRY_MS = 5_000;
+const HANDOFF_MAX_RETRY_MS = 60_000;
+
+function handoffRetryDelay(failures: number): number {
+  return Math.min(HANDOFF_FIRST_RETRY_MS * 2 ** (failures - 1), HANDOFF_MAX_RETRY_MS);
+}
 
 /**
  * Any connected fleet screen may perform this idempotent handoff. The callable
@@ -22,6 +37,11 @@ export default function TurnPhaseCoordinator() {
   // console waits until a new cycle or window changes the key.
   const lapsed = useRef<string | null>(null);
   const [lapsedKey, setLapsedKey] = useState<string | null>(null);
+  // Consecutive failed attempts for the current window, and the window whose
+  // retry budget ran out. Only a new window or a reconnect starts it again.
+  const failures = useRef<{ key: string; count: number } | null>(null);
+  const exhausted = useRef<string | null>(null);
+  const [exhaustedKey, setExhaustedKey] = useState<string | null>(null);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const phase = phaseForSession(session);
   const sessionId = session?.id;
@@ -52,13 +72,22 @@ export default function TurnPhaseCoordinator() {
     };
   }, [sessionId, actorUid, connection]);
 
+  // Reconnecting is a fresh start: a spent retry budget does not outlive the link.
+  useEffect(() => {
+    if (connection === 'live') return;
+    failures.current = null;
+    exhausted.current = null;
+    setExhaustedKey(null);
+  }, [connection]);
+
   const attackLocked = attack?.sessionId === sessionId && attack?.turn === phase?.turn &&
     attack?.status === 'declared';
 
   useEffect(() => {
     if (
       !session || !phase || phase.airspace.state === 'lifted' || phase.timerPause ||
-      connection !== 'live' || attackLocked || !windowKey || lapsed.current === windowKey
+      connection !== 'live' || attackLocked || !windowKey || lapsed.current === windowKey ||
+      exhausted.current === windowKey
     ) {
       return undefined;
     }
@@ -66,7 +95,7 @@ export default function TurnPhaseCoordinator() {
     let retry: number | undefined;
     const key = windowKey;
     const scheduleRetry = () => {
-      if (!cancelled) retry = window.setTimeout(start, 5_000);
+      if (!cancelled) retry = window.setTimeout(start, Math.max(0, (retryAfter.current.get(key) ?? 0) - Date.now()));
     };
     const start = () => {
       if (cancelled) return;
@@ -75,7 +104,8 @@ export default function TurnPhaseCoordinator() {
       if (latest.session?.id !== sessionId || latest.me?.uid !== actorUid || latest.connection !== 'live' ||
         !latestPhase || latestPhase.turn !== phase.turn || latestPhase.teamPhaseEndsAt !== phase.teamPhaseEndsAt ||
         latestPhase.openAirspaceEndsAt !== phase.openAirspaceEndsAt ||
-        latestPhase.airspace.state === 'lifted' || latestPhase.timerPause || lapsed.current === key) return;
+        latestPhase.airspace.state === 'lifted' || latestPhase.timerPause || lapsed.current === key ||
+        exhausted.current === key) return;
       const latestAttack = currentAttack.current;
       if (latestAttack && latestAttack.sessionId === sessionId && latestAttack.turn === phase.turn &&
         latestAttack.status === 'declared') return;
@@ -88,6 +118,7 @@ export default function TurnPhaseCoordinator() {
       pending.current.set(key, request);
       void beginOpenAirspacePhase(phase.turn).then(() => {
         pending.current.delete(key);
+        if (failures.current?.key === key) failures.current = null;
         request.observed?.();
       }, (cause: unknown) => {
         if (windowLapsed(cause, phase)) {
@@ -96,8 +127,16 @@ export default function TurnPhaseCoordinator() {
           setLapsedKey(key);
           return;
         }
-        retryAfter.current.set(key, Date.now() + 5_000);
         pending.current.delete(key);
+        const count = (failures.current?.key === key ? failures.current.count : 0) + 1;
+        failures.current = { key, count };
+        if (count >= HANDOFF_ATTEMPT_BUDGET) {
+          retryAfter.current.delete(key);
+          exhausted.current = key;
+          setExhaustedKey(key);
+          return;
+        }
+        retryAfter.current.set(key, Date.now() + handoffRetryDelay(count));
         request.retry();
       });
     };
@@ -110,14 +149,27 @@ export default function TurnPhaseCoordinator() {
     };
   }, [connection, phase, session, sessionId, actorUid, attackLocked, windowKey]);
 
-  if (!windowKey || lapsedKey !== windowKey || dismissedKey === windowKey) return null;
-  return (
-    <aside className="airspace-wait cic-frame" role="status">
-      <strong>Airspace window closed</strong>
-      <span>This console reached the handoff after the airspace window closed. Wait for the next cycle.</span>
-      <button type="button" aria-label="Dismiss airspace notice" onClick={() => setDismissedKey(windowKey)}>×</button>
-    </aside>
-  );
+  if (!windowKey || dismissedKey === windowKey) return null;
+  if (lapsedKey === windowKey) {
+    return (
+      <CicNotice role="status" tone="caution" heading="Airspace window closed"
+        dismissLabel="Dismiss airspace notice" onDismiss={() => setDismissedKey(windowKey)}>
+        <span>This console reached the handoff after the airspace window closed. Wait for the next cycle.</span>
+      </CicNotice>
+    );
+  }
+  if (exhaustedKey === windowKey) {
+    return (
+      <CicNotice role="status" tone="caution" heading="Airspace handoff stopped"
+        dismissLabel="Dismiss airspace notice" onDismiss={() => setDismissedKey(windowKey)}>
+        <span>
+          This console stopped trying to open airspace after repeated failures.
+          Reload this console to try again, or wait for the next cycle.
+        </span>
+      </CicNotice>
+    );
+  }
+  return null;
 }
 
 /**

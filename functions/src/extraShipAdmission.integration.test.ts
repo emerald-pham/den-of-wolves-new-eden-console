@@ -9,7 +9,7 @@ const mock = vi.hoisted(() => {
   const snapshot = (target: { path: string; id: string; collection?: boolean }) => {
     if (target.collection) {
       const prefix = `${target.path}/`;
-      const docs = [...documents.keys()].flatMap((path) => {
+      const docs = [...documents.keys()].flatMap((path): unknown[] => {
         const remainder = path.startsWith(prefix) ? path.slice(prefix.length) : '';
         if (!remainder || remainder.includes('/')) return [];
         return [snapshot(ref(path))];

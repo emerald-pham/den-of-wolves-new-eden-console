@@ -163,7 +163,7 @@ it('composes both VIP Host handlers with a clearly simulated GM physical-visit a
     .toMatchObject({ status: 'committed', type: 'vip-host-maintenance-reroll', shipId: 'aegis', cycle: 4 });
   expect(entropy.randomInt).toHaveBeenCalledOnce();
   expect(entropy.randomInt).toHaveBeenCalledWith(1, 7);
-  expect(mock.documents.get(`sessions/${sessionId}`).maintenanceCycles).toMatchObject({
+  expect(mock.documents.get(`sessions/${sessionId}`)!.maintenanceCycles).toMatchObject({
     aegis: { revision: 2, unrestRolls: [6, 1], results: { '3': expect.stringContaining('VIP reroll: 6 + 1') } },
   });
   expect(mock.documents.get(`sessions/${sessionId}/vipHostMaintenanceGrants/aegis/cycles/4`))

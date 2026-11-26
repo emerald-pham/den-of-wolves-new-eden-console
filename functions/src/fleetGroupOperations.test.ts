@@ -5,7 +5,7 @@ import { planKnownSystemSharing } from './fleetGroupOperations';
 
 it('automatically rejoins only groups at the same authoritative system and keeps the highest recorded pursuit', () => {
   const ships = ['aegis', 'dione', 'icebreaker'];
-  const groups = [
+  const groups: Parameters<typeof planFleetPartition>[1] = [
     { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['alice'], memberShipIds: { alice: 'aegis' } },
     { id: 'fleet-2', vesselIds: ['dione'], memberUids: ['bob'], memberShipIds: { bob: 'dione' } },
     { id: 'fleet-3', vesselIds: ['icebreaker'], memberUids: ['cara'], memberShipIds: { cara: 'icebreaker' } },

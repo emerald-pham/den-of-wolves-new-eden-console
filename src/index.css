@@ -2854,23 +2854,38 @@ body {
   text-underline-offset: 0.15em;
 }
 
-.communication-error {
+.cic-notice-region {
   position: fixed;
   z-index: 20;
   right: max(1rem, env(safe-area-inset-right));
   bottom: max(1rem, env(safe-area-inset-bottom));
-  width: min(28rem, calc(100vw - 2rem));
+  width: min(28rem, calc(100vw - max(1rem, env(safe-area-inset-left)) - max(1rem, env(safe-area-inset-right))));
+  max-height: calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom)));
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: none;
+}
+
+.cic-notice-region:empty { display: none; }
+
+.cic-notice {
+  flex: none;
   display: grid;
   gap: 0.45rem;
   padding: 1rem 3rem 1rem 1rem;
   background: var(--cic-panel);
   color: var(--cic-ink);
   font: 0.72rem/1.5 var(--cic-mono);
+  pointer-events: auto;
 }
 
-.communication-error strong { color: var(--cic-scream); }
-.communication-error__reference { color: var(--cic-amber); }
-.communication-error button {
+.cic-notice > strong { color: var(--cic-amber); }
+.cic-notice[data-tone='alert'] > strong { color: var(--cic-scream); }
+.cic-notice__reference { color: var(--cic-amber); }
+.cic-notice > button {
   position: absolute;
   top: 0.4rem;
   right: 0.4rem;
@@ -6378,14 +6393,61 @@ body {
   font: 0.875rem/1.5 var(--cic-mono);
   overflow-wrap: anywhere;
 }
+/* A closed select shows one line. When enlarged text leaves the refuelling
+   fieldset narrower than a long ship name needs, the chosen ship is repeated
+   below its select, wrapping at spaces. Default text never reaches this width. */
+.maintenance-controls--refuel { container: maintenance-refuel / inline-size; }
+.maintenance-controls__choice { display: none; flex-basis: 100%; color: var(--cic-cyan); }
+@container maintenance-refuel (width < 11rem) {
+  .maintenance-controls__choice { display: block; }
+}
 .maintenance-controls__confirmation { display: flex; flex-wrap: wrap; gap: 0.75rem; min-width: 0; }
 .maintenance-controls__confirmation .cic-action-button { max-width: 100%; white-space: normal; }
 .maintenance-systems button:disabled,
 .maintenance-controls:disabled label,
+.maintenance-controls:disabled .maintenance-controls__choice,
 .maintenance-controls select:disabled {
   color: var(--cic-muted);
   cursor: not-allowed;
   opacity: 0.65;
+}
+
+/* The drive measures its own width in root-text units, so these rules apply
+   only when enlarged text no longer fits: stage labels stack in place along
+   the rail, status readouts take one column and the title takes its own line.
+   The four 44px digit steppers wrap two by two when a narrow phone has no room. */
+.jump-drive { container: jump-drive / inline-size; }
+@container jump-drive (width < 9.5rem) {
+  .jump-drive__header { flex-wrap: wrap; }
+  .jump-drive__power-scale { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .jump-drive__power-scale span:nth-child(2) { justify-self: center; }
+  .jump-drive__power-scale span:nth-child(3) { justify-self: end; }
+  .jump-drive__telemetry { grid-template-columns: minmax(0, 1fr); }
+}
+@container jump-drive (width < calc(176px + 0.9rem)) {
+  .jump-drive__digit-bank { grid-template-columns: repeat(2, minmax(44px, 1fr)); }
+}
+
+/* Enlarged text on phones, after the console and maintenance rules it narrows:
+   more nested gutters stop at their default-text size (each min() equals the
+   rem value at a 16px root). */
+@media (max-width: 42rem) {
+  .console-workspace__section,
+  .maintenance-controls { padding: min(0.75rem, 12px); }
+  .maintenance-systems__cycle > ol > li { padding-left: min(0.75rem, 12px); }
+  .maintenance-controls .cic-action-button,
+  .jump-drive__lock { padding-inline: min(1rem, 16px); }
+  /* Uppercase display words are never hyphenated by the engine, so long
+     headings stop growing at a width-relative size where a whole word fits.
+     Each vw value equals the rem size at 320px, so default text is unchanged. */
+  .console-workspace h2 { font-size: clamp(min(1.6rem, 8vw), 4vw, 2.75rem); }
+  .aegis-system h3,
+  .aegis-craft h3,
+  .aegis-doctrine h3 { font-size: min(1.15rem, 7vw); }
+  /* A closed select shows one line: its text stops growing where the current
+     choice still fits. The ration table keeps whole words and scrolls instead. */
+  .maintenance-controls select { font-size: min(1em, 6vw); }
+  .aegis-ration-table th { overflow-wrap: normal; }
 }
 
 .dione-vip-cards { grid-column: 1 / -1; min-width: 0; }
@@ -7418,31 +7480,4 @@ body {
 .press-event-log__status[data-awaiting-cic='true'] {
   color: var(--cic-danger);
   text-shadow: none;
-}
-
-.airspace-wait {
-  position: fixed;
-  z-index: 19;
-  left: max(1rem, env(safe-area-inset-left));
-  bottom: max(1rem, env(safe-area-inset-bottom));
-  width: min(24rem, calc(100vw - 2rem));
-  display: grid;
-  gap: 0.35rem;
-  padding: 0.85rem 3rem 0.85rem 1rem;
-  background: var(--cic-panel);
-  color: var(--cic-ink);
-  font: 0.72rem/1.5 var(--cic-mono);
-}
-
-.airspace-wait strong { color: var(--cic-amber); }
-.airspace-wait button {
-  position: absolute;
-  top: 0.3rem;
-  right: 0.3rem;
-  width: 44px;
-  height: 44px;
-  border: 0;
-  background: transparent;
-  color: var(--cic-ink);
-  font-size: 1.5rem;
 }

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { enterShuttleTransit, toPublicShuttleTransit, toShuttleTransitChain } from './shuttleTransit';
+import type { ShuttleDepartureRequestState } from './shuttleDeparture';
 import {
   shuttleMovementConflictDetails,
   shuttleMovementConflictForCurrentState,
@@ -7,7 +8,7 @@ import {
 } from './shuttleMovementConflict';
 
 const docking = { shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' };
-const departure = {
+const departure: ShuttleDepartureRequestState = {
   status: 'requested', requestId: 'departure-1', shuttleId: 'starlight', holderUid: 'holder',
   fleetGroupId: 'fleet-1', originShipId: 'aegis', destinationShipId: 'icebreaker', cycle: 2,
   controlRevision: 4, requestedAt: '2026-09-21T05:59:00.000Z',

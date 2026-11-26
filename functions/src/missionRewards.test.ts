@@ -3,6 +3,7 @@ import type { MissionOpportunityResolution } from './missionLifecycle';
 import {
   resolveMissionOpportunityRewards,
   resolveWarriorReclamatorHand,
+  type WarriorReclamatorHandInput,
 } from './missionRewards';
 
 function result(
@@ -156,7 +157,7 @@ describe('authoritative away-mission rewards', () => {
   });
 
   it('rejects a partial or duplicated Reclamator hand choice without consuming any card', () => {
-    const input = {
+    const input: WarriorReclamatorHandInput = {
       participantUid: 'warrior',
       roleId: 'warrior-captain',
       siteCode: 'G',

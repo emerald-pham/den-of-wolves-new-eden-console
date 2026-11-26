@@ -325,6 +325,7 @@ import {
   validateExplicitLoyaltySetup,
   vesselModeForConfiguration,
   type LoyaltyKind,
+  type SetupGmInstance,
 } from './gameSetup';
 import { liveLoyaltySuspicionDecision } from './loyaltySuspicion';
 import { calculateArrestPosseSize } from './arrestPosse';
@@ -3911,12 +3912,12 @@ function isCanonicalAndroidPayload(value: unknown): value is Record<string, unkn
 }
 
 /** A GM browser owns its own lease; legacy records use their immutable claim time. */
-function gmInstanceLeaseTimestamp(instance: Pick<DocumentSnapshot, 'get'>): string | number | Date | null | undefined {
+function gmInstanceLeaseTimestamp(instance: Pick<DocumentSnapshot, 'get'>): SetupGmInstance['lastSeenAt'] {
   // An absent timestamp is an old, unverifiable claim. The empty sentinel is
   // intentional: isLiveSetupGm treats undefined as a legacy-live value, so a
   // malformed/missing lease must reach its invalid-timestamp path instead.
-  const value = instance.get('lastSeenAt') ?? instance.get('claimedAt');
-  return (value === undefined ? '' : value) as string | number | Date | null | undefined;
+  const value: SetupGmInstance['lastSeenAt'] = instance.get('lastSeenAt') ?? instance.get('claimedAt');
+  return value === undefined ? '' : value;
 }
 
 /** Only a finite, past lease can establish natural expiry; malformed authority cannot recover. */

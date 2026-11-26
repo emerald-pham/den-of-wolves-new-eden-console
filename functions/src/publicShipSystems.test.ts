@@ -10,7 +10,7 @@ const sortedIds = (ids: readonly string[]): string[] => [...new Set(ids)].sort()
 // defines; AEGIS adds its Executive Officer console, as its maintenance view does.
 it('names exactly the public system IDs of every full ship in the vessel catalog', () => {
   const catalog = Object.fromEntries(SHIPS.map((ship) => [ship.id, sortedIds([
-    ...ship.systems.map((system) => system.id),
+    ...ship.systems!.map((system) => system.id),
     ...(ship.id === 'aegis' ? EXECUTIVE_SYSTEMS.map((system) => system.id) : []),
   ])]));
   const copy = Object.fromEntries(Object.entries(PUBLIC_SHIP_SYSTEM_IDS).map(([shipId, ids]) =>

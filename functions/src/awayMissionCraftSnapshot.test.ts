@@ -14,7 +14,7 @@ const participants = [
 ];
 
 function admittedSmallShipStates(hostShipId: string | null = 'aegis') {
-  return Object.fromEntries(['capybara-small', 'warrior', 'gorgoneion', 'vulcan'].map((id) => [
+  return Object.fromEntries((['capybara-small', 'warrior', 'gorgoneion', 'vulcan'] as const).map((id) => [
     id,
     {
       ...emptySmallShipState(id, hostShipId),

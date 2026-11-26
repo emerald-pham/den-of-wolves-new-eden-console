@@ -33,7 +33,7 @@ describe('pending arrival fleet rebinding guards', () => {
   };
   const groups = [{ id: 'fleet-1', vesselIds: ['dione'], memberUids: [] },
     { id: 'fleet-2', vesselIds: ['aegis'], memberUids: ['alice'] }];
-  const rebind = (records: ReturnType<typeof pending>[], coordinates = { aegis: '1413' }) =>
+  const rebind = (records: Parameters<typeof partitionPendingMissionOpportunities>[3], coordinates = { aegis: '1413' }) =>
     partitionPendingMissionOpportunities('s1', 'A', 2, records, new Set(), groups, coordinates);
 
   it('preserves repeatable cycle identity and historical arrival source metadata', () => {
