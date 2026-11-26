@@ -798,6 +798,7 @@ import {
   commandReceiptDisposition,
   type CommandFingerprint,
   type CommandPayloadValue,
+  type CommandReceiptDisposition,
 } from './commandIdempotency';
 import {
   runCommandReceipt,
@@ -41992,27 +41993,6 @@ function sameHummingbirdHarvestFingerprint(
     value.foodDieIndex === (expected.foodDieIndex ?? undefined);
 }
 
-function hummingbirdHarvestReceiptReply(
-  prior: DocumentSnapshot,
-  fingerprint: HummingbirdHarvestFingerprint,
-  uid: string,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  if (prior.get('actorUid') !== uid ||
-      !sameHummingbirdHarvestFingerprint(prior.get('fingerprint'), fingerprint)) {
-    throw commandError(
-      'failed-precondition',
-      'This request id was already used for a different Hummingbird harvest or actor.',
-      'conflict',
-    );
-  }
-  const reply = prior.get('reply');
-  if (!isRecord(reply)) {
-    throw commandError('failed-precondition', 'This Hummingbird request has no replayable result.', 'conflict');
-  }
-  return reply.status === 'stale' ? reply : { ...reply, status: 'replayed' };
-}
-
 function hummingbirdDocking(
   session: DocumentSnapshot,
   activeVesselIds: readonly string[],
@@ -42075,39 +42055,63 @@ function requireFreshHummingbirdCandidateAuthority(
   requireCandidateVesselsAvailable(session, ['quellon', hostShipId]);
 }
 
-async function requireHummingbirdAuthority(
-  tx: Transaction,
-  sessionId: string,
-  uid: string,
-  enforceActionPhase: boolean,
-): Promise<{ readonly player: DocumentSnapshot; readonly session: DocumentSnapshot; readonly hostShipId: string }> {
-  const sessionRef = db.doc(`sessions/${sessionId}`);
+/** What a Hummingbird harvest command reads before its receipt. */
+type HummingbirdCommand = Readonly<{
+  session: DocumentSnapshot;
+  player: DocumentSnapshot;
+  /** The ship Hummingbird is docked with, when its docking is valid. */
+  hostShipId: string | undefined;
+}>;
+
+async function readHummingbirdCommand(tx: Transaction, sessionId: string, uid: string): Promise<HummingbirdCommand> {
   const [session, player] = await Promise.all([
-    tx.get(sessionRef),
+    tx.get(db.doc(`sessions/${sessionId}`)),
     tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isActivePlayer(player) || player.get('role') !== 'player') {
-    throw new HttpsError('permission-denied', 'Only the connected Quellon Explorer may operate Hummingbird harvesting.');
-  }
-  requirePlayerShipActionAuthority(player);
-  const activeRoleIds = configuredRoleIds(session);
-  const activeRole = player.get('activeConsoleRoleId');
-  if (activeRole !== 'quellon-explorer' || !activeRoleIds.includes('quellon-explorer') ||
-      !replacementAuthorityAllowsRole(
-        player.get('replacementRoleId'), 'quellon-explorer', player.get('replacementStatus'),
-      )) {
-    throw new HttpsError('permission-denied', 'The active Quellon Explorer console is required.');
-  }
+  return { session, player, hostShipId: hummingbirdDocking(session, activeVesselIdsForSession(session))?.shipId };
+}
+
+/**
+ * The Quellon Explorer's actor snapshots. The caller holds the Explorer
+ * console when its active console is the configured Quellon Explorer and no
+ * other replacement role is recorded; a pending replacement is refused by
+ * the authorization that follows, as before.
+ */
+function hummingbirdExplorerActor(uid: string, command: HummingbirdCommand): ActorSnapshots {
+  const { session, player } = command;
+  const replacementRoleId = player.get('replacementRoleId');
+  const holder = player.get('activeConsoleRoleId') === 'quellon-explorer' &&
+    configuredRoleIds(session).includes('quellon-explorer') &&
+    (typeof replacementRoleId !== 'string' || replacementRoleId === 'quellon-explorer');
+  return { uid, player, consoleHolderUid: holder ? uid : undefined, now: new Date() };
+}
+
+/** Hummingbird refusals keep the wording the Quellon Explorer already sees. */
+const HUMMINGBIRD_EXPLORER_DENIALS: Readonly<Partial<Record<AdmissionDenial, string>>> = {
+  ...playerDenials('Only the connected Quellon Explorer may operate Hummingbird harvesting.'),
+  'not-console-holder': 'The active Quellon Explorer console is required.',
+};
+
+/**
+ * The Hummingbird authority a declared row cannot express, run after the
+ * Explorer's admission and before the receipt, in its original order: a
+ * pending replacement, an active Quellon, Hummingbird docked with an active
+ * ship in the Explorer's fleet group and fuelled, active gameplay and the
+ * first-cycle gate.
+ */
+async function requireHummingbirdExplorerAuthority(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  command: HummingbirdCommand,
+): Promise<void> {
+  const { session, player, hostShipId } = command;
+  requirePlayerReplacementSettled(player);
   if (!activeVesselIdsForSession(session).includes('quellon')) {
     throw commandError('failed-precondition', 'Quellon is not active in this session.', 'conflict');
   }
-  const activeVesselIds = activeVesselIdsForSession(session);
-  const docking = hummingbirdDocking(session, activeVesselIds);
-  if (!docking) {
-    throw commandError('failed-precondition', 'Hummingbird must be docked with an active fleet ship.', 'conflict');
-  }
-  if (!activeVesselIds.includes(docking.shipId)) {
+  if (!hostShipId || !activeVesselIdsForSession(session).includes(hostShipId)) {
     throw commandError('failed-precondition', 'Hummingbird must be docked with an active fleet ship.', 'conflict');
   }
   const groupId = player.get('fleetGroupId');
@@ -42117,7 +42121,7 @@ async function requireHummingbirdAuthority(
   const groupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
   const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
   if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-      !group.vesselIds.includes(docking.shipId)) {
+      !group.vesselIds.includes(hostShipId)) {
     throw commandError(
       'failed-precondition',
       'Hummingbird must be docked with an active ship in the Quellon Explorer\u2019s current fleet group.',
@@ -42130,9 +42134,179 @@ async function requireHummingbirdAuthority(
   }
   requireActiveGameplayPhase(session);
   requireTurnOneForGameplay(session);
+}
 
-  if (enforceActionPhase) requireActionPhase(session, 'scouting', 'player');
-  return { player, session, hostShipId: docking.shipId };
+/**
+ * The receipt envelope both Hummingbird harvest steps share: the Explorer's
+ * admission and authority before the receipt, and the receipt they always
+ * stored at hummingbirdHarvestRequests/{requestId} with its own fingerprint
+ * beside its fields and its reply under `reply`. Any mismatch, another
+ * Explorer's request included, is a conflict, as before.
+ */
+function hummingbirdHarvestReceipt(
+  tx: Transaction,
+  uid: string,
+  data: Readonly<{ sessionId: string; requestId: string; expectedRevision: number }>,
+  command: HummingbirdCommand,
+  fingerprint: HummingbirdHarvestFingerprint,
+  action: 'rollHummingbirdHarvest' | 'allocateHummingbirdHarvest',
+  storedFields: (reply: Record<string, unknown>) => Record<string, unknown>,
+) {
+  return {
+    admission: {
+      action,
+      actor: hummingbirdExplorerActor(uid, command),
+      denialWording: HUMMINGBIRD_EXPLORER_DENIALS,
+      authorize: () => requireHummingbirdExplorerAuthority(tx, data.sessionId, uid, command),
+    },
+    fingerprint: vesselActionFingerprint(
+      `hummingbird-harvest-${fingerprint.kind}`, data.sessionId, data.requestId, uid, null, data.expectedRevision,
+      {
+        hostShipId: fingerprint.hostShipId, turn: fingerprint.turn,
+        foodDieIndex: fingerprint.foodDieIndex ?? null,
+      },
+    ),
+    label: 'Hummingbird',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isRecord,
+    receiptPath: hummingbirdHarvestRequestRef(data.sessionId, data.requestId).path,
+    resultField: 'reply' as const,
+    storedFingerprint: {
+      value: fingerprint,
+      disposition: (stored: unknown): CommandReceiptDisposition =>
+        sameHummingbirdHarvestFingerprint(stored, fingerprint) ? { kind: 'replay' } : { kind: 'collision' },
+    },
+    receiptFields: {
+      record: (reply: Record<string, unknown>) => ({
+        ...fingerprint, requestId: data.requestId, actorUid: uid, ...storedFields(reply),
+      }),
+      replay: (stored: Readonly<{ get(field: string): unknown }>) => {
+        if (stored.get('actorUid') !== uid) {
+          throw commandError(
+            'failed-precondition',
+            'This request id was already used for a different Hummingbird harvest or actor.',
+            'conflict',
+          );
+        }
+      },
+    },
+    replayed: (reply: Record<string, unknown>) => reply.status === 'stale' ? reply : { ...reply, status: 'replayed' },
+  };
+}
+
+/** A fresh roll's checks after its receipt: candidate settlement, usable ships, the live cycle and Scouting. */
+function requireFreshHummingbirdRoll(session: DocumentSnapshot, player: DocumentSnapshot, hostShipId: string): void {
+  requireFreshHummingbirdCandidateAuthority(session, player, hostShipId);
+  requireUsableShip(session, 'quellon');
+  if (hostShipId !== 'quellon') requireUsableShip(session, hostShipId);
+  requireCurrentHummingbirdGameplayCycle(session);
+  requireActionPhase(session, 'scouting', 'player');
+}
+
+type HummingbirdStaleReply = (state: HummingbirdHarvestState) => Record<string, unknown> | undefined;
+
+/** A stale harvest reply as the callable returns it. */
+function hummingbirdStaleRecord(
+  reply: ReturnType<typeof hummingbirdHarvestStaleReply>,
+): Record<string, unknown> | undefined {
+  return reply === undefined ? undefined : { ...reply };
+}
+
+/**
+ * What a new roll found before it draws dice: a newer same-cycle harvest to
+ * answer with an unstored stale reply, a pending roll at the expected
+ * revision to answer again, or a fresh roll. Anything else is refused.
+ */
+function hummingbirdRollPreflight(
+  current: HummingbirdHarvestState | undefined,
+  turn: number,
+  expectedRevision: number,
+  staleReply: HummingbirdStaleReply,
+): Readonly<{ stale?: Record<string, unknown>; reusePending: boolean }> {
+  if (current && current.turn === turn) {
+    if (current.revision > expectedRevision) {
+      const stale = staleReply(current);
+      if (stale) return { stale, reusePending: false };
+    }
+    if (current.status === 'pending' && current.revision === expectedRevision) return { reusePending: true };
+    throw commandError('failed-precondition', 'Hummingbird harvesting is already resolved this cycle.', 'conflict');
+  }
+  requireNoUnresolvedHummingbirdHarvest(current, turn, expectedRevision);
+  return { reusePending: false };
+}
+
+/** A roll for a new cycle needs the previous harvest resolved at the expected revision. */
+function requireNoUnresolvedHummingbirdHarvest(
+  current: HummingbirdHarvestState | undefined,
+  turn: number,
+  expectedRevision: number,
+): void {
+  if (current && current.status === 'pending' && current.turn !== turn) {
+    throw commandError('failed-precondition', 'Resolve the previous Hummingbird harvest before starting a new cycle.', 'conflict');
+  }
+  if (current && current.revision !== expectedRevision) {
+    throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
+  }
+  if (!current && expectedRevision !== 0) {
+    throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
+  }
+}
+
+/**
+ * A roll's compare-and-set inside its commit transaction: the harvest's
+ * current revision, with either its unstored stale reply, the pending roll
+ * to answer again, or a fresh roll from the dice drawn before it.
+ */
+function assessHummingbirdRoll(
+  current: HummingbirdHarvestState | undefined,
+  turn: number,
+  expectedRevision: number,
+  rolled: boolean,
+  staleReply: HummingbirdStaleReply,
+): UnstoredStaleAssessment<Record<string, unknown>, Readonly<{ pending?: HummingbirdHarvestState }>> {
+  if (current && current.turn === turn) {
+    if (current.status === 'pending') {
+      if (current.revision !== expectedRevision) {
+        const stale = current.revision > expectedRevision ? staleReply(current) : undefined;
+        if (stale) return { current: current.revision, stale };
+        throw commandError('failed-precondition', 'A Hummingbird roll is already waiting for allocation.', 'stale-revision');
+      }
+      return { current: current.revision, pending: current };
+    }
+    const stale = current.revision > expectedRevision ? staleReply(current) : undefined;
+    if (stale) return { current: current.revision, stale };
+    throw commandError('failed-precondition', 'Hummingbird harvesting is already resolved this cycle.', 'conflict');
+  }
+  requireNoUnresolvedHummingbirdHarvest(current, turn, expectedRevision);
+  if (!rolled) {
+    throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
+  }
+  return { current: current?.revision ?? 0 };
+}
+
+/**
+ * An allocation's compare-and-set: the pending roll of this cycle and host at
+ * the expected revision, or an unstored stale reply for a newer one.
+ */
+function assessHummingbirdAllocation(
+  current: HummingbirdHarvestState | undefined,
+  turn: number,
+  hostShipId: string,
+  expectedRevision: number,
+  staleReply: HummingbirdStaleReply,
+): UnstoredStaleAssessment<Record<string, unknown>, Readonly<{ pending: HummingbirdHarvestState }>> {
+  if (!current) {
+    throw commandError('failed-precondition', 'No Hummingbird roll is waiting for allocation.', 'conflict');
+  }
+  if (current.turn !== turn || current.hostShipId !== hostShipId) {
+    throw commandError('failed-precondition', 'The Hummingbird roll is stale after a cycle or docking change.', 'stale-revision');
+  }
+  if (current.status !== 'pending' || current.revision !== expectedRevision) {
+    const stale = current.revision > expectedRevision ? staleReply(current) : undefined;
+    if (stale) return { current: current.revision, stale };
+    throw commandError('failed-precondition', 'The Hummingbird roll is no longer waiting for allocation.', 'stale-revision');
+  }
+  return { current: current.revision, pending: current };
 }
 
 /** Current harvesting and stale replies must belong to the live gameplay clock. */
@@ -42200,122 +42374,83 @@ export const rollHummingbirdHarvest = onCall<{
     throw new HttpsError('invalid-argument', 'Invalid Hummingbird harvest roll request.');
   }
   const data = requireHummingbirdHarvestRequest(raw);
-  const requestRef = hummingbirdHarvestRequestRef(data.sessionId, data.requestId);
   const harvestRef = hummingbirdHarvestRef(data.sessionId, uid);
-  const preflight = await db.runTransaction(async tx => {
-    const prior = await tx.get(requestRef);
-    // Read authority before replay so an exact retry can return its stored
-    // result without re-sampling. Fresh rolls still pass the action-phase
-    // guard before the caller leaves this transaction and reaches RNG.
-    const authority = await requireHummingbirdAuthority(tx, data.sessionId, uid, false);
+  /**
+   * Read the roll command, answer an exact retry from its receipt, and
+   * otherwise run a new roll's checks before its private harvest is read, as
+   * before. The rolls are the dice already drawn, which only a fresh roll stores.
+   */
+  const rollCommand = async (tx: Transaction, rolls?: readonly [number, number]) => {
+    const command = await readHummingbirdCommand(tx, data.sessionId, uid);
+    const hostShipId = command.hostShipId ?? '';
+    const turn = sessionTurn(command.session.get('currentTurn'));
     const fingerprint: HummingbirdHarvestFingerprint = {
       kind: 'roll', sessionId: data.sessionId, actorUid: uid,
-      expectedRevision: data.expectedRevision, hostShipId: authority.hostShipId,
-      turn: sessionTurn(authority.session.get('currentTurn')),
+      expectedRevision: data.expectedRevision, hostShipId, turn,
     };
-    const replay = hummingbirdHarvestReceiptReply(prior, fingerprint, uid);
-    if (replay) return { replay, authority, fingerprint, reusePending: false };
-    requireFreshHummingbirdCandidateAuthority(authority.session, authority.player, authority.hostShipId);
-    requireUsableShip(authority.session, 'quellon');
-    if (authority.hostShipId !== 'quellon') requireUsableShip(authority.session, authority.hostShipId);
-    requireCurrentHummingbirdGameplayCycle(authority.session);
-    requireActionPhase(authority.session, 'scouting', 'player');
-    const stored = await tx.get(harvestRef);
-    const current = storedHummingbirdHarvest(stored, data.sessionId, uid);
-    const turn = sessionTurn(authority.session.get('currentTurn'));
-    if (current && current.turn === turn) {
-      if (current.revision > data.expectedRevision) {
-        const stale = hummingbirdHarvestStaleReply(
-          current, authority.session, uid, data.requestId, data.expectedRevision, authority.hostShipId,
-        );
-        if (stale) return { replay: stale, authority, fingerprint, reusePending: false };
-      }
-      if (current.status === 'pending' && current.revision === data.expectedRevision) return {
-        replay: undefined, authority, fingerprint, current, reusePending: true,
-      };
-      throw commandError('failed-precondition', 'Hummingbird harvesting is already resolved this cycle.', 'conflict');
-    }
-    if (current && current.status === 'pending' && current.turn !== turn) {
-      throw commandError('failed-precondition', 'Resolve the previous Hummingbird harvest before starting a new cycle.', 'conflict');
-    }
-    if (current && current.revision !== data.expectedRevision) {
-      throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
-    }
-    if (!current && data.expectedRevision !== 0) {
-      throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
-    }
-    return { replay: undefined, authority, fingerprint, current, reusePending: false };
+    const receipt = hummingbirdHarvestReceipt(
+      tx, uid, data, command, fingerprint, 'rollHummingbirdHarvest',
+      (reply) => isRecord(reply.harvest) && reply.harvest.requestId === data.requestId && rolls
+        ? { serverRolls: rolls } : {},
+    );
+    const replay = await replayCommandReceipt(tx, db, receipt);
+    if (replay) return { replay: replay.reply } as const;
+    requireFreshHummingbirdRoll(command.session, command.player, hostShipId);
+    const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
+    const staleReply: HummingbirdStaleReply = (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
+      state, command.session, uid, data.requestId, data.expectedRevision, hostShipId,
+    ));
+    return { replay: undefined, command, hostShipId, turn, receipt, current, staleReply } as const;
+  };
+  // A fresh roll passes its checks before the caller leaves this transaction and reaches RNG.
+  const preflight = await db.runTransaction(async tx => {
+    const roll = await rollCommand(tx);
+    if (roll.replay) return { reply: roll.replay, reusePending: false };
+    const decided = hummingbirdRollPreflight(roll.current, roll.turn, data.expectedRevision, roll.staleReply);
+    return { reply: decided.stale, reusePending: decided.reusePending };
   });
-  if (preflight.replay) return preflight.replay;
+  if (preflight.reply) return preflight.reply;
   const rolls: [number, number] | undefined = preflight.reusePending
     ? undefined
     : [randomInt(1, 7), randomInt(1, 7)];
   const createdAt = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const authority = await requireHummingbirdAuthority(tx, data.sessionId, uid, false);
-    const prior = await tx.get(requestRef);
-    const fingerprint: HummingbirdHarvestFingerprint = {
-      kind: 'roll', sessionId: data.sessionId, actorUid: uid,
-      expectedRevision: data.expectedRevision, hostShipId: authority.hostShipId,
-      turn: sessionTurn(authority.session.get('currentTurn')),
-    };
-    const replay = hummingbirdHarvestReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
-    requireFreshHummingbirdCandidateAuthority(authority.session, authority.player, authority.hostShipId);
-    requireUsableShip(authority.session, 'quellon');
-    if (authority.hostShipId !== 'quellon') requireUsableShip(authority.session, authority.hostShipId);
-    requireCurrentHummingbirdGameplayCycle(authority.session);
-    requireActionPhase(authority.session, 'scouting', 'player');
-    const stored = await tx.get(harvestRef);
-    const current = storedHummingbirdHarvest(stored, data.sessionId, uid);
-    const turn = sessionTurn(authority.session.get('currentTurn'));
-    if (current && current.turn === turn) {
-      if (current.status === 'pending') {
-        if (current.revision !== data.expectedRevision) {
-          if (current.revision > data.expectedRevision) {
-            const stale = hummingbirdHarvestStaleReply(
-              current, authority.session, uid, data.requestId, data.expectedRevision, authority.hostShipId,
-            );
-            if (stale) return stale;
-          }
-          throw commandError('failed-precondition', 'A Hummingbird roll is already waiting for allocation.', 'stale-revision');
+    const roll = await rollCommand(tx, rolls);
+    if (roll.replay) return roll.replay;
+    const { session, player } = roll.command;
+    const assessed = readOnce(() => assessHummingbirdRoll(
+      roll.current, roll.turn, data.expectedRevision, rolls !== undefined, roll.staleReply,
+    ));
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...roll.receipt,
+      admission: {
+        ...roll.receipt.admission,
+        preconditions: () => requireFreshHummingbirdRoll(session, player, roll.hostShipId),
+        revision: unstoredStaleRevision(assessed),
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const assessment = assessed();
+        if (assessment.stale !== undefined) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { pending } = assessment;
+        if (pending) {
+          return {
+            kind: 'commit',
+            reply: hummingbirdHarvestReply(pending, session, player, uid, data.requestId, 'committed'),
+            writes: [],
+          };
         }
-        const reply = hummingbirdHarvestReply(current, authority.session, authority.player, uid,
-          data.requestId, 'committed');
-        tx.set(requestRef, { ...fingerprint, fingerprint, requestId: data.requestId, actorUid: uid, reply,
-          createdAt: FieldValue.serverTimestamp() });
-        return reply;
-      }
-      if (current.revision > data.expectedRevision) {
-        const stale = hummingbirdHarvestStaleReply(
-          current, authority.session, uid, data.requestId, data.expectedRevision, authority.hostShipId,
-        );
-        if (stale) return stale;
-      }
-      throw commandError('failed-precondition', 'Hummingbird harvesting is already resolved this cycle.', 'conflict');
-    }
-    if (current && current.status === 'pending' && current.turn !== turn) {
-      throw commandError('failed-precondition', 'Resolve the previous Hummingbird harvest before starting a new cycle.', 'conflict');
-    }
-    if (current && current.revision !== data.expectedRevision) {
-      throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
-    }
-    if (!current && data.expectedRevision !== 0) {
-      throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
-    }
-    if (!rolls) {
-      throw commandError('failed-precondition', 'Hummingbird harvest changed. Refresh before rolling.', 'stale-revision');
-    }
-    const next: HummingbirdHarvestState = {
-      sessionId: data.sessionId, ownerUid: uid, turn,
-      hostShipId: authority.hostShipId, revision: data.expectedRevision + 1,
-      status: 'pending', rolls, requestId: data.requestId, createdAt,
-    };
-    const reply = hummingbirdHarvestReply(next, authority.session, authority.player, uid,
-      data.requestId, 'committed');
-    tx.set(harvestRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(requestRef, { ...fingerprint, fingerprint, requestId: data.requestId, actorUid: uid,
-      reply, serverRolls: rolls, createdAt: FieldValue.serverTimestamp() });
+        const next: HummingbirdHarvestState = {
+          sessionId: data.sessionId, ownerUid: uid, turn: roll.turn,
+          hostShipId: roll.hostShipId, revision: data.expectedRevision + 1,
+          status: 'pending', rolls: rolls!, requestId: data.requestId, createdAt,
+        };
+        return {
+          kind: 'commit',
+          reply: hummingbirdHarvestReply(next, session, player, uid, data.requestId, 'committed'),
+          writes: [{ kind: 'set', reference: harvestRef, fields: { ...next, updatedAt: FieldValue.serverTimestamp() } }],
+        };
+      },
+    });
     return reply;
   });
 });
@@ -42335,58 +42470,68 @@ export const allocateHummingbirdHarvest = onCall<{
   if (foodDieIndex === undefined) {
     throw new HttpsError('invalid-argument', 'Choose which rolled die becomes food.');
   }
-  const requestRef = hummingbirdHarvestRequestRef(data.sessionId, data.requestId);
   const harvestRef = hummingbirdHarvestRef(data.sessionId, uid);
   return db.runTransaction(async tx => {
-    const prior = await tx.get(requestRef);
-    // Preserve exact request replay even if the phase has since advanced;
-    // every new allocation must pass the current action-phase guard first.
-    const authority = await requireHummingbirdAuthority(tx, data.sessionId, uid, false);
-    const turn = sessionTurn(authority.session.get('currentTurn'));
+    const command = await readHummingbirdCommand(tx, data.sessionId, uid);
+    const { session, player } = command;
+    const hostShipId = command.hostShipId ?? '';
+    const turn = sessionTurn(session.get('currentTurn'));
     const fingerprint: HummingbirdHarvestFingerprint = {
       kind: 'allocate', sessionId: data.sessionId, actorUid: uid,
-      expectedRevision: data.expectedRevision, hostShipId: authority.hostShipId,
-      turn, foodDieIndex,
+      expectedRevision: data.expectedRevision, hostShipId, turn, foodDieIndex,
     };
-    const replay = hummingbirdHarvestReceiptReply(prior, fingerprint, uid);
-    if (replay) return replay;
-    requireFreshHummingbirdCandidateAuthority(authority.session, authority.player, authority.hostShipId);
-    requireCurrentHummingbirdGameplayCycle(authority.session);
-    requireActionPhase(authority.session, 'scouting', 'player');
-    const stored = await tx.get(harvestRef);
-    const current = storedHummingbirdHarvest(stored, data.sessionId, uid);
-    if (!current) {
-      throw commandError('failed-precondition', 'No Hummingbird roll is waiting for allocation.', 'conflict');
-    }
-    if (current.turn !== turn || current.hostShipId !== authority.hostShipId) {
-      throw commandError('failed-precondition', 'The Hummingbird roll is stale after a cycle or docking change.', 'stale-revision');
-    }
-    if (current.status !== 'pending' || current.revision !== data.expectedRevision) {
-      if (current.revision > data.expectedRevision) {
-        const stale = hummingbirdHarvestStaleReply(
-          current, authority.session, uid, data.requestId, data.expectedRevision, authority.hostShipId,
-        );
-        if (stale) return stale;
-      }
-      throw commandError('failed-precondition', 'The Hummingbird roll is no longer waiting for allocation.', 'stale-revision');
-    }
-    const priorCargo = hummingbirdCargo(authority.session);
-    const cargo = addHarvestToCargo(priorCargo, current.rolls, foodDieIndex);
-    const values = resolvedHarvestValues(current.rolls, foodDieIndex);
-    const next: HummingbirdHarvestState = {
-      ...current, revision: current.revision + 1, status: 'resolved',
-      foodDieIndex, food: values.food, water: values.water,
-      resolvedAt: new Date().toISOString(), requestId: data.requestId,
+    const receipt = hummingbirdHarvestReceipt(
+      tx, uid, data, command, fingerprint, 'allocateHummingbirdHarvest',
+      (reply) => {
+        const harvest = isRecord(reply.harvest) ? reply.harvest : {};
+        return { food: harvest.food, water: harvest.water };
+      },
+    );
+    // An exact retry replays even if the phase has since advanced. Every new
+    // allocation passes the current action-phase guard before its private
+    // harvest is read, as before.
+    const replay = await replayCommandReceipt(tx, db, receipt);
+    if (replay) return replay.reply;
+    const preconditions = () => {
+      requireFreshHummingbirdCandidateAuthority(session, player, hostShipId);
+      requireCurrentHummingbirdGameplayCycle(session);
+      requireActionPhase(session, 'scouting', 'player');
     };
-    const reply = hummingbirdHarvestReply(next, authority.session, authority.player, uid,
-      data.requestId, 'committed', cargo);
-    tx.update(db.doc(`sessions/${data.sessionId}`), {
-      'shuttleCargo.hummingbird': cargo,
-      updatedAt: FieldValue.serverTimestamp(),
+    preconditions();
+    const current = storedHummingbirdHarvest(await tx.get(harvestRef), data.sessionId, uid);
+    const assessed = readOnce(() => assessHummingbirdAllocation(
+      current, turn, hostShipId, data.expectedRevision,
+      (state) => hummingbirdStaleRecord(hummingbirdHarvestStaleReply(
+        state, session, uid, data.requestId, data.expectedRevision, hostShipId,
+      )),
+    ));
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...receipt,
+      admission: { ...receipt.admission, preconditions, revision: unstoredStaleRevision(assessed) },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const assessment = assessed();
+        if (assessment.stale !== undefined) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { pending } = assessment;
+        const cargo = addHarvestToCargo(hummingbirdCargo(session), pending.rolls, foodDieIndex);
+        const values = resolvedHarvestValues(pending.rolls, foodDieIndex);
+        const next: HummingbirdHarvestState = {
+          ...pending, revision: pending.revision + 1, status: 'resolved',
+          foodDieIndex, food: values.food, water: values.water,
+          resolvedAt: new Date().toISOString(), requestId: data.requestId,
+        };
+        return {
+          kind: 'commit',
+          reply: hummingbirdHarvestReply(next, session, player, uid, data.requestId, 'committed', cargo),
+          writes: [
+            {
+              kind: 'update', reference: db.doc(`sessions/${data.sessionId}`),
+              fields: { 'shuttleCargo.hummingbird': cargo, updatedAt: FieldValue.serverTimestamp() },
+            },
+            { kind: 'set', reference: harvestRef, fields: { ...next, updatedAt: FieldValue.serverTimestamp() } },
+          ],
+        };
+      },
     });
-    tx.set(harvestRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(requestRef, { ...fingerprint, fingerprint, requestId: data.requestId, actorUid: uid,
-      reply, food: values.food, water: values.water, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });

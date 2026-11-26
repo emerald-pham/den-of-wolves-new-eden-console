@@ -93,6 +93,9 @@ const HANDLER_AUTHORIZATION = {
   PRESS_ENABLED: 'Before the receipt: a pending replacement is refused, and Press must be enabled in a ' +
     'session that is open and in its gameplay phase.',
   REPLACEMENT_SETTLED: 'Before the receipt: a pending replacement is refused.',
+  HUMMINGBIRD_EXPLORER: 'Before the receipt, as before: a pending replacement is refused, Quellon must be ' +
+    'active, and Hummingbird must be docked with an active ship in the Explorer\'s fleet group and fuelled, ' +
+    'during active gameplay after Cycle 0.',
 } as const;
 
 export const ACTION_ADMISSION = {
@@ -218,6 +221,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Same Quellon Explorer and fleet-group authority as the roll; no candidate ' +
       'disposition; Scouting action phase.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.HUMMINGBIRD_EXPLORER,
     openQuestion: 'Unlike rollHummingbirdHarvest, allocation does not call ' +
       'requireUsableShip for Quellon or the host, so a mutinous ship does not block allocation.',
   },
@@ -2100,6 +2104,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Caller must operate the Quellon Explorer console (pending replacement refused) ' +
       'with fuelled Hummingbird docked to a ship in the caller\'s fleet group; no candidate ' +
       'disposition; Quellon and host not in mutiny; Scouting action phase; no GM path.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.HUMMINGBIRD_EXPLORER,
   },
   runHighwallMining: {
     // The holder, dock and group are checked before the receipt by the handler,
