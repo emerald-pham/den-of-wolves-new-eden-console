@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
-import { commandOutcomeUnknown, expectReply } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown, expectReply } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourResearchAttempt,
@@ -63,11 +63,8 @@ function hasLiveTeamPhase(session: ReturnType<typeof useSessionStore.getState>['
   );
 }
 
-/** Client-authored guard copy from a spec builder that refused to send. */
-function guardMessage(guard: unknown): string {
-  return guard instanceof Error && guard.message ? guard.message
-    : 'The research choice could not be confirmed. Refresh and try again.';
-}
+/** Shown for a failure that is neither client guard copy nor a normalised command failure. */
+const RESEARCH_FALLBACK = 'The research choice could not be confirmed. Refresh and try again.';
 
 export default function EndeavourResearchPanel({ control }: { readonly control: ShuttleControlEntry }) {
   const session = useSessionStore((state) => state.session);
@@ -139,7 +136,7 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       try {
         spec = endeavourResearchWorkspaceRead();
       } catch (guard) {
-        setFeedback({ identityKey, notice: '', error: guardMessage(guard) });
+        setFeedback({ identityKey, notice: '', error: caughtErrorMessage(guard, RESEARCH_FALLBACK) });
         return null;
       }
       const outcome = await commands.read(spec);
@@ -274,7 +271,7 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
     try {
       spec = exactRetry ? endeavourResearchRetryAction(attempt) : endeavourResearchAction(attempt);
     } catch (guard) {
-      setFeedback({ identityKey, notice: '', error: guardMessage(guard) });
+      setFeedback({ identityKey, notice: '', error: caughtErrorMessage(guard, RESEARCH_FALLBACK) });
       return;
     }
     setBusyAction({ identityKey, funding: attempt.funding });
@@ -334,7 +331,7 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
         workspace, trackId: selectedTrack.trackId, funding,
       }), selectedTrack.name);
     } catch (guard) {
-      setFeedback({ identityKey, notice: '', error: guardMessage(guard) });
+      setFeedback({ identityKey, notice: '', error: caughtErrorMessage(guard, RESEARCH_FALLBACK) });
     }
   }
 
@@ -355,7 +352,7 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       setStaleRecovery(null);
       await submitAttempt(attempt, staleTrack.name);
     } catch (guard) {
-      if (identityKey) setFeedback({ identityKey, notice: '', error: guardMessage(guard) });
+      if (identityKey) setFeedback({ identityKey, notice: '', error: caughtErrorMessage(guard, RESEARCH_FALLBACK) });
     }
   }
 

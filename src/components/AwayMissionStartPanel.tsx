@@ -10,7 +10,8 @@ import {
   type AwayMissionStartReply,
   type StartAwayMissionOptions,
 } from '@/lib/sessionService';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { commandErrorGuidance } from '@/lib/commandErrors';
+import { caughtErrorMessage } from '@/lib/commandClient';
 import { turnLimitForSession, turnPhaseState, turnStateForPhaseContext } from '@/lib/turnPhase';
 import type {
   AwayMissionStartSnapshot,
@@ -51,10 +52,7 @@ function requestId(): string {
   return `mission-start-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-function failureMessage(error: unknown): string {
-  if (error instanceof Error && !('code' in error)) return error.message;
-  return normalizeCommandError(error).message;
-}
+const MISSION_START_FALLBACK = commandErrorGuidance('unknown');
 
 function storageKey(sessionId: string, instanceId: string): string {
   return `pc04:mission-start:${encodeURIComponent(sessionId)}:${encodeURIComponent(instanceId)}`;
@@ -348,7 +346,7 @@ export default function AwayMissionStartPanel({
     } catch (error) {
       // Keep the request id while the payload is unchanged so an ambiguous
       // transport failure can only replay the same atomic deal.
-      setMessage(failureMessage(error));
+      setMessage(caughtErrorMessage(error, MISSION_START_FALLBACK));
     } finally {
       setBusy(false);
     }
@@ -375,7 +373,7 @@ export default function AwayMissionStartPanel({
         ? `Mission start was already recorded for ${reply.groupId} at ${reply.coordinate}; no second deal was made.`
         : `Mission started for ${reply.groupId} at ${reply.coordinate}. Participant cards are private.`);
     } catch (error) {
-      setMessage(failureMessage(error));
+      setMessage(caughtErrorMessage(error, MISSION_START_FALLBACK));
     } finally {
       setBusy(false);
     }

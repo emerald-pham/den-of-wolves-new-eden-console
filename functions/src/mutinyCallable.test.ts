@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 import { emptySmallShipState } from './smallShip';
 import { emptyVoyage33MaintenanceState } from './voyage33Maintenance';
 
@@ -61,8 +61,7 @@ const command = {
   sessionId: 's1', instanceId: 'bridge', requestId: 'mutiny-1',
   shipId: 'dione', newCaptainUid: 'new', reduction: 2, expectedRevision: 0,
 };
-const request = (data = command, uid = 'gm') =>
-  ({ data, auth: { uid } }) as CallableRequest<Record<string, unknown>>;
+const request = (data: Record<string, unknown> = command, uid = 'gm') => callableRequest(data, uid);
 
 beforeEach(() => {
   mock.documents.clear(); mock.set.mockReset(); mock.update.mockReset(); mock.delete.mockReset();

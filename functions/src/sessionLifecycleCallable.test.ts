@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest, scheduledEvent } from './testing/requests';
 import {
   PRESENCE_LEASE_MS,
   PRESENCE_RECONCILIATION_INTERVAL_MS,
@@ -336,11 +336,11 @@ function request<T extends Record<string, unknown>>(data: T, uid = 'u1') {
   const enriched = data.sessionId !== undefined && data.connectionGeneration === undefined
     ? { ...data, connectionGeneration: 1 }
     : data;
-  return { data: enriched, auth: { uid } } as CallableRequest<T>;
+  return callableRequest(enriched, uid);
 }
 
 function legacyRequest(data: Record<string, unknown>, uid = 'u1') {
-  return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+  return callableRequest(data, uid);
 }
 
 beforeEach(() => {
@@ -385,10 +385,11 @@ describe('private security-denial telemetry', () => {
   it('records an unauthenticated dice request as a private auth denial without credentials or payload', async () => {
     session({ phase: 'active' });
     player();
-    const unauthenticated = {
-      data: { sessionId: 's1', requestId: 'dice-auth', sides: 6, count: 1, ...PRIVATE_PAYLOAD },
-      rawRequest: { headers: { authorization: 'Bearer TOKEN_CANARY' } },
-    } as unknown as CallableRequest<Record<string, unknown>>;
+    const unauthenticated = callableRequest(
+      { sessionId: 's1', requestId: 'dice-auth', sides: 6, count: 1, ...PRIVATE_PAYLOAD },
+      null,
+      { headers: { authorization: 'Bearer TOKEN_CANARY' } },
+    );
 
     await expect(rollDice.run(unauthenticated)).rejects.toMatchObject({ code: 'unauthenticated' });
 
@@ -1362,7 +1363,7 @@ describe('midgame departure and recovery', () => {
       });
       put('sessions/s1/roleBriefs/u1', { roleId: replacement.id, marker: privateMarker });
 
-      await expireStalePlayers.run({});
+      await expireStalePlayers.run(scheduledEvent());
       expect(read('sessions/s1/players/u1')).toMatchObject({
         connected: false, replacementRoleId: replacement.id, activeConsoleRoleId: null,
       });
@@ -1472,7 +1473,7 @@ describe('midgame departure and recovery', () => {
         visibleToUids: ['u1'], payload: { type: 'loyalty', marker: privateMarker },
       });
 
-      await expireStalePlayers.run({});
+      await expireStalePlayers.run(scheduledEvent());
 
       expect(read('sessions/s1/players/u1')).toMatchObject({
         connected: false, assignedRoleId: roleId, seatId: roleId,
@@ -1556,7 +1557,7 @@ describe('midgame departure and recovery', () => {
       payload: { type: 'wolf-assignment', roleIds: ['press-officer'] },
     });
 
-    await expireStalePlayers.run({});
+    await expireStalePlayers.run(scheduledEvent());
 
     expect(read('sessions/s1/players/u1')).toMatchObject({
       connected: false, activeConsoleRoleId: 'press-officer',
@@ -1658,7 +1659,7 @@ describe('stale-player cleanup', () => {
       });
     }
 
-    await expireStalePlayers.run({});
+    await expireStalePlayers.run(scheduledEvent());
 
     for (let index = 0; index < 20; index += 1) {
       expect(read(`sessions/s1/players/stale-${index}`)).toMatchObject({ connected: false });
@@ -1687,7 +1688,7 @@ describe('stale-player cleanup', () => {
       claimedAt: mock.Timestamp.fromMillis(NOW.getTime() - PRESENCE_LEASE_MS - 1),
     });
 
-    await expireStalePlayers.run({});
+    await expireStalePlayers.run(scheduledEvent());
 
     expect(read('sessions/s1/gmInstances/old-tab')).toMatchObject({
       connected: false, expirationCause: 'presence-expired', responsibilities: [],
@@ -1713,7 +1714,7 @@ describe('stale-player cleanup', () => {
       claimedAt: mock.Timestamp.fromDate(NOW),
     });
 
-    await expireStalePlayers.run({});
+    await expireStalePlayers.run(scheduledEvent());
 
     expect(read('sessions/s1/players/u1')).toMatchObject({
       connected: false,
@@ -1749,7 +1750,7 @@ describe('stale-player cleanup', () => {
       });
     });
 
-    await expireStalePlayers.run({});
+    await expireStalePlayers.run(scheduledEvent());
 
     expect(read('sessions/s1/players/u1')).toMatchObject({ connected: true, seatId: 'seat-1' });
     expect(read('sessions/s1/seats/seat-1')).toMatchObject({
@@ -1765,7 +1766,7 @@ describe('inactive-session reaper', () => {
     session({ deleteAfter: mock.Timestamp.fromDate(new Date(NOW.getTime() - 1)) });
     put('joinCodes/482109', { sessionId: 's1' });
 
-    await deleteInactiveSessions.run({});
+    await deleteInactiveSessions.run(scheduledEvent());
 
     expect(mock.recursiveDelete).toHaveBeenCalledWith(
       expect.objectContaining({ path: 'sessions/s1' }),
@@ -1788,7 +1789,7 @@ describe('inactive-session reaper', () => {
     put('joinCodes/482109', { sessionId: 's1' });
     mock.setBeforeTransaction(change);
 
-    await deleteInactiveSessions.run({});
+    await deleteInactiveSessions.run(scheduledEvent());
 
     expect(mock.recursiveDelete).not.toHaveBeenCalled();
     expect(read('sessions/s1')).toBeDefined();

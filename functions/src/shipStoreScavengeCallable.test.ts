@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 const mock = vi.hoisted(() => ({
   session: {} as Record<string, unknown>,
@@ -49,17 +49,14 @@ vi.mock('firebase-admin/firestore', () => ({
 import { scavengeDestroyedShipStores } from './index';
 
 function request(overrides: Record<string, unknown> = {}, uid = 'u1') {
-  return {
-    auth: { uid },
-    data: {
+  return callableRequest({
       sessionId: 's1', instanceId: 'gm1', requestId: 'scavenge-1',
       sourceShipId: 'aegis', expectedRevision: 4,
       allocations: {
         dione: { ore: 2, fuel: 3, food: 4, water: 1, materials: 2, securityTeams: 1 },
       },
       ...overrides,
-    },
-  } as CallableRequest<Record<string, unknown>>;
+    }, uid);
 }
 
 beforeEach(() => {

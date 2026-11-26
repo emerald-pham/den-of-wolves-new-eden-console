@@ -5,7 +5,8 @@ import { subscribeCivilUnrestGrievance, subscribeCivilUnrestPublic } from '@/lib
 import { phaseForSession } from '@/lib/turnPhase';
 import { submitCivilUnrestGrievance } from '@/lib/sessionService';
 import { useSessionStore } from '@/store/useSessionStore';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { commandErrorGuidance, normalizeCommandError } from '@/lib/commandErrors';
+import { caughtErrorMessage } from '@/lib/commandClient';
 import type { CivilUnrestGrievance, CivilUnrestPublicProjection, CrisisStateName } from '@/types/crisis';
 
 const UNION_SHIPS: Readonly<Record<string, readonly string[]>> = {
@@ -18,10 +19,7 @@ const SHIP_NAMES: Readonly<Record<string, string>> = {
 };
 const AFFECTED_SHIP_IDS = Object.keys(SHIP_NAMES);
 
-function grievanceErrorMessage(error: unknown): string {
-  if (error instanceof Error && !('code' in error)) return error.message;
-  return normalizeCommandError(error).message;
-}
+const GRIEVANCE_FALLBACK = commandErrorGuidance('unknown');
 
 function teamShips(
   activeRoleId: string | null | undefined,
@@ -127,7 +125,7 @@ export default function CivilUnrestGrievancePanel({
       setText('');
       setMessage(disposition === 'queued' ? 'Saved to send when the connection returns.' : 'Grievance submitted.');
     } catch (error) {
-      setMessage(grievanceErrorMessage(error));
+      setMessage(caughtErrorMessage(error, GRIEVANCE_FALLBACK));
       if (normalizeCommandError(error).kind === 'stale-revision') {
         setListenerGeneration((generation) => generation + 1);
       }

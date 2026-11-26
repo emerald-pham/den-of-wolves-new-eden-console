@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Timestamp } from 'firebase-admin/firestore';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest, scheduledEvent } from './testing/requests';
 
 type StoredDocument = Record<string, unknown>;
 
@@ -250,7 +250,7 @@ async function login() {
 }
 
 function request<T extends Record<string, unknown>>(data: T, uid = 'u1') {
-  return { data, auth: { uid } } as CallableRequest<T>;
+  return callableRequest(data, uid);
 }
 
 beforeEach(() => {
@@ -536,11 +536,11 @@ describe('GM instance ownership', () => {
     session();
     player('u1', { role: 'gm' });
     player('u2', { role: 'gm' });
-    const requestForGm = (uid: string) => ({
-      data: { sessionId: 's1', uid: uid === 'u1' ? 'u2' : 'u1', skipRateLimit: true },
-      auth: { uid },
-      rawRequest: { ip: '198.51.100.25' },
-    }) as unknown as CallableRequest<{ sessionId: string }>;
+    const requestForGm = (uid: string) => callableRequest(
+      { sessionId: 's1', uid: uid === 'u1' ? 'u2' : 'u1', skipRateLimit: true },
+      uid,
+      { ip: '198.51.100.25' },
+    );
     const markerPathFor = (uid: string) => `sessions/s1/serverState/callableRateLimit-${callableRateLimitDocumentId({
       callableName: 'listGmInstances', sessionId: 's1', uid,
     })}`;
@@ -1289,7 +1289,7 @@ describe('GM registration lock', () => {
       shipId: 'aegis', grantedAt: 'server-time',
     });
 
-    await expireStalePlayers.run({});
+    await expireStalePlayers.run(scheduledEvent());
 
     expect(read('sessions/s1/gmInstances/bridge')).toBeUndefined();
     expect(read('sessions/s1/gmInstances/bridge/private/shipConsoleWriteGrant')).toBeUndefined();
@@ -1347,7 +1347,7 @@ describe('natural GM presence recovery', () => {
     instance('bridge', 'u1', { ...(kind === 'stale-browser' ? { lastSeenAt: new Date(staleAt).toISOString() } : {}),
       shipConsoleWriteGrant: { shipId: 'aegis', grantedAt: DEFAULT_GM_LEASE } });
     await login();
-    await expireStalePlayers.run({});
+    await expireStalePlayers.run(scheduledEvent());
     expect(read('sessions/s1/gmInstances/bridge')).toBeUndefined();
     expect(read('sessions/s1/gmInstances/bridge/private/shipConsoleWriteGrant')).toBeUndefined();
     // A stale member may rejoin as an ordinary player; that cannot restore a removed claim.
@@ -1361,7 +1361,7 @@ describe('natural GM presence recovery', () => {
     const expiredAt = new Date(Date.now() - PRESENCE_LEASE_MS - 1).toISOString();
     for (const id of ['bridge', 'old-tab']) instance(id, 'u1', { lastSeenAt: expiredAt,
       responsibilities: ['main'], shipConsoleWriteGrant: { shipId: 'aegis', grantedAt: DEFAULT_GM_LEASE } });
-    await expireStalePlayers.run({});
+    await expireStalePlayers.run(scheduledEvent());
     for (const id of ['bridge', 'old-tab']) {
       expect(read('sessions/s1/gmInstances/' + id)).toMatchObject({ connected: false,
         expirationCause: 'presence-expired', claimedAt: DEFAULT_GM_LEASE, responsibilities: [] });
@@ -1384,7 +1384,7 @@ describe('natural GM presence recovery', () => {
     session(); player('u1', { role: 'gm' });
     instance('bridge', 'u1', { lastSeenAt: new Date(Date.now() - PRESENCE_LEASE_MS - 1).toISOString(),
       responsibilities: ['main'], shipConsoleWriteGrant: { shipId: 'aegis', grantedAt: DEFAULT_GM_LEASE } });
-    await expireStalePlayers.run({});
+    await expireStalePlayers.run(scheduledEvent());
     expect(read('sessions/s1/gmInstances/bridge')).toMatchObject({ connected: false,
       expirationCause: 'presence-expired', claimedAt: DEFAULT_GM_LEASE, responsibilities: [] });
     expect(read('sessions/s1/gmInstances/bridge/private/shipConsoleWriteGrant')).toBeUndefined();
@@ -1396,10 +1396,11 @@ describe('natural GM presence recovery', () => {
 
 
 describe('casting consumer on released GM renewal and revocation', () => {
-  const castingRequest = (operation: string, payload: Record<string, unknown>) => ({
-    ...request({ operation, payload, instanceId: 'casting-tab' }),
-    app: { appId: 'synthetic-local' }, rawRequest: { headers: { authorization: 'Bearer synthetic-token' } },
-  }) as unknown as CallableRequest;
+  const castingRequest = (operation: string, payload: Record<string, unknown>) => callableRequest(
+    { operation, payload, instanceId: 'casting-tab' },
+    'u1',
+    { appId: 'synthetic-local', headers: { authorization: 'Bearer synthetic-token' } },
+  );
   it('uses an initial released claim, renews only this tab, and rejects revoked GM despite renewed presence', async () => {
     session({ phase: 'lobby', currentTurn: 0 }); player('u1'); await login();
     await claimGmInstance.run(request({ sessionId: 's1', instanceId: 'casting-tab', name: 'Casting', deviceLabel: 'Synthetic browser' }));
