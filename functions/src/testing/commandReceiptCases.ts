@@ -225,6 +225,8 @@ type Advance = Readonly<{
   legacyReceiptWithoutSharedOnly?: boolean;
   /** #482: replay before the transaction with plain reads only. */
   preflight?: boolean;
+  /** #482: the action keeps no receipt for its commit. */
+  unreceiptedCommit?: boolean;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -327,6 +329,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
               }]
               : []),
           ];
+          if (options.unreceiptedCommit) return { kind: 'commit', reply, writes, receipt: 'none' };
           if (options.unaudited) return { kind: 'commit', reply, writes };
           return {
             kind: 'commit',
@@ -446,6 +449,19 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await expect(advance({ legacyReceipt: true, preflight: true })).resolves.toEqual({
         outcome: 'replayed', reply: { ...committed, phase: 'legacy' },
       });
+    });
+
+    it('a commit the action keeps no receipt for writes only its domain change, so a retry runs again', async () => {
+      await expect(advance({ unaudited: true, unreceiptedCommit: true }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+
+      stepRuns = 0;
+      await expect(advance({ unaudited: true, unreceiptedCommit: true, expectedRevision: 1 }))
+        .resolves.toEqual({ outcome: 'committed', reply: { ...committed, counter: 2, revision: 2 } });
+      expect(stepRuns).toBe(1);
+      expect(await h.read(paths().receipt)).toBeUndefined();
     });
 
     it('a retry that reuses the request id with a changed payload is a collision', async () => {
