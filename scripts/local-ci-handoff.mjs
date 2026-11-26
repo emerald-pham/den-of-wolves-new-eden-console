@@ -401,6 +401,9 @@ function buildCohort(profile, platform = process.platform) {
     steps.push(step('Console large-text rendered check', process.execPath, ['--test', 'scripts/console-large-text.browser.test.mjs'], {
       CONSOLE_TEXT_EVIDENCE_DIR: '/tmp/pc04-typography/console-large-text',
     }));
+    steps.push(step('Console notices rendered check', 'npm', ['run', 'test:console-notices:browser'], {
+      CONSOLE_NOTICES_EVIDENCE_DIR: '/tmp/pc04-typography/console-notices',
+    }));
   }
   if ((profile.ticker || profile.render) && !profile.typography) {
     steps.push(step('Install ticker smoke browser', 'npx', chromiumInstallArgs(platform)));
@@ -425,6 +428,7 @@ const TAP_NPM_SCRIPTS = new Set([
   'test:pc10-base-proofs',
   'test:pc10-base-proofs:browser',
   'test:site-access:browser',
+  'test:console-notices:browser',
 ]);
 const VITEST_NPM_SCRIPTS = new Set([
   'test:unit',

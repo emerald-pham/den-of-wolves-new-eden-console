@@ -297,6 +297,14 @@ jobs:
           CONSOLE_TEXT_EVIDENCE_DIR: /tmp/pc04-typography/console-large-text
         run: node --test scripts/console-large-text.browser.test.mjs
 
+      # #550's check that the connection-error and airspace notices stack
+      # without overlap; it serves source through Vite and leaves dist alone.
+      - name: Console notices rendered check
+        if: steps.change_scope.outputs.typography == 'true'
+        env:
+          CONSOLE_NOTICES_EVIDENCE_DIR: /tmp/pc04-typography/console-notices
+        run: npm run test:console-notices:browser
+
       # A private repository on GitHub Free has 500 MB of artifact storage and
       # this evidence is 29 to 59 MB a run, so keep it only to debug a failure.
       - name: Upload rendered typography evidence

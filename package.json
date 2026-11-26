@@ -38,6 +38,7 @@
     "test:font-consistency": "vitest run --project unit src/styles/aesthetic.test.ts",
     "test:typography:browser": "node scripts/test-typography-browser.mjs",
     "test:console-text:browser": "npm run build && node --test scripts/console-large-text.browser.test.mjs",
+    "test:console-notices:browser": "node --test scripts/console-notices.browser.test.mjs",
     "test:cycle-briefing:browser": "node scripts/test-cycle-briefing-render.mjs",
     "test:typography:release-gate": "node --test scripts/test-typography-release-gate.mjs",
     "test:render:p591": "node scripts/prompt-591-render.mjs",
