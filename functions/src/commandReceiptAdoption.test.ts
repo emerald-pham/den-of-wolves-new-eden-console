@@ -316,8 +316,8 @@ const STEP_WRITES_STILL_DIRECT: readonly string[] = [
   'declareWolfAttack', 'deliverWolfCultIntelligence',
   'finishWolfCommanderTargetingRerolls', 'jumpShip',
   'passWolfFighterLaunchChoice', 'resolveShipMutiny',
-  'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage', 'rollHummingbirdHarvest',
-  'runMaintenance', 'setEmergencyTimerPaused', 'setWolfAttackWindow',
+  'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage',
+  'setEmergencyTimerPaused', 'setWolfAttackWindow',
   'stageWolfAttackPreparation', 'submitCivilUnrestGrievance',
   'submitWolfHomingBeacon', 'submitWolfIntelligence', 'submitWolfSupplySabotage', 'activateEndeavourEcmDevice',
 ];
