@@ -13661,25 +13661,35 @@ export const rerollHostedShipMaintenance = onCall<{
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const grantRef = db.doc(`sessions/${sessionId}/vipHostMaintenanceGrants/${shipId}/cycles/${expectedCycle}`);
   const benefitRef = db.doc(`sessions/${sessionId}/vipHostMaintenanceBenefits/${shipId}/cycles/${expectedCycle}`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/vipHostMaintenanceAudits/${requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'reroll-hosted-ship-maintenance', sessionId, requestId, actorUid: uid,
     instanceId: instanceId ?? null, expectedRevision: expectedMaintenanceRevision,
     payload: { shipId, expectedCycle, expectedGrantRevision, dieIndex, consoleRoleId: consoleRoleId ?? null },
   };
-  const validateCurrentActorAndCycle = async (tx: Transaction): Promise<MaintenanceAuthority> => {
-    const authority = await requireMaintenanceAuthority(
-      tx, sessionId, shipId, instanceId, consoleRoleId, uid, sessionRef,
-    );
-    const currentTurn = sessionTurn(authority.snapshot.get('currentTurn'));
-    if (authority.snapshot.get('phase') !== 'active' || currentTurn !== expectedCycle) {
-      throw commandError('failed-precondition', 'The hosted maintenance grant belongs to another cycle.', 'stale-revision');
-    }
-    return authority;
+  const receipt = {
+    fingerprint,
+    label: 'hosted maintenance reroll',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: (value: unknown): value is HostedShipMaintenanceRerollResult =>
+      isHostedShipMaintenanceRerollResult(value, sessionId),
   };
-  const validate = async (tx: Transaction, verifiedAuthority?: MaintenanceAuthority) => {
-    const authority = verifiedAuthority ?? await validateCurrentActorAndCycle(tx);
+  /** The declared maintenance admission, then, before the receipt as before, the grant's cycle. */
+  const admission = (tx: Transaction, command: MaintenanceActorCommand) => {
+    const declared = maintenanceAdmission(tx, 'rerollHostedShipMaintenance', command,
+      { sessionId, shipId, instanceId, consoleRoleId }, uid, false);
+    return {
+      ...declared,
+      authorize: async () => {
+        await declared.authorize();
+        if (command.snapshot.get('phase') !== 'active' ||
+            sessionTurn(command.snapshot.get('currentTurn')) !== expectedCycle) {
+          throw commandError('failed-precondition', 'The hosted maintenance grant belongs to another cycle.', 'stale-revision');
+        }
+      },
+    };
+  };
+  const validate = async (tx: Transaction, authority: MaintenanceAuthority) => {
     const session = authority.snapshot;
     requireActionPhase(session, 'maintenance', authority.player.get('role') === 'gm' ? 'facilitator' : 'player');
     const currentTurn = sessionTurn(session.get('currentTurn'));
@@ -13707,14 +13717,13 @@ export const rerollHostedShipMaintenance = onCall<{
     }
     return { authority, cycle, unrest, grantValue };
   };
+  // An exact retry replays before the die is rolled; a new reroll's window,
+  // maintenance revision and grant are checked before it is drawn.
   const preflight = await db.runTransaction(async (tx) => {
-    const authority = await validateCurrentActorAndCycle(tx);
-    const prior = await tx.get(receiptRef);
-    const replay = replayBoundCommand(prior, fingerprint,
-      (value): value is HostedShipMaintenanceRerollResult => isHostedShipMaintenanceRerollResult(value, sessionId),
-      'hosted maintenance reroll');
-    if (replay) return { replay: { ...replay, status: 'replayed' as const } };
-    await validate(tx, authority);
+    const command = await readMaintenanceCommand(tx, sessionId, uid, instanceId);
+    const replay = await replayCommandReceipt(tx, db, { ...receipt, admission: admission(tx, command) });
+    if (replay) return { replay: { ...replay.reply, status: 'replayed' as const } };
+    await validate(tx, command);
     return { replay: undefined };
   });
   if (preflight.replay) return preflight.replay;
@@ -13722,23 +13731,13 @@ export const rerollHostedShipMaintenance = onCall<{
   return db.runTransaction(async (tx) => {
     const command = await readMaintenanceCommand(tx, sessionId, uid, instanceId);
     const authority: MaintenanceAuthority = command;
-    const declared = maintenanceAdmission(tx, 'rerollHostedShipMaintenance', command,
-      { sessionId, shipId, instanceId, consoleRoleId }, uid, false);
     const currentCycleRecord = () => {
       const cycles = isRecord(command.snapshot.get('maintenanceCycles')) ? command.snapshot.get('maintenanceCycles') : {};
       return parseMaintenanceCycle(cycles[shipId]);
     };
     const { outcome, reply } = await runCommandReceipt<HostedShipMaintenanceRerollResult>(tx, db, {
       admission: {
-        ...declared,
-        // Before the receipt, as before: the maintenance authority, then the grant's cycle.
-        authorize: async () => {
-          await declared.authorize();
-          if (command.snapshot.get('phase') !== 'active' ||
-              sessionTurn(command.snapshot.get('currentTurn')) !== expectedCycle) {
-            throw commandError('failed-precondition', 'The hosted maintenance grant belongs to another cycle.', 'stale-revision');
-          }
-        },
+        ...admission(tx, command),
         preconditions: () => requireActionPhase(
           command.snapshot, 'maintenance', command.player.get('role') === 'gm' ? 'facilitator' : 'player',
         ),
@@ -13750,10 +13749,7 @@ export const rerollHostedShipMaintenance = onCall<{
           },
         },
       },
-      fingerprint,
-      label: 'hosted maintenance reroll',
-      createdAt: FieldValue.serverTimestamp(),
-      isReply: (value): value is HostedShipMaintenanceRerollResult => isHostedShipMaintenanceRerollResult(value, sessionId),
+      ...receipt,
       step: async (): Promise<CommandStepResult<HostedShipMaintenanceRerollResult>> => {
         const current = await validate(tx, authority);
         if (!current.cycle.unrestRolls) throw commandError('failed-precondition', 'The unrest dice are unavailable.', 'conflict');
@@ -43702,29 +43698,6 @@ type MaintenanceAuthority = Readonly<{
   snapshot: DocumentSnapshot;
 }>;
 
-async function requireMaintenanceAuthority(
-  tx: Transaction,
-  sessionId: string,
-  shipId: string,
-  instanceId: string | undefined,
-  consoleRoleId: string | undefined,
-  uid: string,
-  sessionRef: DocumentReference,
-  allowMutinyResolution = false,
-): Promise<MaintenanceAuthority> {
-  const [player, snapshot] = await Promise.all([
-    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-    tx.get(sessionRef),
-  ]);
-  if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-    throw new HttpsError('permission-denied', MAINTENANCE_OFFICER_REQUIRED);
-  }
-  if (!snapshot.exists) throw new HttpsError('not-found', 'No such session.');
-  await requireMaintenanceRoleAuthority(tx, sessionId, shipId, instanceId, consoleRoleId, uid,
-    { player, snapshot }, allowMutinyResolution, false);
-  return { player, snapshot };
-}
-
 const MAINTENANCE_OFFICER_REQUIRED = 'An active ship officer or GM is required.';
 
 /**
@@ -43801,7 +43774,7 @@ function isMaintenanceJointEngineer(player: DocumentSnapshot, shipId: string, sn
 
 /**
  * A ship's maintenance console holder for the actor module: exactly the
- * players requireMaintenanceAuthority can admit, a role aboard the ship, a
+ * players the maintenance authority admits, a role aboard the ship, a
  * Joint Engineering role for it or the Dione VIP Host replacement. Which role
  * rules then apply stays with the maintenance authority.
  */
@@ -43813,7 +43786,7 @@ function maintenanceConsoleHolderUid(
     isMaintenanceJointEngineer(player, shipId, snapshot) ? uid : undefined;
 }
 
-/** Maintenance refusals keep the wording requireMaintenanceAuthority always gave. */
+/** Maintenance refusals keep the wording the maintenance authority always gave. */
 const MAINTENANCE_DENIAL_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = {
   ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
     .map((denial) => [denial, MAINTENANCE_OFFICER_REQUIRED])),
@@ -43838,11 +43811,11 @@ async function readMaintenanceCommand(
 /**
  * The admission a maintenance action declares: the maintenance console holder
  * or a verified facilitator, then the maintenance authority for an admitted
- * caller (requireMaintenanceAuthority's actor-admitted variant).
+ * caller (requireMaintenanceRoleAuthority's actor-admitted variant).
  */
 function maintenanceAdmission(
   tx: Transaction,
-  action: 'drawVipCard' | 'rerollVipUnrest' | 'rerollHostedShipMaintenance',
+  action: 'drawVipCard' | 'rerollVipUnrest' | 'rerollHostedShipMaintenance' | 'runMaintenance',
   command: MaintenanceActorCommand,
   request: Readonly<{ sessionId: string; shipId: string; instanceId?: string; consoleRoleId?: string }>,
   uid: string,
@@ -43861,31 +43834,46 @@ function maintenanceAdmission(
   };
 }
 
-function maintenanceReceiptReply(
-  prior: DocumentSnapshot,
-  fingerprint: MaintenanceRequestFingerprint,
+/**
+ * A maintenance command's own receipt, `maintenanceRequests/{requestId}`, which
+ * keeps its reply under `reply` with its own fingerprint and the session, ship
+ * and actor it was bound to beside it. Any reuse that is not this exact
+ * command, a different actor included, is refused as a collision, as before.
+ */
+function maintenanceReceipt(
+  data: MaintenanceCommand,
   uid: string,
-  sessionId: string,
-  shipId: string,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  if (
-    prior.get('sessionId') !== sessionId ||
-    prior.get('shipId') !== shipId ||
-    prior.get('actorUid') !== uid ||
-    !sameMaintenanceRequestFingerprint(prior.get('fingerprint'), fingerprint)
-  ) {
-    throw commandError('failed-precondition', 'This request id was already used for a different maintenance command or actor.', 'conflict');
-  }
-  const storedReply = prior.get('reply');
-  if (typeof storedReply !== 'object' || storedReply === null || Array.isArray(storedReply)) {
-    throw commandError('failed-precondition', 'This maintenance request has no replayable result.', 'conflict');
-  }
-  const reply = storedReply as Record<string, unknown>;
-  if (!isVesselActionResult(reply)) {
-    throw commandError('failed-precondition', 'This maintenance request has no complete replayable vessel envelope.', 'conflict');
-  }
-  return reply.status === 'stale' ? reply : { ...reply, status: 'replayed' };
+  fingerprint: MaintenanceRequestFingerprint,
+  record: (reply: Record<string, unknown>) => Record<string, unknown>,
+) {
+  const command: CommandFingerprint = {
+    action: 'maintenance', sessionId: data.sessionId, requestId: data.requestId, actorUid: uid,
+    instanceId: data.instanceId ?? null, expectedRevision: data.expectedRevision,
+    payload: { shipId: data.shipId, action: data.action },
+  };
+  return {
+    fingerprint: command,
+    storedFingerprint: {
+      value: fingerprint,
+      disposition: (stored: unknown) => sameMaintenanceRequestFingerprint(stored, fingerprint)
+        ? { kind: 'replay' } as const : { kind: 'collision' } as const,
+    },
+    receiptPath: `sessions/${data.sessionId}/maintenanceRequests/${data.requestId}`,
+    resultField: 'reply' as const,
+    label: 'maintenance',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isVesselActionResult,
+    replayed: (stored: Record<string, unknown>) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+    receiptFields: {
+      record,
+      replay: (stored: Readonly<{ get(field: string): unknown }>) => {
+        if (stored.get('sessionId') !== data.sessionId || stored.get('shipId') !== data.shipId ||
+            stored.get('actorUid') !== uid) {
+          throw commandError('failed-precondition', 'This request id was already used for a different maintenance command or actor.', 'conflict');
+        }
+      },
+    },
+  };
 }
 
 /** One atomic, revision-checked maintenance action. Dice are never supplied by a client. */
@@ -43946,19 +43934,18 @@ export const runMaintenance = onCall<{
   const fingerprint = maintenanceRequestFingerprint(data, uid);
   const eventId = `maintenance-${data.requestId}`;
   const ref = db.doc(`sessions/${data.sessionId}`);
-  const requestRef = db.doc(`sessions/${data.sessionId}/maintenanceRequests/${data.requestId}`);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/${eventId}`);
   // Validate authority and replay before capturing server inputs. A replay must
   // not consume a new clock value or random draw, even if mutable game state
   // has since moved on.
-  const preflightReply = await db.runTransaction(async tx => {
-    await requireMaintenanceAuthority(
-      tx, data.sessionId, data.shipId, data.instanceId, data.consoleRoleId, uid, ref,
-    );
-    const prior = await tx.get(requestRef);
-    return maintenanceReceiptReply(prior, fingerprint, uid, data.sessionId, data.shipId) ?? null;
+  const preflight = await db.runTransaction(async tx => {
+    const command = await readMaintenanceCommand(tx, data.sessionId, uid, data.instanceId);
+    return replayCommandReceipt(tx, db, {
+      ...maintenanceReceipt(data, uid, fingerprint, () => ({})),
+      admission: maintenanceAdmission(tx, 'runMaintenance', command, data, uid, false),
+    });
   });
-  if (preflightReply) return preflightReply;
+  if (preflight) return preflight.reply;
   await enforceExpensiveCallableRateLimit(db, {
     callableName: 'runMaintenance', sessionId: data.sessionId, uid,
   });
@@ -43973,342 +43960,332 @@ export const runMaintenance = onCall<{
   const stableRolls = randomStep ? [randomInt(1, 7), randomInt(1, 7)] : [0, 0];
 
   return db.runTransaction(async tx => {
-    const { player, snapshot } = await requireMaintenanceAuthority(
-      tx, data.sessionId, data.shipId, data.instanceId, data.consoleRoleId, uid, ref,
-    );
-    const prior = await tx.get(requestRef);
-    const replay = maintenanceReceiptReply(prior, fingerprint, uid, data.sessionId, data.shipId);
-    if (replay) return replay;
-    requireTurnOneForGameplay(snapshot);
-    requireActionPhase(snapshot, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
-
-    if ((data.shipId === 'dione' && snapshot.get('dioneEnabled') === false) ||
-        (data.shipId === 'capybara' && snapshot.get('capybaraEnabled') === false) ||
-        snapshot.get('phase') === 'closed') {
-      throw commandError(
-        'failed-precondition',
-        'This ship is unavailable.',
-        snapshot.get('phase') === 'closed' ? 'terminal-session' : 'conflict',
-      );
-    }
+    const command = await readMaintenanceCommand(tx, data.sessionId, uid, data.instanceId);
+    const { player, snapshot } = command;
     const current = (snapshot.get('maintenanceCycles') ?? {}) as Record<string, MaintenanceCycle>;
     const currentTurn = sessionTurn(snapshot.get('currentTurn'));
     const currentCycle = current[data.shipId] ?? emptyMaintenanceCycle();
-    if (currentCycle.revision !== data.expectedRevision) {
-      const reply = {
-        status: 'stale' as const,
-        requestId: data.requestId,
-        sessionId: data.sessionId,
-        shipId: data.shipId,
-        action: data.action,
-        expectedRevision: data.expectedRevision,
-        currentRevision: currentCycle.revision,
-        ...vesselActionEnvelope(snapshot, player, uid, data.shipId, currentCycle.revision,
-          data.requestId, 'maintenance'),
-      };
-      tx.set(requestRef, {
+    let damageDrawId: string | undefined;
+    const { reply: committedReply } = await runCommandReceipt(tx, db, {
+      // Every stored receipt, stale or committed, records the server inputs fixed above.
+      ...maintenanceReceipt(data, uid, fingerprint, (stored) => ({
         ...fingerprint,
         requestId: data.requestId,
         sessionId: data.sessionId,
         shipId: data.shipId,
         actorUid: uid,
         expectedRevision: data.expectedRevision,
-        currentRevision: currentCycle.revision,
+        ...(stored.status === 'stale'
+          ? { currentRevision: currentCycle.revision }
+          : { committedRevision: stored.committedRevision }),
         turn: currentTurn,
         phase: 'active',
         serverTime: stableOccurredAt,
         serverEntropy: randomStep ? stableEntropy : null,
         serverRolls: randomStep ? stableRolls : null,
         eventId,
-        fingerprint,
-        reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      return reply;
-    }
-    const storedNavigation = data.action === 'begin'
-      ? await tx.get(navigationStateRef(data.sessionId))
-      : undefined;
-    const environmentalAuthority = storedNavigation
-      ? maintenanceHazardAuthority(storedNavigation, snapshot, data.shipId, stableRolls[0]!)
-      : undefined;
-    const environmentalHazard = environmentalAuthority?.hazard;
-    const environmentalHistoryAuthority = environmentalHazard && environmentalAuthority
-      ? await (async () => {
-          const [players, groups] = await Promise.all([
-            tx.get(db.collection(`sessions/${data.sessionId}/players`)),
-            tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)),
-          ]);
-          const fleetGroups = movementPursuitFleetGroups(
-            environmentalAuthority.activeVesselIds,
-            groups,
-            players,
-          );
-          const storedPursuitGroupIds = Object.keys(
-            environmentalAuthority.navigation.pursuitGroups,
-          ).sort();
-          const fleetGroupIds = fleetGroups.map((group) => group.id).sort();
-          if (!isDeepStrictEqual(storedPursuitGroupIds, fleetGroupIds)) {
+        ...(damageDrawId === undefined ? {} : { damageDrawId }),
+      })),
+      admission: {
+        ...maintenanceAdmission(tx, 'runMaintenance', command, data, uid, false),
+        preconditions: () => {
+          requireTurnOneForGameplay(snapshot);
+          requireActionPhase(snapshot, 'maintenance', player.get('role') === 'gm' ? 'facilitator' : 'player');
+          if ((data.shipId === 'dione' && snapshot.get('dioneEnabled') === false) ||
+              (data.shipId === 'capybara' && snapshot.get('capybaraEnabled') === false) ||
+              snapshot.get('phase') === 'closed') {
             throw commandError(
               'failed-precondition',
-              'The protected pursuit authority does not match the current fleet groups.',
-              'malformed-input',
+              'This ship is unavailable.',
+              snapshot.get('phase') === 'closed' ? 'terminal-session' : 'conflict',
             );
           }
-          return {
-            players: players.docs ?? [],
-            fleetGroups,
-            fleetGroupSnapshots: groups.docs ?? [],
-            currentNavigation: environmentalAuthority.navigation,
-            revision: environmentalAuthority.revision,
-            chart: environmentalAuthority.chart,
-            sessionSnapshot: snapshot,
-            navigationSnapshot: environmentalAuthority.navigationSnapshot,
-          };
-        })()
-      : undefined;
-    const population = populationForShip(data.shipId, snapshot.get('shipSurvivors'))!;
-    const unrest = shipUnrest(snapshot.get('shipUnrest'))[data.shipId]!;
-    const currentDamage = shipDamage(snapshot.get('shipDamage'))[data.shipId] ?? {
-      damagedSystemIds: [], destroyed: false,
-    };
-    const unrestAlerts = { ...(snapshot.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
-    const populationAlerts = { ...(snapshot.get('populationAlerts') ?? {}) } as Record<string, StoredPopulationAlert>;
-    if (unrestAlerts[data.shipId] || populationAlerts[data.shipId]) {
-      throw commandError('failed-precondition', 'A GM must acknowledge the ship alert first.', 'invalid-phase');
-    }
-    const serverTime = stableOccurredAt;
-    const activeRoleIds = sessionActiveRoleIds(snapshot);
-    const rawDockings = snapshot.get('shuttleDockings');
-    if (data.action === 'bays') {
-      const activeVesselIds = snapshot.get('activeVesselIds');
-      if (!Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
-          activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-          new Set(activeVesselIds).size !== activeVesselIds.length ||
-          !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
-          !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings)) {
-        throw commandError(
-          'failed-precondition',
-          'The authoritative shuttle docking manifest is unavailable.',
-          'conflict',
+        },
+        revision: {
+          current: currentCycle.revision,
+          stale: () => ({
+            status: 'stale' as const,
+            requestId: data.requestId,
+            sessionId: data.sessionId,
+            shipId: data.shipId,
+            action: data.action,
+            expectedRevision: data.expectedRevision,
+            currentRevision: currentCycle.revision,
+            ...vesselActionEnvelope(snapshot, player, uid, data.shipId, currentCycle.revision,
+              data.requestId, 'maintenance'),
+          }),
+        },
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+      const storedNavigation = data.action === 'begin'
+        ? await tx.get(navigationStateRef(data.sessionId))
+        : undefined;
+      const environmentalAuthority = storedNavigation
+        ? maintenanceHazardAuthority(storedNavigation, snapshot, data.shipId, stableRolls[0]!)
+        : undefined;
+      const environmentalHazard = environmentalAuthority?.hazard;
+      const environmentalHistoryAuthority = environmentalHazard && environmentalAuthority
+        ? await (async () => {
+            const [players, groups] = await Promise.all([
+              tx.get(db.collection(`sessions/${data.sessionId}/players`)),
+              tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)),
+            ]);
+            const fleetGroups = movementPursuitFleetGroups(
+              environmentalAuthority.activeVesselIds,
+              groups,
+              players,
+            );
+            const storedPursuitGroupIds = Object.keys(
+              environmentalAuthority.navigation.pursuitGroups,
+            ).sort();
+            const fleetGroupIds = fleetGroups.map((group) => group.id).sort();
+            if (!isDeepStrictEqual(storedPursuitGroupIds, fleetGroupIds)) {
+              throw commandError(
+                'failed-precondition',
+                'The protected pursuit authority does not match the current fleet groups.',
+                'malformed-input',
+              );
+            }
+            return {
+              players: players.docs ?? [],
+              fleetGroups,
+              fleetGroupSnapshots: groups.docs ?? [],
+              currentNavigation: environmentalAuthority.navigation,
+              revision: environmentalAuthority.revision,
+              chart: environmentalAuthority.chart,
+              sessionSnapshot: snapshot,
+              navigationSnapshot: environmentalAuthority.navigationSnapshot,
+            };
+          })()
+        : undefined;
+      const population = populationForShip(data.shipId, snapshot.get('shipSurvivors'))!;
+      const unrest = shipUnrest(snapshot.get('shipUnrest'))[data.shipId]!;
+      const currentDamage = shipDamage(snapshot.get('shipDamage'))[data.shipId] ?? {
+        damagedSystemIds: [], destroyed: false,
+      };
+      const unrestAlerts = { ...(snapshot.get('unrestAlerts') ?? {}) } as Record<string, StoredUnrestAlert>;
+      const populationAlerts = { ...(snapshot.get('populationAlerts') ?? {}) } as Record<string, StoredPopulationAlert>;
+      if (unrestAlerts[data.shipId] || populationAlerts[data.shipId]) {
+        throw commandError('failed-precondition', 'A GM must acknowledge the ship alert first.', 'invalid-phase');
+      }
+      const serverTime = stableOccurredAt;
+      const activeRoleIds = sessionActiveRoleIds(snapshot);
+      const rawDockings = snapshot.get('shuttleDockings');
+      if (data.action === 'bays') {
+        const activeVesselIds = snapshot.get('activeVesselIds');
+        if (!Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
+            activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+            new Set(activeVesselIds).size !== activeVesselIds.length ||
+            !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
+            !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings)) {
+          throw commandError(
+            'failed-precondition',
+            'The authoritative shuttle docking manifest is unavailable.',
+            'conflict',
+          );
+        }
+      }
+      let result: ReturnType<typeof advanceMaintenance>;
+      try {
+        result = advanceMaintenance({
+          ...data, cycle: currentCycle, currentTurn,
+          resources: shipResources(snapshot.get('shipResources'))[data.shipId]!,
+          damage: currentDamage,
+          unrest, population, dockings: rawDockings ?? [],
+          cargo: sanitizeShuttleCargo(snapshot.get('shuttleCargo'), activeRoleIds),
+          fuelled: snapshot.get('shuttleFuelled') ?? {},
+          upgraded: (snapshot.get('shipUpgrades') ?? {})[data.shipId] ?? [], rolls: stableRolls,
+          entropy: stableEntropy, now: serverTime, damageDrawId: eventId, environmentalHazard,
+        });
+      } catch (cause) {
+        if (cause instanceof CapybaraDamageDeckExhaustedError) {
+          throw new HttpsError('failed-precondition', cause.message, {
+            commandError: 'conflict', reason: 'capybara-damage-deck-exhausted',
+          });
+        }
+        throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Maintenance failed.', 'conflict');
+      }
+      result = { ...result, cargo: sanitizeShuttleCargo(result.cargo, activeRoleIds) };
+      let catastropheEventExists = false;
+      if (result.damageDraw?.destroyed && currentDamage.destroyed) {
+        catastropheEventExists = (await tx.get(
+          db.doc(`sessions/${data.sessionId}/damageDraws/${destructionTransition(data.shipId, true, false).eventId}`),
+        )).exists;
+      }
+      const destruction = result.damageDraw?.destroyed
+        ? destructionTransition(data.shipId, currentDamage.destroyed, catastropheEventExists)
+        : undefined;
+      if (destruction && result.cycle.damageDrawId !== destruction.eventId) {
+        result = { ...result, cycle: { ...result.cycle, damageDrawId: destruction.eventId } };
+      }
+      const affectedPlayers = destruction && !currentDamage.destroyed
+        ? await tx.get(db.collection(`sessions/${data.sessionId}/players`))
+        : undefined;
+      const retainedShuttleTransition = destruction && !currentDamage.destroyed
+        ? retainedShuttleTransitionForDestruction(
+          snapshot,
+          affectedPlayers?.docs ?? [],
+          data.shipId,
+          serverTime,
+        )
+        : undefined;
+      const populationThreshold = result.population !== population && populationTrackForShip(data.shipId)?.thresholds.includes(result.population);
+      if ((unrest < 8 && result.unrest >= 8) || populationThreshold) {
+        const instances = await tx.get(db.collection(`sessions/${data.sessionId}/gmInstances`));
+        const targetGmInstanceIds = instances.docs.map(instance => instance.id);
+        if (targetGmInstanceIds.length) {
+          const alert = { shipId: data.shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[data.shipId] ?? data.shipId, targetGmInstanceIds, createdAt: serverTime };
+          if (unrest < 8 && result.unrest >= 8) unrestAlerts[data.shipId] = alert;
+          if (populationThreshold) populationAlerts[data.shipId] = { ...alert, population: result.population };
+        }
+      }
+      const undoRef = db.doc(`sessions/${data.sessionId}/maintenanceUndo/${data.shipId}`);
+      const undo = await tx.get(undoRef);
+      const patch = {
+        [`maintenanceCycles.${data.shipId}`]: result.cycle,
+        [`shipResources.${data.shipId}`]: result.resources,
+        [`shipDamage.${data.shipId}`]: result.damage,
+        [`shipUnrest.${data.shipId}`]: result.unrest,
+        [`shipSurvivors.${data.shipId}`]: result.population,
+        ...shipMutinyTransitionPatch(snapshot, data.shipId,
+          unrest, result.unrest, serverTime),
+        shuttleCargo: result.cargo, shuttleFuelled: result.fuelled,
+        unrestAlerts, populationAlerts,
+        ...(retainedShuttleTransition ? {
+          shuttleDockings: retainedShuttleTransition.dockings,
+          shuttleControl: retainedShuttleTransition.control,
+          retainedShuttles: retainedShuttleTransition.retained,
+        } : {}),
+      };
+      const terminalPatch = destruction && !currentDamage.destroyed
+        ? totalFleetLossTerminalPatch(data.sessionId, snapshot, data.shipId, result.damage, serverTime)
+        : {};
+      const entries = data.action === 'begin' ? [] : (undo.get('entries') ?? []) as Array<{ fields: MaintenanceUndoField[] }>;
+      const immutableFields = result.damageDraw ? [
+        `shipDamage.${data.shipId}`,
+        `shipSurvivors.${data.shipId}`,
+        `shipUnrest.${data.shipId}`,
+        'unrestAlerts',
+        'populationAlerts',
+        ...(retainedShuttleTransition
+          ? ['shuttleDockings', 'shuttleControl', 'retainedShuttles'] as const
+          : []),
+      ] : [];
+      entries.push({ fields: captureMaintenanceUndo(field => snapshot.get(field), patch, immutableFields) });
+      if (destruction && !currentDamage.destroyed) {
+        markPlayersForShipEscape(
+          tx,
+          affectedPlayers?.docs ?? [],
+          data.shipId,
+          destruction.eventId,
+          result.cycle.revision,
+        );
+        for (const shuttleId of retainedShuttleTransition?.retainedShuttleIds ?? []) {
+          tx.delete(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${shuttleId}`));
+          tx.delete(db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${shuttleId}`));
+        }
+      }
+      const actorRoleId = typeof player.get('activeConsoleRoleId') === 'string'
+        ? player.get('activeConsoleRoleId') as string : null;
+      const reply = {
+        ...result.cycle,
+        status: 'committed' as const,
+        requestId: data.requestId,
+        sessionId: data.sessionId,
+        shipId: data.shipId,
+        action: data.action,
+        expectedRevision: data.expectedRevision,
+        committedRevision: result.cycle.revision,
+        currentTurn,
+        serverTime,
+        cycle: result.cycle,
+        result: {
+          resources: result.resources, damage: result.damage, unrest: result.unrest,
+          population: result.population, cargo: result.cargo, fuelled: result.fuelled,
+        },
+        ...vesselActionEnvelope(snapshot, player, uid, data.shipId, result.cycle.revision,
+          data.requestId, 'maintenance'),
+      };
+      tx.set(undoRef, { turn: currentTurn, entries });
+      tx.update(ref, { ...patch, ...terminalPatch, updatedAt: FieldValue.serverTimestamp() });
+      if (result.population !== population) {
+        writePressLogEvent(tx, data.sessionId, buildSurvivorChangePressLogEntry({
+          sourceId: `maintenance:${data.requestId}`,
+          cause: 'ship-maintenance',
+          vesselId: data.shipId,
+          cycle: currentTurn,
+          recordedAt: serverTime,
+          fromPopulation: population,
+          toPopulation: result.population,
+        }));
+      }
+      if (environmentalHazard && environmentalHistoryAuthority) {
+        const nextNavigation = {
+          ...environmentalHistoryAuthority.currentNavigation,
+          systemHistory: recordSystemHazard(
+            environmentalHistoryAuthority.currentNavigation.systemHistory,
+            data.shipId,
+            environmentalHazard.coordinate,
+            { id: eventId, occurredAt: serverTime },
+          ),
+        };
+        const nextNavigationRevision = environmentalHistoryAuthority.revision + 1;
+        tx.set(navigationStateRef(data.sessionId), {
+          ...navigationProjectionFields(nextNavigation),
+          revision: nextNavigationRevision,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        publishDiscoveryProjections(
+          tx,
+          data.sessionId,
+          environmentalHistoryAuthority.players,
+          nextNavigation,
+          nextNavigationRevision,
+          environmentalHistoryAuthority.chart,
+          environmentalHistoryAuthority.fleetGroups,
+          false,
+          {
+            sessionSnapshot: environmentalHistoryAuthority.sessionSnapshot,
+            navigationSnapshot: environmentalHistoryAuthority.navigationSnapshot,
+            fleetGroupSnapshots: environmentalHistoryAuthority.fleetGroupSnapshots,
+          },
         );
       }
-    }
-    let result: ReturnType<typeof advanceMaintenance>;
-    try {
-      result = advanceMaintenance({
-        ...data, cycle: currentCycle, currentTurn,
-        resources: shipResources(snapshot.get('shipResources'))[data.shipId]!,
-        damage: currentDamage,
-        unrest, population, dockings: rawDockings ?? [],
-        cargo: sanitizeShuttleCargo(snapshot.get('shuttleCargo'), activeRoleIds),
-        fuelled: snapshot.get('shuttleFuelled') ?? {},
-        upgraded: (snapshot.get('shipUpgrades') ?? {})[data.shipId] ?? [], rolls: stableRolls,
-        entropy: stableEntropy, now: serverTime, damageDrawId: eventId, environmentalHazard,
-      });
-    } catch (cause) {
-      if (cause instanceof CapybaraDamageDeckExhaustedError) {
-        throw new HttpsError('failed-precondition', cause.message, {
-          commandError: 'conflict', reason: 'capybara-damage-deck-exhausted',
-        });
-      }
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Maintenance failed.', 'conflict');
-    }
-    result = { ...result, cargo: sanitizeShuttleCargo(result.cargo, activeRoleIds) };
-    let catastropheEventExists = false;
-    if (result.damageDraw?.destroyed && currentDamage.destroyed) {
-      catastropheEventExists = (await tx.get(
-        db.doc(`sessions/${data.sessionId}/damageDraws/${destructionTransition(data.shipId, true, false).eventId}`),
-      )).exists;
-    }
-    const destruction = result.damageDraw?.destroyed
-      ? destructionTransition(data.shipId, currentDamage.destroyed, catastropheEventExists)
-      : undefined;
-    if (destruction && result.cycle.damageDrawId !== destruction.eventId) {
-      result = { ...result, cycle: { ...result.cycle, damageDrawId: destruction.eventId } };
-    }
-    const affectedPlayers = destruction && !currentDamage.destroyed
-      ? await tx.get(db.collection(`sessions/${data.sessionId}/players`))
-      : undefined;
-    const retainedShuttleTransition = destruction && !currentDamage.destroyed
-      ? retainedShuttleTransitionForDestruction(
-        snapshot,
-        affectedPlayers?.docs ?? [],
-        data.shipId,
-        serverTime,
-      )
-      : undefined;
-    const populationThreshold = result.population !== population && populationTrackForShip(data.shipId)?.thresholds.includes(result.population);
-    if ((unrest < 8 && result.unrest >= 8) || populationThreshold) {
-      const instances = await tx.get(db.collection(`sessions/${data.sessionId}/gmInstances`));
-      const targetGmInstanceIds = instances.docs.map(instance => instance.id);
-      if (targetGmInstanceIds.length) {
-        const alert = { shipId: data.shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[data.shipId] ?? data.shipId, targetGmInstanceIds, createdAt: serverTime };
-        if (unrest < 8 && result.unrest >= 8) unrestAlerts[data.shipId] = alert;
-        if (populationThreshold) populationAlerts[data.shipId] = { ...alert, population: result.population };
-      }
-    }
-    const undoRef = db.doc(`sessions/${data.sessionId}/maintenanceUndo/${data.shipId}`);
-    const undo = await tx.get(undoRef);
-    const patch = {
-      [`maintenanceCycles.${data.shipId}`]: result.cycle,
-      [`shipResources.${data.shipId}`]: result.resources,
-      [`shipDamage.${data.shipId}`]: result.damage,
-      [`shipUnrest.${data.shipId}`]: result.unrest,
-      [`shipSurvivors.${data.shipId}`]: result.population,
-      ...shipMutinyTransitionPatch(snapshot, data.shipId,
-        unrest, result.unrest, serverTime),
-      shuttleCargo: result.cargo, shuttleFuelled: result.fuelled,
-      unrestAlerts, populationAlerts,
-      ...(retainedShuttleTransition ? {
-        shuttleDockings: retainedShuttleTransition.dockings,
-        shuttleControl: retainedShuttleTransition.control,
-        retainedShuttles: retainedShuttleTransition.retained,
-      } : {}),
-    };
-    const terminalPatch = destruction && !currentDamage.destroyed
-      ? totalFleetLossTerminalPatch(data.sessionId, snapshot, data.shipId, result.damage, serverTime)
-      : {};
-    const entries = data.action === 'begin' ? [] : (undo.get('entries') ?? []) as Array<{ fields: MaintenanceUndoField[] }>;
-    const immutableFields = result.damageDraw ? [
-      `shipDamage.${data.shipId}`,
-      `shipSurvivors.${data.shipId}`,
-      `shipUnrest.${data.shipId}`,
-      'unrestAlerts',
-      'populationAlerts',
-      ...(retainedShuttleTransition
-        ? ['shuttleDockings', 'shuttleControl', 'retainedShuttles'] as const
-        : []),
-    ] : [];
-    entries.push({ fields: captureMaintenanceUndo(field => snapshot.get(field), patch, immutableFields) });
-    if (destruction && !currentDamage.destroyed) {
-      markPlayersForShipEscape(
-        tx,
-        affectedPlayers?.docs ?? [],
-        data.shipId,
-        destruction.eventId,
-        result.cycle.revision,
-      );
-      for (const shuttleId of retainedShuttleTransition?.retainedShuttleIds ?? []) {
-        tx.delete(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${shuttleId}`));
-        tx.delete(db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${shuttleId}`));
-      }
-    }
-    const actorRoleId = typeof player.get('activeConsoleRoleId') === 'string'
-      ? player.get('activeConsoleRoleId') as string : null;
-    const reply = {
-      ...result.cycle,
-      status: 'committed' as const,
-      requestId: data.requestId,
-      sessionId: data.sessionId,
-      shipId: data.shipId,
-      action: data.action,
-      expectedRevision: data.expectedRevision,
-      committedRevision: result.cycle.revision,
-      currentTurn,
-      serverTime,
-      cycle: result.cycle,
-      result: {
-        resources: result.resources, damage: result.damage, unrest: result.unrest,
-        population: result.population, cargo: result.cargo, fuelled: result.fuelled,
-      },
-      ...vesselActionEnvelope(snapshot, player, uid, data.shipId, result.cycle.revision,
-        data.requestId, 'maintenance'),
-    };
-    tx.set(undoRef, { turn: currentTurn, entries });
-    tx.update(ref, { ...patch, ...terminalPatch, updatedAt: FieldValue.serverTimestamp() });
-    if (result.population !== population) {
-      writePressLogEvent(tx, data.sessionId, buildSurvivorChangePressLogEntry({
-        sourceId: `maintenance:${data.requestId}`,
-        cause: 'ship-maintenance',
-        vesselId: data.shipId,
-        cycle: currentTurn,
-        recordedAt: serverTime,
-        fromPopulation: population,
-        toPopulation: result.population,
+      tx.set(eventRef, buildPrivacySafeEventRecord({
+        type: 'maintenance',
+        envelope: buildAuthoritativeEventEnvelope({
+          sessionId: data.sessionId, actorUid: uid, actorRoleId, turn: currentTurn,
+          phase: 'active', type: 'maintenance', requestId: data.requestId,
+          revision: result.cycle.revision, serverTime, visibility: EventVisibility.Member,
+        }),
+        payload: projectMaintenanceEvent({
+          shipId: data.shipId,
+          shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[data.shipId] ?? data.shipId,
+          action: data.action,
+          results: result.cycle.results,
+        }),
+        createdAt: FieldValue.serverTimestamp(),
       }));
-    }
-    if (environmentalHazard && environmentalHistoryAuthority) {
-      const nextNavigation = {
-        ...environmentalHistoryAuthority.currentNavigation,
-        systemHistory: recordSystemHazard(
-          environmentalHistoryAuthority.currentNavigation.systemHistory,
-          data.shipId,
-          environmentalHazard.coordinate,
-          { id: eventId, occurredAt: serverTime },
-        ),
-      };
-      const nextNavigationRevision = environmentalHistoryAuthority.revision + 1;
-      tx.set(navigationStateRef(data.sessionId), {
-        ...navigationProjectionFields(nextNavigation),
-        revision: nextNavigationRevision,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      publishDiscoveryProjections(
-        tx,
-        data.sessionId,
-        environmentalHistoryAuthority.players,
-        nextNavigation,
-        nextNavigationRevision,
-        environmentalHistoryAuthority.chart,
-        environmentalHistoryAuthority.fleetGroups,
-        false,
-        {
-          sessionSnapshot: environmentalHistoryAuthority.sessionSnapshot,
-          navigationSnapshot: environmentalHistoryAuthority.navigationSnapshot,
-          fleetGroupSnapshots: environmentalHistoryAuthority.fleetGroupSnapshots,
-        },
-      );
-    }
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'maintenance',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId, turn: currentTurn,
-        phase: 'active', type: 'maintenance', requestId: data.requestId,
-        revision: result.cycle.revision, serverTime, visibility: EventVisibility.Member,
-      }),
-      payload: projectMaintenanceEvent({
-        shipId: data.shipId,
-        shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[data.shipId] ?? data.shipId,
-        action: data.action,
-        results: result.cycle.results,
-      }),
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    if (result.damageDraw) {
-      const draw = result.damageDraw;
-      if (!draw.destroyed || destruction?.createEvent) {
-        const damageDrawEventId = draw.destroyed && destruction ? destruction.eventId : eventId;
-        tx.set(db.doc(`sessions/${data.sessionId}/damageDraws/${damageDrawEventId}`), {
-          shipId: data.shipId, requestId: data.requestId, eventId: damageDrawEventId,
-          createdAt: FieldValue.serverTimestamp(),
-          ...(draw.destroyed ? {
-            type: 'ship-destroyed', podCapacity: destruction?.capacity.podCapacity,
-          } : {
-            type: 'ship-damage', ...draw.card, recycled: draw.recycled,
-          }),
-        });
+      if (result.damageDraw) {
+        const draw = result.damageDraw;
+        if (!draw.destroyed || destruction?.createEvent) {
+          const damageDrawEventId = draw.destroyed && destruction ? destruction.eventId : eventId;
+          tx.set(db.doc(`sessions/${data.sessionId}/damageDraws/${damageDrawEventId}`), {
+            shipId: data.shipId, requestId: data.requestId, eventId: damageDrawEventId,
+            createdAt: FieldValue.serverTimestamp(),
+            ...(draw.destroyed ? {
+              type: 'ship-destroyed', podCapacity: destruction?.capacity.podCapacity,
+            } : {
+              type: 'ship-damage', ...draw.card, recycled: draw.recycled,
+            }),
+          });
+        }
       }
-    }
-    tx.set(requestRef, {
-      ...fingerprint,
-      requestId: data.requestId,
-      sessionId: data.sessionId,
-      shipId: data.shipId,
-      actorUid: uid,
-      expectedRevision: data.expectedRevision,
-      committedRevision: result.cycle.revision,
-      turn: currentTurn,
-      phase: 'active',
-      serverTime,
-      serverEntropy: randomStep ? stableEntropy : null,
-      serverRolls: randomStep ? stableRolls : null,
-      eventId,
-      ...(result.damageDraw ? { damageDrawId: destruction?.eventId ?? eventId } : {}),
-      fingerprint, reply,
-      createdAt: FieldValue.serverTimestamp(),
+        if (result.damageDraw) damageDrawId = destruction?.eventId ?? eventId;
+        return { kind: 'commit', reply, writes: [] };
+      },
     });
-    return reply;
+    return committedReply;
   });
 });
 
@@ -46417,23 +46394,47 @@ function sameMaintenanceRollbackFingerprint(
   return Object.entries(expected).every(([key, item]) => candidate[key] === item);
 }
 
-function maintenanceRollbackReceiptReply(
-  prior: DocumentSnapshot,
-  fingerprint: MaintenanceRollbackFingerprint,
-): Record<string, unknown> | undefined {
-  if (!prior.exists) return undefined;
-  if (!sameMaintenanceRollbackFingerprint(prior.get('fingerprint'), fingerprint)) {
-    throw commandError('failed-precondition', 'This rollback request id was already used for a different payload or actor.', 'conflict');
-  }
-  const storedReply = prior.get('reply');
-  if (typeof storedReply !== 'object' || storedReply === null || Array.isArray(storedReply)) {
-    throw commandError('failed-precondition', 'This rollback request has no replayable result.', 'conflict');
-  }
-  const reply = storedReply as Record<string, unknown>;
-  if (!isVesselActionResult(reply)) {
-    throw commandError('failed-precondition', 'This rollback request has no complete replayable vessel envelope.', 'conflict');
-  }
-  return reply.status === 'stale' ? reply : { ...reply, status: 'replayed' };
+/**
+ * A maintenance rollback's own receipt, `maintenanceRollbackRequests/{requestId}`,
+ * which keeps its reply under `reply` with its own fingerprint and the session,
+ * ship, GM instance and actor beside it. Any reuse that is not this exact
+ * rollback, a different actor included, is refused as a collision, as before.
+ */
+function maintenanceRollbackReceipt(
+  change: ReturnType<typeof requireMaintenanceRollbackRequest>,
+  uid: string,
+  eventId: string,
+) {
+  const fingerprint = maintenanceRollbackFingerprint(change, uid);
+  const command: CommandFingerprint = {
+    action: 'maintenance-rollback', sessionId: change.sessionId, requestId: change.requestId, actorUid: uid,
+    instanceId: change.instanceId, expectedRevision: change.expectedRevision, payload: { shipId: change.shipId },
+  };
+  return {
+    fingerprint: command,
+    storedFingerprint: {
+      value: fingerprint,
+      disposition: (stored: unknown) => sameMaintenanceRollbackFingerprint(stored, fingerprint)
+        ? { kind: 'replay' } as const : { kind: 'collision' } as const,
+    },
+    receiptPath: `sessions/${change.sessionId}/maintenanceRollbackRequests/${change.requestId}`,
+    resultField: 'reply' as const,
+    label: 'maintenance rollback',
+    createdAt: FieldValue.serverTimestamp(),
+    isReply: isVesselActionResult,
+    replayed: (stored: Record<string, unknown>) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+    receiptFields: {
+      record: (reply: Record<string, unknown>) => ({
+        requestId: change.requestId,
+        sessionId: change.sessionId,
+        shipId: change.shipId,
+        instanceId: change.instanceId,
+        actorUid: uid,
+        ...(reply.status === 'stale' ? {} : { eventId }),
+      }),
+      replay: () => undefined,
+    },
+  };
 }
 
 /** Undo only recorded steps whose resulting state has not subsequently changed. */
@@ -46447,98 +46448,86 @@ export const rollbackMaintenance = onCall<{
     throw new HttpsError('invalid-argument', 'Invalid maintenance rollback request.');
   }
   const change = requireMaintenanceRollbackRequest(raw);
-  const fingerprint = maintenanceRollbackFingerprint(change, uid);
   const ref = db.doc(`sessions/${change.sessionId}`);
   const undoRef = db.doc(`sessions/${change.sessionId}/maintenanceUndo/${change.shipId}`);
-  const requestRef = db.doc(`sessions/${change.sessionId}/maintenanceRollbackRequests/${change.requestId}`);
   const eventId = `maintenance-rollback-${change.requestId}`;
   return db.runTransaction(async tx => {
-    const authority = await requireFacilitatorInstance(tx, change.sessionId, uid, change.instanceId);
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, true, true,
-    );
-    const prior = await tx.get(requestRef);
-    const replay = maintenanceRollbackReceiptReply(prior, fingerprint);
-    if (replay) return replay;
-    requireTurnOneForGameplay(authority.session);
-    requireActionPhase(authority.session, 'maintenance', 'facilitator');
-    const undo = await tx.get(undoRef);
-    const cycle = authority.session.get(`maintenanceCycles.${change.shipId}`) as MaintenanceCycle | undefined;
-    const entries = (undo.get('entries') ?? []) as Array<{ fields: MaintenanceUndoField[] }>;
-    const last = entries.at(-1);
-    const currentTurn = sessionTurn(authority.session.get('currentTurn'));
-    if (authority.session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    if (!last || cycle?.revision !== change.expectedRevision || undo.get('turn') !== currentTurn) {
-      const reply = {
-        status: 'stale' as const,
-        requestId: change.requestId,
-        sessionId: change.sessionId,
-        shipId: change.shipId,
-        expectedRevision: change.expectedRevision,
-        currentRevision: cycle?.revision ?? 0,
-        ...vesselActionEnvelope(authority.session, authority.player, uid, change.shipId,
-          cycle?.revision ?? 0, change.requestId, 'maintenance-rollback'),
-      };
-      tx.set(requestRef, {
-        requestId: change.requestId,
-        sessionId: change.sessionId,
-        shipId: change.shipId,
-        instanceId: change.instanceId,
-        actorUid: uid,
-        fingerprint,
-        reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      return reply;
-    }
-    let patch: Record<string, unknown>;
-    try { patch = restoreMaintenanceUndo(last.fields, field => authority.session.get(field), change.shipId, change.expectedRevision); }
-    catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Rollback failed.',
-        'conflict',
-      );
-    }
-    if (Object.prototype.hasOwnProperty.call(patch, 'shuttleCargo')) {
-      patch = {
-        ...patch,
-        shuttleCargo: sanitizeShuttleCargo(patch.shuttleCargo, sessionActiveRoleIds(authority.session)),
-      };
-    }
-    const reply = {
-      status: 'committed' as const,
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
+    const cycle = session.get(`maintenanceCycles.${change.shipId}`) as MaintenanceCycle | undefined;
+    const staleReply = () => ({
+      status: 'stale' as const,
       requestId: change.requestId,
       sessionId: change.sessionId,
       shipId: change.shipId,
       expectedRevision: change.expectedRevision,
-      eventId,
-      ...vesselActionEnvelope(authority.session, authority.player, uid, change.shipId,
-        change.expectedRevision + 1, change.requestId, 'maintenance-rollback'),
-    };
-    tx.update(ref, { ...Object.fromEntries(Object.entries(patch).map(([field, value]) => [field, value === undefined ? FieldValue.delete() : value])), updatedAt: FieldValue.serverTimestamp() });
-    tx.set(undoRef, { turn: undo.get('turn'), entries: entries.slice(0, -1) });
-    tx.set(db.doc(`sessions/${change.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
-      type: 'maintenance-rollback',
-      payload: {
-        requestId: change.requestId, eventId,
-        sessionId: change.sessionId, shipId: change.shipId, actorUid: uid,
-        revision: change.expectedRevision + 1,
+      currentRevision: cycle?.revision ?? 0,
+      ...vesselActionEnvelope(session, player, uid, change.shipId,
+        cycle?.revision ?? 0, change.requestId, 'maintenance-rollback'),
+    });
+    const { reply } = await runCommandReceipt(tx, db, {
+      ...maintenanceRollbackReceipt(change, uid, eventId),
+      admission: {
+        action: 'rollbackMaintenance',
+        actor: facilitatorAdmissionActor(uid, command),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        authorize: () => requireGmShipConsoleWriteGrant(tx, change.sessionId, change.instanceId, uid, change.shipId),
+        preconditions: () => {
+          requireTurnOneForGameplay(session);
+          requireActionPhase(session, 'maintenance', 'facilitator');
+          if (session.get('phase') === 'closed') {
+            throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+          }
+        },
+        // A missing cycle never matches, so it stores the stale reply, as before.
+        revision: { current: cycle?.revision ?? -1, stale: staleReply },
       },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(requestRef, {
-      requestId: change.requestId,
-      sessionId: change.sessionId,
-      shipId: change.shipId,
-      instanceId: change.instanceId,
-      actorUid: uid,
-      fingerprint,
-      eventId,
-      reply,
-      createdAt: FieldValue.serverTimestamp(),
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const undo = await tx.get(undoRef);
+        const entries = (undo.get('entries') ?? []) as Array<{ fields: MaintenanceUndoField[] }>;
+        const last = entries.at(-1);
+        if (!last || undo.get('turn') !== sessionTurn(session.get('currentTurn'))) {
+          return { kind: 'stale', reply: staleReply() };
+        }
+        let patch: Record<string, unknown>;
+        try { patch = restoreMaintenanceUndo(last.fields, field => session.get(field), change.shipId, change.expectedRevision); }
+        catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'Rollback failed.',
+            'conflict',
+          );
+        }
+        if (Object.prototype.hasOwnProperty.call(patch, 'shuttleCargo')) {
+          patch = {
+            ...patch,
+            shuttleCargo: sanitizeShuttleCargo(patch.shuttleCargo, sessionActiveRoleIds(session)),
+          };
+        }
+        const result = {
+          status: 'committed' as const,
+          requestId: change.requestId,
+          sessionId: change.sessionId,
+          shipId: change.shipId,
+          expectedRevision: change.expectedRevision,
+          eventId,
+          ...vesselActionEnvelope(session, player, uid, change.shipId,
+            change.expectedRevision + 1, change.requestId, 'maintenance-rollback'),
+        };
+        const writes = recordCommandWrites();
+        writes.update(ref, { ...Object.fromEntries(Object.entries(patch).map(([field, value]) => [field, value === undefined ? FieldValue.delete() : value])), updatedAt: FieldValue.serverTimestamp() });
+        writes.set(undoRef, { turn: undo.get('turn'), entries: entries.slice(0, -1) });
+        writes.set(db.doc(`sessions/${change.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
+          type: 'maintenance-rollback',
+          payload: {
+            requestId: change.requestId, eventId,
+            sessionId: change.sessionId, shipId: change.shipId, actorUid: uid,
+            revision: change.expectedRevision + 1,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
     return reply;
   });

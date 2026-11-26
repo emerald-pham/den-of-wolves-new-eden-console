@@ -1897,9 +1897,9 @@ export const ACTION_ADMISSION = {
       'role covering it), plus requireConsoleAuthority for an optional consoleRoleId; pending ' +
       'replacement refused; GM path also needs the scoped GM ship-console write grant; ' +
       'expectedCycle must equal the current turn; ship must be usable; maintenance step 4 window.',
-    handlerAuthorization: 'Before the receipt, requireMaintenanceAuthority\'s actor-admitted variant ' +
-      '(the console holder is maintenanceConsoleHolderUid): a pending replacement, the configured ' +
-      'role and replacement rules aboard the ship, the console named by consoleRoleId, a GM\'s scoped ' +
+    handlerAuthorization: 'Before the receipt, in its preflight and its commit, requireMaintenanceRoleAuthority\'s ' +
+      'actor-admitted variant (the console holder is maintenanceConsoleHolderUid): a pending replacement, the ' +
+      'configured role and replacement rules aboard the ship, the console named by consoleRoleId, a GM\'s scoped ' +
       'ship write grant and a usable ship; then expectedCycle must equal the current turn.',
   },
   rerollVipUnrest: {
@@ -2083,6 +2083,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Facilitator-only via requireFacilitatorInstance plus requireShipCounterAuthority ' +
       'gmOnly with a scoped GM ship write grant; current-turn undo entry required; Maintenance ' +
       'action phase.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.GM_SHIP_WRITE_GRANT,
   },
   rollDice: {
     actor: [['active-player']],
@@ -2129,7 +2130,11 @@ export const ACTION_ADMISSION = {
     callSite: 'Player paths: a role aboard the ship (requireShipCounterAuthority, plus ' +
       'requireConsoleAuthority for any consoleRoleId), a Joint Engineering role for that ship, or ' +
       'the Dione VIP Host replacement; GM path needs a scoped GM ship write grant; ship not in ' +
-      'mutiny; Maintenance action phase.',
+      'mutiny; Maintenance action phase. The console holder is maintenanceConsoleHolderUid. A replay ' +
+      'is answered before any die is rolled; a stale revision stores its reply with the fixed server inputs.',
+    handlerAuthorization: 'Before the receipt, requireMaintenanceRoleAuthority\'s actor-admitted variant: a ' +
+      'pending replacement, the configured role and replacement rules aboard the ship, the console named by ' +
+      'consoleRoleId, a GM\'s scoped ship write grant and a usable ship.',
   },
   runSmallShipMaintenance: {
     actor: [
