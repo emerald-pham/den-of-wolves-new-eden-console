@@ -45,6 +45,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'requestShuttleDeparture', 'beginShuttleTransit', 'evacuateShuttleSurvivorsCommand',
   ],
   'known-system sharing': ['shareKnownSystemDetails'],
+  'private mission discards': ['openPrivateMissionDiscards', 'discardPrivateMissionCard'],
 };
 
 describe('command-receipt module adoption', () => {
