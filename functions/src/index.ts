@@ -17684,6 +17684,12 @@ export const readFleetGroupMessages = onCall(async request => {
     return { groupId: group.id, messages };
   });
 });
+/** Every way a caller fails the active-member path keeps the refusal group notes already give. */
+const GROUP_NOTE_MEMBER_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence'] as const)
+    .map((denial) => [denial, 'An active session member is required.']),
+);
+
 export const sendFleetGroupMessage = onCall(async request => {
   const uid = requireUid(request.auth);
   const data = groupNoteRequest(request.data, true);
@@ -17692,19 +17698,36 @@ export const sendFleetGroupMessage = onCall(async request => {
     payload: { groupId: data.expectedGroupId, text: data.text! } };
   const now = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
-    const groupId = group.id;
-    const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${groupId}`);
-    const receiptRef = commandReceiptRef(data.sessionId, data.requestId!);
-    const [notes, receipt] = await Promise.all([tx.get(notesRef), tx.get(receiptRef)]);
-    const replay = replayBoundCommand(receipt, fingerprint, (value): value is FleetGroupMessageReply =>
-      isFleetGroupMessageReply(value) && value.groupId === data.expectedGroupId && value.messageId === data.requestId, 'fleet group note');
-    if (replay) return replay;
-    const message = { id: data.requestId!, actorUid: uid, text: data.text!, sentAt: now };
-    appendGroupNote(tx, notesRef, notes, groupId, message);
-    const result: FleetGroupMessageReply = { status: 'committed', groupId, messageId: message.id };
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    const player = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
+    let group: Awaited<ReturnType<typeof groupNoteAuthority>> | undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'sendFleetGroupMessage',
+        actor: { uid, player, now: new Date() },
+        denialWording: GROUP_NOTE_MEMBER_WORDING,
+        // Before the receipt, as before: the game must be in play and the
+        // caller a member of the expected current group, so a retry is refused too.
+        authorize: async () => {
+          group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
+        },
+      },
+      fingerprint,
+      label: 'fleet group note',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is FleetGroupMessageReply =>
+        isFleetGroupMessageReply(value) && value.groupId === data.expectedGroupId && value.messageId === data.requestId,
+      step: async (): Promise<CommandStepResult<FleetGroupMessageReply>> => {
+        if (!group) throw new Error('The fleet group note ran without its fleet group authority.');
+        const groupId = group.id;
+        const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${groupId}`);
+        const notes = await tx.get(notesRef);
+        const message = { id: data.requestId!, actorUid: uid, text: data.text!, sentAt: now };
+        const writes = recordCommandWrites();
+        appendGroupNote(writes, notesRef, notes, groupId, message);
+        return { kind: 'commit', reply: { status: 'committed', groupId, messageId: message.id }, writes: writes.writes };
+      },
+    });
+    return reply;
   });
 });
 
