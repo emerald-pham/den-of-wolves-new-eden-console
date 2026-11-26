@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ADMIRAL_ALERT_PREFIX, DEFAULT_FLEET_ALERT_MESSAGE } from '@/lib/fleetAlertMessage';
 import { fleetTickerState } from '@/lib/fleetTickerState';
 import type { FleetTickerMessage as AuthoritativeFleetTickerMessage } from '@/types/game';
-import { phaseForSession } from '@/lib/turnPhase';
+import { phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import FleetTicker, { type FleetTickerProps } from './FleetTicker';
 
@@ -168,13 +168,18 @@ export default function FleetBroadcast() {
   };
   const authoritativeTicker = fleetTickerState(session.fleetTicker);
   if (session.fleetTicker && authoritativeTicker.revision > 0) {
+    // A lifted window past its running deadline is closed, as the status line reads it.
+    const airspaceState = phase?.airspace.state === 'lifted' &&
+        turnPhaseReadout(phase)?.kind === 'complete'
+      ? 'restricted'
+      : phase?.airspace.state;
     const isCurrentAirspace = (entry: AuthoritativeFleetTickerMessage): boolean => {
       if (entry.source !== 'automatic') return true;
       const cycle = session.currentTurn ?? 0;
       if (entry.sourceId === 'turn-zero-atc') return cycle === 0;
       const match = /^airspace:([1-9]\d*):(restricted|lifted)$/.exec(entry.sourceId ?? '');
       if (!match) return true;
-      return Number(match[1]) === cycle && (!phase || phase.airspace.state === match[2]);
+      return Number(match[1]) === cycle && (!airspaceState || airspaceState === match[2]);
     };
     const streamMessage = authoritativeTicker.current && isCurrentAirspace(authoritativeTicker.current)
       ? displayFleetTickerMessage(authoritativeTicker.current) : undefined;
