@@ -43,6 +43,7 @@ vi.mock('firebase-admin/firestore', () => ({
   FieldValue: { serverTimestamp: () => 'server-time' },
   Timestamp: class MockTimestamp {
     constructor(private readonly value: Date) {}
+    static fromDate(value: Date) { return new MockTimestamp(value); }
     toDate() { return this.value; }
   },
 }));
@@ -344,7 +345,7 @@ it.each([
   ['an escaping holder', { escapeState: fled }],
   ['a kicked holder', { kickedAt: 'kicked' }],
   ['a disconnected holder', { connected: false }],
-  ['a holder with stale presence', { lastSeenAt: new Timestamp(new Date(Date.now() - 60_000)) }],
+  ['a holder with stale presence', { lastSeenAt: Timestamp.fromDate(new Date(Date.now() - 60_000)) }],
   ['an observer holding the Ally', { role: 'observer' }],
 ] as const)('refuses %s before writing', async (_label, change) => {
   Object.assign(mock.documents.get('sessions/s1/players/holder')!, change);

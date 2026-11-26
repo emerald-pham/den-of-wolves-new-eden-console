@@ -5,6 +5,15 @@ import {
   type WolfBoardingCraftAuthorityInput,
 } from './wolfBoardingSupport';
 
+// Kept as typed values: the authority input declares them unknown because it parses them.
+const control = {
+  pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo-owner', holderUid: 'pallas-pilot', revision: 2 },
+  philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'dione-owner', holderUid: 'philia-pilot', revision: 4 },
+  macaw: { shuttleId: 'macaw', ownerRoleId: 'capybara-captain', ownerUid: 'capy-owner', holderUid: 'macaw-pilot', revision: 1 },
+  chepu: { shuttleId: 'chepu', ownerRoleId: 'refinery-124-pdf-colonel', ownerUid: 'pdf-owner', holderUid: 'chepu-pilot', revision: 7 },
+};
+const fuelled = { pallas: true, philia: false, macaw: true, chepu: true };
+
 const input: WolfBoardingCraftAuthorityInput = {
   activeRoleIds: ['executive-officer', 'dione-engineer', 'capybara-captain', 'refinery-124-pdf-colonel'],
   activeVesselIds: ['aegis', 'dione', 'capybara', 'refinery-124'],
@@ -20,13 +29,8 @@ const input: WolfBoardingCraftAuthorityInput = {
     { id: 'macaw-start', shuttleId: 'macaw', shipId: 'capybara', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
     { id: 'chepu-start', shuttleId: 'chepu', shipId: 'refinery-124', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
   ],
-  control: {
-    pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo-owner', holderUid: 'pallas-pilot', revision: 2 },
-    philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'dione-owner', holderUid: 'philia-pilot', revision: 4 },
-    macaw: { shuttleId: 'macaw', ownerRoleId: 'capybara-captain', ownerUid: 'capy-owner', holderUid: 'macaw-pilot', revision: 1 },
-    chepu: { shuttleId: 'chepu', ownerRoleId: 'refinery-124-pdf-colonel', ownerUid: 'pdf-owner', holderUid: 'chepu-pilot', revision: 7 },
-  },
-  fuelled: { pallas: true, philia: false, macaw: true, chepu: true },
+  control,
+  fuelled,
   roleHolders: [
     { uid: 'xo-owner', roleId: 'executive-officer' }, { uid: 'dione-owner', roleId: 'dione-engineer' },
     { uid: 'capy-owner', roleId: 'capybara-captain' }, { uid: 'pdf-owner', roleId: 'refinery-124-pdf-colonel' },
@@ -73,16 +77,16 @@ describe('Wolf boarding support-craft authority', () => {
     const chepu = deriveWolfBoardingSupportCraft(input).find(({ shuttleId }) => shuttleId === 'chepu')!;
     expect(relocateWolfBoardingSupportCraft({
       authority: { ...chepu, fuelled: false }, targetShipId: null, requestId: 'boarding-chepu-stay',
-      now: '2026-10-03T12:10:00.000Z', ...input, fuelled: { ...input.fuelled, chepu: false },
+      now: '2026-10-03T12:10:00.000Z', ...input, fuelled: { ...fuelled, chepu: false },
     })).toMatchObject({ status: 'stayed', control: input.control, dockings: input.dockings, visits: input.visits });
 
     expect(() => relocateWolfBoardingSupportCraft({
       authority: { ...chepu, fuelled: false }, targetShipId: 'aegis', requestId: 'boarding-chepu-move',
-      now: '2026-10-03T12:10:00.000Z', ...input, fuelled: { ...input.fuelled, chepu: false },
+      now: '2026-10-03T12:10:00.000Z', ...input, fuelled: { ...fuelled, chepu: false },
     })).toThrow(/fuelled/i);
     expect(() => deriveWolfBoardingSupportCraft({
       ...input,
-      control: { ...input.control, chepu: { ...input.control.chepu!, ownerUid: 'wrong-owner' } },
+      control: { ...control, chepu: { ...control.chepu, ownerUid: 'wrong-owner' } },
     })).toThrow(/owner/i);
   });
 

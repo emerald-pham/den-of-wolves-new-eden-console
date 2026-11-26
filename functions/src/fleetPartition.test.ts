@@ -20,7 +20,7 @@ it('partitions the complete current group by authoritative coordinates and prese
 });
 it('keeps unrelated partitions unchanged and refuses mismatched authority without guessing membership', () => {
   const plan = planFleetPartition(navigation, groups, players, vessels);
-  expect(planFleetPartition(plan.navigation, plan.groups, players.map(p => ({ ...p, groupId: plan.memberGroups[p.uid] })), vessels).groups).toEqual(plan.groups);
+  expect(planFleetPartition(plan.navigation, plan.groups, players.map(p => ({ ...p, groupId: plan.memberGroups[p.uid]! })), vessels).groups).toEqual(plan.groups);
   expect(() => planFleetPartition(navigation, groups, players.slice(1), vessels)).toThrow(/membership/i);
   expect(() => planFleetPartition(navigation, groups, players.map(p => ({ ...p, shipId: 'quellon' })), vessels)).toThrow(/ship/i);
 });

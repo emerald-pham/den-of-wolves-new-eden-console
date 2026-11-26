@@ -122,10 +122,12 @@ describe('callable request guards', () => {
       sessionId: 's1', instanceId: 'gm-1', requestId: 'resolve-1',
       visitId: 'visit-1', expectedCycle: 2, mode: 'chosen', chosenSystemId: 'reactor',
     });
-    expectHttpsError(() => requireStartWolfConsoleVisitRequest({
+    // A client may not choose the visit result; the guard rejects the undeclared field.
+    const clientSelectedResult = {
       sessionId: 's1', instanceId: 'gm-1', requestId: 'visit-1', expectedCycle: 2,
       targetUid: 'wolf-1', targetShipId: 'dione', result: 'client-selected',
-    }), 'invalid-argument');
+    };
+    expectHttpsError(() => requireStartWolfConsoleVisitRequest(clientSelectedResult), 'invalid-argument');
     expectHttpsError(() => requireResolveWolfConsoleSabotageRequest({
       sessionId: 's1', instanceId: 'gm-1', requestId: 'resolve-1',
       visitId: 'visit-1', expectedCycle: 2, mode: 'chosen',

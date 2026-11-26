@@ -178,7 +178,7 @@ it('auto-records zero-team defence only when no current target-crew actor remain
   expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/wolf-no-boarding-defence-aegis-1'))
     .toMatchObject({ type: 'wolf-boarding-defence-unavailable', reason: 'no-current-crew-actor',
       targetShipId: 'aegis', securityTeams: 0 });
-  expect((testState.documents.get('sessions/s1').shipResources as Fields).aegis)
+  expect((testState.documents.get('sessions/s1')!.shipResources as Fields).aegis)
     .toMatchObject({ securityTeams: 4 });
 });
 
@@ -390,7 +390,7 @@ it('offers the Chepu boarding relocation only to the Colonel holder and commits 
 
   const committed = await special('colonel-1', choice, 'colonel-chepu-relocation');
   expect(committed.result).toMatchObject({ status: 'committed', type: 'wolf-boarding-special-choice',
-    requestId: 'colonel-chepu-relocation', choiceKind: 'relocation', revision: committed.payload.expectedRevision + 1 });
+    requestId: 'colonel-chepu-relocation', choiceKind: 'relocation', revision: (committed.payload.expectedRevision as number) + 1 });
   expect((fields(sessionPath).shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'chepu'))
     .toMatchObject({ shipId: 'dione' });
   expect(chepuVisits()).toEqual([...visitsBefore, ['departed', 'refinery-124'], ['docked', 'dione']]);
@@ -734,7 +734,7 @@ function admitCommittedMediumAceForProgression() {
     sourceStateBefore: source, sourceStateAfter: { ...source },
     outcome: { damage: 1, targetDestroyed: false, fighterDestroyed: false, aceDied: false, escaped: false },
     rolls: [], committedAt: '2026-10-04T12:00:00.000Z' };
-  const after = initial.map((ship, index) => index === 10 ? { ...ship, target: 'dione', damageTaken: 1 } : ship);
+  const after = initial.map((ship, index) => index === 10 ? { ...ship, target: 'dione' as const, damageTaken: 1 } : ship);
   const emptyRange = (range: string, roster = initial) => ({ range,
     targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
     targetShifts: [], dice: [], assignments: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],

@@ -7,18 +7,31 @@ import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 
 const mocks = vi.hoisted(() => ({
-  subscribeInventory: vi.fn(),
-  subscribeOffers: vi.fn(),
+  collection: vi.fn((...args: unknown[]) => ({ kind: 'collection', args })),
+  doc: vi.fn((...args: unknown[]) => ({ kind: 'document', args })),
+  onSnapshot: vi.fn(),
+  query: vi.fn((source: unknown, ...constraints: unknown[]) => ({ kind: 'query', source, constraints })),
+  where: vi.fn((...args: unknown[]) => ({ kind: 'where', args })),
+  listeners: [] as Array<{
+    target: unknown;
+    next: (snapshot: unknown) => void;
+    error: (error: unknown) => void;
+  }>,
 }));
 
-// #541: only the two Firestore listeners are replaced, so each test can hold
-// the workspace in a chosen live-data state. The offer commands are the real
+// #544: the real trade listeners run against a controllable Firestore
+// listener fake, so each test holds the workspace in a chosen live-data state
+// exactly as the subscription reports it. The offer commands are the real
 // service, sent on the workspace's command client to the in-memory transport.
-vi.mock('@/lib/sameTableTradeService', async (importOriginal) => ({
-  ...await importOriginal<Record<string, unknown>>(),
-  subscribeSameTableTradeInventory: mocks.subscribeInventory,
-  subscribeSameTableTradeOffers: mocks.subscribeOffers,
+vi.mock('firebase/firestore', () => ({
+  collection: mocks.collection,
+  doc: mocks.doc,
+  onSnapshot: mocks.onSnapshot,
+  query: mocks.query,
+  where: mocks.where,
 }));
+vi.mock('@/lib/firebase', () => ({ db: () => 'db', functions: () => 'functions' }));
+vi.mock('@/lib/firestore', () => ({ db: () => 'db' }));
 
 import SameTableTradeWorkspace from './SameTableTradeWorkspace';
 
@@ -31,9 +44,61 @@ const offer = {
   fromUid: 'bob', toUid: 'alice', tableId: 'aegis', revision: 1,
   quantities: { ore: 1 }, status: 'pending' as const,
 };
-let emitInventory: ((inventory: { revision: number; balances: typeof balances } | null) => void) | undefined;
-let failInventory: (() => void) | undefined;
-let emitOffers: ((offers: { incoming: typeof offer[]; outgoing: typeof offer[] }) => void) | undefined;
+
+function listenerTo(isTarget: (target: Record<string, unknown>) => boolean) {
+  return mocks.listeners.find(({ target }) =>
+    typeof target === 'object' && target !== null && isTarget(target as Record<string, unknown>));
+}
+
+const inventoryListener = () => listenerTo((target) => target.kind === 'document');
+const offerListener = (field: 'toUid' | 'fromUid') => listenerTo((target) =>
+  Array.isArray(target.constraints) &&
+  (target.constraints as Array<{ args?: unknown[] }>).some((constraint) => constraint.args?.[0] === field));
+
+function inventoryDocument(inventory: { revision: number; balances: typeof balances }) {
+  return {
+    type: 'player-held-resource-inventory',
+    sessionId: 's1',
+    playerUid: 'alice',
+    revision: inventory.revision,
+    balances: inventory.balances,
+    baseline: {
+      attestationId: '1f23b456-789a-4abc-8def-0123456789ab',
+      attestedByUid: 'gm',
+      revision: 0,
+      balances,
+      attestedAt: 'server-time',
+    },
+  };
+}
+
+/** A live server snapshot of this player's inventory; `null` means no baseline document exists. */
+function emitInventory(inventory: { revision: number; balances: typeof balances } | null, fromCache = false) {
+  inventoryListener()?.next({
+    metadata: { fromCache },
+    exists: () => inventory !== null,
+    data: () => (inventory ? inventoryDocument(inventory) : undefined),
+  });
+}
+
+function failInventory() {
+  inventoryListener()?.error(new Error('permission-denied'));
+}
+
+function offerSnapshot(offers: readonly typeof offer[]) {
+  return {
+    metadata: { fromCache: false },
+    docs: offers.map((row) => ({
+      id: row.id,
+      data: () => ({ type: 'same-table-trade-offer', sessionId: 's1', fleetGroupId: 'fleet-1', ...row }),
+    })),
+  };
+}
+
+function emitOffers(offers: { incoming: typeof offer[]; outgoing: typeof offer[] }) {
+  offerListener('fromUid')?.next(offerSnapshot(offers.outgoing));
+  offerListener('toUid')?.next(offerSnapshot(offers.incoming));
+}
 
 let transport: InMemoryCommandTransport;
 const sentCommands = (callable: string) =>
@@ -79,13 +144,26 @@ function renderWorkspace() {
 }
 
 function publishLiveData() {
-  emitInventory?.({ revision: 1, balances });
-  emitOffers?.({ incoming: [offer], outgoing: [] });
+  emitInventory({ revision: 1, balances });
+  emitOffers({ incoming: [offer], outgoing: [] });
 }
 
 beforeEach(() => {
-  mocks.subscribeInventory.mockReset();
-  mocks.subscribeOffers.mockReset();
+  mocks.collection.mockClear();
+  mocks.doc.mockClear();
+  mocks.query.mockClear();
+  mocks.where.mockClear();
+  mocks.listeners = [];
+  mocks.onSnapshot.mockReset();
+  mocks.onSnapshot.mockImplementation((
+    target: unknown,
+    _options: unknown,
+    next: (snapshot: unknown) => void,
+    error: (error: unknown) => void,
+  ) => {
+    mocks.listeners.push({ target, next, error });
+    return vi.fn();
+  });
   transport = createInMemoryCommandTransport(tradeServer);
   useSessionStore.getState().reset();
   useSessionStore.getState().setIdentity({
@@ -97,25 +175,19 @@ beforeEach(() => {
   });
   useSessionStore.getState().setConnection('live');
   useSessionStore.getState().setSessionSnapshotFreshness('server');
-  emitInventory = undefined;
-  failInventory = undefined;
-  emitOffers = undefined;
-  mocks.subscribeInventory.mockImplementation((_sessionId, _uid, onInventory, onError) => {
-    emitInventory = onInventory;
-    failInventory = onError;
-    return vi.fn();
-  });
-  mocks.subscribeOffers.mockImplementation((...args) => {
-    emitOffers = args[3] as typeof emitOffers;
-    return vi.fn();
-  });
 });
 
 it('waits for its own live inventory and explains when no physical baseline has been attested', () => {
   renderWorkspace();
   expect(screen.getByRole('status')).toHaveTextContent(/checking your private held-token counts/i);
+  expect(screen.queryByText(/baseline is not recorded/i)).not.toBeInTheDocument();
 
-  act(() => emitInventory?.(null));
+  act(() => emitInventory(null, true));
+  expect(screen.getByRole('status')).toHaveTextContent(/checking your private held-token counts/i);
+  expect(screen.queryByText(/baseline is not recorded/i)).not.toBeInTheDocument();
+
+  act(() => emitInventory(null));
+  expect(screen.getByText(/your personal held-token baseline is not recorded/i)).toBeVisible();
   expect(screen.getByText(/ask your facilitator to record the exact tokens already in your possession/i)).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Send exact offer' })).not.toBeInTheDocument();
 });
@@ -128,8 +200,8 @@ it('reuses one offer ID after a retry and submits only the exact player-entered 
   });
   renderWorkspace();
   act(() => {
-    emitInventory?.({ revision: 1, balances });
-    emitOffers?.({ incoming: [], outgoing: [] });
+    emitInventory({ revision: 1, balances });
+    emitOffers({ incoming: [], outgoing: [] });
   });
 
   await user.selectOptions(screen.getByRole('combobox', { name: 'Recipient' }), 'bob');
@@ -163,10 +235,19 @@ it('accepts the exact incoming offer and refreshes only this player’s returned
 
 it('clears private inventory when a listener loses live authority', () => {
   renderWorkspace();
-  act(() => emitInventory?.({ revision: 1, balances }));
+  act(() => emitInventory({ revision: 1, balances }));
   expect(screen.getByRole('heading', { name: 'Same-table trade' })).toBeVisible();
 
-  act(() => failInventory?.());
+  act(() => failInventory());
   expect(screen.getByRole('alert')).toHaveTextContent(/private counts are unavailable/i);
   expect(screen.queryByRole('heading', { name: 'Same-table trade' })).not.toBeInTheDocument();
+});
+
+it('shows the unavailable alert, not the checking copy, when the listener fails before its first snapshot', () => {
+  renderWorkspace();
+  act(() => failInventory());
+
+  expect(screen.getByRole('alert')).toHaveTextContent(/private counts are unavailable/i);
+  expect(screen.queryByText(/checking your private held-token counts/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/baseline is not recorded/i)).not.toBeInTheDocument();
 });

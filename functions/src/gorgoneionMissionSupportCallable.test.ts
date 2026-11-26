@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { emptySmallShipState } from './smallShip';
-import { missionDeck, missionDeckStateFromCards } from './missionDeck';
+import { missionDeck, missionDeckStateFromCards, type MissionCardId } from './missionDeck';
 import { createGorgoneionMissionSupportCallables } from './gorgoneionMissionSupportCallable';
 
 type Fields = Record<string, unknown>;
@@ -456,7 +456,7 @@ describe('Gorgoneion mission-support callable', () => {
     const nextProjection = {
       ...projection,
       actorUid: 'next-captain',
-      cardIds: db.records.get(DECK_PATH)!.order.slice(0, 5),
+      cardIds: (db.records.get(DECK_PATH)!.order as MissionCardId[]).slice(0, 5),
     };
     await expect(apply(db, 'next-captain', applyCommand(nextProjection, { requestId: 'support-2' })))
       .rejects.toMatchObject({ code: 'failed-precondition' });

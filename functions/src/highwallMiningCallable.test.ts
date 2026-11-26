@@ -179,7 +179,7 @@ it('denies a handed-off Highwall holder after current control moves to another p
   Object.assign(mock.documents.get('sessions/s1/players/holder')!, {
     assignedRoleId: 'icebreaker-engineer', activeConsoleRoleId: 'icebreaker-engineer',
   });
-  mock.documents.get('sessions/s1')!.shuttleControl.highwall.holderUid = 'owner';
+  (mock.documents.get('sessions/s1')!.shuttleControl as Record<string, Fields>).highwall!.holderUid = 'owner';
   cryptoMock.randomInt.mockClear();
 
   await expect(runHighwallMining.run(request(command))).rejects.toMatchObject({

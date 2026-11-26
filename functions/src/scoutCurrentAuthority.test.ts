@@ -6,6 +6,10 @@ import { resolveStarlightFirstScan } from './starlightScout';
 const activeRoleIds = ['wing-commander', 'quellon-explorer', 'shepherd-scientist'];
 const activeVesselIds = ['aegis', 'quellon', 'shepherd'];
 const postJumpCoordinates = { aegis: '4888', quellon: '4888', shepherd: '0000' };
+// Fields a client may still send. The resolvers' inputs do not declare them because they are
+// never authority, so they are spread in as untrusted extras.
+const staleClientOrigin = { originCoordinate: '0000' };
+const claimedOwner = (roleId: string) => ({ claimedOwnerRoleId: roleId });
 
 describe('scout current-authority boundary', () => {
   it.each([
@@ -17,7 +21,7 @@ describe('scout current-authority boundary', () => {
         activeRoleIds, activeVesselIds, shipGalacticCoordinates: postJumpCoordinates,
         cycle: 4, targetCoordinate: '9997',
         // A client may remember the pre-jump origin, but it is never range authority.
-        originCoordinate: '0000',
+        ...staleClientOrigin,
       }),
     ],
     [
@@ -26,7 +30,7 @@ describe('scout current-authority boundary', () => {
         playerRole: 'player', connected: true,
         assignedRoleId: 'quellon-explorer', seatId: 'quellon-explorer', replacementRoleId: null,
         activeRoleIds, activeVesselIds, shipGalacticCoordinates: postJumpCoordinates,
-        priorScans: [], cycle: 4, targetCoordinate: '6931', originCoordinate: '0000',
+        priorScans: [], cycle: 4, targetCoordinate: '6931', ...staleClientOrigin,
       }),
     ],
     [
@@ -35,7 +39,7 @@ describe('scout current-authority boundary', () => {
         playerRole: 'player', connected: true,
         assignedRoleId: null, seatId: null, replacementRoleId: 'comms-officer',
         activeRoleIds, activeVesselIds, shipGalacticCoordinates: postJumpCoordinates,
-        priorScans: [], cycle: 4, targetCoordinate: '5143', originCoordinate: '0000',
+        priorScans: [], cycle: 4, targetCoordinate: '5143', ...staleClientOrigin,
       }),
     ],
   ])('rejects %s range that only the stale pre-jump client origin would allow', (_label, resolve) => {
@@ -47,7 +51,7 @@ describe('scout current-authority boundary', () => {
       playerRole: 'player', connected: true,
       assignedRoleId: 'wing-commander', seatId: 'wing-commander', replacementRoleId: null,
       activeRoleIds, activeVesselIds, shipGalacticCoordinates: postJumpCoordinates,
-      cycle: 4, targetCoordinate: '0408', originCoordinate: '0000',
+      cycle: 4, targetCoordinate: '0408', ...staleClientOrigin,
     })).toMatchObject({ originCoordinate: '4888', targetCoordinate: '0408', distance: 1 });
   });
 
@@ -58,7 +62,7 @@ describe('scout current-authority boundary', () => {
         playerRole: 'player', connected: true,
         assignedRoleId: 'admiral', seatId: 'admiral', replacementRoleId: null,
         activeRoleIds, activeVesselIds, shipGalacticCoordinates: postJumpCoordinates,
-        cycle: 4, targetCoordinate: '0408', claimedOwnerRoleId: 'wing-commander',
+        cycle: 4, targetCoordinate: '0408', ...claimedOwner('wing-commander'),
       }),
     ],
     [
@@ -67,7 +71,7 @@ describe('scout current-authority boundary', () => {
         playerRole: 'player', connected: true,
         assignedRoleId: 'admiral', seatId: 'admiral', replacementRoleId: null,
         activeRoleIds, activeVesselIds, shipGalacticCoordinates: postJumpCoordinates,
-        priorScans: [], cycle: 4, targetCoordinate: '0408', claimedOwnerRoleId: 'quellon-explorer',
+        priorScans: [], cycle: 4, targetCoordinate: '0408', ...claimedOwner('quellon-explorer'),
       }),
     ],
     [
@@ -76,7 +80,7 @@ describe('scout current-authority boundary', () => {
         playerRole: 'player', connected: true,
         assignedRoleId: null, seatId: null, replacementRoleId: null,
         activeRoleIds, activeVesselIds, shipGalacticCoordinates: postJumpCoordinates,
-        priorScans: [], cycle: 4, targetCoordinate: '0408', claimedOwnerRoleId: 'comms-officer',
+        priorScans: [], cycle: 4, targetCoordinate: '0408', ...claimedOwner('comms-officer'),
       }),
     ],
   ])('rejects a %s even when the client claims the old authority', (_label, resolve) => {

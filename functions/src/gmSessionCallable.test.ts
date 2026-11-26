@@ -393,7 +393,7 @@ describe('GM instance ownership', () => {
     await expect(claimGmInstance.run(request({
       sessionId: 's1', instanceId: 'bridge', name: 'Reclaimed bridge', deviceLabel: 'New browser',
     }))).resolves.toMatchObject({ instance: { id: 'bridge', uid: 'u1' } });
-    const claimedAt = read('sessions/s1/gmInstances/bridge').claimedAt as { toMillis: () => number };
+    const claimedAt = read('sessions/s1/gmInstances/bridge')!.claimedAt as { toMillis: () => number };
     const currentLease = new Date(claimedAt.toMillis()).toISOString();
     await expect(setGmShipConsoleWriteGrant.run(request({
       sessionId: 's1', instanceId: 'bridge', shipId: 'dione', enabled: true, claimedAt: currentLease,
@@ -1312,8 +1312,8 @@ describe('natural GM presence recovery', () => {
     await expect(claimGmInstance.run(request(recovery))).resolves.toMatchObject({ instance: { id: 'bridge', uid: 'u1' } });
     expect(read('sessions/s1/players/u1')).toMatchObject({ role: 'gm' });
     expect(read('sessions/s1/gmInstances/bridge')).toMatchObject({ connected: true });
-    expect(read('sessions/s1/gmInstances/bridge').claimedAt).not.toEqual(DEFAULT_GM_LEASE);
-    expect(read('sessions/s1/gmInstances/bridge').responsibilities ?? []).toEqual([]);
+    expect(read('sessions/s1/gmInstances/bridge')!.claimedAt).not.toEqual(DEFAULT_GM_LEASE);
+    expect(read('sessions/s1/gmInstances/bridge')!.responsibilities ?? []).toEqual([]);
     expect(read('sessions/s1/gmInstances/bridge/private/shipConsoleWriteGrant')).toBeUndefined();
     expect(read('sessions/s1/gmInstances/other')).toMatchObject({ responsibilities: ['main', 'assistant'] });
   });
