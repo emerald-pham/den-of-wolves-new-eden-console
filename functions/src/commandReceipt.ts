@@ -156,8 +156,7 @@ export type CommandReceiptInput<R> = Readonly<{
   isReply(value: unknown): value is R;
   /**
    * The action's standardized audit. An action that keeps only its own domain
-   * records omits it: it commits and replays with no standardized audit, and
-   * a standardized audit beside its receipt still fails closed.
+   * records omits it: it commits and replays without reading or writing one.
    */
   audit?: Readonly<{
     action: ActionAuditAction;
@@ -394,12 +393,13 @@ export async function runCommandReceipt<R>(
   const receiptRef = db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
   const legacyPaths = input.legacyRequestIds ? legacyCommandPaths(sessionId, requestId) : [];
-  const [[receipt, audit, ...legacy], attack] = await Promise.all([
+  // An action with no standardized audit never reads one, as before the module.
+  const [[receipt, ...legacy], audit, attack] = await Promise.all([
     Promise.all([
       tx.get(receiptRef),
-      tx.get(auditRef),
       ...legacyPaths.map((path) => tx.get(db.doc(path))),
     ]),
+    input.audit ? tx.get(auditRef) : Promise.resolve(undefined),
     row.wolfAttack === 'allowed'
       ? Promise.resolve(undefined)
       : tx.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
@@ -418,11 +418,11 @@ export async function runCommandReceipt<R>(
     if (disposition.kind === 'collision') throw conflict(`This ${label} request id is bound to a different command.`);
     const reply = receipt.get('result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
-    replayAudit(tx, auditRef, audit, bound, input, reply);
+    if (input.audit && audit) replayAudit(tx, auditRef, audit, bound, input.audit, label, input.createdAt, reply);
     return { outcome: 'replayed', reply };
   }
 
-  if (audit.exists) throw conflict(`This ${label} request has a standardized audit without its bound receipt.`);
+  if (audit?.exists) throw conflict(`This ${label} request has a standardized audit without its bound receipt.`);
 
   input.admission.preconditions?.();
   enforceDeclaredHold(row, input.admission, attack, label);
@@ -457,23 +457,22 @@ function replayAudit<R>(
   auditRef: unknown,
   audit: CommandReceiptSnapshot,
   fingerprint: CommandFingerprint & { sessionId: string },
-  input: CommandReceiptInput<R>,
+  declared: NonNullable<CommandReceiptInput<R>['audit']>,
+  label: string,
+  createdAt: unknown,
   reply: R,
 ): void {
-  const { label } = input;
-  // An action with no standardized audit replays every reply as unaudited.
-  const declared = input.audit;
-  const classification: CommandReplayAudit = declared ? declared.classifyReplay(reply) : { kind: 'unaudited' };
+  const classification = declared.classifyReplay(reply);
   if (classification.kind === 'mismatch') {
     throw conflict(`This ${label} receipt does not match its standardized audit request.`);
   }
-  if (classification.kind === 'unaudited' || !declared) {
+  if (classification.kind === 'unaudited') {
     if (audit.exists) throw conflict(`This ${label} receipt conflicts with an existing standardized audit.`);
     return;
   }
   let expected: ActionAuditRecord;
   try {
-    expected = auditRecord(fingerprint, declared.action, classification, input.createdAt);
+    expected = auditRecord(fingerprint, declared.action, classification, createdAt);
   } catch {
     throw conflict(`This ${label} receipt has no valid committed attribution for its audit.`);
   }
