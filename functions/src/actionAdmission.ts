@@ -527,9 +527,11 @@ export const ACTION_ADMISSION = {
       'must hold a validated current fleet berth aboard the named target ship.',
   },
   commitWolfBoardingSpecialChoice: {
+    // An escaping player is refused by each choice kind's own authority, after
+    // its role or console check, as before.
     actor: [
-      ['active-player', 'player-role', 'not-escaping', 'console-holder'],
-      ['active-player', 'player-role', 'not-escaping'],
+      ['active-player', 'player-role', 'console-holder'],
+      ['active-player', 'player-role'],
       ['active-player', 'verified-facilitator'],
     ],
     wolfAttack: { exception: 'Requires the declared attack at its boarding step with restricted, ' +
@@ -543,6 +545,10 @@ export const ACTION_ADMISSION = {
       'instance; the caller must be the current stage actor; expectedTurn must also match.',
     openQuestion: 'Militia path is listed without console-holder because it is a replacement-role ' +
       'and berth check rather than a console.',
+    handlerAuthorization: 'Before the receipt, by choice kind, as before: the Wolf Commander ' +
+      'replacement, the AEGIS Executive Officer console with no replacement role and a current AEGIS ' +
+      'berth, the Rosal Militia Leader berthed at the target, or a verified facilitator instance for a ' +
+      'ruling; each refuses a pending replacement and (for players) an escaping caller in its own order.',
   },
   commitWolfCommanderAttackDial: {
     actor: [['active-player', 'player-role']],

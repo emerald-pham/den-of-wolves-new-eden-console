@@ -33223,6 +33223,28 @@ export const getWolfBoardingSpecialChoice = onCall<{
 });
 
 /** Commit one choice made by the current Commander, craft holder, Militia Leader, reroll source, or facilitator. */
+/**
+ * The console a boarding special choice names: the AEGIS Executive Officer
+ * console for an AEGIS reroll. Every other kind is a replacement role,
+ * shuttle custody or a facilitator ruling, checked by its own authority.
+ */
+function boardingSpecialConsoleHolderUid(player: DocumentSnapshot, uid: string, kind: unknown): string | undefined {
+  return kind === 'reroll' && player.get('activeConsoleRoleId') === 'executive-officer' ? uid : undefined;
+}
+
+/** Each boarding special choice kind keeps the refusal its own authority always gave. */
+function boardingSpecialDenialWording(kind: unknown, source: unknown): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  const refusal = kind === 'commander' ? 'Only the active Wolf Commander player may use this action.'
+    : kind === 'commander-ruling' ? FACILITATOR_INSTANCE_REQUIRED
+    : kind === 'reroll' && source === 'aegis' ? 'The active AEGIS Executive Officer console is required.'
+    : 'An active player with current boarding authority is required.';
+  return {
+    ...Object.fromEntries((['kicked', 'disconnected', 'stale-presence', 'not-player-role', 'not-gm-role',
+      'not-console-holder', 'not-verified-facilitator'] as const).map((denial) => [denial, refusal])),
+    'missing-player': 'Join the session first.',
+  };
+}
+
 export const commitWolfBoardingSpecialChoice = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedTurn?: unknown; expectedRevision?: unknown;
   instanceId?: unknown; choice?: unknown;
@@ -33289,247 +33311,275 @@ export const commitWolfBoardingSpecialChoice = onCall<{
   const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
   const playersRef = db.collection(`sessions/${sessionId}/players`);
   const groupsRef = db.collection(`sessions/${sessionId}/fleetGroups`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/${requestId}`);
   const committedAt = new Date().toISOString();
   let lockedRerollValues: readonly number[] | undefined;
   return db.runTransaction(async (tx: Transaction): Promise<WolfBoardingSpecialChoiceResult> => {
-    const [session, player, state, players, groups, receipt] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(playersRef), tx.get(groupsRef), tx.get(receiptRef),
+    const [session, player, state, players, groups, facilitatorInstance] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(playersRef), tx.get(groupsRef),
+      readPresentedGmInstance(tx, sessionId, typeof raw.instanceId === 'string' ? raw.instanceId : undefined),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!player.exists) throw new HttpsError('permission-denied', 'Join the session first.');
-    if (kind === 'commander') {
-      requireWolfCommanderPlayer(player, uid);
-      requireWolfBoardingSpecialPlayer(player, uid);
-    } else if (kind === 'relocation' || kind === 'reroll' && choice.source === 'pallas') {
-      requireWolfBoardingSpecialPlayer(player, uid);
-    } else if (kind === 'reroll' && choice.source === 'aegis') {
-      requireAegisExecutiveOfficerPlayer(player, uid);
-      if (player.get('replacementRoleId') != null) {
-        throw new HttpsError('permission-denied', 'The current AEGIS Executive Officer assignment is required.');
-      }
-      const group = groups.docs.find((candidate) => candidate.id === currentPlayerFleetGroupId(player));
-      if (!group) throw new HttpsError('permission-denied', 'A current AEGIS berth is required.');
-      requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
-    } else if (kind === 'militia') {
-      requireWolfBoardingSpecialPlayer(player, uid);
-      if (player.get('replacementRoleId') !== 'rosal-militia-leader') {
-        throw new HttpsError('permission-denied', 'The active Rosal Militia Leader is required.');
-      }
-      const group = groups.docs.find((candidate) => candidate.id === currentPlayerFleetGroupId(player));
-      if (!group || requireWolfBoardingPlayerBerth(player, uid, group).targetShipId !== choice.targetShipId) {
-        throw new HttpsError('permission-denied', 'The Militia Leader must be at the attacked ship.');
-      }
-    } else if (kind === 'commander-ruling') {
-      await requireFacilitatorInstance(tx, sessionId, uid, raw.instanceId as string);
-    }
-    const replay = replayBoundCommand(receipt, fingerprint, isWolfBoardingSpecialChoiceResult,
-      'Wolf boarding special choice');
-    if (replay) {
-      const ledger = kind === 'commander' ? state.get('boardingCommanderChoice')
-        : kind === 'commander-ruling' ? state.get('boardingCommanderRuling')
-        : kind === 'relocation' ? state.get('boardingRelocationChoices')?.[choice.craftId as string]
-        : kind === 'militia' ? state.get('boardingMilitiaChoices')?.[choice.targetShipId as string]
-        : state.get('boardingRerollChoices')?.[choice.source as string];
-      if (!state.exists || state.get('type') !== 'wolf-attack-state' ||
-          typeof state.get('attackId') !== 'string' || !state.get('attackId') ||
-          sessionTurn(session.get('currentTurn')) !== replay.turn || state.get('turn') !== replay.turn ||
-          replay.turn !== raw.expectedTurn || replay.choiceKind !== kind ||
-          replay.revision !== (raw.expectedRevision as number) + 1 ||
-          !Number.isSafeInteger(state.get('revision')) || state.get('revision') < replay.revision ||
-          !isRecord(ledger) || ledger.actorUid !== uid || ledger.requestId !== requestId ||
-          ledger.turn !== replay.turn || ledger.revision !== replay.revision ||
-          receipt.get('attackId') !== undefined && receipt.get('attackId') !== state.get('attackId') ||
-          ledger.attackId !== undefined && ledger.attackId !== state.get('attackId')) {
-        throw commandError('failed-precondition', 'The saved boarding receipt belongs to an unavailable attack.', 'stale-revision');
-      }
-      if (kind === 'relocation' || kind === 'reroll' && choice.source === 'pallas') {
-        const { supportCraft } = wolfBoardingCurrentAuthority(session, players.docs, groups.docs);
-        const craftId = kind === 'relocation' ? choice.craftId : 'pallas';
-        const authority = supportCraft.find(({ shuttleId }) => shuttleId === craftId);
-        const host = kind === 'relocation' ? ledger.hostAfter : ledger.targetShipId;
-        const controlRevision = kind === 'relocation' ? ledger.controlRevisionAfter : ledger.controlRevision;
-        if (!authority || authority.holderUid !== uid || authority.hostShipId !== host ||
-            controlRevision !== undefined && authority.controlRevision !== controlRevision) {
-          throw new HttpsError('permission-denied', 'The saved boarding choice no longer has current shuttle custody.');
-        }
-      }
-      return replay;
-    }
-    if (typeof state.get('attackId') !== 'string' || !state.get('attackId')) {
-      throw commandError('failed-precondition', 'The current boarding attack identity is unavailable.', 'stale-revision');
-    }
-    const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs);
-    if (raw.expectedTurn !== snapshot.inputs.turn || raw.expectedRevision !== snapshot.inputs.revision) {
-      throw commandError('failed-precondition', 'The boarding choice is stale. Refresh the current attack.', 'stale-revision');
-    }
-    const stage = snapshot.stage;
-    const choiceTargetId = typeof choice.targetShipId === 'string' ? choice.targetShipId : null;
-    let rerolledValues: readonly number[] | undefined;
-    let sessionPatch: Record<string, unknown> | undefined;
-    let statePatch: Record<string, unknown>;
-    const resultKind = kind as WolfBoardingSpecialChoiceResult['choiceKind'];
-    if (kind === 'commander') {
-      if (stage.kind !== 'commander' || stage.actorUid !== uid) {
-        throw commandError('failed-precondition', 'The Commander choice is not currently open.', 'invalid-phase');
-      }
-      requireWolfCommanderPlayer(player, uid);
-      if (choiceTargetId !== null && !snapshot.protocol.attackedTargets.some(({ target }) => target === choiceTargetId)) {
-        throw commandError('failed-precondition', 'Lead only one current Wolf boarding target.', 'conflict');
-      }
-      statePatch = { boardingCommanderChoice: { targetShipId: choiceTargetId, actorUid: uid,
-        actorRoleId: 'wolf-commander', requestId, attackId: state.get('attackId'), turn: snapshot.inputs.turn,
-        committedAt, revision: snapshot.inputs.revision + 1 } };
-    } else if (kind === 'relocation') {
-      if (stage.kind !== 'relocation' || stage.actorUid !== uid || stage.craftId !== choice.craftId) {
-        throw commandError('failed-precondition', 'This shuttle relocation is not currently open.', 'invalid-phase');
-      }
-      requireWolfBoardingSpecialPlayer(player, uid);
-      const authority = snapshot.supportCraft.find(({ shuttleId }) => shuttleId === stage.craftId);
-      if (!authority || authority.holderUid !== uid || authority.controlRevision !== choice.expectedControlRevision) {
-        throw commandError('failed-precondition', 'The current shuttle holder, host, or revision changed.', 'stale-revision');
-      }
-      const activeRoleIds = sessionActiveRoleIds(session);
-      const activeVesselIds = activeVesselIdsForSession(session);
-      const rawDockings = session.get('shuttleDockings') ?? initialShuttleDockingsForRoles(activeRoleIds);
-      const dockings = rawDockings as WolfBoardingCraftAuthorityInput['dockings'];
-      const visits = (session.get('shuttleVisitLog') ?? initialShuttleVisitsForDockings(dockings)) as WolfBoardingCraftAuthorityInput['visits'];
-      const control = session.get('shuttleControl');
-      if (!control || !isRecord(session.get('shuttleFuelled'))) {
-        throw commandError('failed-precondition', 'Current shuttle control and fuel state are required for relocation.', 'conflict');
-      }
-      let moved: ReturnType<typeof relocateWolfBoardingSupportCraft>;
-      try {
-        const targetShipId = choice.targetShipId === null ? null :
-          typeof choice.targetShipId === 'string' &&
-            (EXPANDED_WOLF_TARGET_RING as readonly string[]).includes(choice.targetShipId)
-            ? choice.targetShipId as WolfBoardingCraftAuthority['hostShipId'] : undefined;
-        if (targetShipId === undefined) throw new Error('Choose a legal active fleet host for this boarding shuttle.');
-        moved = relocateWolfBoardingSupportCraft({ authority,
-          targetShipId,
-          requestId, now: committedAt, activeRoleIds, activeVesselIds, dockings, visits,
-          control, fuelled: session.get('shuttleFuelled') });
-      } catch (error) {
-        throw commandError('failed-precondition', error instanceof Error ? error.message : 'The shuttle did not relocate.', 'conflict');
-      }
-      sessionPatch = { shuttleDockings: moved.dockings, shuttleVisitLog: moved.visits, shuttleControl: moved.control };
-      const previous = isRecord(state.get('boardingRelocationChoices')) ? state.get('boardingRelocationChoices') as Record<string, unknown> : {};
-      statePatch = { boardingRelocationChoices: { ...previous, [stage.craftId]: {
-        target: choice.targetShipId as string | null, actorUid: uid, requestId, attackId: state.get('attackId'), turn: snapshot.inputs.turn,
-        hostBefore: authority.hostShipId, hostAfter: choice.targetShipId ?? authority.hostShipId,
-        controlRevisionBefore: authority.controlRevision, controlRevisionAfter: moved.control[stage.craftId]?.revision,
-        committedAt, revision: snapshot.inputs.revision + 1,
-      } } };
-    } else if (kind === 'militia') {
-      if (stage.kind !== 'militia' || stage.actorUid !== uid || stage.target !== choiceTargetId) {
-        throw commandError('failed-precondition', 'The Militia Leader choice is not currently open.', 'invalid-phase');
-      }
-      if (!isActivePlayer(player) || player.get('role') !== 'player' || player.get('replacementStatus') != null ||
-          player.get('replacementRoleId') !== 'rosal-militia-leader') {
-        throw new HttpsError('permission-denied', 'The active Rosal Militia Leader is required.');
-      }
-      const groupId = currentPlayerFleetGroupId(player);
-      const group = groups.docs.find((candidate) => candidate.id === groupId);
-      if (!group || requireWolfBoardingPlayerBerth(player, uid, group).targetShipId !== stage.target) {
-        throw new HttpsError('permission-denied', 'The Militia Leader must be at the attacked ship.');
-      }
-      const defense = snapshot.inputs.choices[stage.target];
-      const available = isRecord(defense) && Number.isSafeInteger(defense.availableBefore)
-        ? defense.availableBefore as number : wolfBoardingSecurityTeams(session, stage.target);
-      const parties = snapshot.protocol.attackedTargets.find(({ target }) => target === stage.target)!.boardingParties;
-      if (choice.militiaDoubleTeams === true && parties <= available) {
-        throw commandError('failed-precondition', 'Double dice are available only while parties outnumber Security Teams.', 'conflict');
-      }
-      if ((choice.militiaFrontLineDice as number) > Math.min(3, available)) {
-        throw commandError('failed-precondition', 'Front-line dice exceed the available team risk budget.', 'conflict');
-      }
-      const previous = isRecord(state.get('boardingMilitiaChoices')) ? state.get('boardingMilitiaChoices') as Record<string, unknown> : {};
-      statePatch = { boardingMilitiaChoices: { ...previous, [stage.target]: {
-        targetShipId: stage.target, militiaDoubleTeams: choice.militiaDoubleTeams,
-        militiaFrontLineDice: choice.militiaFrontLineDice, actorUid: uid,
-        actorRoleId: 'rosal-militia-leader', requestId, attackId: state.get('attackId'), turn: snapshot.inputs.turn,
-        committedAt, revision: snapshot.inputs.revision + 1,
-      } } };
-    } else if (kind === 'reroll') {
-      const source = choice.source;
-      const target = choiceTargetId as WolfFleetTargetId;
-      if (source === 'aegis') {
-        if (stage.kind !== 'aegis-reroll' || stage.actorUid !== uid || target !== 'aegis') {
-          throw commandError('failed-precondition', 'The AEGIS reroll window is not currently open.', 'invalid-phase');
-        }
-        requireAegisExecutiveOfficerPlayer(player, uid);
-        const groupId = currentPlayerFleetGroupId(player);
-        const group = groups.docs.find((candidate) => candidate.id === groupId);
-        if (!group) throw new HttpsError('permission-denied', 'A current AEGIS berth is required.');
-        requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
-      } else {
-        if (stage.kind !== 'pallas-reroll' || stage.actorUid !== uid || stage.target !== target) {
-          throw commandError('failed-precondition', 'The Pallas reroll window is not currently open.', 'invalid-phase');
-        }
-        requireWolfBoardingSpecialPlayer(player, uid);
-        const pallas = snapshot.supportCraft.find(({ shuttleId }) => shuttleId === 'pallas');
-        if (!pallas || pallas.holderUid !== uid || pallas.hostShipId !== target) {
-          throw commandError('failed-precondition', 'Pallas no longer holds this reroll authority.', 'stale-revision');
-        }
-      }
-      const locked = state.get('boardingLockedDefence');
-      if (!Array.isArray(locked)) throw commandError('failed-precondition', 'Boarding dice are not yet locked.', 'invalid-phase');
-      const defense = (locked as readonly WolfBoardingDefence[]).find((entry) => entry.target === target);
-      if (!defense || !Array.isArray(defense.lockedRolls)) {
-        throw commandError('failed-precondition', 'No committed defence dice are available at that target.', 'conflict');
-      }
-      const previous = isRecord(state.get('boardingRerollChoices')) ? state.get('boardingRerollChoices') : {};
-      const sourceKey = source as 'aegis' | 'pallas';
-      if (previous[sourceKey] !== undefined) throw commandError('failed-precondition', 'This reroll source already made its choice.', 'conflict');
-      const currentRolls = [...defense.lockedRolls];
-      for (const earlierSource of ['aegis', 'pallas'] as const) {
-        const earlier = previous[earlierSource];
-        if (!isRecord(earlier) || earlier.targetShipId !== target || !Array.isArray(earlier.dieIndexes) ||
-            !Array.isArray(earlier.rolls) || earlier.dieIndexes.length !== earlier.rolls.length) continue;
-        const earlierIndexes = earlier.dieIndexes as unknown[];
-        const earlierRolls = earlier.rolls as unknown[];
-        earlierIndexes.forEach((index, offset) => {
-          if (typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index < currentRolls.length &&
-              typeof earlierRolls[offset] === 'number' && Number.isSafeInteger(earlierRolls[offset])) {
-            currentRolls[index] = earlierRolls[offset] as number;
+    let boarding: ReturnType<typeof wolfBoardingProtocolSnapshot> | undefined;
+    const boardingSnapshot = () => boarding ??= wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs);
+    const staleChoice = () => commandError('failed-precondition', 'The boarding choice is stale. Refresh the current attack.', 'stale-revision');
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'commitWolfBoardingSpecialChoice',
+        actor: { uid, player, facilitatorInstance, consoleHolderUid: boardingSpecialConsoleHolderUid(player, uid, kind), now: new Date() },
+        // Each choice kind keeps its own authority, in its own order, escape included.
+        authorize: async () => {
+          if (kind === 'commander') {
+            requireWolfCommanderPlayer(player, uid);
+            requireWolfBoardingSpecialPlayer(player, uid);
+          } else if (kind === 'relocation' || kind === 'reroll' && choice.source === 'pallas') {
+            requireWolfBoardingSpecialPlayer(player, uid);
+          } else if (kind === 'reroll' && choice.source === 'aegis') {
+            requireAegisExecutiveOfficerPlayer(player, uid);
+            if (player.get('replacementRoleId') != null) {
+              throw new HttpsError('permission-denied', 'The current AEGIS Executive Officer assignment is required.');
+            }
+            const group = groups.docs.find((candidate) => candidate.id === currentPlayerFleetGroupId(player));
+            if (!group) throw new HttpsError('permission-denied', 'A current AEGIS berth is required.');
+            requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+          } else if (kind === 'militia') {
+            requireWolfBoardingSpecialPlayer(player, uid);
+            if (player.get('replacementRoleId') !== 'rosal-militia-leader') {
+              throw new HttpsError('permission-denied', 'The active Rosal Militia Leader is required.');
+            }
+            const group = groups.docs.find((candidate) => candidate.id === currentPlayerFleetGroupId(player));
+            if (!group || requireWolfBoardingPlayerBerth(player, uid, group).targetShipId !== choice.targetShipId) {
+              throw new HttpsError('permission-denied', 'The Militia Leader must be at the attacked ship.');
+            }
+          } else if (kind === 'commander-ruling') {
+            await requireFacilitatorInstance(tx, sessionId, uid, raw.instanceId as string);
           }
-        });
-      }
-      const dieIndexes = choice.dieIndexes as number[];
-      if (dieIndexes.some((index) => index >= currentRolls.length)) {
-        throw commandError('failed-precondition', 'A selected defence die is no longer available.', 'conflict');
-      }
-      if (lockedRerollValues === undefined) lockedRerollValues = dieIndexes.map(() => randomInt(0, 6) + 1);
-      rerolledValues = lockedRerollValues;
-      statePatch = { boardingRerollChoices: { ...previous, [sourceKey]: {
-        source, targetShipId: target, dieIndexes: [...dieIndexes], rolls: [...rerolledValues], actorUid: uid,
-        ...(source === 'pallas' ? { controlRevision: snapshot.supportCraft.find(({ shuttleId }) => shuttleId === 'pallas')!.controlRevision } : {}),
-        requestId, attackId: state.get('attackId'), turn: snapshot.inputs.turn, committedAt, revision: snapshot.inputs.revision + 1,
-      } } };
-    } else {
-      if (stage.kind !== 'commander-ruling' || stage.target !== choiceTargetId || player.get('role') !== 'gm' ||
-          typeof raw.instanceId !== 'string') {
-        throw commandError('failed-precondition', 'A facilitator ruling is not currently requested.', 'invalid-phase');
-      }
-      statePatch = { boardingCommanderRuling: { targetShipId: stage.target, text: (choice.rulingText as string).trim(),
-        actorUid: uid, instanceId: raw.instanceId, requestId, attackId: state.get('attackId'), turn: snapshot.inputs.turn,
-        committedAt, revision: snapshot.inputs.revision + 1 } };
-    }
-    const nextRevision = snapshot.inputs.revision + 1;
-    const result: WolfBoardingSpecialChoiceResult = {
-      status: 'committed', type: 'wolf-boarding-special-choice', sessionId, requestId,
-      turn: snapshot.inputs.turn, revision: nextRevision, currentStep: 'boarding', choiceKind: resultKind,
-      ...(rerolledValues ? { rerolledValues: [...rerolledValues] } : {}),
-    };
-    tx.update(stateRef, { ...statePatch, revision: nextRevision, updatedAt: FieldValue.serverTimestamp() });
-    if (sessionPatch) tx.update(sessionRef, { ...sessionPatch, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { type: 'wolf-boarding-special-choice', choiceKind: resultKind, turn: snapshot.inputs.turn,
-      revision: nextRevision, actorUid: uid, requestId, choice: requestPayload,
-      ...(rerolledValues ? { rerolledValues: [...rerolledValues] } : {}),
-      deadlineAt: snapshot.inputs.deadlineAt, createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, attackId: state.get('attackId'), createdAt: FieldValue.serverTimestamp() });
-    return result;
+        },
+        denialWording: boardingSpecialDenialWording(kind, choice.source),
+        preconditions: () => {
+          if (typeof state.get('attackId') !== 'string' || !state.get('attackId')) {
+            throw commandError('failed-precondition', 'The current boarding attack identity is unavailable.', 'stale-revision');
+          }
+        },
+        // The declared attack at its boarding step, read from the current protocol.
+        wolfAttackException: () => { boardingSnapshot(); },
+        revision: {
+          get current() { return boardingSnapshot().inputs.revision; },
+          stale: (): never => { throw staleChoice(); },
+        },
+      },
+      fingerprint,
+      label: 'Wolf boarding special choice',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isWolfBoardingSpecialChoiceResult,
+      // The receipt keeps the attack it was committed in, and a replay still
+      // answers only for that attack and the caller's current custody.
+      receiptFields: {
+        record: () => ({ attackId: state.get('attackId') }),
+        replay: (receipt, replay) => {
+          const ledger = kind === 'commander' ? state.get('boardingCommanderChoice')
+            : kind === 'commander-ruling' ? state.get('boardingCommanderRuling')
+            : kind === 'relocation' ? state.get('boardingRelocationChoices')?.[choice.craftId as string]
+            : kind === 'militia' ? state.get('boardingMilitiaChoices')?.[choice.targetShipId as string]
+            : state.get('boardingRerollChoices')?.[choice.source as string];
+          if (!state.exists || state.get('type') !== 'wolf-attack-state' ||
+              typeof state.get('attackId') !== 'string' || !state.get('attackId') ||
+              sessionTurn(session.get('currentTurn')) !== replay.turn || state.get('turn') !== replay.turn ||
+              replay.turn !== raw.expectedTurn || replay.choiceKind !== kind ||
+              replay.revision !== (raw.expectedRevision as number) + 1 ||
+              !Number.isSafeInteger(state.get('revision')) || state.get('revision') < replay.revision ||
+              !isRecord(ledger) || ledger.actorUid !== uid || ledger.requestId !== requestId ||
+              ledger.turn !== replay.turn || ledger.revision !== replay.revision ||
+              receipt.get('attackId') !== undefined && receipt.get('attackId') !== state.get('attackId') ||
+              ledger.attackId !== undefined && ledger.attackId !== state.get('attackId')) {
+            throw commandError('failed-precondition', 'The saved boarding receipt belongs to an unavailable attack.', 'stale-revision');
+          }
+          if (kind === 'relocation' || kind === 'reroll' && choice.source === 'pallas') {
+            const { supportCraft } = wolfBoardingCurrentAuthority(session, players.docs, groups.docs);
+            const craftId = kind === 'relocation' ? choice.craftId : 'pallas';
+            const authority = supportCraft.find(({ shuttleId }) => shuttleId === craftId);
+            const host = kind === 'relocation' ? ledger.hostAfter : ledger.targetShipId;
+            const controlRevision = kind === 'relocation' ? ledger.controlRevisionAfter : ledger.controlRevision;
+            if (!authority || authority.holderUid !== uid || authority.hostShipId !== host ||
+                controlRevision !== undefined && authority.controlRevision !== controlRevision) {
+              throw new HttpsError('permission-denied', 'The saved boarding choice no longer has current shuttle custody.');
+            }
+          }
+        },
+      },
+      step: (): CommandStepResult<WolfBoardingSpecialChoiceResult> => {
+        const snapshot = boardingSnapshot();
+        // The turn is this action's second revision field.
+        if (raw.expectedTurn !== snapshot.inputs.turn) throw staleChoice();
+        const stage = snapshot.stage;
+        const choiceTargetId = typeof choice.targetShipId === 'string' ? choice.targetShipId : null;
+        let rerolledValues: readonly number[] | undefined;
+        let sessionPatch: Record<string, unknown> | undefined;
+        let statePatch: Record<string, unknown>;
+        const resultKind = kind as WolfBoardingSpecialChoiceResult['choiceKind'];
+        if (kind === 'commander') {
+          if (stage.kind !== 'commander' || stage.actorUid !== uid) {
+            throw commandError('failed-precondition', 'The Commander choice is not currently open.', 'invalid-phase');
+          }
+          requireWolfCommanderPlayer(player, uid);
+          if (choiceTargetId !== null && !snapshot.protocol.attackedTargets.some(({ target }) => target === choiceTargetId)) {
+            throw commandError('failed-precondition', 'Lead only one current Wolf boarding target.', 'conflict');
+          }
+          statePatch = { boardingCommanderChoice: { targetShipId: choiceTargetId, actorUid: uid,
+            actorRoleId: 'wolf-commander', requestId, attackId: state.get('attackId'), turn: snapshot.inputs.turn,
+            committedAt, revision: snapshot.inputs.revision + 1 } };
+        } else if (kind === 'relocation') {
+          if (stage.kind !== 'relocation' || stage.actorUid !== uid || stage.craftId !== choice.craftId) {
+            throw commandError('failed-precondition', 'This shuttle relocation is not currently open.', 'invalid-phase');
+          }
+          requireWolfBoardingSpecialPlayer(player, uid);
+          const authority = snapshot.supportCraft.find(({ shuttleId }) => shuttleId === stage.craftId);
+          if (!authority || authority.holderUid !== uid || authority.controlRevision !== choice.expectedControlRevision) {
+            throw commandError('failed-precondition', 'The current shuttle holder, host, or revision changed.', 'stale-revision');
+          }
+          const activeRoleIds = sessionActiveRoleIds(session);
+          const activeVesselIds = activeVesselIdsForSession(session);
+          const rawDockings = session.get('shuttleDockings') ?? initialShuttleDockingsForRoles(activeRoleIds);
+          const dockings = rawDockings as WolfBoardingCraftAuthorityInput['dockings'];
+          const visits = (session.get('shuttleVisitLog') ?? initialShuttleVisitsForDockings(dockings)) as WolfBoardingCraftAuthorityInput['visits'];
+          const control = session.get('shuttleControl');
+          if (!control || !isRecord(session.get('shuttleFuelled'))) {
+            throw commandError('failed-precondition', 'Current shuttle control and fuel state are required for relocation.', 'conflict');
+          }
+          let moved: ReturnType<typeof relocateWolfBoardingSupportCraft>;
+          try {
+            const targetShipId = choice.targetShipId === null ? null :
+              typeof choice.targetShipId === 'string' &&
+                (EXPANDED_WOLF_TARGET_RING as readonly string[]).includes(choice.targetShipId)
+                ? choice.targetShipId as WolfBoardingCraftAuthority['hostShipId'] : undefined;
+            if (targetShipId === undefined) throw new Error('Choose a legal active fleet host for this boarding shuttle.');
+            moved = relocateWolfBoardingSupportCraft({ authority,
+              targetShipId,
+              requestId, now: committedAt, activeRoleIds, activeVesselIds, dockings, visits,
+              control, fuelled: session.get('shuttleFuelled') });
+          } catch (error) {
+            throw commandError('failed-precondition', error instanceof Error ? error.message : 'The shuttle did not relocate.', 'conflict');
+          }
+          sessionPatch = { shuttleDockings: moved.dockings, shuttleVisitLog: moved.visits, shuttleControl: moved.control };
+          const previous = isRecord(state.get('boardingRelocationChoices')) ? state.get('boardingRelocationChoices') as Record<string, unknown> : {};
+          statePatch = { boardingRelocationChoices: { ...previous, [stage.craftId]: {
+            target: choice.targetShipId as string | null, actorUid: uid, requestId, attackId: state.get('attackId'), turn: snapshot.inputs.turn,
+            hostBefore: authority.hostShipId, hostAfter: choice.targetShipId ?? authority.hostShipId,
+            controlRevisionBefore: authority.controlRevision, controlRevisionAfter: moved.control[stage.craftId]?.revision,
+            committedAt, revision: snapshot.inputs.revision + 1,
+          } } };
+        } else if (kind === 'militia') {
+          if (stage.kind !== 'militia' || stage.actorUid !== uid || stage.target !== choiceTargetId) {
+            throw commandError('failed-precondition', 'The Militia Leader choice is not currently open.', 'invalid-phase');
+          }
+          // The authorization before the receipt already admitted this active
+          // Rosal Militia Leader with no pending replacement, from this snapshot.
+          if (player.get('replacementRoleId') !== 'rosal-militia-leader') {
+            throw new HttpsError('permission-denied', 'The active Rosal Militia Leader is required.');
+          }
+          const groupId = currentPlayerFleetGroupId(player);
+          const group = groups.docs.find((candidate) => candidate.id === groupId);
+          if (!group || requireWolfBoardingPlayerBerth(player, uid, group).targetShipId !== stage.target) {
+            throw new HttpsError('permission-denied', 'The Militia Leader must be at the attacked ship.');
+          }
+          const defense = snapshot.inputs.choices[stage.target];
+          const available = isRecord(defense) && Number.isSafeInteger(defense.availableBefore)
+            ? defense.availableBefore as number : wolfBoardingSecurityTeams(session, stage.target);
+          const parties = snapshot.protocol.attackedTargets.find(({ target }) => target === stage.target)!.boardingParties;
+          if (choice.militiaDoubleTeams === true && parties <= available) {
+            throw commandError('failed-precondition', 'Double dice are available only while parties outnumber Security Teams.', 'conflict');
+          }
+          if ((choice.militiaFrontLineDice as number) > Math.min(3, available)) {
+            throw commandError('failed-precondition', 'Front-line dice exceed the available team risk budget.', 'conflict');
+          }
+          const previous = isRecord(state.get('boardingMilitiaChoices')) ? state.get('boardingMilitiaChoices') as Record<string, unknown> : {};
+          statePatch = { boardingMilitiaChoices: { ...previous, [stage.target]: {
+            targetShipId: stage.target, militiaDoubleTeams: choice.militiaDoubleTeams,
+            militiaFrontLineDice: choice.militiaFrontLineDice, actorUid: uid,
+            actorRoleId: 'rosal-militia-leader', requestId, attackId: state.get('attackId'), turn: snapshot.inputs.turn,
+            committedAt, revision: snapshot.inputs.revision + 1,
+          } } };
+        } else if (kind === 'reroll') {
+          const source = choice.source;
+          const target = choiceTargetId as WolfFleetTargetId;
+          if (source === 'aegis') {
+            if (stage.kind !== 'aegis-reroll' || stage.actorUid !== uid || target !== 'aegis') {
+              throw commandError('failed-precondition', 'The AEGIS reroll window is not currently open.', 'invalid-phase');
+            }
+            requireAegisExecutiveOfficerPlayer(player, uid);
+            const groupId = currentPlayerFleetGroupId(player);
+            const group = groups.docs.find((candidate) => candidate.id === groupId);
+            if (!group) throw new HttpsError('permission-denied', 'A current AEGIS berth is required.');
+            requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+          } else {
+            if (stage.kind !== 'pallas-reroll' || stage.actorUid !== uid || stage.target !== target) {
+              throw commandError('failed-precondition', 'The Pallas reroll window is not currently open.', 'invalid-phase');
+            }
+            requireWolfBoardingSpecialPlayer(player, uid);
+            const pallas = snapshot.supportCraft.find(({ shuttleId }) => shuttleId === 'pallas');
+            if (!pallas || pallas.holderUid !== uid || pallas.hostShipId !== target) {
+              throw commandError('failed-precondition', 'Pallas no longer holds this reroll authority.', 'stale-revision');
+            }
+          }
+          const locked = state.get('boardingLockedDefence');
+          if (!Array.isArray(locked)) throw commandError('failed-precondition', 'Boarding dice are not yet locked.', 'invalid-phase');
+          const defense = (locked as readonly WolfBoardingDefence[]).find((entry) => entry.target === target);
+          if (!defense || !Array.isArray(defense.lockedRolls)) {
+            throw commandError('failed-precondition', 'No committed defence dice are available at that target.', 'conflict');
+          }
+          const previous = isRecord(state.get('boardingRerollChoices')) ? state.get('boardingRerollChoices') : {};
+          const sourceKey = source as 'aegis' | 'pallas';
+          if (previous[sourceKey] !== undefined) throw commandError('failed-precondition', 'This reroll source already made its choice.', 'conflict');
+          const currentRolls = [...defense.lockedRolls];
+          for (const earlierSource of ['aegis', 'pallas'] as const) {
+            const earlier = previous[earlierSource];
+            if (!isRecord(earlier) || earlier.targetShipId !== target || !Array.isArray(earlier.dieIndexes) ||
+                !Array.isArray(earlier.rolls) || earlier.dieIndexes.length !== earlier.rolls.length) continue;
+            const earlierIndexes = earlier.dieIndexes as unknown[];
+            const earlierRolls = earlier.rolls as unknown[];
+            earlierIndexes.forEach((index, offset) => {
+              if (typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index < currentRolls.length &&
+                  typeof earlierRolls[offset] === 'number' && Number.isSafeInteger(earlierRolls[offset])) {
+                currentRolls[index] = earlierRolls[offset] as number;
+              }
+            });
+          }
+          const dieIndexes = choice.dieIndexes as number[];
+          if (dieIndexes.some((index) => index >= currentRolls.length)) {
+            throw commandError('failed-precondition', 'A selected defence die is no longer available.', 'conflict');
+          }
+          if (lockedRerollValues === undefined) lockedRerollValues = dieIndexes.map(() => randomInt(0, 6) + 1);
+          rerolledValues = lockedRerollValues;
+          statePatch = { boardingRerollChoices: { ...previous, [sourceKey]: {
+            source, targetShipId: target, dieIndexes: [...dieIndexes], rolls: [...rerolledValues], actorUid: uid,
+            ...(source === 'pallas' ? { controlRevision: snapshot.supportCraft.find(({ shuttleId }) => shuttleId === 'pallas')!.controlRevision } : {}),
+            requestId, attackId: state.get('attackId'), turn: snapshot.inputs.turn, committedAt, revision: snapshot.inputs.revision + 1,
+          } } };
+        } else {
+          if (stage.kind !== 'commander-ruling' || stage.target !== choiceTargetId || player.get('role') !== 'gm' ||
+              typeof raw.instanceId !== 'string') {
+            throw commandError('failed-precondition', 'A facilitator ruling is not currently requested.', 'invalid-phase');
+          }
+          statePatch = { boardingCommanderRuling: { targetShipId: stage.target, text: (choice.rulingText as string).trim(),
+            actorUid: uid, instanceId: raw.instanceId, requestId, attackId: state.get('attackId'), turn: snapshot.inputs.turn,
+            committedAt, revision: snapshot.inputs.revision + 1 } };
+        }
+        const nextRevision = snapshot.inputs.revision + 1;
+        const result: WolfBoardingSpecialChoiceResult = {
+          status: 'committed', type: 'wolf-boarding-special-choice', sessionId, requestId,
+          turn: snapshot.inputs.turn, revision: nextRevision, currentStep: 'boarding', choiceKind: resultKind,
+          ...(rerolledValues ? { rerolledValues: [...rerolledValues] } : {}),
+        };
+        tx.update(stateRef, { ...statePatch, revision: nextRevision, updatedAt: FieldValue.serverTimestamp() });
+        if (sessionPatch) tx.update(sessionRef, { ...sessionPatch, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { type: 'wolf-boarding-special-choice', choiceKind: resultKind, turn: snapshot.inputs.turn,
+          revision: nextRevision, actorUid: uid, requestId, choice: requestPayload,
+          ...(rerolledValues ? { rerolledValues: [...rerolledValues] } : {}),
+          deadlineAt: snapshot.inputs.deadlineAt, createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
