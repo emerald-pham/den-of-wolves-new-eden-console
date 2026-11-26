@@ -67,6 +67,10 @@ const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
   // retry replays, which is the receipt's own binding, not a revision rule.
   sendScoutTaxiCourier: ['further revision comparison'],
   setEmergencyTimerPaused: ['further revision comparison'],
+  // Escape applies to the Highwall and Boa shuttle sources but never to the
+  // Gorgoneion Missile Array, which shares the row, so the row cannot declare
+  // it; `authorize` refuses it for a shuttle source only (#480, risk review 2 S1).
+  commitWolfRangeSupportActionChoice: ['escape check'],
   ...Object.fromEntries(REVISIONS_STILL_INLINE.filter((name) => name !== 'resolveShipMutiny')
     .map((name) => [name, ['further revision comparison']])),
 };
