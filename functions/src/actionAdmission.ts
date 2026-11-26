@@ -1680,14 +1680,17 @@ export const ACTION_ADMISSION = {
     openQuestion: 'The player path does not refuse an escape state.',
   },
   rechargeHostConsoleFromShuttle: {
-    // The shuttle holder is checked by a new recharge and, with a conflict
-    // reply, by a replay after its receipt is read, as before.
+    // A replay still re-checks the holder, with its conflict reply, after its
+    // receipt is read, as before.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedMaintenanceRevision'],
     callSite: 'Current service-shuttle holder in a fleet group containing the docked host; ' +
       'Coordination phase; expectedCycle also compared; a mismatch returns a stale reply.',
+    actorAfterReceipt: 'The current service-shuttle holder, refused with the failed-precondition conflict a new ' +
+      'recharge always gave; a non-holder\'s stale command is refused, not answered, by the recharge procedure ' +
+      'its stale reply re-runs.',
   },
   reconcileAirspaceClosureTasks: {
     actor: [],

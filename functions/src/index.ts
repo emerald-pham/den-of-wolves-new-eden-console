@@ -7732,8 +7732,9 @@ export const rechargeHostConsoleFromShuttle = onCall<{
           !control || !isRecord(fuelled) || !isRecord(cycles) || rechargeLedger === null) {
         throw commandError('failed-precondition', 'The authoritative service-shuttle state is unavailable.', 'conflict');
       }
+      // A shuttle nobody holds; the holder itself is the declared after-receipt rule.
       const currentControl = control[data.shuttleId];
-      if (!currentControl || currentControl.holderUid !== uid) {
+      if (!currentControl) {
         throw commandError('failed-precondition', 'Only the current service-shuttle holder may recharge a console.', 'conflict');
       }
       try {
@@ -7817,6 +7818,12 @@ export const rechargeHostConsoleFromShuttle = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected shuttle holder may recharge a console.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared holder rule, with the refusal a new recharge always gave.
+        authorizeAfterReceipt: () => {
+          if (read().control.holderUid !== uid) {
+            throw commandError('failed-precondition', 'Only the current service-shuttle holder may recharge a console.', 'conflict');
+          }
+        },
         // The maintenance revision, then the control revision: either moved on
         // gives the unstored stale reply.
         revision: {
