@@ -1413,6 +1413,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedCycle'],
     callSite: 'Named role: single currently assigned Wolf Commander; pending replacement refused; ' +
       'live Team Phase only; once per cycle.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold the Wolf Commander replacement role as the single assigned Commander.',
   },
   readBoaMissionReclamationWorkspace: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],

@@ -22796,7 +22796,6 @@ export const publishWolfCommanderAddress = onCall<{
   const auditRef = db.doc(`sessions/${sessionId}/wolfCommanderAddresses/cycle-${cycle}/audit/${raw.requestId}`);
   const eventId = `wolf-commander-address-${cycle}`;
   const eventRef = db.doc(`sessions/${sessionId}/events/${eventId}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'publish-wolf-commander-address', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: null, expectedRevision: cycle,
@@ -22804,65 +22803,73 @@ export const publishWolfCommanderAddress = onCall<{
   };
 
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, players, address, event, receipt, audit] = await Promise.all([
+    const [session, player, players, address, event, audit] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(addressRef),
-      tx.get(eventRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(eventRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireWolfCommanderPlayer(player, uid);
-    const assigned = assignedWolfCommanderUidsFromPlayers(players);
-    if (assigned.length !== 1 || assigned[0] !== uid) {
-      throw new HttpsError('permission-denied', 'A single currently assigned Wolf Commander is required.');
-    }
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) &&
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'publishWolfCommanderAddress',
+        actor: { uid, player, now: new Date() },
+        authorize: () => requireAssignedWolfCommander(player, uid, players),
+        denialWording: politicsActorWording('Only the active Wolf Commander player may use this action.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf Commander address');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: sessionTurn(session.get('currentTurn')),
+          stale: () => {
+            throw commandError('failed-precondition', 'The cycle changed. Refresh the Commander address.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf Commander address',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) &&
         value.type === 'wolf-commander-address-result' && value.status === 'committed' &&
         value.sessionId === sessionId && value.cycle === cycle && value.eventId === eventId,
-      'Wolf Commander address',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf Commander address');
-    requireActiveGameplayPhase(session);
-    if (sessionTurn(session.get('currentTurn')) !== cycle) {
-      throw commandError('failed-precondition', 'The cycle changed. Refresh the Commander address.', 'stale-revision');
-    }
-    const phase = turnPhaseState(session.get('turnPhase'));
-    const nowMs = Date.now();
-    if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || nowMs >= Date.parse(phase.teamPhaseEndsAt)) {
-      throw commandError('failed-precondition', 'The Commander address is available only during the live Team Phase.', 'invalid-phase');
-    }
-    if (address.exists || event.exists) {
-      throw commandError('failed-precondition', 'The Commander has already addressed the fleet this cycle.', 'conflict');
-    }
-    const expiresAt = new Date(nowMs + 30_000).toISOString();
-    const serverTime = new Date(nowMs);
-    const result = {
-      type: 'wolf-commander-address-result', status: 'committed', sessionId, requestId: raw.requestId,
-      cycle, actorRoleId: 'wolf-commander', eventId, expiresAt,
-    } as const;
-    tx.set(addressRef, {
-      type: 'wolf-commander-address', status: 'committed', sessionId, cycle,
-      actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
-      message, expiresAt, createdAt: FieldValue.serverTimestamp(),
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const phase = turnPhaseState(session.get('turnPhase'));
+        const nowMs = Date.now();
+        if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || nowMs >= Date.parse(phase.teamPhaseEndsAt)) {
+          throw commandError('failed-precondition', 'The Commander address is available only during the live Team Phase.', 'invalid-phase');
+        }
+        if (address.exists || event.exists) {
+          throw commandError('failed-precondition', 'The Commander has already addressed the fleet this cycle.', 'conflict');
+        }
+        const expiresAt = new Date(nowMs + 30_000).toISOString();
+        const serverTime = new Date(nowMs);
+        const result = {
+          type: 'wolf-commander-address-result', status: 'committed', sessionId, requestId: raw.requestId,
+          cycle, actorRoleId: 'wolf-commander', eventId, expiresAt,
+        } as const;
+        tx.set(addressRef, {
+          type: 'wolf-commander-address', status: 'committed', sessionId, cycle,
+          actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+          message, expiresAt, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          type: 'wolf-commander-address', action: 'published', sessionId, cycle,
+          actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+          eventId, expiresAt, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'wolf-commander-address',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId, actorUid: uid, actorRoleId: 'wolf-commander', turn: cycle, phase: 'active',
+            type: 'wolf-commander-address', requestId: raw.requestId as string, revision: 1,
+            serverTime, visibility: EventVisibility.Member,
+          }),
+          payload: { cycle, message, expiresAt },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    tx.set(auditRef, {
-      type: 'wolf-commander-address', action: 'published', sessionId, cycle,
-      actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
-      eventId, expiresAt, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'wolf-commander-address',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId, actorUid: uid, actorRoleId: 'wolf-commander', turn: cycle, phase: 'active',
-        type: 'wolf-commander-address', requestId: raw.requestId as string, revision: 1,
-        serverTime, visibility: EventVisibility.Member,
-      }),
-      payload: { cycle, message, expiresAt },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
