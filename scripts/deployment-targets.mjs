@@ -1266,9 +1266,8 @@ function entrypointFunctions(graph) {
   }
   // `exports.x = ...`, `Object.assign(exports, ...)` and `module.exports` add
   // Functions this analysis cannot name, and deletion trusts it to name every one.
-  if (index.statements.some(statement => statement.refs.has('exports') || statement.tokens.some((token, at) =>
-    token.type === 'word' && token.value === 'module' && statement.tokens[at - 1]?.value !== '.' &&
-    statement.tokens[at + 1]?.value === '.' && statement.tokens[at + 2]?.value === 'exports'))) {
+  // Any reference to `module` can reach its exports, e.g. `(module).exports` or an alias.
+  if (index.statements.some(statement => statement.refs.has('exports') || statement.refs.has('module'))) {
     throw unattributable(FUNCTIONS_ENTRYPOINT, 'it writes exports directly');
   }
   const add = (name, node) => {
