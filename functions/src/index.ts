@@ -27895,6 +27895,40 @@ function requireWolfFighterLaunchCurrentBerth(
   }
 }
 
+/**
+ * The admission an AEGIS console's Wolf range action declares. The caller
+ * holds the console bound to their own role (the declared console-holder
+ * path); beyond the path, a pending replacement is refused and the caller
+ * must hold a current berth aboard AEGIS. Players keep the console refusal
+ * they already know; the shared escape refusal is unchanged.
+ */
+function aegisWolfRangeConsoleAdmission(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  player: DocumentSnapshot,
+  roleId: 'executive-officer' | 'wing-commander',
+) {
+  const refusal = roleId === 'executive-officer'
+    ? 'The active AEGIS Executive Officer console is required.'
+    : 'The active AEGIS Wing Commander console is required.';
+  return {
+    actor: {
+      uid,
+      player,
+      consoleHolderUid: player.get('activeConsoleRoleId') === roleId &&
+        boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === roleId ? uid : undefined,
+      now: new Date(),
+    },
+    authorize: async () => {
+      requirePlayerReplacementSettled(player);
+      const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+      requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+    },
+    denialWording: politicsActorWording(refusal, POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
+  };
+}
+
 function requireAegisExecutiveOfficerCurrentBerth(
   player: DocumentSnapshot,
   uid: string,
@@ -30262,7 +30296,6 @@ export const commitWolfRangeActionChoice = onCall<{
   const pdfWingRef = db.doc(`sessions/${sessionId}/serverState/pdfEscortWing`);
   const playersRef = db.collection(`sessions/${sessionId}/players`);
   const fleetGroupsRef = db.collection(`sessions/${sessionId}/fleetGroups`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/${requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'commit-wolf-range-action-choice', sessionId, requestId, actorUid: uid,
@@ -30270,148 +30303,160 @@ export const commitWolfRangeActionChoice = onCall<{
     payload: { expectedTurn: raw.expectedTurn as number, range, actionIds: [...actionIds] },
   };
   return db.runTransaction(async (tx: Transaction): Promise<WolfRangeActionChoiceResult> => {
-    const [session, player, state, receipt, pdfWing, players, fleetGroups] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(receiptRef), tx.get(pdfWingRef),
+    const [session, player, state, pdfWing, players, fleetGroups] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(pdfWingRef),
       tx.get(playersRef), tx.get(fleetGroupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireAegisExecutiveOfficerPlayer(player, uid);
-    const groupId = currentPlayerFleetGroupId(player);
-    const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-    requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
-    const replay = replayBoundCommand(receipt, fingerprint, isWolfRangeActionChoiceResult, 'Wolf range action choice');
-    if (replay) {
-      requireCurrentWolfAttackReceipt(session, state, replay.turn, replay.attackId);
-      return replay;
-    }
-    requireUsableShip(session, 'aegis');
-    const inputs = requireWolfRangeState(session, state, range);
-    if (raw.expectedTurn !== inputs.turn || raw.expectedRevision !== inputs.revision) {
-      throw commandError('failed-precondition', 'The Wolf range choice is stale. Refresh the current attack.', 'stale-revision');
-    }
-    let rangeBundles: WolfRangeChoiceBundles;
-    try {
-      rangeBundles = collectWolfRangeChoiceBundles({
-        session, attack: state, pdfWing, players: players.docs, fleetGroups: fleetGroups.docs,
-        range, turn: inputs.turn, inputs,
-      });
-    } catch {
-      throw commandError('failed-precondition', 'The current fighter range choices are malformed.', 'conflict');
-    }
-    if (rangeBundles.status === 'waiting') {
-      throw commandError('failed-precondition', 'Wait for every launched fighter source to make its current range choice.', 'invalid-phase');
-    }
-    if (rangeBundles.status === 'unsupported') {
-      throw commandError('failed-precondition', 'The current fighter range choices are malformed.', 'conflict');
-    }
-    const previous = wolfRangeDecisionValue(state, range);
-    if (previous !== undefined) {
-      throw commandError('failed-precondition', 'An AEGIS range choice is already committed.', 'conflict');
-    }
-    const expectedActionIds = inputs.actions.map(({ actionId }) => actionId);
-    if (actionIds.some((id) => !expectedActionIds.includes(id))) {
-      throw commandError('failed-precondition', 'The selected AEGIS action is not currently available.', 'conflict');
-    }
-    if (expectedActionIds.length === 0 && actionIds.length > 0) {
-      throw commandError('failed-precondition', 'No AEGIS action is available in this range.', 'conflict');
-    }
-    const selectedActions = [...inputs.actions.filter(({ actionId }) => actionIds.includes(actionId)), ...rangeBundles.actions];
-    let locked: WolfRangeRollLock;
-    try {
-      locked = lockWolfRangeActions(range, selectedActions, (upperBound) => randomInt(upperBound));
-    } catch (error) {
-      throw commandError('failed-precondition', error instanceof Error ? error.message : 'The range choice could not be locked.', 'conflict');
-    }
-    const committedActionIds = selectedActions.map(({ actionId }) => actionId);
-    const nextRevision = inputs.revision + 1;
-    const weaponActionIds = [...actionIds];
-    const assignmentActionIds = selectedActions
-      .filter(({ actionId }) => weaponActionIds.includes(actionId) || !rangeBundles.actionTargets[actionId])
-      .map(({ actionId }) => actionId);
-    const resolvesImmediately = assignmentActionIds.length === 0;
-    const hitSlots = locked.dice
-      .filter(({ actionId }) => resolvesImmediately || assignmentActionIds.includes(actionId))
-      .map(({ actionId, successes, damagePerHit }) => ({ actionId, count: successes, damagePerHit }));
-    const passed = weaponActionIds.length === 0;
-    let resolvedPass: ReturnType<typeof resolveLockedWolfRange> | undefined;
-    let appliedStates: ReturnType<typeof applyLockedWolfRangeChoiceBundles> | undefined;
-    let immediateAssignments: WolfRangeAssignment[] = [];
-    if (resolvesImmediately) {
-      try {
-        immediateAssignments = assignWolfRangeHitsAutomatically(
-          range, selectedActions, locked, rangeBundles.actionTargets, inputs.roster,
-        );
-        resolvedPass = resolveLockedWolfRange({
-          range, actions: selectedActions, locked, assignments: immediateAssignments, roster: inputs.roster,
-          ...(rangeBundles.shifts.length > 0 ? {
-            targetShiftPlan: { choices: rangeBundles.shifts, ring: inputs.receipt.ring },
-          } : {}),
+    const rangeInputs = () => requireWolfRangeState(session, state, range);
+    const staleChoice = () => commandError('failed-precondition', 'The Wolf range choice is stale. Refresh the current attack.', 'stale-revision');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'commitWolfRangeActionChoice',
+        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, 'executive-officer'),
+        preconditions: () => requireUsableShip(session, 'aegis'),
+        // The declared attack at the requested range step.
+        wolfAttackException: () => { rangeInputs(); },
+        revision: {
+          get current() { return rangeInputs().revision; },
+          stale: (): never => { throw staleChoice(); },
+        },
+      },
+      fingerprint,
+      label: 'Wolf range action choice',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isWolfRangeActionChoiceResult,
+      step: (): CommandStepResult<WolfRangeActionChoiceResult> => {
+        const inputs = rangeInputs();
+        // The turn is this action's second revision field.
+        if (raw.expectedTurn !== inputs.turn) throw staleChoice();
+        let rangeBundles: WolfRangeChoiceBundles;
+        try {
+          rangeBundles = collectWolfRangeChoiceBundles({
+            session, attack: state, pdfWing, players: players.docs, fleetGroups: fleetGroups.docs,
+            range, turn: inputs.turn, inputs,
+          });
+        } catch {
+          throw commandError('failed-precondition', 'The current fighter range choices are malformed.', 'conflict');
+        }
+        if (rangeBundles.status === 'waiting') {
+          throw commandError('failed-precondition', 'Wait for every launched fighter source to make its current range choice.', 'invalid-phase');
+        }
+        if (rangeBundles.status === 'unsupported') {
+          throw commandError('failed-precondition', 'The current fighter range choices are malformed.', 'conflict');
+        }
+        const previous = wolfRangeDecisionValue(state, range);
+        if (previous !== undefined) {
+          throw commandError('failed-precondition', 'An AEGIS range choice is already committed.', 'conflict');
+        }
+        const expectedActionIds = inputs.actions.map(({ actionId }) => actionId);
+        if (actionIds.some((id) => !expectedActionIds.includes(id))) {
+          throw commandError('failed-precondition', 'The selected AEGIS action is not currently available.', 'conflict');
+        }
+        if (expectedActionIds.length === 0 && actionIds.length > 0) {
+          throw commandError('failed-precondition', 'No AEGIS action is available in this range.', 'conflict');
+        }
+        const selectedActions = [...inputs.actions.filter(({ actionId }) => actionIds.includes(actionId)), ...rangeBundles.actions];
+        let locked: WolfRangeRollLock;
+        try {
+          locked = lockWolfRangeActions(range, selectedActions, (upperBound) => randomInt(upperBound));
+        } catch (error) {
+          throw commandError('failed-precondition', error instanceof Error ? error.message : 'The range choice could not be locked.', 'conflict');
+        }
+        const committedActionIds = selectedActions.map(({ actionId }) => actionId);
+        const nextRevision = inputs.revision + 1;
+        const weaponActionIds = [...actionIds];
+        const assignmentActionIds = selectedActions
+          .filter(({ actionId }) => weaponActionIds.includes(actionId) || !rangeBundles.actionTargets[actionId])
+          .map(({ actionId }) => actionId);
+        const resolvesImmediately = assignmentActionIds.length === 0;
+        const hitSlots = locked.dice
+          .filter(({ actionId }) => resolvesImmediately || assignmentActionIds.includes(actionId))
+          .map(({ actionId, successes, damagePerHit }) => ({ actionId, count: successes, damagePerHit }));
+        const passed = weaponActionIds.length === 0;
+        let resolvedPass: ReturnType<typeof resolveLockedWolfRange> | undefined;
+        let appliedStates: ReturnType<typeof applyLockedWolfRangeChoiceBundles> | undefined;
+        let immediateAssignments: WolfRangeAssignment[] = [];
+        if (resolvesImmediately) {
+          try {
+            immediateAssignments = assignWolfRangeHitsAutomatically(
+              range, selectedActions, locked, rangeBundles.actionTargets, inputs.roster,
+            );
+            resolvedPass = resolveLockedWolfRange({
+              range, actions: selectedActions, locked, assignments: immediateAssignments, roster: inputs.roster,
+              ...(rangeBundles.shifts.length > 0 ? {
+                targetShiftPlan: { choices: rangeBundles.shifts, ring: inputs.receipt.ring },
+              } : {}),
+            });
+            appliedStates = applyLockedWolfRangeChoiceBundles(
+              rangeBundles, range, String(state.get('attackId') ?? ''), inputs.turn, locked,
+            );
+          } catch (error) {
+            throw commandError('failed-precondition', error instanceof Error ? error.message : 'The range actions were rejected.', 'conflict');
+          }
+        }
+        const committedReceipt = resolvedPass?.receipt;
+        const committedAt = new Date().toISOString();
+        const decision = {
+          status: resolvesImmediately ? 'committed' : 'locked', range, actorUid: uid,
+          actorRoleId: 'executive-officer', requestId, actionIds: committedActionIds,
+          weaponActionIds, lock: locked,
+          ...(resolvesImmediately ? { assignments: immediateAssignments, receipt: committedReceipt, committedAt } : {}),
+        };
+        const rangeDecisions = isRecord(state.get('rangeDecisions')) ? state.get('rangeDecisions') : {};
+        const rangeReceipts = Array.isArray(state.get('rangeReceipts')) ? state.get('rangeReceipts') : [];
+        const memberResults = Array.isArray(state.get('memberResults')) ? [...state.get('memberResults')] : [];
+        const nextStep = resolvesImmediately ? wolfAttackNextStep(range) : range;
+        if (passed) memberResults.push({
+          status: 'committed', range, sourceId: 'aegis-weapons', targetId: 'aegis', bearing: null,
+          contactReference: 'AEGIS weapons', effect: `AEGIS passed ${range === 'long-range' ? 'Long' : range === 'medium-range' ? 'Medium' : 'Short'} Range weapons`,
+          outcome: { damage: 0, destroyed: false }, serverTime: committedAt,
         });
-        appliedStates = applyLockedWolfRangeChoiceBundles(
-          rangeBundles, range, String(state.get('attackId') ?? ''), inputs.turn, locked,
-        );
-      } catch (error) {
-        throw commandError('failed-precondition', error instanceof Error ? error.message : 'The range actions were rejected.', 'conflict');
-      }
-    }
-    const committedReceipt = resolvedPass?.receipt;
-    const committedAt = new Date().toISOString();
-    const decision = {
-      status: resolvesImmediately ? 'committed' : 'locked', range, actorUid: uid,
-      actorRoleId: 'executive-officer', requestId, actionIds: committedActionIds,
-      weaponActionIds, lock: locked,
-      ...(resolvesImmediately ? { assignments: immediateAssignments, receipt: committedReceipt, committedAt } : {}),
-    };
-    const rangeDecisions = isRecord(state.get('rangeDecisions')) ? state.get('rangeDecisions') : {};
-    const rangeReceipts = Array.isArray(state.get('rangeReceipts')) ? state.get('rangeReceipts') : [];
-    const memberResults = Array.isArray(state.get('memberResults')) ? [...state.get('memberResults')] : [];
-    const nextStep = resolvesImmediately ? wolfAttackNextStep(range) : range;
-    if (passed) memberResults.push({
-      status: 'committed', range, sourceId: 'aegis-weapons', targetId: 'aegis', bearing: null,
-      contactReference: 'AEGIS weapons', effect: `AEGIS passed ${range === 'long-range' ? 'Long' : range === 'medium-range' ? 'Medium' : 'Short'} Range weapons`,
-      outcome: { damage: 0, destroyed: false }, serverTime: committedAt,
+        const withFighters = resolvesImmediately ? appendWolfFighterRangeMemberResults(
+          memberResults, rangeBundles.fighters, resolvedPass, inputs.roster, range, committedAt,
+        ) : memberResults;
+        const memberResultsWithSources = resolvesImmediately ? appendWolfEscortRangeMemberResults(
+          withFighters, rangeBundles.escorts.actions ?? [], immediateAssignments,
+          rangeBundles.actionTargets, resolvedPass, inputs.roster, range, committedAt,
+        ) : memberResults;
+        const memberResultsWithSupport = resolvesImmediately ? appendWolfRangeSupportMemberResults(
+          memberResultsWithSources, rangeBundles.support.actions, immediateAssignments,
+          resolvedPass, inputs.roster, range, committedAt,
+        ) : memberResultsWithSources;
+        const result: WolfRangeActionChoiceResult = {
+          status: 'committed', type: 'wolf-range-action-choice', sessionId, requestId,
+          attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
+          range, currentStep: nextStep ?? range,
+          choiceStatus: resolvesImmediately ? 'passed' : 'targets-required', hitSlots,
+        };
+        tx.update(stateRef, {
+          revision: nextRevision,
+          rangeDecisions: { ...rangeDecisions, [range]: decision },
+          ...(resolvesImmediately ? {
+            currentStep: nextStep,
+            rangeReceipts: [...rangeReceipts, committedReceipt!],
+            combatRoster: resolvedPass!.roster,
+            memberResults: memberResultsWithSupport,
+            ...(appliedStates?.fighterState ? { aegisFighterWingState: appliedStates.fighterState } : {}),
+          } : {}),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (resolvesImmediately) persistWolfEscortState(tx, sessionRef, pdfWingRef, appliedStates?.escortState, appliedStates?.fighterState, session, state);
+        tx.set(auditRef, {
+          type: 'wolf-range-action-choice', range, turn: inputs.turn, revision: nextRevision,
+          actorUid: uid, actorRoleId: 'executive-officer', requestId,
+          actionIds: [...committedActionIds], weaponActionIds: [...actionIds],
+          result: resolvesImmediately && passed ? 'passed' : 'dice-locked',
+          hitSlots,
+          ...(resolvesImmediately ? { receipt: committedReceipt, automaticSourceIds: rangeBundles.automaticSourceIds } : {}),
+          deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    const withFighters = resolvesImmediately ? appendWolfFighterRangeMemberResults(
-      memberResults, rangeBundles.fighters, resolvedPass, inputs.roster, range, committedAt,
-    ) : memberResults;
-    const memberResultsWithSources = resolvesImmediately ? appendWolfEscortRangeMemberResults(
-      withFighters, rangeBundles.escorts.actions ?? [], immediateAssignments,
-      rangeBundles.actionTargets, resolvedPass, inputs.roster, range, committedAt,
-    ) : memberResults;
-    const memberResultsWithSupport = resolvesImmediately ? appendWolfRangeSupportMemberResults(
-      memberResultsWithSources, rangeBundles.support.actions, immediateAssignments,
-      resolvedPass, inputs.roster, range, committedAt,
-    ) : memberResultsWithSources;
-    const result: WolfRangeActionChoiceResult = {
-      status: 'committed', type: 'wolf-range-action-choice', sessionId, requestId,
-      attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
-      range, currentStep: nextStep ?? range,
-      choiceStatus: resolvesImmediately ? 'passed' : 'targets-required', hitSlots,
-    };
-    tx.update(stateRef, {
-      revision: nextRevision,
-      rangeDecisions: { ...rangeDecisions, [range]: decision },
-      ...(resolvesImmediately ? {
-        currentStep: nextStep,
-        rangeReceipts: [...rangeReceipts, committedReceipt!],
-        combatRoster: resolvedPass!.roster,
-        memberResults: memberResultsWithSupport,
-        ...(appliedStates?.fighterState ? { aegisFighterWingState: appliedStates.fighterState } : {}),
-      } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (resolvesImmediately) persistWolfEscortState(tx, sessionRef, pdfWingRef, appliedStates?.escortState, appliedStates?.fighterState, session, state);
-    tx.set(auditRef, {
-      type: 'wolf-range-action-choice', range, turn: inputs.turn, revision: nextRevision,
-      actorUid: uid, actorRoleId: 'executive-officer', requestId,
-      actionIds: [...committedActionIds], weaponActionIds: [...actionIds],
-      result: resolvesImmediately && passed ? 'passed' : 'dice-locked',
-      hitSlots,
-      ...(resolvesImmediately ? { receipt: committedReceipt, automaticSourceIds: rangeBundles.automaticSourceIds } : {}),
-      deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    // A replay still answers only for the current attack.
+    if (outcome === 'replayed') requireCurrentWolfAttackReceipt(session, state, reply.turn, reply.attackId);
+    return reply;
   });
 });
 
@@ -30442,7 +30487,6 @@ export const assignWolfRangeTargets = onCall<{
   const pdfWingRef = db.doc(`sessions/${sessionId}/serverState/pdfEscortWing`);
   const playersRef = db.collection(`sessions/${sessionId}/players`);
   const fleetGroupsRef = db.collection(`sessions/${sessionId}/fleetGroups`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/${requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'assign-wolf-range-targets', sessionId, requestId, actorUid: uid,
@@ -30453,182 +30497,194 @@ export const assignWolfRangeTargets = onCall<{
     },
   };
   return db.runTransaction(async (tx: Transaction): Promise<WolfRangeTargetAssignmentResult> => {
-    const [session, player, state, receipt, pdfWing, players, fleetGroups] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(receiptRef), tx.get(pdfWingRef),
+    const [session, player, state, pdfWing, players, fleetGroups] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(pdfWingRef),
       tx.get(playersRef), tx.get(fleetGroupsRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireAegisExecutiveOfficerPlayer(player, uid);
-    const groupId = currentPlayerFleetGroupId(player);
-    const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-    requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
-    const replay = replayBoundCommand(receipt, fingerprint, isWolfRangeTargetAssignmentResult, 'Wolf range target assignment');
-    if (replay) {
-      requireCurrentWolfAttackReceipt(session, state, replay.turn, replay.attackId);
-      return replay;
-    }
-    requireUsableShip(session, 'aegis');
-    const inputs = requireWolfRangeState(session, state, range);
-    if (raw.expectedTurn !== inputs.turn || raw.expectedRevision !== inputs.revision) {
-      throw commandError('failed-precondition', 'The Wolf target view is stale. Refresh before assigning hits.', 'stale-revision');
-    }
-    let rangeBundles: WolfRangeChoiceBundles;
-    try {
-      rangeBundles = collectWolfRangeChoiceBundles({
-        session, attack: state, pdfWing, players: players.docs, fleetGroups: fleetGroups.docs,
-        range, turn: inputs.turn, inputs,
-      });
-    } catch {
-      throw commandError('failed-precondition', 'The current fighter range choices are malformed.', 'conflict');
-    }
-    if (rangeBundles.status === 'waiting') {
-      throw commandError('failed-precondition', 'Wait for every launched fighter source to make its current range choice.', 'invalid-phase');
-    }
-    if (rangeBundles.status === 'unsupported') {
-      throw commandError('failed-precondition', 'The current fighter range choices are malformed.', 'conflict');
-    }
-    const decision = wolfRangeDecisionValue(state, range);
-    if (!isRecord(decision) || decision.status !== 'locked' || decision.actorUid !== uid ||
-        !Array.isArray(decision.actionIds) || !isRecord(decision.lock) || !Array.isArray(decision.lock.dice)) {
-      throw commandError('failed-precondition', 'Commit the AEGIS use/pass choice before assigning targets.', 'invalid-phase');
-    }
-    const actionIds = decision.actionIds as string[];
-    const sourceActions = rangeBundles.actions;
-    const rawWeaponActionIds = decision.weaponActionIds;
-    const weaponActionIds = rawWeaponActionIds === undefined
-      ? actionIds.filter((actionId) => inputs.actions.some(({ actionId: availableId }) => availableId === actionId))
-      : Array.isArray(rawWeaponActionIds) && rawWeaponActionIds.every((actionId) => typeof actionId === 'string')
-        ? rawWeaponActionIds as string[] : [];
-    const selectedActions = [
-      ...inputs.actions.filter(({ actionId }) => weaponActionIds.includes(actionId)),
-      ...sourceActions,
-    ];
-    const expectedLockedActionIds = [...weaponActionIds, ...sourceActions.map(({ actionId }) => actionId)];
-    const lock = safeWolfRangeLock(decision.lock, selectedActions, range);
-    const fixedTargetByActionId = rangeBundles.actionTargets;
-    const assignmentActionIds = selectedActions
-      .filter(({ actionId }) => weaponActionIds.includes(actionId) || !fixedTargetByActionId[actionId])
-      .map(({ actionId }) => actionId);
-    if (!lock || actionIds.length !== selectedActions.length ||
-        JSON.stringify(actionIds) !== JSON.stringify(expectedLockedActionIds) ||
-        new Set(weaponActionIds).size !== weaponActionIds.length ||
-        weaponActionIds.some((actionId) => !inputs.actions.some(({ actionId: availableId }) => availableId === actionId)) ||
-        assignmentsInput.length !== assignmentActionIds.length ||
-        new Set(assignmentsInput.map(({ actionId }) => actionId)).size !== assignmentsInput.length ||
-        assignmentActionIds.some((actionId) => !assignmentsInput.some((assignment) => assignment.actionId === actionId)) ||
-        assignmentsInput.some(({ actionId }) => !assignmentActionIds.includes(actionId))) {
-      throw commandError('failed-precondition', 'The committed action and target assignments do not match.', 'conflict');
-    }
-    const contactToInstance = new Map(inputs.roster.map((ship, index) => [wolfRangeContactId(index), ship.instanceId]));
-    const requestedByActionId = new Map(assignmentsInput.map((assignment) => [assignment.actionId, assignment]));
-    const assignments: WolfRangeAssignment[] = selectedActions.map(({ actionId }) => {
-      const precommittedTargetId = !weaponActionIds.includes(actionId) ? fixedTargetByActionId[actionId] : undefined;
-      if (precommittedTargetId) {
-        const action = selectedActions.find(({ actionId: selectedId }) => selectedId === actionId)!;
-        const lockedRoll = lock.dice.find((roll) => roll.actionId === actionId);
-        if (action.fixedDamage === undefined && !lockedRoll) {
-          throw commandError('failed-precondition', 'A committed fighter die is unavailable.', 'conflict');
+    const rangeInputs = () => requireWolfRangeState(session, state, range);
+    const staleView = () => commandError('failed-precondition', 'The Wolf target view is stale. Refresh before assigning hits.', 'stale-revision');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'assignWolfRangeTargets',
+        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, 'executive-officer'),
+        preconditions: () => requireUsableShip(session, 'aegis'),
+        // The declared attack at the requested range step.
+        wolfAttackException: () => { rangeInputs(); },
+        revision: {
+          get current() { return rangeInputs().revision; },
+          stale: (): never => { throw staleView(); },
+        },
+      },
+      fingerprint,
+      label: 'Wolf range target assignment',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isWolfRangeTargetAssignmentResult,
+      step: (): CommandStepResult<WolfRangeTargetAssignmentResult> => {
+        const inputs = rangeInputs();
+        // The turn is this action's second revision field.
+        if (raw.expectedTurn !== inputs.turn) throw staleView();
+        let rangeBundles: WolfRangeChoiceBundles;
+        try {
+          rangeBundles = collectWolfRangeChoiceBundles({
+            session, attack: state, pdfWing, players: players.docs, fleetGroups: fleetGroups.docs,
+            range, turn: inputs.turn, inputs,
+          });
+        } catch {
+          throw commandError('failed-precondition', 'The current fighter range choices are malformed.', 'conflict');
         }
-        return { actionId, targetInstanceIds: action.fixedDamage !== undefined || (lockedRoll?.successes ?? 0) > 0
-          ? [precommittedTargetId] : [] };
-      }
-      const requested = requestedByActionId.get(actionId);
-      if (!requested) throw commandError('failed-precondition', 'A target assignment is missing.', 'conflict');
-      return {
-        actionId,
-        targetInstanceIds: requested.contactIds.map((contactId) => {
-          const instanceId = contactToInstance.get(contactId);
-          if (!instanceId) throw commandError('failed-precondition', 'A selected Wolf contact is no longer available.', 'conflict');
-          return instanceId;
-        }),
-      };
-    });
-    let applied: ReturnType<typeof resolveLockedWolfRange>;
-    let appliedStates: ReturnType<typeof applyLockedWolfRangeChoiceBundles>;
-    try {
-      applied = resolveLockedWolfRange({ range, actions: selectedActions, locked: lock, assignments, roster: inputs.roster,
-        ...(rangeBundles.shifts.length > 0 ? {
-          targetShiftPlan: { choices: rangeBundles.shifts, ring: inputs.receipt.ring },
-        } : {}),
-      });
-      appliedStates = applyLockedWolfRangeChoiceBundles(
-        rangeBundles, range, String(state.get('attackId') ?? ''), inputs.turn, lock,
-      );
-    } catch (error) {
-      throw commandError('failed-precondition', error instanceof Error ? error.message : 'The target assignments were rejected.', 'conflict');
-    }
-    const nextRevision = inputs.revision + 1;
-    const rangeDecisions = isRecord(state.get('rangeDecisions')) ? state.get('rangeDecisions') : {};
-    const rangeReceipts = Array.isArray(state.get('rangeReceipts')) ? state.get('rangeReceipts') : [];
-    const nextStep = wolfAttackNextStep(range) as 'medium-range' | 'short-range' | 'boarding';
-    const committedAt = new Date().toISOString();
-    const committedDecision = {
-      ...decision, status: 'committed', assignments, receipt: applied.receipt, committedAt,
-    };
-    const memberResults = Array.isArray(state.get('memberResults')) ? [...state.get('memberResults')] : [];
-    const separatelyPublishedActionIds = new Set([
-      ...rangeBundles.support.actions,
-      ...(rangeBundles.escorts.actions ?? []),
-    ].map(({ actionId }) => actionId));
-    for (const assignment of assignments) {
-      const action = selectedActions.find(({ actionId }) => actionId === assignment.actionId)!;
-      if (separatelyPublishedActionIds.has(action.actionId)) continue;
-      if (fixedTargetByActionId[action.actionId] && !weaponActionIds.includes(action.actionId)) continue;
-      const slots = assignment.targetInstanceIds;
-      const perHit = action.fixedDamage ?? action.dice?.damagePerSuccess ?? 1;
-      slots.forEach((instanceId) => {
-        const index = inputs.roster.findIndex((candidate) => candidate.instanceId === instanceId);
-        const originalShip = inputs.roster[index];
-        const ship = applied.roster.find((candidate) => candidate.instanceId === instanceId) ?? originalShip;
-        if (!originalShip || !ship) return;
-        const destroyed = applied.receipt.destroyedInstanceIds.includes(instanceId);
-        memberResults.push({
-          status: 'committed', range, sourceId: action.sourceId,
-          targetId: ship.target, bearing: null, contactReference: `Wolf contact ${index + 1}`,
-          effect: action.sourceId === 'aegis-alpha-wing' || action.sourceId === 'aegis-bravo-wing'
-            ? `${action.sourceId === 'aegis-alpha-wing' ? 'Alpha' : 'Bravo'} Fighter Wing attack hit`
-            : `${range.replace('-range', ' range')} AEGIS weapon hit`,
-          outcome: { damage: perHit, destroyed }, serverTime: committedAt,
+        if (rangeBundles.status === 'waiting') {
+          throw commandError('failed-precondition', 'Wait for every launched fighter source to make its current range choice.', 'invalid-phase');
+        }
+        if (rangeBundles.status === 'unsupported') {
+          throw commandError('failed-precondition', 'The current fighter range choices are malformed.', 'conflict');
+        }
+        const decision = wolfRangeDecisionValue(state, range);
+        if (!isRecord(decision) || decision.status !== 'locked' || decision.actorUid !== uid ||
+            !Array.isArray(decision.actionIds) || !isRecord(decision.lock) || !Array.isArray(decision.lock.dice)) {
+          throw commandError('failed-precondition', 'Commit the AEGIS use/pass choice before assigning targets.', 'invalid-phase');
+        }
+        const actionIds = decision.actionIds as string[];
+        const sourceActions = rangeBundles.actions;
+        const rawWeaponActionIds = decision.weaponActionIds;
+        const weaponActionIds = rawWeaponActionIds === undefined
+          ? actionIds.filter((actionId) => inputs.actions.some(({ actionId: availableId }) => availableId === actionId))
+          : Array.isArray(rawWeaponActionIds) && rawWeaponActionIds.every((actionId) => typeof actionId === 'string')
+            ? rawWeaponActionIds as string[] : [];
+        const selectedActions = [
+          ...inputs.actions.filter(({ actionId }) => weaponActionIds.includes(actionId)),
+          ...sourceActions,
+        ];
+        const expectedLockedActionIds = [...weaponActionIds, ...sourceActions.map(({ actionId }) => actionId)];
+        const lock = safeWolfRangeLock(decision.lock, selectedActions, range);
+        const fixedTargetByActionId = rangeBundles.actionTargets;
+        const assignmentActionIds = selectedActions
+          .filter(({ actionId }) => weaponActionIds.includes(actionId) || !fixedTargetByActionId[actionId])
+          .map(({ actionId }) => actionId);
+        if (!lock || actionIds.length !== selectedActions.length ||
+            JSON.stringify(actionIds) !== JSON.stringify(expectedLockedActionIds) ||
+            new Set(weaponActionIds).size !== weaponActionIds.length ||
+            weaponActionIds.some((actionId) => !inputs.actions.some(({ actionId: availableId }) => availableId === actionId)) ||
+            assignmentsInput.length !== assignmentActionIds.length ||
+            new Set(assignmentsInput.map(({ actionId }) => actionId)).size !== assignmentsInput.length ||
+            assignmentActionIds.some((actionId) => !assignmentsInput.some((assignment) => assignment.actionId === actionId)) ||
+            assignmentsInput.some(({ actionId }) => !assignmentActionIds.includes(actionId))) {
+          throw commandError('failed-precondition', 'The committed action and target assignments do not match.', 'conflict');
+        }
+        const contactToInstance = new Map(inputs.roster.map((ship, index) => [wolfRangeContactId(index), ship.instanceId]));
+        const requestedByActionId = new Map(assignmentsInput.map((assignment) => [assignment.actionId, assignment]));
+        const assignments: WolfRangeAssignment[] = selectedActions.map(({ actionId }) => {
+          const precommittedTargetId = !weaponActionIds.includes(actionId) ? fixedTargetByActionId[actionId] : undefined;
+          if (precommittedTargetId) {
+            const action = selectedActions.find(({ actionId: selectedId }) => selectedId === actionId)!;
+            const lockedRoll = lock.dice.find((roll) => roll.actionId === actionId);
+            if (action.fixedDamage === undefined && !lockedRoll) {
+              throw commandError('failed-precondition', 'A committed fighter die is unavailable.', 'conflict');
+            }
+            return { actionId, targetInstanceIds: action.fixedDamage !== undefined || (lockedRoll?.successes ?? 0) > 0
+              ? [precommittedTargetId] : [] };
+          }
+          const requested = requestedByActionId.get(actionId);
+          if (!requested) throw commandError('failed-precondition', 'A target assignment is missing.', 'conflict');
+          return {
+            actionId,
+            targetInstanceIds: requested.contactIds.map((contactId) => {
+              const instanceId = contactToInstance.get(contactId);
+              if (!instanceId) throw commandError('failed-precondition', 'A selected Wolf contact is no longer available.', 'conflict');
+              return instanceId;
+            }),
+          };
         });
-      });
-    }
-    const memberResultsWithFighters = appendWolfFighterRangeMemberResults(
-      memberResults, rangeBundles.fighters, applied, inputs.roster, range, committedAt,
-    );
-    const memberResultsWithSources = appendWolfEscortRangeMemberResults(
-      memberResultsWithFighters, rangeBundles.escorts.actions ?? [], assignments,
-      fixedTargetByActionId, applied, inputs.roster, range, committedAt,
-    );
-    const finalMemberResults = appendWolfRangeSupportMemberResults(
-      memberResultsWithSources, rangeBundles.support.actions, assignments, applied,
-      inputs.roster, range, committedAt,
-    );
-    const result: WolfRangeTargetAssignmentResult = {
-      status: 'committed', type: 'wolf-range-target-assignment', sessionId, requestId,
-      attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
-      fromStep: range, currentStep: nextStep,
-      committedContacts: assignments.reduce((total, assignment) => total + assignment.targetInstanceIds.length, 0),
-    };
-    tx.update(stateRef, {
-      revision: nextRevision,
-      currentStep: nextStep,
-      combatRoster: applied.roster,
-      rangeDecisions: { ...rangeDecisions, [range]: committedDecision },
-      rangeReceipts: [...rangeReceipts, applied.receipt],
-      memberResults: finalMemberResults,
-      ...(appliedStates.fighterState ? { aegisFighterWingState: appliedStates.fighterState } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
+        let applied: ReturnType<typeof resolveLockedWolfRange>;
+        let appliedStates: ReturnType<typeof applyLockedWolfRangeChoiceBundles>;
+        try {
+          applied = resolveLockedWolfRange({ range, actions: selectedActions, locked: lock, assignments, roster: inputs.roster,
+            ...(rangeBundles.shifts.length > 0 ? {
+              targetShiftPlan: { choices: rangeBundles.shifts, ring: inputs.receipt.ring },
+            } : {}),
+          });
+          appliedStates = applyLockedWolfRangeChoiceBundles(
+            rangeBundles, range, String(state.get('attackId') ?? ''), inputs.turn, lock,
+          );
+        } catch (error) {
+          throw commandError('failed-precondition', error instanceof Error ? error.message : 'The target assignments were rejected.', 'conflict');
+        }
+        const nextRevision = inputs.revision + 1;
+        const rangeDecisions = isRecord(state.get('rangeDecisions')) ? state.get('rangeDecisions') : {};
+        const rangeReceipts = Array.isArray(state.get('rangeReceipts')) ? state.get('rangeReceipts') : [];
+        const nextStep = wolfAttackNextStep(range) as 'medium-range' | 'short-range' | 'boarding';
+        const committedAt = new Date().toISOString();
+        const committedDecision = {
+          ...decision, status: 'committed', assignments, receipt: applied.receipt, committedAt,
+        };
+        const memberResults = Array.isArray(state.get('memberResults')) ? [...state.get('memberResults')] : [];
+        const separatelyPublishedActionIds = new Set([
+          ...rangeBundles.support.actions,
+          ...(rangeBundles.escorts.actions ?? []),
+        ].map(({ actionId }) => actionId));
+        for (const assignment of assignments) {
+          const action = selectedActions.find(({ actionId }) => actionId === assignment.actionId)!;
+          if (separatelyPublishedActionIds.has(action.actionId)) continue;
+          if (fixedTargetByActionId[action.actionId] && !weaponActionIds.includes(action.actionId)) continue;
+          const slots = assignment.targetInstanceIds;
+          const perHit = action.fixedDamage ?? action.dice?.damagePerSuccess ?? 1;
+          slots.forEach((instanceId) => {
+            const index = inputs.roster.findIndex((candidate) => candidate.instanceId === instanceId);
+            const originalShip = inputs.roster[index];
+            const ship = applied.roster.find((candidate) => candidate.instanceId === instanceId) ?? originalShip;
+            if (!originalShip || !ship) return;
+            const destroyed = applied.receipt.destroyedInstanceIds.includes(instanceId);
+            memberResults.push({
+              status: 'committed', range, sourceId: action.sourceId,
+              targetId: ship.target, bearing: null, contactReference: `Wolf contact ${index + 1}`,
+              effect: action.sourceId === 'aegis-alpha-wing' || action.sourceId === 'aegis-bravo-wing'
+                ? `${action.sourceId === 'aegis-alpha-wing' ? 'Alpha' : 'Bravo'} Fighter Wing attack hit`
+                : `${range.replace('-range', ' range')} AEGIS weapon hit`,
+              outcome: { damage: perHit, destroyed }, serverTime: committedAt,
+            });
+          });
+        }
+        const memberResultsWithFighters = appendWolfFighterRangeMemberResults(
+          memberResults, rangeBundles.fighters, applied, inputs.roster, range, committedAt,
+        );
+        const memberResultsWithSources = appendWolfEscortRangeMemberResults(
+          memberResultsWithFighters, rangeBundles.escorts.actions ?? [], assignments,
+          fixedTargetByActionId, applied, inputs.roster, range, committedAt,
+        );
+        const finalMemberResults = appendWolfRangeSupportMemberResults(
+          memberResultsWithSources, rangeBundles.support.actions, assignments, applied,
+          inputs.roster, range, committedAt,
+        );
+        const result: WolfRangeTargetAssignmentResult = {
+          status: 'committed', type: 'wolf-range-target-assignment', sessionId, requestId,
+          attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
+          fromStep: range, currentStep: nextStep,
+          committedContacts: assignments.reduce((total, assignment) => total + assignment.targetInstanceIds.length, 0),
+        };
+        tx.update(stateRef, {
+          revision: nextRevision,
+          currentStep: nextStep,
+          combatRoster: applied.roster,
+          rangeDecisions: { ...rangeDecisions, [range]: committedDecision },
+          rangeReceipts: [...rangeReceipts, applied.receipt],
+          memberResults: finalMemberResults,
+          ...(appliedStates.fighterState ? { aegisFighterWingState: appliedStates.fighterState } : {}),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        persistWolfEscortState(tx, sessionRef, pdfWingRef, appliedStates.escortState, appliedStates.fighterState, session, state);
+        tx.set(auditRef, {
+          type: 'wolf-range-target-assignment', range, turn: inputs.turn, revision: nextRevision,
+          fromStep: range, toStep: nextStep, actorUid: uid, actorRoleId: 'executive-officer', requestId,
+          assignments: assignments.map(({ actionId, targetInstanceIds }) => ({ actionId, targetInstanceIds })),
+          receipt: applied.receipt, automaticSourceIds: rangeBundles.automaticSourceIds,
+          deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    persistWolfEscortState(tx, sessionRef, pdfWingRef, appliedStates.escortState, appliedStates.fighterState, session, state);
-    tx.set(auditRef, {
-      type: 'wolf-range-target-assignment', range, turn: inputs.turn, revision: nextRevision,
-      fromStep: range, toStep: nextStep, actorUid: uid, actorRoleId: 'executive-officer', requestId,
-      assignments: assignments.map(({ actionId, targetInstanceIds }) => ({ actionId, targetInstanceIds })),
-      receipt: applied.receipt, automaticSourceIds: rangeBundles.automaticSourceIds,
-      deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    // A replay still answers only for the current attack.
+    if (outcome === 'replayed') requireCurrentWolfAttackReceipt(session, state, reply.turn, reply.attackId);
+    return reply;
   });
 });
 
@@ -30779,7 +30835,6 @@ export const commitWolfFighterRangeActionChoice = onCall<{
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
   const attackRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/${requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'commit-wolf-fighter-range-action', sessionId, requestId, actorUid: uid,
@@ -30788,110 +30843,126 @@ export const commitWolfFighterRangeActionChoice = onCall<{
       choice: JSON.stringify(range === 'short-range' ? fighterIndexes : mediumActions) },
   };
   const result = await db.runTransaction(async (tx: Transaction): Promise<WolfFighterRangeActionResult> => {
-    const [session, player, attack, receipt, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(attackRef), tx.get(receiptRef), tx.get(auditRef),
+    const [session, player, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(attackRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireAegisWingCommanderPlayer(player, uid);
-    const groupId = currentPlayerFleetGroupId(player);
-    const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-    requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
-    const replay = replayBoundCommand(receipt, fingerprint, isWolfFighterRangeActionResult, 'Wolf fighter range choice');
-    if (replay) {
+    const rangeInputs = () => requireWolfRangeState(session, attack, range);
+    const staleView = () => commandError('failed-precondition', 'The fighter range view is stale. Refresh the current attack.', 'stale-revision');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'commitWolfFighterRangeActionChoice',
+        ...aegisWolfRangeConsoleAdmission(tx, sessionId, uid, player, 'wing-commander'),
+        preconditions: () => requireUsableShip(session, 'aegis'),
+        // The declared attack at the requested range step; the step checks the wing launched.
+        wolfAttackException: () => { rangeInputs(); },
+        revision: {
+          get current() { return rangeInputs().revision; },
+          stale: (): never => { throw staleView(); },
+        },
+      },
+      fingerprint,
+      label: 'Wolf fighter range choice',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isWolfFighterRangeActionResult,
+      // A legacy audit without its receipt is an unbound command.
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<WolfFighterRangeActionResult> => {
+        const inputs = rangeInputs();
+        // The turn is this action's second revision field.
+        if (raw.expectedTurn !== inputs.turn) throw staleView();
+        const attackId = attack.get('attackId');
+        if (typeof attackId !== 'string' || !attackId) {
+          throw commandError('failed-precondition', 'The current Wolf attack identity is unavailable.', 'conflict');
+        }
+        const combat = aegisFighterWingCombatStateForAttack(session, attack, inputs.turn, attackId);
+        const wing = combat.wings[wingId];
+        if (!wing.launched || wing.fighters < 1) {
+          throw commandError('failed-precondition', 'Only a launched wing with surviving fighters can choose range actions.', 'invalid-phase');
+        }
+        const launchChoices = wolfFighterLaunchChoiceMap(attack, inputs.turn, attackId);
+        if (launchChoices[wingId]?.status !== 'launched') {
+          throw commandError('failed-precondition', 'The authoritative launch choice does not admit this wing to combat.', 'conflict');
+        }
+        if ((range === 'medium-range' && wing.mediumResolved) || (range === 'short-range' && wing.shortResolved)) {
+          throw commandError('failed-precondition', 'This wing has already resolved this range.', 'conflict');
+        }
+        if (selectedIndexes.some((index) => index < 0 || index >= wing.fighters || index === fighterAceReservedIndex(attack, wingId, range))) {
+          throw commandError('failed-precondition', 'A selected fighter is no longer available.', 'conflict');
+        }
+        let persistedActions: readonly Readonly<Record<string, unknown>>[] | undefined;
+        if (mediumActions) {
+          const available = new Set(wolfRangeLegalTargetInstanceIds(range, inputs.roster).map((instanceId) => {
+            const index = inputs.roster.findIndex((ship) => ship.instanceId === instanceId);
+            return wolfRangeContactId(index);
+          }));
+          if (mediumActions.some((action) => !available.has(action.targetContactId))) {
+            throw commandError('failed-precondition', 'A fighter target is no longer available.', 'conflict');
+          }
+          const source = fighterRangeShiftSource(wingId);
+          persistedActions = mediumActions.map((action) => {
+            const rosterIndex = Number(action.targetContactId.replace(/^contact-/, '')) - 1;
+            const target = inputs.roster[rosterIndex];
+            if (!target) throw commandError('failed-precondition', 'A fighter target is no longer available.', 'conflict');
+            return {
+              fighterIndex: action.fighterIndex,
+              kind: action.kind,
+              targetInstanceId: target.instanceId,
+              ...(action.kind === 'target-shift' ? {
+                shift: action.shift,
+                targetNumber: wolfTargetNumberForRangeSource(source, target.target, inputs.receipt.ring),
+              } : {}),
+            };
+          });
+        }
+        const existing = wolfFighterRangeChoiceValue(attack, range, wingId);
+        if (existing !== undefined) {
+          throw commandError('failed-precondition', 'This wing has already committed its range choice.', 'conflict');
+        }
+        const nextRevision = inputs.revision + 1;
+        const fighterRangeChoices = isRecord(attack.get('fighterRangeChoices'))
+          ? attack.get('fighterRangeChoices') as Record<string, unknown> : {};
+        const currentRange = isRecord(fighterRangeChoices[range]) ? fighterRangeChoices[range] as Record<string, unknown> : {};
+        const selectedFighterIndexes = [...selectedIndexes].sort((left, right) => left - right);
+        const choice = {
+          type: 'wolf-fighter-range-action-choice', status: 'committed', sourceId: wingId, range,
+          turn: inputs.turn, attackId, revision: nextRevision, actorUid: uid, actorRoleId: 'wing-commander', requestId,
+          ...(range === 'short-range' ? { fighterIndexes: selectedFighterIndexes } : { actions: persistedActions }),
+        };
+        const result: WolfFighterRangeActionResult = {
+          status: 'committed', type: 'wolf-fighter-range-action-choice', sessionId, requestId,
+          turn: inputs.turn, revision: nextRevision, range, wingId, choiceStatus: 'pending-resolution',
+          selectedFighterIndexes, actionCount: selectedFighterIndexes.length,
+        };
+        tx.update(attackRef, {
+          revision: nextRevision,
+          fighterRangeChoices: { ...fighterRangeChoices, [range]: { ...currentRange, [wingId]: choice } },
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, { type: 'wolf-fighter-range-action-choice', range, sourceId: wingId,
+          turn: inputs.turn, revision: nextRevision, actorUid: uid, actorRoleId: 'wing-commander', requestId,
+          selectedFighterIndexes, actionCount: selectedFighterIndexes.length, deadlineAt: inputs.deadlineAt,
+          createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    if (outcome === 'replayed') {
+      // A replay still answers only for its saved choice in the current attack.
       const savedChoice = wolfFighterRangeChoiceValue(attack, range, wingId);
       if (!isRecord(savedChoice) || savedChoice.type !== 'wolf-fighter-range-action-choice' ||
           savedChoice.status !== 'committed' || savedChoice.actorUid !== uid ||
           savedChoice.actorRoleId !== 'wing-commander' || savedChoice.requestId !== requestId ||
           savedChoice.sourceId !== wingId || savedChoice.range !== range ||
-          savedChoice.turn !== replay.turn || savedChoice.revision !== replay.revision ||
-          replay.sessionId !== sessionId || replay.requestId !== requestId ||
-          replay.turn !== raw.expectedTurn || replay.revision !== (raw.expectedRevision as number) + 1 ||
-          replay.wingId !== wingId || replay.range !== range) {
+          savedChoice.turn !== reply.turn || savedChoice.revision !== reply.revision ||
+          reply.sessionId !== sessionId || reply.requestId !== requestId ||
+          reply.turn !== raw.expectedTurn || reply.revision !== (raw.expectedRevision as number) + 1 ||
+          reply.wingId !== wingId || reply.range !== range) {
         throw commandError('failed-precondition', 'The saved fighter choice no longer matches its current attack binding.', 'stale-revision');
       }
-      requireCurrentWolfAttackReceipt(session, attack, replay.turn, savedChoice.attackId);
-      return { ...replay, status: 'replayed' };
+      requireCurrentWolfAttackReceipt(session, attack, reply.turn, savedChoice.attackId);
+      return { ...reply, status: 'replayed' } as WolfFighterRangeActionResult;
     }
-    if (audit.exists) rejectLegacyEventReplay('Wolf fighter range choice');
-    requireUsableShip(session, 'aegis');
-    const inputs = requireWolfRangeState(session, attack, range);
-    if (raw.expectedTurn !== inputs.turn || raw.expectedRevision !== inputs.revision) {
-      throw commandError('failed-precondition', 'The fighter range view is stale. Refresh the current attack.', 'stale-revision');
-    }
-    const attackId = attack.get('attackId');
-    if (typeof attackId !== 'string' || !attackId) {
-      throw commandError('failed-precondition', 'The current Wolf attack identity is unavailable.', 'conflict');
-    }
-    const combat = aegisFighterWingCombatStateForAttack(session, attack, inputs.turn, attackId);
-    const wing = combat.wings[wingId];
-    if (!wing.launched || wing.fighters < 1) {
-      throw commandError('failed-precondition', 'Only a launched wing with surviving fighters can choose range actions.', 'invalid-phase');
-    }
-    const launchChoices = wolfFighterLaunchChoiceMap(attack, inputs.turn, attackId);
-    if (launchChoices[wingId]?.status !== 'launched') {
-      throw commandError('failed-precondition', 'The authoritative launch choice does not admit this wing to combat.', 'conflict');
-    }
-    if ((range === 'medium-range' && wing.mediumResolved) || (range === 'short-range' && wing.shortResolved)) {
-      throw commandError('failed-precondition', 'This wing has already resolved this range.', 'conflict');
-    }
-    if (selectedIndexes.some((index) => index < 0 || index >= wing.fighters || index === fighterAceReservedIndex(attack, wingId, range))) {
-      throw commandError('failed-precondition', 'A selected fighter is no longer available.', 'conflict');
-    }
-    let persistedActions: readonly Readonly<Record<string, unknown>>[] | undefined;
-    if (mediumActions) {
-      const available = new Set(wolfRangeLegalTargetInstanceIds(range, inputs.roster).map((instanceId) => {
-        const index = inputs.roster.findIndex((ship) => ship.instanceId === instanceId);
-        return wolfRangeContactId(index);
-      }));
-      if (mediumActions.some((action) => !available.has(action.targetContactId))) {
-        throw commandError('failed-precondition', 'A fighter target is no longer available.', 'conflict');
-      }
-      const source = fighterRangeShiftSource(wingId);
-      persistedActions = mediumActions.map((action) => {
-        const rosterIndex = Number(action.targetContactId.replace(/^contact-/, '')) - 1;
-        const target = inputs.roster[rosterIndex];
-        if (!target) throw commandError('failed-precondition', 'A fighter target is no longer available.', 'conflict');
-        return {
-          fighterIndex: action.fighterIndex,
-          kind: action.kind,
-          targetInstanceId: target.instanceId,
-          ...(action.kind === 'target-shift' ? {
-            shift: action.shift,
-            targetNumber: wolfTargetNumberForRangeSource(source, target.target, inputs.receipt.ring),
-          } : {}),
-        };
-      });
-    }
-    const existing = wolfFighterRangeChoiceValue(attack, range, wingId);
-    if (existing !== undefined) {
-      throw commandError('failed-precondition', 'This wing has already committed its range choice.', 'conflict');
-    }
-    const nextRevision = inputs.revision + 1;
-    const fighterRangeChoices = isRecord(attack.get('fighterRangeChoices'))
-      ? attack.get('fighterRangeChoices') as Record<string, unknown> : {};
-    const currentRange = isRecord(fighterRangeChoices[range]) ? fighterRangeChoices[range] as Record<string, unknown> : {};
-    const selectedFighterIndexes = [...selectedIndexes].sort((left, right) => left - right);
-    const choice = {
-      type: 'wolf-fighter-range-action-choice', status: 'committed', sourceId: wingId, range,
-      turn: inputs.turn, attackId, revision: nextRevision, actorUid: uid, actorRoleId: 'wing-commander', requestId,
-      ...(range === 'short-range' ? { fighterIndexes: selectedFighterIndexes } : { actions: persistedActions }),
-    };
-    const result: WolfFighterRangeActionResult = {
-      status: 'committed', type: 'wolf-fighter-range-action-choice', sessionId, requestId,
-      turn: inputs.turn, revision: nextRevision, range, wingId, choiceStatus: 'pending-resolution',
-      selectedFighterIndexes, actionCount: selectedFighterIndexes.length,
-    };
-    tx.update(attackRef, {
-      revision: nextRevision,
-      fighterRangeChoices: { ...fighterRangeChoices, [range]: { ...currentRange, [wingId]: choice } },
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, { type: 'wolf-fighter-range-action-choice', range, sourceId: wingId,
-      turn: inputs.turn, revision: nextRevision, actorUid: uid, actorRoleId: 'wing-commander', requestId,
-      selectedFighterIndexes, actionCount: selectedFighterIndexes.length, deadlineAt: inputs.deadlineAt,
-      createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
   await reconcileWolfAttackProgress(sessionId);
   return result;

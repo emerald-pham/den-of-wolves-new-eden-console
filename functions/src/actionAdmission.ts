@@ -313,6 +313,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Active AEGIS Executive Officer console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold a current berth aboard AEGIS.',
   },
   attestPlayerHeldTokenBaseline: {
     actor: [['active-player', 'verified-facilitator']],
@@ -563,6 +565,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Active AEGIS Wing Commander console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold a current berth aboard AEGIS.',
   },
   commitWolfForceFieldChoice: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -582,6 +586,8 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Active AEGIS Executive Officer console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
+      'must hold a current berth aboard AEGIS.',
   },
   commitWolfRangeSupportActionChoice: {
     actor: [
