@@ -76,7 +76,7 @@ function request(data: Record<string, unknown>) {
 }
 
 beforeEach(() => {
-  mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis.map(card => card.systemId), destroyed: false } };
+  mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId), destroyed: false } };
   mock.players = [
     {
       id: 'player-1',
