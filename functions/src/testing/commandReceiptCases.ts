@@ -109,13 +109,13 @@ function checksActorAfterReceipt(row: ActionAdmissionDeclaration): boolean {
 /**
  * #469: the first declared player action whose row says its actor rule runs
  * after the receipt, with a pass-through authorize when its row also records
- * handler authorization. It has no Wolf-attack rule of its own.
+ * handler authorization. A Wolf attack holds it, with no attack rule of its own.
  */
 function actionWithActorAfterReceipt(): Readonly<{ action: DeclaredActionName; authorize?: () => void }> {
   const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
-    return checksActorAfterReceipt(row) && holdKind(row) !== 'exception' && row.revision === 'required' &&
+    return checksActorAfterReceipt(row) && holdKind(row) === 'holds' && row.revision === 'required' &&
       row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
   });
   if (!found) throw new Error('No declared action checks its actor after the receipt.');
@@ -1520,14 +1520,20 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(stepRuns).toBe(0);
     });
 
-    it('an after-receipt actor rule runs after the call-site preconditions, hold and revision rule', async () => {
+    it('an after-receipt actor rule runs after the call-site preconditions and hold, and before the revision rule', async () => {
       const picked = actionWithActorAfterReceipt();
       const closed = () => { throw new Error('The counter window is closed.'); };
       await expect(advance({ ...picked, preconditions: closed, authorizeAfterReceipt: refuseNotHolder }))
         .rejects.toThrow('The counter window is closed.');
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+      await expect(advance({ ...picked, authorizeAfterReceipt: refuseNotHolder }))
+        .rejects.toMatchObject({ details: { admissionDenial: 'wolf-attack-hold' } });
+      await h.remove(paths().attack);
+      // A caller the rule refuses is never shown, or stored, a stale reply carrying current state.
       await expect(advance({ ...picked, expectedRevision: 4, authorizeAfterReceipt: refuseNotHolder }))
-        .resolves.toMatchObject({ outcome: 'stale', reply: { status: 'stale' } });
+        .rejects.toBe(notHolder);
       expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
     });
 
     it('an after-receipt actor rule refuses a command with no request id and a preflight that checks a new command', async () => {
