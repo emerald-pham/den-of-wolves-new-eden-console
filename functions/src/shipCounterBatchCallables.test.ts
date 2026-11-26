@@ -44,7 +44,7 @@ vi.mock('firebase-admin/firestore', () => ({
   Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
 }));
 
-import { adjustShipResource, adjustShipUnrest, applyShipCounterSteps } from './index';
+import { adjustShipResource, adjustShipUnrest, applyShipCounterSteps, dismissUnrestAlert } from './index';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
   const withRevision = data.counter === undefined || data.expectedRevision !== undefined
@@ -420,4 +420,41 @@ it('rejects single and batched counter mutations after pursuit failure without w
     resourceId: 'fuel', steps: [1], requestId: 'terminal-batch',
   }))).rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/endgame evaluation/i) });
   expect(mock.update).not.toHaveBeenCalled();
+});
+
+const dioneUnrestAlert = { shipId: 'dione', shipName: 'Dione', targetGmInstanceIds: ['gm1'], createdAt: 'first' };
+const dismissal = { sessionId: 's1', instanceId: 'gm1', shipId: 'dione', requestId: 'dismiss-1', expectedRevision: 0 };
+
+it('dismisses a ship unrest alert once, and a retry replays the dismissal', async () => {
+  mock.unrestAlerts = { dione: dioneUnrestAlert };
+  const dismissed = await dismissUnrestAlert.run(request(dismissal));
+  expect(dismissed).toMatchObject({ dismissed: true, actorUid: 'u1', vesselId: 'dione', revision: 1 });
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    unrestAlerts: {}, 'vesselActionRevisions.dione': 1,
+  }));
+  await expect(dismissUnrestAlert.run(request(dismissal))).resolves.toEqual(dismissed);
+  expect(mock.update).toHaveBeenCalledTimes(1);
+});
+
+it('stores the stale reply for an out-of-date unrest alert dismissal', async () => {
+  mock.unrestAlerts = { dione: dioneUnrestAlert };
+  const stale = await dismissUnrestAlert.run(request({ ...dismissal, expectedRevision: 3 }));
+  expect(stale).toMatchObject({ status: 'stale', shipId: 'dione', currentRevision: 0 });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.receipts['sessions/s1/commandReceipts/dismiss-1']).toMatchObject({ result: stale });
+});
+
+it('refuses a player and a disconnected facilitator an unrest alert dismissal without a write', async () => {
+  mock.unrestAlerts = { dione: dioneUnrestAlert };
+  mock.role = 'player';
+  await expect(dismissUnrestAlert.run(request(dismissal))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Active GM instance required.',
+  });
+  mock.role = 'gm';
+  mock.connected = false;
+  await expect(dismissUnrestAlert.run(request(dismissal))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Join the session first.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
 });
