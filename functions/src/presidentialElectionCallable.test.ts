@@ -479,3 +479,54 @@ it('refuses an escaping electorate member as no longer a current player, without
   });
   expect(mock.documents.has('sessions/s1/presidentialElections/current/ballots/u2')).toBe(false);
 });
+
+it('replays a ballot receipt as the previous release stored it', async () => {
+  // Stored by the previous release (main 33e8c2f60) for this exact ballot.
+  const previousRelease = {
+    reply: { status: 'committed', electionRevision: 1, requestId: 'ballot-previous-release' },
+    documents: {
+      'sessions/s1/commandReceipts/ballot-previous-release': {
+        fingerprint: {
+          action: 'cast-presidential-ballot', sessionId: 's1', requestId: 'ballot-previous-release',
+          actorUid: 'u2', instanceId: null, expectedRevision: 1,
+          payload: { presidentChoice: 'u3', vicePresidentChoice: null },
+        },
+        result: { status: 'committed', electionRevision: 1, requestId: 'ballot-previous-release' },
+        createdAt: 'server-time',
+      },
+      'sessions/s1/presidentialElections/current/ballots/u2': {
+        type: 'presidential-election-ballot', sessionId: 's1', electionRevision: 1, voterUid: 'u2',
+        ballot: { presidentUid: 'u3' }, createdAt: 'server-time',
+      },
+      'sessions/s1/presidentialElections/current/audit/ballot-previous-release': {
+        type: 'presidential-election-audit', action: 'ballot', sessionId: 's1',
+        requestId: 'ballot-previous-release', actorUid: 'u2', candidateChoices: { presidentUid: 'u3' },
+        createdAt: 'server-time',
+      },
+    } as Record<string, Fields>,
+  };
+  await configurePresidentialElection.run(request({
+    sessionId: 's1', instanceId: 'gm-instance', requestId: 'configure-ballot-replay', expectedRevision: 0,
+    policy: { ...policy, vicePresidentEnabled: false },
+  }));
+  const beforeBallot = new Map([...mock.documents].map(([path, fields]) => [path, structuredClone(fields)]));
+  const ballot = { sessionId: 's1', requestId: 'ballot-previous-release', expectedRevision: 1, presidentUid: 'u3' };
+
+  // A ballot committed now stores the same documents.
+  await expect(castPresidentialBallot.run(request(ballot, 'u2'))).resolves.toEqual(previousRelease.reply);
+  for (const [path, fields] of Object.entries(previousRelease.documents)) {
+    expect(mock.documents.get(path)).toEqual(fields);
+  }
+
+  mock.documents.clear();
+  for (const [path, fields] of beforeBallot) put(path, fields);
+  for (const [path, fields] of Object.entries(previousRelease.documents)) put(path, fields);
+  const stored = JSON.stringify([...mock.documents]);
+  mock.set.mockClear();
+  mock.update.mockClear();
+
+  await expect(castPresidentialBallot.run(request(ballot, 'u2'))).resolves.toEqual(previousRelease.reply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+});
