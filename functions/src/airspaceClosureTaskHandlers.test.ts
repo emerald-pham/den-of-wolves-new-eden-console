@@ -13,6 +13,7 @@ import {
   airspaceClosureTaskPlan,
 } from './airspaceClosureTasks';
 import type { TurnPhase } from './turnZero';
+import { mockedTriggerOptions } from './testing/requests';
 
 type Fields = Record<string, unknown>;
 
@@ -166,10 +167,15 @@ function seedSession(currentPhase: TurnPhase = phase()) {
   mock.documents.set(`${sessionPath}/fleetGroups/fleet-1`, group);
 }
 
+// Stores a typed document in the in-memory Firestore double.
+function put(path: string, fields: object): void {
+  mock.documents.set(path, { ...fields });
+}
+
 function seedTransit() {
   const stored = transit();
   mock.documents.set(transitPath, toPublicShuttleTransit(stored));
-  mock.documents.set(chainPath, toShuttleTransitChain(stored));
+  put(chainPath, toShuttleTransitChain(stored));
 }
 
 function closureTaskPlan() {
@@ -266,7 +272,7 @@ it('parks an SNN shuttle that used restricted Press access when the deadline tas
   const pressTransitPath = `${sessionPath}/shuttleDepartures/snn-press-shuttle`;
   const pressChainPath = `${sessionPath}/shuttleTransitChains/snn-press-shuttle`;
   mock.documents.set(pressTransitPath, toPublicShuttleTransit(entered.transit));
-  mock.documents.set(pressChainPath, toShuttleTransitChain(entered.transit));
+  put(pressChainPath, toShuttleTransitChain(entered.transit));
   const plan = airspaceClosureTaskPlan(sessionId, 2, pressWindow, 'active', closedAtMs - 60_000)!;
   vi.setSystemTime(new Date(closedAtMs));
 
@@ -312,15 +318,10 @@ it('rejects an old ordinary deadline task while a Wolf attack owns the restricte
 });
 
 it('keeps the task private by default while retaining failed server deadlines for retry', () => {
-  const options = (parkShuttlesAtAirspaceClosure as {
-    options: {
-      invoker?: string;
-      retryConfig: { maxAttempts: number; maxRetrySeconds: number };
-    };
-  }).options;
+  const options = mockedTriggerOptions(parkShuttlesAtAirspaceClosure);
 
   expect(options).not.toHaveProperty('invoker');
-  expect(options.retryConfig).toMatchObject({ maxAttempts: -1, maxRetrySeconds: 0 });
+  expect(options).toMatchObject({ retryConfig: { maxAttempts: -1, maxRetrySeconds: 0 } });
 });
 
 it('reconciles extension and resume writes while invalidating pause, attack, and cycle tasks', async () => {
@@ -519,7 +520,7 @@ it('does not park a Wolf-attack-restricted phase and requeues a new lifted cycle
 it('retries on incomplete transit authority without partially changing the member projection', async () => {
   vi.setSystemTime(new Date(closedAtMs + 1));
   seedSession();
-  const laterRevision = transit({ revision: 2 });
+  const laterRevision = { ...transit(), revision: 2 };
   mock.documents.set(transitPath, toPublicShuttleTransit(laterRevision));
   mock.documents.delete(chainPath);
   const beforeSession = mock.documents.get(sessionPath);
@@ -536,7 +537,7 @@ it('retries on incomplete transit authority without partially changing the membe
 it('parks a canonical revision-one legacy transit whose private chain has not been migrated', async () => {
   vi.setSystemTime(new Date(closedAtMs + 1));
   seedSession();
-  mock.documents.set(transitPath, transit());
+  put(transitPath, transit());
   mock.documents.delete(chainPath);
 
   await (parkShuttlesAtAirspaceClosure as { run: (request: unknown) => Promise<void> }).run(
