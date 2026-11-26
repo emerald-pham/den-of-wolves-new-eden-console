@@ -36,6 +36,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'facilitator ship counters': [
     'adjustShipResource', 'adjustShipUnrest', 'adjustShipPopulation', 'applyShipCounterSteps',
   ],
+  'ship damage and stores': ['addShipDamage', 'repairAllShipDamage', 'scavengeDestroyedShipStores'],
 };
 
 describe('command-receipt module adoption', () => {

@@ -184,6 +184,8 @@ type Advance = Readonly<{
   preconditions?: () => void;
   /** Authorization the action's row cannot express, run before the receipt. */
   authorize?: () => void;
+  /** The action's own replay rule, when it differs from the toy action's. */
+  classifyReplay?: (reply: CounterReply) => CommandReplayAudit;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -232,7 +234,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         },
         createdAt: h.serverTimestamp(),
         isReply: isCounterReply,
-        audit: { action: 'fighter-construction', classifyReplay: classifyCounterReplay },
+        audit: { action: 'fighter-construction', classifyReplay: options.classifyReplay ?? classifyCounterReplay },
         ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
         step: async (): Promise<CommandStepResult<CounterReply>> => {
           stepRuns += 1;
@@ -372,6 +374,27 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       });
       // A replay never writes the facilitator detail.
       expect(await h.read(paths().detail)).toBeUndefined();
+    });
+
+    it('a committed reply whose audit is never backfilled confirms an existing audit and leaves a missing one absent', async () => {
+      // An action whose receipts cannot prove their original attribution, or
+      // whose legacy receipts are ambiguous, validates an audit but never invents one.
+      const unbackfilled = (reply: CounterReply): CommandReplayAudit => reply.status === 'committed'
+        ? { kind: 'committed-if-audited', revision: reply.revision, actorRoleId: reply.actorRoleId, phase: reply.phase }
+        : classifyCounterReplay(reply);
+      await advance();
+      const audit = await h.read(paths().audit);
+      await expect(advance({ classifyReplay: unbackfilled })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().audit)).toEqual(audit);
+
+      await h.seed(paths().audit, { ...audit, revision: 7 });
+      await expect(advance({ classifyReplay: unbackfilled })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+
+      await h.remove(paths().audit);
+      await expect(advance({ classifyReplay: unbackfilled })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().audit)).toBeUndefined();
     });
 
     it('a request id already bound to a foreign legacy command fails closed unless the action allows it', async () => {
