@@ -2,6 +2,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { describe, expect, it } from 'vitest';
 import {
   admitActor,
+  isActiveSessionMember,
   playerRecordMeets,
   requireSignedInUid,
   type ActorDenial,
@@ -107,6 +108,34 @@ describe('signed-in uid', () => {
     expect(() => requireSignedInUid(auth, 'Sign in before repairing consoles.')).toThrow(
       expect.objectContaining({ code: 'unauthenticated', message: 'Sign in before repairing consoles.' }),
     );
+  });
+
+  it('refuses with the shared sign-in wording when the action names none of its own', () => {
+    expect(() => requireSignedInUid(undefined)).toThrow(
+      expect.objectContaining({ code: 'unauthenticated', message: 'Sign in before joining a session.' }),
+    );
+  });
+});
+
+describe('an active session member', () => {
+  it.each([
+    ['a connected record with fresh presence', player()],
+    ['a legacy record with no presence time', player({ lastSeenAt: undefined })],
+    // Membership is a fact about the record, not an admission: role and escape state are not asked.
+    ['a facilitator record', gm()],
+    ['an escaping crew member', player({ escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'e1', revision: 1 } })],
+  ])('includes %s', (_label, member) => {
+    expect(isActiveSessionMember(member, NOW)).toBe(true);
+  });
+
+  it.each([
+    ['a missing record', record(undefined, 'crew')],
+    ['a disconnected record', player({ connected: false })],
+    ['a kicked record', player({ kickedAt: secondsAgo(60) })],
+    ['a record with stale presence', player({ lastSeenAt: secondsAgo(45) })],
+    ['a record whose presence is not a stored timestamp', player({ lastSeenAt: new Date(NOW.getTime() - 5000) })],
+  ])('excludes %s', (_label, member) => {
+    expect(isActiveSessionMember(member, NOW)).toBe(false);
   });
 });
 

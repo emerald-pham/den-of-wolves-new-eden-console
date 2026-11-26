@@ -44,6 +44,13 @@ describe('actor module adoption', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('leaves the main callables file and its request guards no uid or active-player predicate of their own', () => {
+    // #469: the actor module holds the one uid helper and the active-member predicate.
+    const own = ['index.ts', 'requestGuards.ts'].filter((file) =>
+      /\bfunction\s+(?:requireUid|isActivePlayer)\s*\(/.test(readFileSync(join(sourceDirectory, file), 'utf8')));
+    expect(own).toEqual([]);
+  });
+
   it('keeps the list of remaining copies current', () => {
     const stale = Object.keys(REMAINING_COPIES).filter((file) => !modules.includes(file) ||
       !OWN_ACTOR_CHECK.some((pattern) => pattern.test(readFileSync(join(sourceDirectory, file), 'utf8'))));

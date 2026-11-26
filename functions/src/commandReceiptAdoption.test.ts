@@ -329,6 +329,15 @@ function handLegacyRefusals(): readonly string[] {
     .map(([name]) => name);
 }
 
+/**
+ * #469: a callable on the module takes its caller's uid from the module
+ * (`commandCallerUid`) and is admitted by its declared actor paths, so it calls
+ * no hand uid or active-player predicate. A check of another player's record
+ * uses the actor module's domain predicates (`isActiveSessionMember`,
+ * `playerRecordMeets`) instead.
+ */
+const HAND_ACTOR_PREDICATE = /\b(?:requireUid|requireSignedInUid|isActivePlayer)\s*\(|\bdeps\.requireUid\b|\bdependencies\.(?:requireUid|isActivePlayer)\b/;
+
 describe('command-receipt module adoption', () => {
   it('finds the actions that run through the command-receipt module', () => {
     // Guards the scan itself: an empty list would make the next test vacuous.
@@ -398,6 +407,11 @@ describe('command-receipt module adoption', () => {
   it('keeps on the open step-writes list only actions that still write the transaction directly', () => {
     const blocks = new Map(allModuleCallables());
     expect(STEP_WRITES_STILL_DIRECT.filter((name) => !DIRECT_TRANSACTION_WRITE.test(blocks.get(name) ?? ''))).toEqual([]);
+  });
+
+  it('calls no hand uid or active-player predicate from any callable on the module', () => {
+    const offenders = allModuleCallables().filter(([, block]) => HAND_ACTOR_PREDICATE.test(block)).map(([name]) => name);
+    expect(offenders).toEqual([]);
   });
 
   it('refuses a legacy unbound record by hand only where the open list says so', () => {

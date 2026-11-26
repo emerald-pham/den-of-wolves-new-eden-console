@@ -10,6 +10,7 @@ import {
 import type { ActorRecord, ActorSnapshots } from '../actor';
 import type { CommandFingerprint } from '../commandIdempotency';
 import {
+  commandCallerUid,
   replayCommandReceipt,
   runCommandReceipt,
   runCommandWithoutReceipt,
@@ -475,6 +476,20 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     const committed = {
       status: 'committed', requestId: REQUEST, counter: 1, revision: 1, actorRoleId: 'wing-commander', phase: 'active',
     };
+
+    it('gives a command the signed-in caller\'s uid, and refuses one with none with the shared unauthenticated denial', () => {
+      expect(commandCallerUid({ uid: 'u1' })).toBe('u1');
+      for (const auth of [undefined, null, {}, { uid: '' }]) {
+        expect(() => commandCallerUid(auth)).toThrow(expect.objectContaining({
+          code: 'unauthenticated', message: 'Sign in before taking this action.',
+          details: { commandError: 'unauthenticated', admissionDenial: 'unauthenticated' },
+        }));
+      }
+      // An action may keep the sign-in wording its players already see.
+      expect(() => commandCallerUid(undefined, 'Sign in before repairing consoles.')).toThrow(expect.objectContaining({
+        code: 'unauthenticated', message: 'Sign in before repairing consoles.',
+      }));
+    });
 
     it('first commit writes the domain change, its audit, its facilitator detail and its receipt together', async () => {
       await expect(advance()).resolves.toEqual({ outcome: 'committed', reply: committed });
