@@ -15547,7 +15547,6 @@ export const admitVoyage33 = onCall<{
   const auditRef = db.doc(`sessions/${admissionRequest.sessionId}/voyage33Admission/current/audit/${admissionRequest.requestId}`);
   const arrivalRef = voyage33ArrivalRef(admissionRequest.sessionId);
   const playersRef = db.collection(`sessions/${admissionRequest.sessionId}/players`);
-  const receiptRef = commandReceiptRef(admissionRequest.sessionId, admissionRequest.requestId);
   const eventRef = db.doc(`sessions/${admissionRequest.sessionId}/events/voyage-admitted-${admissionRequest.requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'admit-voyage-33',
@@ -15560,185 +15559,197 @@ export const admitVoyage33 = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<Voyage33AdmissionResult> => {
-    const [authority, crisisSnapshot, storedAdmission, approachingResponseSnapshot, receipt, audit, storedArrival, players] = await Promise.all([
-      requireFacilitatorInstance(tx, admissionRequest.sessionId, uid, admissionRequest.instanceId),
+    const [authority, crisisSnapshot, storedAdmission, approachingResponseSnapshot, storedArrival, players] = await Promise.all([
+      readFacilitatorActor(tx, admissionRequest.sessionId, uid, admissionRequest.instanceId),
       tx.get(crisisRef),
       tx.get(admissionRef),
       tx.get(approachingResponseRef),
-      tx.get(receiptRef),
-      tx.get(auditRef),
       tx.get(arrivalRef),
       tx.get(playersRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, admissionRequest.sessionId, admissionRequest.requestId, 'Voyage 33-0 admission', []);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is Voyage33AdmissionResult => isVoyage33AdmissionResult(value, admissionRequest.sessionId),
-      'Voyage 33-0 admission',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Voyage 33-0 admission');
-    requireActiveGameplayPhase(authority.session);
-
     const existing = storedAdmission.exists
       ? parseVoyage33Admission(storedAdmission.data(), admissionRequest.sessionId)
       : undefined;
-    if (storedAdmission.exists && !existing) {
-      throw commandError('failed-precondition', 'The stored Voyage 33-0 admission is malformed; refresh before retrying.', 'malformed-input');
-    }
     const arrival = storedArrival.exists
       ? parseVoyage33ArrivalActivation(storedArrival.data(), admissionRequest.sessionId)
       : undefined;
-    if (storedArrival.exists && !arrival) {
-      throw commandError('failed-precondition', 'The stored Voyage 33-0 arrival activation is malformed; refresh before retrying.', 'malformed-input');
-    }
-    const activationRequestId = existing
-      ? privateAdmissionRequestId(storedAdmission, admissionRequest.requestId, arrival)
-      : admissionRequest.requestId;
-    const activationAuditRef = voyage33ArrivalAuditRef(admissionRequest.sessionId, activationRequestId);
-    const activationAudit = await tx.get(activationAuditRef);
-    if (existing) {
-      if (existing.crisisId !== admissionRequest.crisisId) {
-        throw commandError('failed-precondition', 'Voyage 33-0 has already been admitted for another crisis.', 'conflict');
-      }
-      if (arrival) {
-        if (arrival.crisisId !== existing.crisisId || arrival.crisisRevision !== existing.crisisRevision ||
-            arrival.admissionRequestId !== activationRequestId || !activationAudit.exists) {
-          throw commandError('failed-precondition', 'The stored Voyage 33-0 arrival activation is inconsistent; refresh before retrying.', 'malformed-input');
+    const crisisRevision = crisisSnapshot.get('revision');
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'admitVoyage33',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (storedAdmission.exists && !existing) {
+            throw commandError('failed-precondition', 'The stored Voyage 33-0 admission is malformed; refresh before retrying.', 'malformed-input');
+          }
+          if (storedArrival.exists && !arrival) {
+            throw commandError('failed-precondition', 'The stored Voyage 33-0 arrival activation is malformed; refresh before retrying.', 'malformed-input');
+          }
+          if (existing) return;
+          if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
+              crisisSnapshot.get('sessionId') !== admissionRequest.sessionId ||
+              crisisSnapshot.get('crisisId') !== admissionRequest.crisisId ||
+              crisisSnapshot.get('crisisKind') !== 'approaching-vessel' ||
+              !isCrisisState(crisisSnapshot.get('state')) ||
+              crisisSnapshot.get('state') === 'draft' || crisisSnapshot.get('state') === 'closed') {
+            throw commandError('failed-precondition', 'An active Approaching Vessel crisis is required before admitting Voyage 33-0.', 'invalid-phase');
+          }
+        },
+        revision: {
+          // An admission already made is finished without comparing the
+          // crisis revision (the row's open question), so it never reads as
+          // stale; a malformed crisis revision never matches.
+          current: existing ? admissionRequest.expectedRevision
+            : Number.isSafeInteger(crisisRevision) ? crisisRevision as number : -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'The crisis changed. Refresh the facilitator projection and retry the admission.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Voyage 33-0 admission',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Voyage33AdmissionResult => isVoyage33AdmissionResult(value, admissionRequest.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: async (): Promise<CommandStepResult<Voyage33AdmissionResult>> => {
+        const activationRequestId = existing
+          ? privateAdmissionRequestId(storedAdmission, admissionRequest.requestId, arrival)
+          : admissionRequest.requestId;
+        const activationAuditRef = voyage33ArrivalAuditRef(admissionRequest.sessionId, activationRequestId);
+        const activationAudit = await tx.get(activationAuditRef);
+        if (existing) {
+          if (existing.crisisId !== admissionRequest.crisisId) {
+            throw commandError('failed-precondition', 'Voyage 33-0 has already been admitted for another crisis.', 'conflict');
+          }
+          if (arrival) {
+            if (arrival.crisisId !== existing.crisisId || arrival.crisisRevision !== existing.crisisRevision ||
+                arrival.admissionRequestId !== activationRequestId || !activationAudit.exists) {
+              throw commandError('failed-precondition', 'The stored Voyage 33-0 arrival activation is inconsistent; refresh before retrying.', 'malformed-input');
+            }
+          } else {
+            if (activationAudit.exists) {
+              throw commandError('failed-precondition', 'The stored Voyage 33-0 arrival audit is missing its current activation; refresh before retrying.', 'malformed-input');
+            }
+            const actorUid = typeof storedAdmission.get('actorUid') === 'string' ? storedAdmission.get('actorUid') as string : uid;
+            const instanceId = typeof storedAdmission.get('instanceId') === 'string'
+              ? storedAdmission.get('instanceId') as string
+              : admissionRequest.instanceId;
+            await activateVoyage33Arrival(
+              tx,
+              existing,
+              activationRequestId,
+              actorUid,
+              instanceId,
+              players,
+              arrivalRef,
+              activationAuditRef,
+            );
+          }
+          const result: Voyage33AdmissionResult = {
+            status: 'replayed',
+            sessionId: admissionRequest.sessionId,
+            crisisId: existing.crisisId,
+            crisisRevision: existing.crisisRevision,
+            admission: existing,
+          };
+          return { kind: 'commit', reply: result, writes: [] };
         }
-      } else {
-        if (activationAudit.exists) {
-          throw commandError('failed-precondition', 'The stored Voyage 33-0 arrival audit is missing its current activation; refresh before retrying.', 'malformed-input');
+
+        const approachingResponse = approachingResponseSnapshot.exists
+          ? parseStoredApproachingVesselResponse(approachingResponseSnapshot.data()) : null;
+        if (!approachingResponse || approachingResponse.sessionId !== admissionRequest.sessionId ||
+            approachingResponse.crisisId !== admissionRequest.crisisId || approachingResponse.vesselReality !== 'real' ||
+            approachingResponse.crisisRevision > (crisisRevision as number)) {
+          throw commandError('failed-precondition',
+            'Record the Approaching Vessel as real before admitting Voyage 33-0.', 'conflict');
         }
-        const actorUid = typeof storedAdmission.get('actorUid') === 'string' ? storedAdmission.get('actorUid') as string : uid;
-        const instanceId = typeof storedAdmission.get('instanceId') === 'string'
-          ? storedAdmission.get('instanceId') as string
-          : admissionRequest.instanceId;
+
+        const admission: Voyage33Admission = {
+          type: 'voyage-admission',
+          sessionId: admissionRequest.sessionId,
+          id: VOYAGE_33_ID,
+          status: 'admitted',
+          crisisId: admissionRequest.crisisId,
+          crisisRevision: crisisRevision as number,
+          population: VOYAGE_33_POPULATION,
+          unrest: VOYAGE_33_UNREST,
+          hostShipId: null,
+          commitments: VOYAGE_33_COMMITMENTS,
+        };
+        const result: Voyage33AdmissionResult = {
+          status: 'committed',
+          sessionId: admissionRequest.sessionId,
+          crisisId: admissionRequest.crisisId,
+          crisisRevision: crisisRevision as number,
+          admission,
+        };
+        if (arrival || activationAudit.exists) {
+          throw commandError('failed-precondition', 'The Voyage 33-0 arrival activation exists without its admission; refresh before retrying.', 'malformed-input');
+        }
         await activateVoyage33Arrival(
           tx,
-          existing,
+          admission,
           activationRequestId,
-          actorUid,
-          instanceId,
+          uid,
+          admissionRequest.instanceId,
           players,
           arrivalRef,
           activationAuditRef,
         );
-      }
-      const result: Voyage33AdmissionResult = {
-        status: 'replayed',
-        sessionId: admissionRequest.sessionId,
-        crisisId: existing.crisisId,
-        crisisRevision: existing.crisisRevision,
-        admission: existing,
-      };
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    }
-
-    if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
-        crisisSnapshot.get('sessionId') !== admissionRequest.sessionId ||
-        crisisSnapshot.get('crisisId') !== admissionRequest.crisisId ||
-        crisisSnapshot.get('crisisKind') !== 'approaching-vessel' ||
-        !isCrisisState(crisisSnapshot.get('state')) ||
-        crisisSnapshot.get('state') === 'draft' || crisisSnapshot.get('state') === 'closed') {
-      throw commandError('failed-precondition', 'An active Approaching Vessel crisis is required before admitting Voyage 33-0.', 'invalid-phase');
-    }
-    const crisisRevision = crisisSnapshot.get('revision');
-    if (!Number.isSafeInteger(crisisRevision) || (crisisRevision as number) !== admissionRequest.expectedRevision) {
-      throw commandError('failed-precondition', 'The crisis changed. Refresh the facilitator projection and retry the admission.', 'stale-revision');
-    }
-    const approachingResponse = approachingResponseSnapshot.exists
-      ? parseStoredApproachingVesselResponse(approachingResponseSnapshot.data()) : null;
-    if (!approachingResponse || approachingResponse.sessionId !== admissionRequest.sessionId ||
-        approachingResponse.crisisId !== admissionRequest.crisisId || approachingResponse.vesselReality !== 'real' ||
-        approachingResponse.crisisRevision > (crisisRevision as number)) {
-      throw commandError('failed-precondition',
-        'Record the Approaching Vessel as real before admitting Voyage 33-0.', 'conflict');
-    }
-
-    const admission: Voyage33Admission = {
-      type: 'voyage-admission',
-      sessionId: admissionRequest.sessionId,
-      id: VOYAGE_33_ID,
-      status: 'admitted',
-      crisisId: admissionRequest.crisisId,
-      crisisRevision: crisisRevision as number,
-      population: VOYAGE_33_POPULATION,
-      unrest: VOYAGE_33_UNREST,
-      hostShipId: null,
-      commitments: VOYAGE_33_COMMITMENTS,
-    };
-    const result: Voyage33AdmissionResult = {
-      status: 'committed',
-      sessionId: admissionRequest.sessionId,
-      crisisId: admissionRequest.crisisId,
-      crisisRevision: crisisRevision as number,
-      admission,
-    };
-    if (arrival || activationAudit.exists) {
-      throw commandError('failed-precondition', 'The Voyage 33-0 arrival activation exists without its admission; refresh before retrying.', 'malformed-input');
-    }
-    await activateVoyage33Arrival(
-      tx,
-      admission,
-      activationRequestId,
-      uid,
-      admissionRequest.instanceId,
-      players,
-      arrivalRef,
-      activationAuditRef,
-    );
-    const existingAdmitted = Array.isArray(authority.session.get('admittedVesselIds'))
-      ? authority.session.get('admittedVesselIds').filter((id: unknown): id is string => typeof id === 'string')
-      : [];
-    const admittedVesselIds = [...new Set([...existingAdmitted, VOYAGE_33_ID])];
-    tx.set(admissionRef, {
-      ...admission,
-      actorUid: uid,
-      instanceId: admissionRequest.instanceId,
-      requestId: admissionRequest.requestId,
-      admittedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      ...admission,
-      action: 'admit',
-      actorUid: uid,
-      instanceId: admissionRequest.instanceId,
-      requestId: admissionRequest.requestId,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.update(sessionRef, {
-      admittedVesselIds,
-      voyage33Admission: admission,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'voyage-admitted',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: admissionRequest.sessionId,
-        actorUid: uid,
-        actorRoleId: null,
-        turn: sessionTurn(authority.session.get('currentTurn')),
-        phase: vesselActionPhase(authority.session),
-        type: 'voyage-admitted',
-        requestId: admissionRequest.requestId,
-        revision: crisisRevision as number,
-        serverTime: new Date(),
-        visibility: EventVisibility.Member,
-      }),
-      payload: {
-        crisisId: admissionRequest.crisisId,
-        crisisRevision: crisisRevision as number,
-        vesselId: VOYAGE_33_ID,
-        population: VOYAGE_33_POPULATION,
-        commitments: VOYAGE_33_COMMITMENTS,
+        const existingAdmitted = Array.isArray(authority.session.get('admittedVesselIds'))
+          ? authority.session.get('admittedVesselIds').filter((id: unknown): id is string => typeof id === 'string')
+          : [];
+        const admittedVesselIds = [...new Set([...existingAdmitted, VOYAGE_33_ID])];
+        tx.set(admissionRef, {
+          ...admission,
+          actorUid: uid,
+          instanceId: admissionRequest.instanceId,
+          requestId: admissionRequest.requestId,
+          admittedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          ...admission,
+          action: 'admit',
+          actorUid: uid,
+          instanceId: admissionRequest.instanceId,
+          requestId: admissionRequest.requestId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.update(sessionRef, {
+          admittedVesselIds,
+          voyage33Admission: admission,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'voyage-admitted',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId: admissionRequest.sessionId,
+            actorUid: uid,
+            actorRoleId: null,
+            turn: sessionTurn(authority.session.get('currentTurn')),
+            phase: vesselActionPhase(authority.session),
+            type: 'voyage-admitted',
+            requestId: admissionRequest.requestId,
+            revision: crisisRevision as number,
+            serverTime: new Date(),
+            visibility: EventVisibility.Member,
+          }),
+          payload: {
+            crisisId: admissionRequest.crisisId,
+            crisisRevision: crisisRevision as number,
+            vesselId: VOYAGE_33_ID,
+            population: VOYAGE_33_POPULATION,
+            commitments: VOYAGE_33_COMMITMENTS,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
       },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    });
+    return reply;
   });
 });
 
