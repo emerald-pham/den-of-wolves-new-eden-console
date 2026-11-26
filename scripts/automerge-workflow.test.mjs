@@ -460,6 +460,20 @@ test('CI runs the console large-text check on its built candidate whenever a ran
   assert.doesNotMatch(check.run, /npm run (?:build|test:console-text:browser)\b/, 'it does not rebuild the uploaded dist');
 });
 
+// #547 (scope addition): #550's rendered check that the connection-error and
+// airspace notices stack without overlapping at phone, desktop and short landscape.
+test('CI runs the console notices check whenever it runs the console large-text check', () => {
+  const packageScripts = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).scripts;
+  // It serves source through Vite, so it neither needs nor rebuilds the uploaded dist.
+  assert.equal(packageScripts['test:console-notices:browser'], 'node --test scripts/console-notices.browser.test.mjs');
+  const steps = verifySteps();
+  const index = (name) => steps.findIndex((step) => step.name === name);
+  const check = steps.find((step) => step.run === 'npm run test:console-notices:browser');
+  assert.ok(check, 'the verify job runs the console notices check');
+  assert.equal(check.if, steps[index('Console large-text rendered check')].if, 'it runs whenever the large-text check runs');
+  assert.ok(steps.indexOf(check) > index('Install rendered typography browser'), 'Chromium is installed first');
+});
+
 // Deploy may reuse a passed pull request verification of the identical tree
 // (scripts/verification-reuse.mjs decides). These contracts pin the wiring.
 const reuseModule = () => import('./verification-reuse.mjs');

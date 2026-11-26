@@ -61,6 +61,7 @@ const PR_VERIFY_STEPS: Array<[string, string]> = [
   ['Site access browser gate', 'success'],
   // #547 added this gate after #499's run; a run of the current workflow reports it.
   ['Console large-text rendered check', 'success'],
+  ['Console notices rendered check', 'success'],
   ['Upload rendered typography evidence', 'skipped'],
   ['Install ticker smoke browser', 'skipped'],
   ['Browser ticker smoke', 'success'],
@@ -264,6 +265,7 @@ describe('Deploy reuse of a passed pull request verification', () => {
       ['Computed-style typography gate', HOSTING_GATES],
       ['Site access browser gate', HOSTING_GATES],
       ['Console large-text rendered check', HOSTING_GATES],
+      ['Console notices rendered check', HOSTING_GATES],
       ['Unit tests', HOSTING_GATES],
       ['Lint', HOSTING_GATES],
       ['Render-performance baselines', { ...HOSTING_GATES, render: true }],
@@ -409,6 +411,7 @@ describe('the gates an exact-commit verification needs', () => {
       'Production-built cycle briefing typography',
       'Site access browser gate',
       'Console large-text rendered check',
+      'Console notices rendered check',
     ]));
     expect(steps).not.toContain('Unit tests');
     expect(artifacts).toEqual(['web-dist']);
