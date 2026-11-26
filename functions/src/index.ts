@@ -1801,7 +1801,7 @@ function writeAirspaceOpenedEvent(
 }
 
 function writeTurnAdvancedEvent(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   fromTurn: number,
   toTurn: number,
@@ -2677,7 +2677,7 @@ async function missionOpportunityForMovement(
 }
 
 function writeMissionOpportunity(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   opportunity: MissionOpportunityEligibility | undefined,
 ): void {
@@ -2767,7 +2767,7 @@ async function readTurnPursuitAuthority(
 }
 
 function writeTurnPursuitState(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   authority: TurnPursuitAuthority | undefined,
   advance: boolean,
@@ -2844,7 +2844,7 @@ function activeFleetGroupMemberUids(players: readonly DocumentSnapshot[]): reado
  * mechanics outside this prompt.
  */
 function ensureInitialFleetGroup(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   activeVesselIds: readonly string[],
   memberUids: readonly string[],
@@ -4514,7 +4514,7 @@ function phaseTransitionTurnState(
 }
 
 function advanceTurnInTransaction(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionRef: DocumentReference,
   sessionId: string,
   session: DocumentSnapshot,
@@ -5486,6 +5486,8 @@ async function reconcileStableSeats(
   sessionId: string,
   currentRoleIds: readonly string[],
   nextRoleIds: readonly string[],
+  // Where the seat writes go: the transaction itself, or a step's recorded writes.
+  writer: DomainWriter = tx,
 ): Promise<void> {
   const next = new Set(nextRoleIds);
   const current = new Set(currentRoleIds);
@@ -5510,7 +5512,7 @@ async function reconcileStableSeats(
 
   for (const roleId of removed) {
     if (byRole.get(roleId)?.exists) {
-      tx.update(db.doc(`sessions/${sessionId}/seats/${roleId}`), {
+      writer.update(db.doc(`sessions/${sessionId}/seats/${roleId}`), {
         status: 'locked',
         holderUid: null,
         claimedAt: null,
@@ -5530,18 +5532,18 @@ async function reconcileStableSeats(
         stored.get('label') !== canonicalFields.label ||
         stored.get('factionId') !== canonicalFields.factionId
       ) {
-        tx.update(db.doc(`sessions/${sessionId}/seats/${seat.id}`), canonicalFields);
+        writer.update(db.doc(`sessions/${sessionId}/seats/${seat.id}`), canonicalFields);
       }
       continue;
     }
     if (stored?.exists) {
-      tx.update(db.doc(`sessions/${sessionId}/seats/${seat.id}`), {
+      writer.update(db.doc(`sessions/${sessionId}/seats/${seat.id}`), {
         ...seat,
         sessionId,
       });
       continue;
     }
-    tx.set(db.doc(`sessions/${sessionId}/seats/${seat.id}`), {
+    writer.set(db.doc(`sessions/${sessionId}/seats/${seat.id}`), {
       ...seat,
       sessionId,
     });
@@ -5823,9 +5825,10 @@ export const confirmSetup = onCall<{
             'conflict',
           );
         }
-        await reconcileStableSeats(tx, command.sessionId, currentRoleIds, command.activeRoleIds);
+        const writes = recordCommandWrites();
+        await reconcileStableSeats(tx, command.sessionId, currentRoleIds, command.activeRoleIds, writes);
         const nextGroup = ensureInitialFleetGroup(
-          tx,
+          writes,
           command.sessionId,
           setup.activeVesselIds,
           activeFleetGroupMemberUids(playerDocs),
@@ -5936,7 +5939,7 @@ export const confirmSetup = onCall<{
           activeRoleIds: [...setup.activeRoleIds],
           activeVesselIds: [...setup.activeVesselIds],
         };
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           ...setupWriteFields(setup),
           setupConfirmed: true,
           chartSelectionLocked: reply.chartSelectionLocked,
@@ -5958,13 +5961,13 @@ export const confirmSetup = onCall<{
           systemHistory: currentNavigation.systemHistory,
           pursuitGroups: currentNavigation.pursuitGroups,
         }, nextActiveVesselIds);
-        tx.set(navigationStateRef(command.sessionId), {
+        writes.set(navigationStateRef(command.sessionId), {
           ...navigationProjectionFields(nextNavigation),
           revision: reply.setupRevision,
           updatedAt: FieldValue.serverTimestamp(),
         });
         publishDiscoveryProjections(
-          tx, command.sessionId, playerDocs, nextNavigation, reply.setupRevision,
+          writes, command.sessionId, playerDocs, nextNavigation, reply.setupRevision,
           command.configuration.chartId, [nextGroup], false,
           {
             sessionSnapshot: authority.session,
@@ -5972,13 +5975,13 @@ export const confirmSetup = onCall<{
             fleetGroupSnapshots: [storedGroup],
           },
         );
-        tx.set(db.doc(`sessions/${command.sessionId}/craftOwnership/manifest`), {
+        writes.set(db.doc(`sessions/${command.sessionId}/craftOwnership/manifest`), {
           ...nextCraftManifest,
           startingCraft: nextStartingCraftManifest,
           setupRevision: reply.setupRevision,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'setup-confirm',
           payload: {
             action: 'confirm-setup', requestId: command.requestId,
@@ -5987,7 +5990,7 @@ export const confirmSetup = onCall<{
           },
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply, writes: [] };
+        return { kind: 'commit', reply, writes: writes.writes };
       },
     });
     return committedReply;
@@ -6489,6 +6492,7 @@ export const startGame = onCall<{
     const { reply: startReply } = await runCommandReceipt(tx, db, {
       ...startCommand(authority),
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
         const persistedMissionDeck = missionDeckSnapshot.exists
           ? parseMissionDeckState(missionDeckSnapshot.data())
           : null;
@@ -6575,7 +6579,7 @@ export const startGame = onCall<{
           const sole = instances.docs.find((instance) => instance.id === effectiveLiveGmInstances[0]?.id);
           if (sole && !Array.isArray(sole.get('responsibilities'))) {
             const legacyResponsibility = sole.get('responsibility');
-            tx.update(sole.ref, {
+            writes.update(sole.ref, {
               responsibilities: ['main', 'assistant'],
               responsibility: legacyResponsibility === 'assistant' ? 'assistant' : 'main',
             });
@@ -6712,7 +6716,7 @@ export const startGame = onCall<{
           missionDeckStateFromCards(shuffledMissionDeck()));
 
         const initialGroup = ensureInitialFleetGroup(
-          tx,
+          writes,
           start.sessionId,
           lockedSetup.activeVesselIds,
           activeFleetGroupMemberUids(players.docs),
@@ -6722,18 +6726,18 @@ export const startGame = onCall<{
 
         const committedSetupRevision = start.expectedSetupRevision + 1;
         const initialPursuitGroups = { [initialGroup.id]: 2 };
-        tx.set(navigationStateRef(start.sessionId), {
+        writes.set(navigationStateRef(start.sessionId), {
           pursuitGroups: initialPursuitGroups,
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
-        tx.set(gmDiscoveryProjectionRef(start.sessionId), {
+        writes.set(gmDiscoveryProjectionRef(start.sessionId), {
           pursuitGroups: initialPursuitGroups,
           shipFleetGroupIds: Object.fromEntries(initialGroup.vesselIds.map((shipId) => [shipId, initialGroup.id])),
           updatedAt: FieldValue.serverTimestamp(),
         }, { mergeFields: ['pursuitGroups', 'shipFleetGroupIds', 'updatedAt'] });
         for (const player of players.docs) {
           if (!player.exists || isKickedPlayer(player)) continue;
-          tx.set(playerDiscoveryProjectionRef(start.sessionId, player.id), {
+          writes.set(playerDiscoveryProjectionRef(start.sessionId, player.id), {
             groupId: initialGroup.id,
             fleetGroupVesselIds: [...initialGroup.vesselIds],
             pursuitValue: 2,
@@ -6786,11 +6790,11 @@ export const startGame = onCall<{
           if (!privateBrief) {
             throw commandError('failed-precondition', 'Start blocked: brief-unavailable.', 'malformed-input');
           }
-          tx.set(db.doc(`sessions/${start.sessionId}/roleBriefs/${holder.uid}`), privateBrief);
+          writes.set(db.doc(`sessions/${start.sessionId}/roleBriefs/${holder.uid}`), privateBrief);
           if (loyaltySource === 'automatic-default') {
             const assignment = loyaltyAssignments[holder.uid];
             if (!assignment) throw commandError('failed-precondition', 'Start blocked: loyalties-missing-result.', 'unavailable-service');
-            tx.set(db.doc(`sessions/${start.sessionId}/secrets/loyalty-${holder.uid}`), {
+            writes.set(db.doc(`sessions/${start.sessionId}/secrets/loyalty-${holder.uid}`), {
               visibleToUids: [holder.uid],
               payload: { type: 'loyalty', ...assignment },
               createdAt: FieldValue.serverTimestamp(),
@@ -6798,7 +6802,7 @@ export const startGame = onCall<{
           }
         }
         setLoyaltyCensusEntries(
-          tx,
+          writes,
           start.sessionId,
           committedSetupRevision,
           holders.flatMap((holder) => {
@@ -6809,19 +6813,19 @@ export const startGame = onCall<{
           }),
           census,
         );
-        tx.set(db.doc(`sessions/${start.sessionId}/secrets/wolf-assignment`), {
+        writes.set(db.doc(`sessions/${start.sessionId}/secrets/wolf-assignment`), {
           visibleToUids: gmUids,
           payload: { type: 'wolf-assignment', roleIds: selectedWolfRoleIds },
           createdAt: FieldValue.serverTimestamp(),
         });
-        tx.set(db.doc(`sessions/${start.sessionId}/secrets/setup-receipt-${start.requestId}`), {
+        writes.set(db.doc(`sessions/${start.sessionId}/secrets/setup-receipt-${start.requestId}`), {
           visibleToUids: gmUids,
           payload: { type: 'setup-receipt', ...setupReceipt },
           createdAt: FieldValue.serverTimestamp(),
         });
         if (!craftOwnershipManifest.exists || persistedStartingCraft === undefined ||
             persistedStartingCraftHasLegacyPlaceholder) {
-          tx.set(craftOwnershipManifestRef, {
+          writes.set(craftOwnershipManifestRef, {
             ...expectedCraftManifest,
             startingCraft: startingCraftManifest,
             setupRevision: committedSetupRevision,
@@ -6830,13 +6834,13 @@ export const startGame = onCall<{
           });
         }
         if (!persistedMissionDeck) {
-          tx.set(missionDeckRef, {
+          writes.set(missionDeckRef, {
             ...missionDeckState,
             dealtCount: 0,
             createdAt: FieldValue.serverTimestamp(),
           });
         } else if (missionDeckSnapshot.get('dealtCount') === undefined) {
-          tx.update(missionDeckRef, { dealtCount: 0 });
+          writes.update(missionDeckRef, { dealtCount: 0 });
         }
 
         const turnOneState = atomicStartState({
@@ -6847,7 +6851,7 @@ export const startGame = onCall<{
           fleetRedAlert: authority.session.get('fleetRedAlert'),
           pressDispatch: authority.session.get('pressDispatch'),
         });
-        const transition = advanceTurnInTransaction(tx, sessionRef, start.sessionId, authority.session, false, {
+        const transition = advanceTurnInTransaction(writes, sessionRef, start.sessionId, authority.session, false, {
           phase: 'active',
           configurationLocked: true,
           setupRevision: committedSetupRevision,
@@ -6866,7 +6870,7 @@ export const startGame = onCall<{
           ...(transition.turnState ? { turnState: transition.turnState } : {}),
           setupReceipt,
         };
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'game-started',
           payload: {
             actorUid: uid,
@@ -6879,7 +6883,7 @@ export const startGame = onCall<{
           },
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return startReply;
@@ -10466,6 +10470,7 @@ export const dealPrivateInitialCards = onCall<{
         return { ...result, status: 'replayed' as const };
       },
       step: async (): Promise<CommandStepResult<AwayMissionDealReply>> => {
+        const writes = recordCommandWrites();
         const { turnState: dealTurnState, cycle: dealCycle } = requireDealTurnState();
         if (authority.session.get('phase') !== 'active') {
           throw commandError(
@@ -10947,17 +10952,17 @@ export const dealPrivateInitialCards = onCall<{
           createdAt: FieldValue.serverTimestamp(),
         };
         // The deal settles any pending Boa choice, so the facilitator's pending flag clears with it.
-        const boaChoiceSessionFields = boaReclamationSelection ? boaChoices.settleAtDeal(tx, {
+        const boaChoiceSessionFields = boaReclamationSelection ? boaChoices.settleAtDeal(writes, {
           sessionId: command.sessionId, opportunityId: opportunity.id, missionId, requestId: command.requestId,
           cycle: dealCycle, lapseReason: boaReclamationLapse,
           timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
         }) : {};
-        tx.update(db.doc(`sessions/${command.sessionId}`), {
+        writes.update(db.doc(`sessions/${command.sessionId}`), {
           missionCraftCommitments: commitments,
           ...boaChoiceSessionFields,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(missionRef, {
+        writes.set(missionRef, {
           schemaVersion: 1,
           lifecycleRecord: lifecycleBootstrap.record,
           status: 'active',
@@ -10989,10 +10994,10 @@ export const dealPrivateInitialCards = onCall<{
         // A source opportunity can start only once, even when two valid GM
         // requests race after both read it as unused. create() preserves the
         // immutable receipt boundary; all deal writes share this transaction.
-        tx.create(startSnapshotRef, startSnapshot);
+        writes.create(startSnapshotRef, startSnapshot);
         for (const allocation of allocations) {
           const handId = awayMissionHandId(missionId, allocation.participant.uid);
-          tx.set(db.doc(`sessions/${command.sessionId}/awayMissionHands/${handId}`), {
+          writes.set(db.doc(`sessions/${command.sessionId}/awayMissionHands/${handId}`), {
             type: 'away-mission-hand',
             sessionId: command.sessionId,
             handId,
@@ -11008,7 +11013,7 @@ export const dealPrivateInitialCards = onCall<{
             lifecyclePrivateState: initialLifecycleStates.get(allocation.participant.uid)!.privateState,
             createdAt: FieldValue.serverTimestamp(),
           });
-          tx.set(db.doc(`sessions/${command.sessionId}/awayMissionHandPointers/${handId}`), {
+          writes.set(db.doc(`sessions/${command.sessionId}/awayMissionHandPointers/${handId}`), {
             type: 'away-mission-hand-pointer',
             sessionId: command.sessionId,
             participantUid: allocation.participant.uid,
@@ -11029,19 +11034,19 @@ export const dealPrivateInitialCards = onCall<{
             updatedAt: FieldValue.serverTimestamp(),
           });
         }
-        tx.update(missionDeckRef, {
+        writes.update(missionDeckRef, {
           dealtCount: dealtCount + allocations.length,
           updatedAt: FieldValue.serverTimestamp(),
         });
         for (const supportView of gorgoneionMissionSupportViewsSnapshot.docs) {
-          tx.delete(supportView.ref);
+          writes.delete(supportView.ref);
         }
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'mission-cards-dealt',
           payload: {},
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply, writes: [] };
+        return { kind: 'commit', reply, writes: writes.writes };
       },
     });
     return dealReply;
@@ -12563,7 +12568,7 @@ function setLoyaltyCensusFromSecrets(
 }
 
 export function setLoyaltyCensusEntries(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   revision: number,
   entries: readonly LoyaltyCensusEntry[],
@@ -15569,6 +15574,7 @@ function privateAdmissionRequestId(
 
 async function activateVoyage33Arrival(
   tx: Transaction,
+  writer: DomainWriter,
   admission: Voyage33Admission,
   admissionRequestId: string,
   actorUid: string,
@@ -15593,18 +15599,18 @@ async function activateVoyage33Arrival(
     const motivation = voyage33MotivationForRole(target.roleId, true);
     if (!motivation) return [];
     if (data.voyage33Motivation !== motivation) {
-      tx.update(brief.ref, { voyage33Motivation: motivation });
+      writer.update(brief.ref, { voyage33Motivation: motivation });
     }
     return [target.roleId as Voyage33MotivatedRoleId];
   }).sort();
   const activation = arrivalActivationForAdmission(admission, admissionRequestId, motivatedRoleIds);
-  tx.set(arrivalRef, {
+  writer.set(arrivalRef, {
     ...activation,
     actorUid,
     instanceId,
     activatedAt: FieldValue.serverTimestamp(),
   });
-  tx.set(auditRef, {
+  writer.set(auditRef, {
     ...activation,
     action: 'activate',
     actorUid,
@@ -15698,6 +15704,7 @@ export const admitVoyage33 = onCall<{
       legacyRequestIds: { allowedPaths: [] },
       unboundRecords: [auditRef.path],
       step: async (): Promise<CommandStepResult<Voyage33AdmissionResult>> => {
+        const writes = recordCommandWrites();
         const activationRequestId = existing
           ? privateAdmissionRequestId(storedAdmission, admissionRequest.requestId, arrival)
           : admissionRequest.requestId;
@@ -15722,6 +15729,7 @@ export const admitVoyage33 = onCall<{
               : admissionRequest.instanceId;
             await activateVoyage33Arrival(
               tx,
+              writes,
               existing,
               activationRequestId,
               actorUid,
@@ -15738,7 +15746,7 @@ export const admitVoyage33 = onCall<{
             crisisRevision: existing.crisisRevision,
             admission: existing,
           };
-          return { kind: 'commit', reply: result, writes: [] };
+          return { kind: 'commit', reply: result, writes: writes.writes };
         }
 
         const approachingResponse = approachingResponseSnapshot.exists
@@ -15774,6 +15782,7 @@ export const admitVoyage33 = onCall<{
         }
         await activateVoyage33Arrival(
           tx,
+          writes,
           admission,
           activationRequestId,
           uid,
@@ -15786,14 +15795,14 @@ export const admitVoyage33 = onCall<{
           ? authority.session.get('admittedVesselIds').filter((id: unknown): id is string => typeof id === 'string')
           : [];
         const admittedVesselIds = [...new Set([...existingAdmitted, VOYAGE_33_ID])];
-        tx.set(admissionRef, {
+        writes.set(admissionRef, {
           ...admission,
           actorUid: uid,
           instanceId: admissionRequest.instanceId,
           requestId: admissionRequest.requestId,
           admittedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           ...admission,
           action: 'admit',
           actorUid: uid,
@@ -15801,12 +15810,12 @@ export const admitVoyage33 = onCall<{
           requestId: admissionRequest.requestId,
           createdAt: FieldValue.serverTimestamp(),
         });
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           admittedVesselIds,
           voyage33Admission: admission,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'voyage-admitted',
           envelope: buildAuthoritativeEventEnvelope({
             sessionId: admissionRequest.sessionId,
@@ -15829,7 +15838,7 @@ export const admitVoyage33 = onCall<{
           },
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -18622,6 +18631,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
       createdAt: FieldValue.serverTimestamp(),
       isReply: isFleetPartitionReply,
       step: async (): Promise<CommandStepResult<FleetPartitionReply>> => {
+        const writes = recordCommandWrites();
         // The phase window is checked after the declared hold, as it always was.
         requireActiveGameplayPhase(session);
         requireActionPhase(session, 'jump', 'facilitator');
@@ -18697,42 +18707,42 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
         const revision = data.expectedNavigationRevision + (changed ? 1 : 0);
         const nextPartitionRevision = (partitionRevision as number) + (changed ? 1 : 0);
         if (changed) {
-          const boaChoiceSessionFields = boaChoices.applyMigrations(tx, data.sessionId, boaChoiceMigrations, {
+          const boaChoiceSessionFields = boaChoices.applyMigrations(writes, data.sessionId, boaChoiceMigrations, {
             timestamp: FieldValue.serverTimestamp(), deleteField: FieldValue.delete(),
           });
-          tx.update(db.doc(`sessions/${data.sessionId}`), {
+          writes.update(db.doc(`sessions/${data.sessionId}`), {
             fleetPartitionRevision: nextPartitionRevision,
             ...boaChoiceSessionFields,
             updatedAt: FieldValue.serverTimestamp(),
           });
-          for (const group of plan.groups) tx.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`), {
+          for (const group of plan.groups) writes.set(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`), {
             ...group, updatedAt: FieldValue.serverTimestamp(),
           });
           const survivingGroupIds = new Set(plan.groups.map(group => group.id));
           for (const group of groups) if (!survivingGroupIds.has(group.id)) {
-            tx.delete(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`));
+            writes.delete(db.doc(`sessions/${data.sessionId}/fleetGroups/${group.id}`));
           }
           const projectedPlayers = players.map(player => ({ ...player, exists: true, id: player.id,
             get: (field: string) => field === 'fleetGroupId' ? plan.memberGroups[player.id] : player.get(field),
           } as DocumentSnapshot));
           for (const player of players) if (player.get('fleetGroupId') !== plan.memberGroups[player.id]) {
-            tx.update(db.doc(`sessions/${data.sessionId}/players/${player.id}`), { fleetGroupId: plan.memberGroups[player.id] });
+            writes.update(db.doc(`sessions/${data.sessionId}/players/${player.id}`), { fleetGroupId: plan.memberGroups[player.id] });
           }
-          tx.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(plan.navigation), revision,
+          writes.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(plan.navigation), revision,
             updatedAt: FieldValue.serverTimestamp() });
-          publishDiscoveryProjections(tx, data.sessionId, projectedPlayers, plan.navigation, revision,
+          publishDiscoveryProjections(writes, data.sessionId, projectedPlayers, plan.navigation, revision,
             lockedNavigationChart(session), plan.groups, true, {
               sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs,
             });
           for (const migration of missionMigrations) {
-            writeMissionOpportunity(tx, data.sessionId, migration.opportunity);
-            tx.delete(db.doc(missionOpportunityDocumentPath(data.sessionId, migration.fromId)));
+            writeMissionOpportunity(writes, data.sessionId, migration.opportunity);
+            writes.delete(db.doc(missionOpportunityDocumentPath(data.sessionId, migration.fromId)));
           }
           for (const change of shuttleAudienceChanges) {
-            tx.update(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${change.shuttleId}`), { fleetGroupId: change.toGroupId });
+            writes.update(db.doc(`sessions/${data.sessionId}/shuttleDepartures/${change.shuttleId}`), { fleetGroupId: change.toGroupId });
           }
           if (plan.rejoins.length > 0) {
-            tx.create(db.doc(`sessions/${data.sessionId}/fleetGroupRejoinAudits/${data.requestId}`), {
+            writes.create(db.doc(`sessions/${data.sessionId}/fleetGroupRejoinAudits/${data.requestId}`), {
               type: 'fleet-group-rejoin-audit', sessionId: data.sessionId, requestId: data.requestId,
               actorUid: uid, policy: 'highest-pursuit-score', navigationRevision: revision,
               migratedShuttleIds: shuttleAudienceChanges.filter(change => change.toGroupId !== NO_LOCAL_FLEET_ROUTE_AUDIENCE)
@@ -18747,7 +18757,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
               createdAt: FieldValue.serverTimestamp(),
             });
           }
-          if (shuttleAudienceChanges.length > 0) tx.create(
+          if (shuttleAudienceChanges.length > 0) writes.create(
             db.doc(`sessions/${data.sessionId}/fleetGroupTransitPartitionAudits/${data.requestId}`), {
               type: 'fleet-group-transit-partition-audit', sessionId: data.sessionId, requestId: data.requestId,
               actorUid: uid, navigationRevision: revision,
@@ -18756,7 +18766,7 @@ export const confirmFleetPartition = onCall<{ sessionId: string; instanceId: str
             });
         }
         const result: FleetPartitionReply = { status: 'committed', navigationRevision: revision, groupIds: plan.groups.map(group => group.id) };
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -19895,8 +19905,9 @@ export const kickPlayer = onCall(async (request) => {
         }
       },
     };
-    // The kick writes through the transaction, as the fleet-group helper does.
+    // The kick returns its writes, the fleet-group helper's included, to the module.
     const step = async (): Promise<CommandStepResult<{ readonly targetUid: string }>> => {
+      const writes = recordCommandWrites();
       const storedSeatId = target.get('seatId');
       const seatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
         ? db.doc(`sessions/${action.sessionId}/seats/${storedSeatId}`)
@@ -19908,16 +19919,16 @@ export const kickPlayer = onCall(async (request) => {
         const partitions = await tx.get(db.collection(`sessions/${action.sessionId}/fleetGroups`));
         const groups = movementPursuitFleetGroups(activeVesselIdsForSession(session), partitions, playersSnapshot);
         for (const group of groups) if (group.memberUids.includes(action.targetUid)) {
-          tx.update(db.doc(`sessions/${action.sessionId}/fleetGroups/${group.id}`), {
+          writes.update(db.doc(`sessions/${action.sessionId}/fleetGroups/${group.id}`), {
             memberUids: group.memberUids.filter(memberUid => memberUid !== action.targetUid),
             updatedAt: FieldValue.serverTimestamp(),
           });
         }
       } else {
-        ensureInitialFleetGroup(tx, action.sessionId, activeVesselIdsForSession(session),
+        ensureInitialFleetGroup(writes, action.sessionId, activeVesselIdsForSession(session),
           activeFleetGroupMemberUids(survivingPlayers), storedGroup, survivingPlayers);
       }
-      tx.update(targetRef, {
+      writes.update(targetRef, {
         connected: false,
         ...disconnectedRoleState(),
         fleetGroupId: null,
@@ -19926,7 +19937,7 @@ export const kickPlayer = onCall(async (request) => {
       });
       if (census.exists) {
         setLoyaltyCensusFromSecrets(
-          tx,
+          writes,
           action.sessionId,
           setupRevision(session),
           secrets.docs ?? [],
@@ -19940,13 +19951,13 @@ export const kickPlayer = onCall(async (request) => {
         seatRef && seat?.exists && seat.get('status') === 'claimed' &&
         seat.get('holderUid') === action.targetUid
       ) {
-        tx.update(seatRef, { status: 'open', holderUid: null, claimedAt: null });
+        writes.update(seatRef, { status: 'open', holderUid: null, claimedAt: null });
       }
       if (membership.exists && membership.get('sessionId') === action.sessionId) {
-        tx.delete(membershipRef);
+        writes.delete(membershipRef);
       }
-      tx.update(sessionRef, { deleteAfter: null, updatedAt: FieldValue.serverTimestamp() });
-      return { kind: 'commit', reply: { targetUid: action.targetUid }, writes: [] };
+      writes.update(sessionRef, { deleteAfter: null, updatedAt: FieldValue.serverTimestamp() });
+      return { kind: 'commit', reply: { targetUid: action.targetUid }, writes: writes.writes };
     };
     // A command sent without a request id has nothing to replay.
     const { reply } = fingerprint
