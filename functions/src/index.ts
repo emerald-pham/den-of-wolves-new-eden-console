@@ -21186,7 +21186,6 @@ export const jumpShip = onCall<{
         const arrivalPressureRead = await readWolfArrivalPressureForMovement(
           tx, change.sessionId, pursuitFleetGroups, change.shipId,
         );
-        supersedeEarlierFailure(identity.requestId);
 
         const move = applyShipNavigationMove({
           shipId: change.shipId,
@@ -21256,6 +21255,8 @@ export const jumpShip = onCall<{
           turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
           turnStartAnnouncement: FieldValue.delete(), pursuitEmergencyWindow: FieldValue.delete(),
         } : {};
+        // Every read above, the mission opportunity's included, precedes this first write.
+        supersedeEarlierFailure(identity.requestId);
         writeWolfArrivalPressureForMovement(
           tx,
           arrivalPressureRead,
