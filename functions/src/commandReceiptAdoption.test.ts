@@ -389,6 +389,86 @@ const STEP_WRITES_STILL_DIRECT: readonly string[] = [
  */
 const DIRECT_TRANSACTION_WRITE = /\b(?:tx|transaction)\.(?:set|update|delete|create)\(|\bwrites: \[\]/;
 
+/** The text between a call or declaration's opening parenthesis at `open` and its matching close. */
+function parenthesized(source: string, open: number): string | undefined {
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === '(' || char === '{' || char === '[') depth += 1;
+    else if (char === ')' || char === '}' || char === ']') {
+      depth -= 1;
+      if (depth === 0) return source.slice(open + 1, index);
+    }
+  }
+  return undefined;
+}
+
+/** A parameter or argument list split at its top-level commas. */
+function topLevelItems(list: string): readonly string[] {
+  const items: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < list.length; index += 1) {
+    const char = list[index];
+    if (char === '(' || char === '{' || char === '[' || char === '<') depth += 1;
+    else if (char === ')' || char === '}' || char === ']' || (char === '>' && list[index - 1] !== '=')) depth -= 1;
+    else if (char === ',' && depth === 0) {
+      items.push(list.slice(start, index));
+      start = index + 1;
+    }
+  }
+  if (list.slice(start).trim()) items.push(list.slice(start));
+  return items.map((item) => item.trim());
+}
+
+/**
+ * The domain-writer helpers of a source: each top-level function that takes a
+ * `DomainWriter`, with the positions of those parameters and whether the
+ * writer defaults to the transaction.
+ */
+function domainWriterHelpers(source: string): ReadonlyMap<string, ReadonlyArray<readonly [number, 'writer' | 'defaults-to-tx' | 'object']>> {
+  const helpers = new Map<string, ReadonlyArray<readonly [number, 'writer' | 'defaults-to-tx' | 'object']>>();
+  for (const block of topLevelBlocks(source)) {
+    const name = /^(?:async )?function (\w+)/.exec(block)?.[1];
+    if (!name) continue;
+    const params = parenthesized(block, block.indexOf('('));
+    if (params === undefined || !/\bDomainWriter\b/.test(params)) continue;
+    helpers.set(name, topLevelItems(params).flatMap((param, index) => {
+      if (/^\w+\??:\s*DomainWriter\s*=\s*(?:tx|transaction)$/.test(param)) return [[index, 'defaults-to-tx'] as const];
+      if (/^\w+\??:\s*DomainWriter$/.test(param)) return [[index, 'writer'] as const];
+      return /\bDomainWriter\b/.test(param) ? [[index, 'object'] as const] : [];
+    }));
+  }
+  return helpers;
+}
+
+const TRANSACTION = /^(?:tx|transaction)$/;
+
+/**
+ * The domain-writer helpers a callable hands its transaction as the writer,
+ * so the helper writes the transaction for it instead of returning its writes.
+ */
+function helperTransactionWrites(
+  block: string,
+  helpers: ReadonlyMap<string, ReadonlyArray<readonly [number, 'writer' | 'defaults-to-tx' | 'object']>>,
+): readonly string[] {
+  const found = new Set<string>();
+  for (const [helper, writers] of helpers) {
+    const call = new RegExp(`\\b${helper}\\(`, 'g');
+    for (let match = call.exec(block); match; match = call.exec(block)) {
+      const args = parenthesized(block, match.index + helper.length);
+      if (args === undefined) continue;
+      const items = topLevelItems(args);
+      if (writers.some(([index, kind]) => kind === 'object'
+        ? /\b\w+:\s*(?:tx|transaction)\b/.test(items[index] ?? '')
+        : items[index] === undefined ? kind === 'defaults-to-tx' : TRANSACTION.test(items[index]!))) {
+        found.add(helper);
+      }
+    }
+  }
+  return [...found];
+}
+
 /** Every action on the module: the main file, its split-out modules and its split-out handlers. */
 function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
   const split = Object.keys(SPLIT_HANDLERS).map((name) => [name, callableBlock(name) ?? ''] as const);
@@ -554,6 +634,35 @@ describe('command-receipt module adoption', () => {
       .filter(([name, block]) => DIRECT_TRANSACTION_WRITE.test(block) && !STEP_WRITES_STILL_DIRECT.includes(name))
       .map(([name]) => `${name}: writes the transaction directly`);
     expect(offenders).toEqual([]);
+  });
+
+  it('hands no domain-writer helper the transaction from any action on the module', () => {
+    const helpers = domainWriterHelpers(readFileSync(join(__dirname, 'index.ts'), 'utf8'));
+    // Guards the scan: the shared Press log writer must be found.
+    expect(helpers.get('writePressLogEvent')).toEqual([[0, 'writer']]);
+    const offenders = allModuleCallables().flatMap(([name, block]) =>
+      helperTransactionWrites(block, helpers).map((helper) => `${name}: ${helper}`));
+    expect(offenders).toEqual([]);
+  });
+
+  it('finds a domain-writer helper handed the transaction, but not one handed recorded writes', () => {
+    const source = [
+      'function writeLog(writer: DomainWriter, sessionId: string): void {',
+      "  writer.set(db.doc(`sessions/${sessionId}/events/log`), {});",
+      '}',
+      'async function reconcileSeats(tx: Transaction, ids: readonly string[], writer: DomainWriter = tx): Promise<void> {',
+      '  writer.delete(db.doc(ids[0]!));',
+      '}',
+      'function moveCraft(input: { readonly writer: DomainWriter; readonly id: string }): void {',
+      '  input.writer.delete(db.doc(input.id));',
+      '}',
+    ].join('\n');
+    const helpers = domainWriterHelpers(source);
+    expect([...helpers.keys()]).toEqual(['writeLog', 'reconcileSeats', 'moveCraft']);
+    const recorded = 'writeLog(writes, id); await reconcileSeats(tx, ids, writes); moveCraft({ writer: writes, id });';
+    expect(helperTransactionWrites(recorded, helpers)).toEqual([]);
+    const direct = 'writeLog(tx, id); await reconcileSeats(tx, ids); moveCraft({ writer: transaction, id });';
+    expect(helperTransactionWrites(direct, helpers)).toEqual(['writeLog', 'reconcileSeats', 'moveCraft']);
   });
 
   it('keeps on the open step-writes list only actions that still write the transaction directly', () => {
