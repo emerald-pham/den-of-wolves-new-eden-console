@@ -810,7 +810,7 @@ import {
   type CommandWrite,
 } from './commandReceipt';
 import { runCommandWithoutReceipt } from './commandReceipt';
-import { playerRecordMeets } from './actor';
+import { admitActor, playerRecordMeets } from './actor';
 import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
@@ -6447,12 +6447,10 @@ export const setFacilitatorResponsibility = onCall<{
   const uid = requireUid(request.auth);
   const responsibility = requireFacilitatorResponsibilityRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${responsibility.sessionId}`);
-  const instanceRef = db.doc(`sessions/${responsibility.sessionId}/gmInstances/${responsibility.instanceId}`);
   const instancesRef = db.collection(`sessions/${responsibility.sessionId}/gmInstances`);
   const requestRef = db.doc(
     `sessions/${responsibility.sessionId}/gmResponsibilityRequests/${responsibility.requestId}`,
   );
-  const markerRef = commandReceiptRef(responsibility.sessionId, responsibility.requestId);
   const eventRef = db.doc(
     `sessions/${responsibility.sessionId}/events/gm-responsibility-${responsibility.requestId}`,
   );
@@ -6480,153 +6478,156 @@ export const setFacilitatorResponsibility = onCall<{
       targetInstanceId: responsibility.targetInstanceId ?? null,
       expectedSetupRevision: responsibility.expectedSetupRevision,
     } as const;
-    const [authority, prior, marker, legacyEvent] = await Promise.all([
-      requireFacilitatorInstance(tx, responsibility.sessionId, uid, responsibility.instanceId),
-      tx.get(requestRef),
-      tx.get(markerRef),
-      tx.get(eventRef),
+    const [authority, instances, players] = await Promise.all([
+      readFacilitatorActor(tx, responsibility.sessionId, uid, responsibility.instanceId),
+      tx.get(instancesRef),
+      tx.get(db.collection(`sessions/${responsibility.sessionId}/players`)),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, responsibility.sessionId, responsibility.requestId, 'responsibility',
-      [requestRef.path, eventRef.path],
-    );
-    if (hasCompatibleCommandMarker(marker, markerFingerprint, 'responsibility') && !prior.exists) {
-      throw commandError('failed-precondition', 'This responsibility request has a marker without a replayable receipt.', 'conflict');
-    }
-    if (!prior.exists && legacyEvent.exists) rejectLegacyEventReplay('responsibility');
-    if (prior.exists) {
-      const stored = prior.get('fingerprint');
-      const same = typeof stored === 'object' && stored !== null &&
-        Object.entries(fingerprint).every(([key, value]) =>
-          (stored as Record<string, unknown>)[key] === value);
-      if (!same) {
-        throw commandError('failed-precondition', 'This request id was already used for a different responsibility command.', 'conflict');
-      }
-      const reply = prior.get('reply');
-      if (typeof reply !== 'object' || reply === null) {
-        throw commandError('failed-precondition', 'This responsibility request has no replayable result.', 'conflict');
-      }
-      if (reply.status === 'stale') return reply;
-      return { ...(reply as Record<string, unknown>), status: 'replayed' };
-    }
-
-    const [instance, instances, players] = await Promise.all([
-      tx.get(instanceRef), tx.get(instancesRef), tx.get(db.collection(`sessions/${responsibility.sessionId}/players`)),
-    ]);
-    requireCastingWindow(authority.session);
-    if (!instance.exists) throw new HttpsError('not-found', 'No such facilitator instance.');
-    const liveInstances = liveGmInstanceDocs(instances.docs, players.docs);
-    if (setupRevision(authority.session) !== responsibility.expectedSetupRevision) {
-      const reply = {
-        status: 'stale' as const,
-        requestId: responsibility.requestId,
-        entity: 'facilitator' as const,
-        expectedRevision: responsibility.expectedSetupRevision,
-        currentRevision: setupRevision(authority.session),
-      };
-      tx.set(requestRef, {
-        ...fingerprint,
-        requestId: responsibility.requestId,
-        expectedSetupRevision: responsibility.expectedSetupRevision,
-        fingerprint, reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-
-    const targetInstanceId = responsibility.targetInstanceId ?? responsibility.instanceId;
-    if (
-      liveInstances.length > 1 &&
-      (responsibility.mode === 'share' || responsibility.mode === 'handoff') &&
-      responsibility.targetInstanceId === undefined
-    ) {
-      throw new HttpsError('invalid-argument', 'targetInstanceId is required when multiple facilitator instances are active.');
-    }
-    const targetRecord = instances.docs.find((candidate) => candidate.id === targetInstanceId);
-    if (!targetRecord) throw new HttpsError('not-found', 'No such target facilitator instance.');
-    const target = liveInstances.find((candidate) => candidate.id === targetInstanceId);
-    if (!target) {
-      throw commandError('failed-precondition', 'The target facilitator instance is no longer active.', 'conflict');
-    }
-    const onlyInstance = liveInstances.length === 1;
-    if (onlyInstance && responsibility.mode === 'drop') {
-      throw commandError('failed-precondition', 'The sole active facilitator must carry both printed responsibilities.', 'conflict');
-    }
-
-    const nextByInstance = new Map<string, FacilitatorResponsibility[]>(
-      liveInstances.map((candidate) => [candidate.id, normalizedResponsibilities(candidate)]),
-    );
-    const current = nextByInstance.get(instance.id) ?? [];
-    if (onlyInstance) {
-      nextByInstance.set(instance.id, ['main', 'assistant']);
-    } else if (responsibility.mode === 'drop') {
-      nextByInstance.set(
-        instance.id,
-        current.filter((lane) => lane !== responsibility.responsibility),
-      );
-    } else if (responsibility.mode === 'share') {
-      const targetResponsibilities = nextByInstance.get(target.id) ?? [];
-      nextByInstance.set(target.id, [...new Set([...targetResponsibilities, responsibility.responsibility])]);
-    } else {
-      for (const [candidateId, lanes] of nextByInstance) {
-        nextByInstance.set(candidateId, lanes.filter((lane) => lane !== responsibility.responsibility));
-      }
-      nextByInstance.set(target.id, [
-        ...new Set([...(nextByInstance.get(target.id) ?? []), responsibility.responsibility]),
-      ]);
-    }
-
-    for (const candidate of liveInstances) {
-      const responsibilities = nextByInstance.get(candidate.id) ?? [];
-      const legacyResponsibility = responsibilities[0] ?? null;
-      tx.update(candidate.ref, {
-        responsibilities,
-        // Keep the singular field for legacy clients; the array is authoritative.
-        responsibility: legacyResponsibility,
-      });
-    }
-
-    const nextRevision = responsibility.expectedSetupRevision + 1;
-    const nextInstances = liveInstances.map((candidate) => ({
-      ...candidate,
-      get: (field: string) => field === 'responsibilities'
-        ? nextByInstance.get(candidate.id) ?? []
-        : field === 'responsibility'
-          ? (nextByInstance.get(candidate.id)?.[0] ?? null)
-          : candidate.get(field),
-    } as DocumentSnapshot));
-    const reply = {
-      status: 'committed' as const,
-      requestId: responsibility.requestId,
-      setupRevision: nextRevision,
-      responsibilities: nextByInstance.get(instance.id) ?? [],
-      coverage: responsibilityCoverage(nextInstances),
-    };
-    tx.update(sessionRef, {
-      setupRevision: nextRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'gm-responsibility',
-      payload: {
-        action: 'set-facilitator-responsibility',
-        actorUid: uid,
-        requestId: responsibility.requestId,
-        expectedSetupRevision: responsibility.expectedSetupRevision,
-        revision: nextRevision,
+    const instance = authority.instance;
+    type ResponsibilityReply = Record<string, unknown>;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setFacilitatorResponsibility',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireCastingWindow(authority.session);
+          if (!instance.exists) throw new HttpsError('not-found', 'No such facilitator instance.');
+        },
+        revision: {
+          current: setupRevision(authority.session),
+          stale: () => ({
+            status: 'stale' as const,
+            requestId: responsibility.requestId,
+            entity: 'facilitator' as const,
+            expectedRevision: responsibility.expectedSetupRevision,
+            currentRevision: setupRevision(authority.session),
+          }),
+        },
       },
+      fingerprint: markerFingerprint,
+      label: 'responsibility',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(requestRef, {
-      ...fingerprint,
-      requestId: responsibility.requestId,
-      expectedSetupRevision: responsibility.expectedSetupRevision,
-      fingerprint,
-      reply,
-      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ResponsibilityReply => typeof value === 'object' && value !== null,
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      legacyReceipt: {
+        path: requestRef.path,
+        replay: (prior) => {
+          const stored = prior.get('fingerprint');
+          const same = typeof stored === 'object' && stored !== null &&
+            Object.entries(fingerprint).every(([key, value]) =>
+              (stored as Record<string, unknown>)[key] === value);
+          if (!same) {
+            throw commandError('failed-precondition', 'This request id was already used for a different responsibility command.', 'conflict');
+          }
+          const storedReply = prior.get('reply');
+          if (typeof storedReply !== 'object' || storedReply === null) {
+            throw commandError('failed-precondition', 'This responsibility request has no replayable result.', 'conflict');
+          }
+          if ((storedReply as ResponsibilityReply).status === 'stale') return storedReply as ResponsibilityReply;
+          return { ...(storedReply as ResponsibilityReply), status: 'replayed' };
+        },
+        record: (stored) => ({
+          ...fingerprint,
+          requestId: responsibility.requestId,
+          expectedSetupRevision: responsibility.expectedSetupRevision,
+          fingerprint,
+          reply: stored,
+          createdAt: FieldValue.serverTimestamp(),
+        }),
+      },
+      step: (): CommandStepResult<ResponsibilityReply> => {
+        const liveInstances = liveGmInstanceDocs(instances.docs, players.docs);
+        const targetInstanceId = responsibility.targetInstanceId ?? responsibility.instanceId;
+        if (
+          liveInstances.length > 1 &&
+          (responsibility.mode === 'share' || responsibility.mode === 'handoff') &&
+          responsibility.targetInstanceId === undefined
+        ) {
+          throw new HttpsError('invalid-argument', 'targetInstanceId is required when multiple facilitator instances are active.');
+        }
+        const targetRecord = instances.docs.find((candidate) => candidate.id === targetInstanceId);
+        if (!targetRecord) throw new HttpsError('not-found', 'No such target facilitator instance.');
+        const target = liveInstances.find((candidate) => candidate.id === targetInstanceId);
+        if (!target) {
+          throw commandError('failed-precondition', 'The target facilitator instance is no longer active.', 'conflict');
+        }
+        const onlyInstance = liveInstances.length === 1;
+        if (onlyInstance && responsibility.mode === 'drop') {
+          throw commandError('failed-precondition', 'The sole active facilitator must carry both printed responsibilities.', 'conflict');
+        }
+
+        const nextByInstance = new Map<string, FacilitatorResponsibility[]>(
+          liveInstances.map((candidate) => [candidate.id, normalizedResponsibilities(candidate)]),
+        );
+        const current = nextByInstance.get(instance.id) ?? [];
+        if (onlyInstance) {
+          nextByInstance.set(instance.id, ['main', 'assistant']);
+        } else if (responsibility.mode === 'drop') {
+          nextByInstance.set(
+            instance.id,
+            current.filter((lane) => lane !== responsibility.responsibility),
+          );
+        } else if (responsibility.mode === 'share') {
+          const targetResponsibilities = nextByInstance.get(target.id) ?? [];
+          nextByInstance.set(target.id, [...new Set([...targetResponsibilities, responsibility.responsibility])]);
+        } else {
+          for (const [candidateId, lanes] of nextByInstance) {
+            nextByInstance.set(candidateId, lanes.filter((lane) => lane !== responsibility.responsibility));
+          }
+          nextByInstance.set(target.id, [
+            ...new Set([...(nextByInstance.get(target.id) ?? []), responsibility.responsibility]),
+          ]);
+        }
+
+        const writes: CommandWrite[] = liveInstances.map((candidate) => {
+          const responsibilities = nextByInstance.get(candidate.id) ?? [];
+          return {
+            kind: 'update', reference: candidate.ref, fields: {
+              responsibilities,
+              // Keep the singular field for legacy clients; the array is authoritative.
+              responsibility: responsibilities[0] ?? null,
+            },
+          };
+        });
+
+        const nextRevision = responsibility.expectedSetupRevision + 1;
+        const nextInstances = liveInstances.map((candidate) => ({
+          ...candidate,
+          get: (field: string) => field === 'responsibilities'
+            ? nextByInstance.get(candidate.id) ?? []
+            : field === 'responsibility'
+              ? (nextByInstance.get(candidate.id)?.[0] ?? null)
+              : candidate.get(field),
+        } as DocumentSnapshot));
+        const committed = {
+          status: 'committed' as const,
+          requestId: responsibility.requestId,
+          setupRevision: nextRevision,
+          responsibilities: nextByInstance.get(instance.id) ?? [],
+          coverage: responsibilityCoverage(nextInstances),
+        };
+        writes.push(
+          { kind: 'update', reference: sessionRef, fields: {
+            setupRevision: nextRevision,
+            updatedAt: FieldValue.serverTimestamp(),
+          } },
+          { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+            type: 'gm-responsibility',
+            payload: {
+              action: 'set-facilitator-responsibility',
+              actorUid: uid,
+              requestId: responsibility.requestId,
+              expectedSetupRevision: responsibility.expectedSetupRevision,
+              revision: nextRevision,
+            },
+            createdAt: FieldValue.serverTimestamp(),
+          }) },
+        );
+        return { kind: 'commit', reply: committed, writes };
+      },
     });
-    tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -12411,7 +12412,7 @@ function isBoundLoyaltyAssignmentFingerprint(
 
 /** Keep the receipt's duplicated query fields bound to its replay fingerprint. */
 function hasMatchingLoyaltyReceiptBinding(
-  receipt: DocumentSnapshot,
+  receipt: Pick<DocumentSnapshot, 'get'>,
   fingerprint: LoyaltyAssignmentFingerprint,
 ): boolean {
   return sameLoyaltyAssignmentFingerprint({
@@ -16996,7 +16997,6 @@ export const assignLoyalty = onCall<{
     ? db.doc(`sessions/${assignment.sessionId}/intelligenceInvestigations/${assignment.partnerUid}`)
     : undefined;
   const fingerprint = loyaltyAssignmentFingerprint(assignment, uid);
-  const sharedReceiptRef = commandReceiptRef(assignment.sessionId, assignment.requestId);
   const sharedFingerprint: CommandFingerprint = {
     action: fingerprint.action,
     sessionId: fingerprint.sessionId,
@@ -17013,262 +17013,264 @@ export const assignLoyalty = onCall<{
   };
   const censusRef = db.doc(`sessions/${assignment.sessionId}/loyaltyCensus/current`);
 
-  return db.runTransaction(async (tx): Promise<CastingMutationResult & { assignedUids: readonly string[] }> => {
+  type LoyaltyAssignmentResult = CastingMutationResult & { assignedUids: readonly string[] };
+  return db.runTransaction(async (tx): Promise<LoyaltyAssignmentResult> => {
     // Authorize before replay. The receipt is server-only; the public event is
     // retained only as an audit projection and never as replay state.
-    const [sharedReceipt, prior, legacyEvent, authority] = await Promise.all([
-      tx.get(sharedReceiptRef),
-      tx.get(receiptRef),
-      tx.get(eventRef),
-      requireFacilitatorInstance(tx, assignment.sessionId, uid, assignment.instanceId),
-    ]);
-    await rejectForeignLegacyM1Command(
-      tx, assignment.sessionId, assignment.requestId, 'loyalty assignment',
-      [receiptRef.path, eventRef.path],
-    );
-    const sharedReplay = replayBoundCommand(
-      sharedReceipt,
-      sharedFingerprint,
-      (value): value is CastingMutationResult & { assignedUids: readonly string[] } =>
-        isBoundLoyaltyAssignmentResult(value, fingerprint),
-      'loyalty assignment',
-    );
-    if (sharedReplay) return sharedReplay;
-    if (prior.exists) {
-      if (prior.get('fingerprint') === undefined) {
-        throw commandError('failed-precondition', 'This loyalty request has a legacy unbound receipt without a fingerprint.', 'conflict');
-      }
-      const storedFingerprint = prior.get('fingerprint');
-      if (!isBoundLoyaltyAssignmentFingerprint(storedFingerprint)) {
-        throw commandError('failed-precondition', 'This loyalty request has a malformed or legacy unbound fingerprint.', 'conflict');
-      }
-      if (storedFingerprint.actorUid !== uid) {
-        throw new HttpsError('permission-denied', 'This loyalty request belongs to a different facilitator.');
-      }
-      if (!hasMatchingLoyaltyReceiptBinding(prior, storedFingerprint)) {
-        throw commandError('failed-precondition', 'This loyalty request has a malformed receipt binding.', 'conflict');
-      }
-      if (!sameLoyaltyAssignmentFingerprint(storedFingerprint, fingerprint)) {
-        throw commandError('failed-precondition', 'This loyalty request id has a fingerprint collision with a different command or actor.', 'conflict');
-      }
-      const result = prior.get('result');
-      if (isBoundLoyaltyAssignmentResult(result, storedFingerprint)) {
-        return result;
-      }
-      throw commandError('failed-precondition', 'This loyalty request has a malformed or non-replayable result.', 'conflict');
-    }
-    if (legacyEvent.exists) rejectLegacyEventReplay('loyalty assignment');
-
-    const [target, partner, players, secrets, targetSecret, partnerSecret, census] = await Promise.all([
-      tx.get(targetRef),
-      partnerRef ? tx.get(partnerRef) : Promise.resolve(undefined),
-      tx.get(playersRef),
-      tx.get(secretsRef),
-      tx.get(targetSecretRef),
-      partnerSecretRef ? tx.get(partnerSecretRef) : Promise.resolve(undefined),
-      tx.get(censusRef),
-    ]);
-    requireCastingWindow(authority.session);
-    const activeRoleIds = configuredRoleIds(authority.session);
-    const playerDocuments = players.docs;
-    requireCanonicalLoyaltyHolder(
-      target, assignment.targetUid, playerDocuments, activeRoleIds, 'That player',
-    );
-    if (assignment.partnerUid && assignment.partnerUid === assignment.targetUid) {
-      throw new HttpsError('invalid-argument', 'A Friend partner must be another player.');
-    }
-    if (assignment.partnerUid) {
-      requireCanonicalLoyaltyHolder(
-        partner, assignment.partnerUid, playerDocuments, activeRoleIds, 'The Friend partner',
-      );
-    }
-    const kind = assignment.kind as LoyaltyKind;
-    const decision = loyaltyAssignmentDecision(kind, assignment.suspicion);
-    if (!decision.allowed) {
-      throw new HttpsError('invalid-argument', `Loyalty assignment rejected: ${decision.reason}.`);
-    }
-    const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
-    const optionalDecision = optionalLoyaltyAssignmentDecision(kind, lockedSetup);
-    if (!optionalDecision.allowed) {
-      throw commandError(
-        'failed-precondition',
-        `Loyalty assignment rejected: ${optionalDecision.reason}.`,
-        'conflict',
-      );
-    }
-    // Ordinary setup owns Wolf designation automatically. Explicit optional
-    // loyalty modes retain their separately validated printed configuration;
-    // this endpoint cannot choose or replace ordinary Wolf holders.
-    if (!lockedSetup.universalArbourEnabled && !lockedSetup.wolfCultEnabled) {
-      const changesWolf = kind === 'wolf-agent' || kind === 'wolf-cult' ||
-        [targetSecret, partnerSecret].some((secret) => {
-          const payload = secret?.get('payload');
-          return typeof payload === 'object' && payload !== null &&
-            (payload.kind === 'wolf-agent' || payload.kind === 'wolf-cult');
-        });
-      if (changesWolf) {
-        throw commandError('failed-precondition',
-          'Ordinary Wolf designation is automatic at production start.', 'conflict');
-      }
-    }
-    if (kind === 'friend' && !assignment.partnerUid) {
-      throw new HttpsError('invalid-argument', 'Friend loyalty requires a private partner.');
-    }
-    if (kind !== 'friend' && assignment.partnerUid) {
-      throw new HttpsError('invalid-argument', 'Only Friend loyalty may name a partner.');
-    }
-
-    // Read every displaced counterpart before making any write. A target and
-    // a newly chosen Friend partner can each replace an older pair. Delete a
-    // former counterpart only if both secrets form a complete reciprocal
-    // private pair; corrupt or unrelated secrets remain untouched.
-    const reassignedUids = new Set([
-      assignment.targetUid,
-      ...(assignment.partnerUid ? [assignment.partnerUid] : []),
-    ]);
-    const previousFriendLinks = [
-      { uid: assignment.targetUid, secret: targetSecret },
-      ...(assignment.partnerUid ? [{ uid: assignment.partnerUid, secret: partnerSecret }] : []),
-    ].flatMap(({ uid: holderUid, secret }) => {
-      const oldPartnerUid = privateFriendPartnerUid(secret, holderUid);
-      return oldPartnerUid && !reassignedUids.has(oldPartnerUid)
-        ? [{ holderUid, oldPartnerUid }]
-        : [];
-    });
-    const displacedPartnerRefs = new Map<string, DocumentReference>();
-    for (const { oldPartnerUid } of previousFriendLinks) {
-      displacedPartnerRefs.set(
-        oldPartnerUid,
-        db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${oldPartnerUid}`),
-      );
-    }
-    const displacedPartnerSecrets = await Promise.all([...displacedPartnerRefs.entries()].map(async ([
-      oldPartnerUid,
-      ref,
-    ]) => ({ oldPartnerUid, ref, secret: await tx.get(ref) })));
-    const reciprocalDisplacedPartnerRefs = displacedPartnerSecrets.flatMap(({ oldPartnerUid, ref, secret }) => {
-      const formerHolderUids = previousFriendLinks
-        .filter((link) => link.oldPartnerUid === oldPartnerUid)
-        .map((link) => link.holderUid);
-      const reciprocalHolderUid = privateFriendPartnerUid(secret, oldPartnerUid);
-      return reciprocalHolderUid && formerHolderUids.includes(reciprocalHolderUid) ? [ref] : [];
-    });
-
-    if (kind === 'intelligence-agent') {
-      const replacedUids = new Set([
-        assignment.targetUid,
-        ...(assignment.partnerUid ? [assignment.partnerUid] : []),
-      ]);
-      const validSecrets = secrets.docs
-        .map((secret) => canonicalLoyaltySecret(secret, playerDocuments, activeRoleIds))
-        .filter((record): record is CanonicalLoyaltySecret => record !== null)
-        .filter((record) => !replacedUids.has(record.uid));
-      const wolfCount = validSecrets.filter((record) =>
-        record.kind === 'wolf-agent' || record.kind === 'wolf-cult').length;
-      const intelligenceAgentCount = validSecrets
-        .filter((record) => record.kind === 'intelligence-agent').length;
-      if (wolfCount < 1) {
-        throw commandError('failed-precondition', 'Intelligence Agent setup requires at least one Wolf agent.', 'conflict');
-      }
-      if (intelligenceAgentCount >= 1) {
-        throw commandError('failed-precondition', 'Only one Intelligence Agent may be assigned.', 'conflict');
-      }
-    }
-    const validSuspicion = kind === 'android'
-      ? null
-      : (defaultSuspicionForLoyalty(kind).includes(decision.suspicion as number)
-        ? decision.suspicion : null);
-    const result = {
-      sessionId: assignment.sessionId,
-      setupRevision: setupRevision(authority.session) + 1,
-      assignedUids: assignment.partnerUid
-        ? [assignment.targetUid, assignment.partnerUid]
-        : [assignment.targetUid],
-    } satisfies CastingMutationResult & { assignedUids: readonly string[] };
-    tx.set(targetSecretRef, {
-      visibleToUids: [assignment.targetUid],
-      payload: {
-        type: 'loyalty',
-        kind,
-        suspicion: validSuspicion,
-        ...(assignment.partnerUid ? { partnerUid: assignment.partnerUid } : {}),
-        ...(kind === 'friend' && partner && typeof partner.get('assignedRoleId') === 'string'
-          ? { partnerRoleId: partner.get('assignedRoleId') }
-          : {}),
+    const authority = await readFacilitatorActor(tx, assignment.sessionId, uid, assignment.instanceId);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'assignLoyalty',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireCastingWindow(authority.session),
       },
+      fingerprint: sharedFingerprint,
+      label: 'loyalty assignment',
       createdAt: FieldValue.serverTimestamp(),
-    });
-    if (assignment.partnerUid && partnerSecretRef) {
-      tx.set(partnerSecretRef, {
-        visibleToUids: [assignment.partnerUid],
-        payload: {
-          type: 'loyalty', kind: 'friend', suspicion: 0, partnerUid: assignment.targetUid,
-          ...(typeof target.get('assignedRoleId') === 'string'
-            ? { partnerRoleId: target.get('assignedRoleId') }
-            : {}),
+      isReply: (value): value is LoyaltyAssignmentResult => isBoundLoyaltyAssignmentResult(value, fingerprint),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      legacyReceipt: {
+        path: receiptRef.path,
+        // The shared receipt answers first; the older loyalty receipt answers
+        // only a retry from before the shared receipt existed.
+        answers: 'without-shared-receipt',
+        replay: (prior): LoyaltyAssignmentResult => {
+          if (prior.get('fingerprint') === undefined) {
+            throw commandError('failed-precondition', 'This loyalty request has a legacy unbound receipt without a fingerprint.', 'conflict');
+          }
+          const storedFingerprint = prior.get('fingerprint');
+          if (!isBoundLoyaltyAssignmentFingerprint(storedFingerprint)) {
+            throw commandError('failed-precondition', 'This loyalty request has a malformed or legacy unbound fingerprint.', 'conflict');
+          }
+          if (storedFingerprint.actorUid !== uid) {
+            throw new HttpsError('permission-denied', 'This loyalty request belongs to a different facilitator.');
+          }
+          if (!hasMatchingLoyaltyReceiptBinding(prior, storedFingerprint)) {
+            throw commandError('failed-precondition', 'This loyalty request has a malformed receipt binding.', 'conflict');
+          }
+          if (!sameLoyaltyAssignmentFingerprint(storedFingerprint, fingerprint)) {
+            throw commandError('failed-precondition', 'This loyalty request id has a fingerprint collision with a different command or actor.', 'conflict');
+          }
+          const stored = prior.get('result');
+          if (isBoundLoyaltyAssignmentResult(stored, storedFingerprint)) return stored;
+          throw commandError('failed-precondition', 'This loyalty request has a malformed or non-replayable result.', 'conflict');
         },
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    }
-    tx.delete(targetInvestigationRef);
-    if (partnerInvestigationRef) tx.delete(partnerInvestigationRef);
-    for (const displacedPartnerRef of reciprocalDisplacedPartnerRefs) {
-      tx.delete(displacedPartnerRef);
-      const displacedUid = displacedPartnerRef.id.slice('loyalty-'.length);
-      if (displacedUid) {
-        tx.delete(db.doc(
-          `sessions/${assignment.sessionId}/intelligenceInvestigations/${displacedUid}`,
-        ));
-      }
-    }
-    const censusPatches = new Map<string, LoyaltyCensusEntry | null>([
-      [assignment.targetUid, { uid: assignment.targetUid, kind, suspicion: validSuspicion }],
-      ...(assignment.partnerUid
-        ? [[assignment.partnerUid, { uid: assignment.partnerUid, kind: 'friend', suspicion: 0 }] as const]
-        : []),
-    ]);
-    for (const displacedPartnerRef of reciprocalDisplacedPartnerRefs) {
-      const displacedUid = displacedPartnerRef.id.slice('loyalty-'.length);
-      if (displacedUid) censusPatches.set(displacedUid, null);
-    }
-    setLoyaltyCensusFromSecrets(
-      tx,
-      assignment.sessionId,
-      result.setupRevision,
-      secrets.docs ?? [],
-      playerDocuments,
-      activeRoleIds,
-      censusPatches,
-      census,
-    );
-    tx.update(sessionRef, {
-      phase: 'casting',
-      setupRevision: result.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'loyalty-assignment',
-      payload: {
-        actorUid: uid,
-        requestId: assignment.requestId,
+        record: (stored) => ({
+          action: fingerprint.action,
+          sessionId: fingerprint.sessionId,
+          actorUid: fingerprint.actorUid,
+          instanceId: fingerprint.instanceId,
+          targetUid: fingerprint.targetUid,
+          kind: fingerprint.kind,
+          suspicion: fingerprint.suspicion,
+          partnerUid: fingerprint.partnerUid,
+          fingerprint,
+          result: stored,
+          createdAt: FieldValue.serverTimestamp(),
+        }),
       },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, {
-      action: fingerprint.action,
-      sessionId: fingerprint.sessionId,
-      actorUid: fingerprint.actorUid,
-      instanceId: fingerprint.instanceId,
-      targetUid: fingerprint.targetUid,
-      kind: fingerprint.kind,
-      suspicion: fingerprint.suspicion,
-      partnerUid: fingerprint.partnerUid,
-      fingerprint,
-      result,
-      createdAt: FieldValue.serverTimestamp(),
+      step: async (): Promise<CommandStepResult<LoyaltyAssignmentResult>> => {
+        const writes = recordCommandWrites();
+        const [target, partner, players, secrets, targetSecret, partnerSecret, census] = await Promise.all([
+          tx.get(targetRef),
+          partnerRef ? tx.get(partnerRef) : Promise.resolve(undefined),
+          tx.get(playersRef),
+          tx.get(secretsRef),
+          tx.get(targetSecretRef),
+          partnerSecretRef ? tx.get(partnerSecretRef) : Promise.resolve(undefined),
+          tx.get(censusRef),
+        ]);
+        const activeRoleIds = configuredRoleIds(authority.session);
+        const playerDocuments = players.docs;
+        requireCanonicalLoyaltyHolder(
+          target, assignment.targetUid, playerDocuments, activeRoleIds, 'That player',
+        );
+        if (assignment.partnerUid && assignment.partnerUid === assignment.targetUid) {
+          throw new HttpsError('invalid-argument', 'A Friend partner must be another player.');
+        }
+        if (assignment.partnerUid) {
+          requireCanonicalLoyaltyHolder(
+            partner, assignment.partnerUid, playerDocuments, activeRoleIds, 'The Friend partner',
+          );
+        }
+        const kind = assignment.kind as LoyaltyKind;
+        const decision = loyaltyAssignmentDecision(kind, assignment.suspicion);
+        if (!decision.allowed) {
+          throw new HttpsError('invalid-argument', `Loyalty assignment rejected: ${decision.reason}.`);
+        }
+        const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
+        const optionalDecision = optionalLoyaltyAssignmentDecision(kind, lockedSetup);
+        if (!optionalDecision.allowed) {
+          throw commandError(
+            'failed-precondition',
+            `Loyalty assignment rejected: ${optionalDecision.reason}.`,
+            'conflict',
+          );
+        }
+        // Ordinary setup owns Wolf designation automatically. Explicit optional
+        // loyalty modes retain their separately validated printed configuration;
+        // this endpoint cannot choose or replace ordinary Wolf holders.
+        if (!lockedSetup.universalArbourEnabled && !lockedSetup.wolfCultEnabled) {
+          const changesWolf = kind === 'wolf-agent' || kind === 'wolf-cult' ||
+            [targetSecret, partnerSecret].some((secret) => {
+              const payload = secret?.get('payload');
+              return typeof payload === 'object' && payload !== null &&
+                (payload.kind === 'wolf-agent' || payload.kind === 'wolf-cult');
+            });
+          if (changesWolf) {
+            throw commandError('failed-precondition',
+              'Ordinary Wolf designation is automatic at production start.', 'conflict');
+          }
+        }
+        if (kind === 'friend' && !assignment.partnerUid) {
+          throw new HttpsError('invalid-argument', 'Friend loyalty requires a private partner.');
+        }
+        if (kind !== 'friend' && assignment.partnerUid) {
+          throw new HttpsError('invalid-argument', 'Only Friend loyalty may name a partner.');
+        }
+
+        // Read every displaced counterpart before making any write. A target and
+        // a newly chosen Friend partner can each replace an older pair. Delete a
+        // former counterpart only if both secrets form a complete reciprocal
+        // private pair; corrupt or unrelated secrets remain untouched.
+        const reassignedUids = new Set([
+          assignment.targetUid,
+          ...(assignment.partnerUid ? [assignment.partnerUid] : []),
+        ]);
+        const previousFriendLinks = [
+          { uid: assignment.targetUid, secret: targetSecret },
+          ...(assignment.partnerUid ? [{ uid: assignment.partnerUid, secret: partnerSecret }] : []),
+        ].flatMap(({ uid: holderUid, secret }) => {
+          const oldPartnerUid = privateFriendPartnerUid(secret, holderUid);
+          return oldPartnerUid && !reassignedUids.has(oldPartnerUid)
+            ? [{ holderUid, oldPartnerUid }]
+            : [];
+        });
+        const displacedPartnerRefs = new Map<string, DocumentReference>();
+        for (const { oldPartnerUid } of previousFriendLinks) {
+          displacedPartnerRefs.set(
+            oldPartnerUid,
+            db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${oldPartnerUid}`),
+          );
+        }
+        const displacedPartnerSecrets = await Promise.all([...displacedPartnerRefs.entries()].map(async ([
+          oldPartnerUid,
+          ref,
+        ]) => ({ oldPartnerUid, ref, secret: await tx.get(ref) })));
+        const reciprocalDisplacedPartnerRefs = displacedPartnerSecrets.flatMap(({ oldPartnerUid, ref, secret }) => {
+          const formerHolderUids = previousFriendLinks
+            .filter((link) => link.oldPartnerUid === oldPartnerUid)
+            .map((link) => link.holderUid);
+          const reciprocalHolderUid = privateFriendPartnerUid(secret, oldPartnerUid);
+          return reciprocalHolderUid && formerHolderUids.includes(reciprocalHolderUid) ? [ref] : [];
+        });
+
+        if (kind === 'intelligence-agent') {
+          const replacedUids = new Set([
+            assignment.targetUid,
+            ...(assignment.partnerUid ? [assignment.partnerUid] : []),
+          ]);
+          const validSecrets = secrets.docs
+            .map((secret) => canonicalLoyaltySecret(secret, playerDocuments, activeRoleIds))
+            .filter((record): record is CanonicalLoyaltySecret => record !== null)
+            .filter((record) => !replacedUids.has(record.uid));
+          const wolfCount = validSecrets.filter((record) =>
+            record.kind === 'wolf-agent' || record.kind === 'wolf-cult').length;
+          const intelligenceAgentCount = validSecrets
+            .filter((record) => record.kind === 'intelligence-agent').length;
+          if (wolfCount < 1) {
+            throw commandError('failed-precondition', 'Intelligence Agent setup requires at least one Wolf agent.', 'conflict');
+          }
+          if (intelligenceAgentCount >= 1) {
+            throw commandError('failed-precondition', 'Only one Intelligence Agent may be assigned.', 'conflict');
+          }
+        }
+        const validSuspicion = kind === 'android'
+          ? null
+          : (defaultSuspicionForLoyalty(kind).includes(decision.suspicion as number)
+            ? decision.suspicion : null);
+        const result = {
+          sessionId: assignment.sessionId,
+          setupRevision: setupRevision(authority.session) + 1,
+          assignedUids: assignment.partnerUid
+            ? [assignment.targetUid, assignment.partnerUid]
+            : [assignment.targetUid],
+        } satisfies CastingMutationResult & { assignedUids: readonly string[] };
+        writes.set(targetSecretRef, {
+          visibleToUids: [assignment.targetUid],
+          payload: {
+            type: 'loyalty',
+            kind,
+            suspicion: validSuspicion,
+            ...(assignment.partnerUid ? { partnerUid: assignment.partnerUid } : {}),
+            ...(kind === 'friend' && partner && typeof partner.get('assignedRoleId') === 'string'
+              ? { partnerRoleId: partner.get('assignedRoleId') }
+              : {}),
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        if (assignment.partnerUid && partnerSecretRef) {
+          writes.set(partnerSecretRef, {
+            visibleToUids: [assignment.partnerUid],
+            payload: {
+              type: 'loyalty', kind: 'friend', suspicion: 0, partnerUid: assignment.targetUid,
+              ...(typeof target.get('assignedRoleId') === 'string'
+                ? { partnerRoleId: target.get('assignedRoleId') }
+                : {}),
+            },
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
+        writes.delete(targetInvestigationRef);
+        if (partnerInvestigationRef) writes.delete(partnerInvestigationRef);
+        for (const displacedPartnerRef of reciprocalDisplacedPartnerRefs) {
+          writes.delete(displacedPartnerRef);
+          const displacedUid = displacedPartnerRef.id.slice('loyalty-'.length);
+          if (displacedUid) {
+            writes.delete(db.doc(
+              `sessions/${assignment.sessionId}/intelligenceInvestigations/${displacedUid}`,
+            ));
+          }
+        }
+        const censusPatches = new Map<string, LoyaltyCensusEntry | null>([
+          [assignment.targetUid, { uid: assignment.targetUid, kind, suspicion: validSuspicion }],
+          ...(assignment.partnerUid
+            ? [[assignment.partnerUid, { uid: assignment.partnerUid, kind: 'friend', suspicion: 0 }] as const]
+            : []),
+        ]);
+        for (const displacedPartnerRef of reciprocalDisplacedPartnerRefs) {
+          const displacedUid = displacedPartnerRef.id.slice('loyalty-'.length);
+          if (displacedUid) censusPatches.set(displacedUid, null);
+        }
+        setLoyaltyCensusFromSecrets(
+          writes,
+          assignment.sessionId,
+          result.setupRevision,
+          secrets.docs ?? [],
+          playerDocuments,
+          activeRoleIds,
+          censusPatches,
+          census,
+        );
+        writes.update(sessionRef, {
+          phase: 'casting',
+          setupRevision: result.setupRevision,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'loyalty-assignment',
+          payload: {
+            actorUid: uid,
+            requestId: assignment.requestId,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(sharedReceiptRef, { fingerprint: sharedFingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -36900,6 +36902,47 @@ function sameSeatMutationFingerprint(value: unknown, expected: SeatMutationFinge
   return Object.entries(expected).every(([key, item]) => candidate[key] === item);
 }
 
+/** A seat command's own older receipt, replayed exactly as before commandReceipts. */
+function replaySeatMutation(
+  prior: Pick<DocumentSnapshot, 'get'>,
+  fingerprint: SeatMutationFingerprint,
+): SeatMutationReceipt {
+  if (
+    prior.get('action') !== fingerprint.action ||
+    prior.get('sessionId') !== fingerprint.sessionId ||
+    prior.get('seatId') !== fingerprint.seatId ||
+    prior.get('actorUid') !== fingerprint.actorUid ||
+    !sameSeatMutationFingerprint(prior.get('fingerprint'), fingerprint)
+  ) {
+    throw commandError('failed-precondition', 'This request id belongs to a different seat command.', 'conflict');
+  }
+  const reply = prior.get('reply');
+  if (typeof reply !== 'object' || reply === null) {
+    throw commandError('failed-precondition', 'This seat request has no replayable result.', 'conflict');
+  }
+  if ((reply as SeatMutationReceipt).status === 'stale') return reply as SeatMutationReceipt;
+  const committedReply = reply as Omit<Extract<SeatMutationReceipt, { status: 'committed' | 'replayed' }>, 'status'>;
+  return { ...committedReply, status: 'replayed' };
+}
+
+function isSeatMutationReceipt(value: unknown): value is SeatMutationReceipt {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function staleSeatReceipt(
+  parsed: ReturnType<typeof requireSessionSeatRequest>,
+  session: DocumentSnapshot,
+): StaleAuthorityReceipt {
+  return {
+    status: 'stale',
+    requestId: parsed.requestId,
+    entity: 'seat',
+    seatId: parsed.seatId,
+    expectedRevision: parsed.expectedSetupRevision,
+    currentRevision: setupRevision(session),
+  };
+}
+
 /** Claim an open seat. First transaction wins; losers get a clean error. */
 export const claimSeat = onCall<{
   sessionId: string;
@@ -36910,139 +36953,114 @@ export const claimSeat = onCall<{
   async (request) => {
     const uid = requireUid(request.auth);
     const parsed = requireSessionSeatRequest(request.data ?? {});
-    const { sessionId, seatId } = parsed;
-    const revisioned = parsed;
+    const { sessionId, seatId, requestId } = parsed;
 
     const seatRef = db.doc(`sessions/${sessionId}/seats/${seatId}`);
     const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
-
     const sessionRef = db.doc(`sessions/${sessionId}`);
-    const requestRef = db.doc(`sessions/${sessionId}/seatMutationRequests/${revisioned.requestId}`);
-    const markerRef = commandReceiptRef(sessionId, revisioned.requestId);
-    const eventRef = db.doc(`sessions/${sessionId}/events/seat-claim-${revisioned.requestId}`);
+    const requestRef = db.doc(`sessions/${sessionId}/seatMutationRequests/${requestId}`);
+    const eventRef = db.doc(`sessions/${sessionId}/events/seat-claim-${requestId}`);
     const fingerprint = seatMutationFingerprint('claim', parsed, uid);
     const markerFingerprint: CommandFingerprint = {
       action: 'claim-seat',
       sessionId,
-      requestId: revisioned.requestId,
+      requestId,
       actorUid: uid,
       instanceId: null,
-      expectedRevision: revisioned.expectedSetupRevision,
+      expectedRevision: parsed.expectedSetupRevision,
       payload: { seatId },
     };
     return db.runTransaction(async (tx): Promise<SeatMutationReceipt> => {
-        const [prior, marker, session, seat, player, legacyEvent] = await Promise.all([
-          tx.get(requestRef), tx.get(markerRef), tx.get(sessionRef), tx.get(seatRef), tx.get(playerRef),
-          tx.get(eventRef),
-        ]);
-        if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-        if (!isActivePlayer(player)) {
-          throw new HttpsError('permission-denied', 'Join the session first.');
-        }
-        if (player.get('role') === 'player' && playerEscapeState(player)) {
-          throw commandError(
-            'failed-precondition',
-            'Flee the destroyed ship before claiming another station.',
-            'conflict',
-          );
-        }
-        if (player.get('role') === 'gm') {
-          throw new HttpsError('permission-denied', 'GMs cannot claim core seats.');
-        }
-        await rejectForeignLegacyM1Command(
-          tx, sessionId, revisioned.requestId, 'seat claim', [requestRef.path, eventRef.path],
-        );
-        if (hasCompatibleCommandMarker(marker, markerFingerprint, 'seat') && !prior.exists) {
-          throw commandError('failed-precondition', 'This seat request has a marker without a replayable receipt.', 'conflict');
-        }
-        if (!prior.exists && legacyEvent.exists) rejectLegacyEventReplay('seat claim');
-        if (prior.exists) {
-          if (
-            prior.get('action') !== 'claim' ||
-            prior.get('sessionId') !== sessionId ||
-            prior.get('seatId') !== seatId ||
-            prior.get('actorUid') !== uid ||
-            !sameSeatMutationFingerprint(prior.get('fingerprint'), fingerprint)
-          ) {
-            throw commandError('failed-precondition', 'This request id belongs to a different seat command.', 'conflict');
-          }
-          const reply = prior.get('reply');
-          if (typeof reply !== 'object' || reply === null) {
-          throw commandError('failed-precondition', 'This seat request has no replayable result.', 'conflict');
-          }
-          if (reply.status === 'stale') return reply as SeatMutationReceipt;
-          const committedReply = reply as Omit<Extract<SeatMutationReceipt, { status: 'committed' | 'replayed' }>, 'status'>;
-          return { ...committedReply, status: 'replayed' };
-        }
-        requireCastingWindow(session);
-        if (!canClaimSeat(player.get('seatId'))) {
-          throw commandError('failed-precondition', 'Release your current seat before claiming another.', 'conflict');
-        }
-        if (setupRevision(session) !== revisioned.expectedSetupRevision) {
-          const reply = {
-            status: 'stale',
-            requestId: revisioned.requestId,
-            entity: 'seat',
-            seatId,
-            expectedRevision: revisioned.expectedSetupRevision,
-            currentRevision: setupRevision(session),
-          } satisfies StaleAuthorityReceipt;
-          tx.set(requestRef, {
-            requestId: revisioned.requestId, action: 'claim', sessionId, seatId, actorUid: uid,
-            fingerprint, reply, createdAt: FieldValue.serverTimestamp(),
-          });
-          tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-          return reply;
-        }
-        const configuredRoles = session.get('activeRoleIds');
-        if (!Array.isArray(configuredRoles) || !configuredRoles.includes(seatId)) {
-          throw commandError('failed-precondition', 'That seat is not part of the active roster.', 'conflict');
-        }
-        if (!seat.exists) throw new HttpsError('not-found', 'No such seat.');
-        if (seat.get('roleId') !== seatId) {
-          throw commandError('failed-precondition', 'That seat record does not match its stable role id.', 'unavailable-service');
-        }
-        if (seatId === 'press-officer' || seat.get('roleId') === 'press-officer') {
-          throw commandError('failed-precondition', 'Press is optional and cannot be claimed as a core seat.', 'malformed-input');
-        }
-        if (seat.get('status') !== 'open' || seat.get('holderUid') !== null) {
-          throw new HttpsError('aborted', 'That seat was just taken.');
-        }
-        const assignedRoleId = player.get('assignedRoleId');
-        if (typeof assignedRoleId === 'string' && assignedRoleId !== seatId) {
-          throw commandError('failed-precondition', 'Your assigned role does not match that seat.', 'conflict');
-        }
-
-        const nextRevision = revisioned.expectedSetupRevision + 1;
-        const reply: SeatMutationReceipt = {
-          status: 'committed',
-          requestId: revisioned.requestId,
-          setupRevision: nextRevision,
-          seatId,
-          holderUid: uid,
-        };
-        tx.update(seatRef, {
-          status: 'claimed', holderUid: uid, claimedAt: FieldValue.serverTimestamp(),
-        });
-        tx.update(playerRef, { seatId });
-        tx.update(sessionRef, { setupRevision: nextRevision, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
-          type: 'seat-claim',
-          payload: {
-            seatId, actorUid: uid, revision: nextRevision,
-            requestId: revisioned.requestId, expectedSetupRevision: revisioned.expectedSetupRevision,
+      const [session, seat, player] = await Promise.all([tx.get(sessionRef), tx.get(seatRef), tx.get(playerRef)]);
+      if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      const { reply } = await runCommandReceipt(tx, db, {
+        admission: {
+          action: 'claimSeat',
+          actor: { uid, player, now: new Date() },
+          denialWording: { ...JOIN_SESSION_WORDING, escaping: 'Flee the destroyed ship before claiming another station.' },
+          // A GM never holds a core seat, so a GM's retry is refused rather than replayed.
+          authorize: () => {
+            if (player.get('role') === 'gm') throw new HttpsError('permission-denied', 'GMs cannot claim core seats.');
           },
-          createdAt: FieldValue.serverTimestamp(),
-        }));
-        tx.set(requestRef, {
-          requestId: revisioned.requestId, action: 'claim', sessionId, seatId, actorUid: uid,
-          fingerprint, reply, createdAt: FieldValue.serverTimestamp(),
-        });
-        tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-        return reply;
+          preconditions: () => {
+            requireCastingWindow(session);
+            if (!canClaimSeat(player.get('seatId'))) {
+              throw commandError('failed-precondition', 'Release your current seat before claiming another.', 'conflict');
+            }
+          },
+          revision: { current: setupRevision(session), stale: () => staleSeatReceipt(parsed, session) },
+        },
+        fingerprint: markerFingerprint,
+        label: 'seat claim',
+        createdAt: FieldValue.serverTimestamp(),
+        isReply: isSeatMutationReceipt,
+        legacyRequestIds: { allowedPaths: [] },
+        unboundRecords: [eventRef.path],
+        legacyReceipt: {
+          path: requestRef.path,
+          replay: (prior) => replaySeatMutation(prior, fingerprint),
+          record: (reply) => ({
+            requestId, action: 'claim', sessionId, seatId, actorUid: uid,
+            fingerprint, reply, createdAt: FieldValue.serverTimestamp(),
+          }),
+        },
+        step: (): CommandStepResult<SeatMutationReceipt> => {
+          const configuredRoles = session.get('activeRoleIds');
+          if (!Array.isArray(configuredRoles) || !configuredRoles.includes(seatId)) {
+            throw commandError('failed-precondition', 'That seat is not part of the active roster.', 'conflict');
+          }
+          if (!seat.exists) throw new HttpsError('not-found', 'No such seat.');
+          if (seat.get('roleId') !== seatId) {
+            throw commandError('failed-precondition', 'That seat record does not match its stable role id.', 'unavailable-service');
+          }
+          if (seatId === 'press-officer' || seat.get('roleId') === 'press-officer') {
+            throw commandError('failed-precondition', 'Press is optional and cannot be claimed as a core seat.', 'malformed-input');
+          }
+          if (seat.get('status') !== 'open' || seat.get('holderUid') !== null) {
+            throw new HttpsError('aborted', 'That seat was just taken.');
+          }
+          const assignedRoleId = player.get('assignedRoleId');
+          if (typeof assignedRoleId === 'string' && assignedRoleId !== seatId) {
+            throw commandError('failed-precondition', 'Your assigned role does not match that seat.', 'conflict');
+          }
+
+          const nextRevision = parsed.expectedSetupRevision + 1;
+          const reply: SeatMutationReceipt = {
+            status: 'committed',
+            requestId,
+            setupRevision: nextRevision,
+            seatId,
+            holderUid: uid,
+          };
+          return {
+            kind: 'commit',
+            reply,
+            writes: [
+              { kind: 'update', reference: seatRef, fields: {
+                status: 'claimed', holderUid: uid, claimedAt: FieldValue.serverTimestamp(),
+              } },
+              { kind: 'update', reference: playerRef, fields: { seatId } },
+              { kind: 'update', reference: sessionRef, fields: {
+                setupRevision: nextRevision, updatedAt: FieldValue.serverTimestamp(),
+              } },
+              { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+                type: 'seat-claim',
+                payload: {
+                  seatId, actorUid: uid, revision: nextRevision,
+                  requestId, expectedSetupRevision: parsed.expectedSetupRevision,
+                },
+                createdAt: FieldValue.serverTimestamp(),
+              }) },
+            ],
+          };
+        },
+      });
+      return reply;
     });
   },
 );
+
+const GM_SEAT_RELEASE_REQUIRED = 'A live GM instance and release reason are required.';
 
 /** Release a seat you hold, or -- as GM -- any seat. */
 export const releaseSeat = onCall<{
@@ -37056,150 +37074,124 @@ export const releaseSeat = onCall<{
   async (request) => {
     const uid = requireUid(request.auth);
     const parsed = requireSessionSeatRequest(request.data ?? {});
-    const { sessionId, seatId } = parsed;
-    const revisioned = parsed;
+    const { sessionId, seatId, requestId, instanceId, reason } = parsed;
 
     const seatRef = db.doc(`sessions/${sessionId}/seats/${seatId}`);
     const sessionRef = db.doc(`sessions/${sessionId}`);
-    const requestRef = db.doc(`sessions/${sessionId}/seatMutationRequests/${revisioned.requestId}`);
-    const markerRef = commandReceiptRef(sessionId, revisioned.requestId);
-    const eventRef = db.doc(`sessions/${sessionId}/events/seat-release-${revisioned.requestId}`);
+    const requestRef = db.doc(`sessions/${sessionId}/seatMutationRequests/${requestId}`);
+    const eventRef = db.doc(`sessions/${sessionId}/events/seat-release-${requestId}`);
     const fingerprint = seatMutationFingerprint('release', parsed, uid);
     const markerFingerprint: CommandFingerprint = {
       action: 'release-seat',
       sessionId,
-      requestId: revisioned.requestId,
+      requestId,
       actorUid: uid,
-      instanceId: revisioned.instanceId ?? null,
-      expectedRevision: revisioned.expectedSetupRevision,
-      payload: { seatId, reason: revisioned.reason ?? null },
+      instanceId: instanceId ?? null,
+      expectedRevision: parsed.expectedSetupRevision,
+      payload: { seatId, reason: reason ?? null },
     };
+    // A GM intervention presents its instance and a reason; it is verified
+    // before any receipt, so a lost instance cannot replay one either.
+    const intervention = instanceId !== undefined || reason !== undefined;
     return db.runTransaction(async (tx): Promise<SeatMutationReceipt> => {
-        const actorRef = db.doc(`sessions/${sessionId}/players/${uid}`);
-        const [prior, marker, session, seat, actor, legacyEvent] = await Promise.all([
-          tx.get(requestRef), tx.get(markerRef), tx.get(sessionRef), tx.get(seatRef), tx.get(actorRef),
-          tx.get(eventRef),
-        ]);
-        if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-        if (!isActivePlayer(actor)) throw new HttpsError('permission-denied', 'Join the session first.');
-        let gmInstance: FirebaseFirestore.DocumentSnapshot | null = null;
-        if (revisioned.instanceId || revisioned.reason) {
-          if (actor.get('role') !== 'gm' || !revisioned.instanceId || !revisioned.reason) {
-            throw new HttpsError('permission-denied', 'A live GM instance and release reason are required.');
-          }
-          gmInstance = (await requireFacilitatorInstance(
-            tx, sessionId, uid, revisioned.instanceId,
-          )).instance;
-        }
-        await rejectForeignLegacyM1Command(
-          tx, sessionId, revisioned.requestId, 'seat release', [requestRef.path, eventRef.path],
-        );
-        if (hasCompatibleCommandMarker(marker, markerFingerprint, 'seat') && !prior.exists) {
-          throw commandError('failed-precondition', 'This seat request has a marker without a replayable receipt.', 'conflict');
-        }
-        if (!prior.exists && legacyEvent.exists) rejectLegacyEventReplay('seat release');
-        if (prior.exists) {
-          if (
-            prior.get('action') !== 'release' ||
-            prior.get('sessionId') !== sessionId ||
-            prior.get('seatId') !== seatId ||
-            prior.get('actorUid') !== uid ||
-            !sameSeatMutationFingerprint(prior.get('fingerprint'), fingerprint)
-          ) {
-            throw commandError('failed-precondition', 'This request id belongs to a different seat command.', 'conflict');
-          }
-          const reply = prior.get('reply');
-          if (typeof reply !== 'object' || reply === null) {
-          throw commandError('failed-precondition', 'This seat request has no replayable result.', 'conflict');
-          }
-          if (reply.status === 'stale') return reply as SeatMutationReceipt;
-          const committedReply = reply as Omit<Extract<SeatMutationReceipt, { status: 'committed' | 'replayed' }>, 'status'>;
-          return { ...committedReply, status: 'replayed' };
-        }
-        requireCastingWindow(session);
-        if (!seat.exists) throw new HttpsError('not-found', 'No such seat.');
-
-        const configuredRoles = session.get('activeRoleIds');
-        if (!Array.isArray(configuredRoles) || !configuredRoles.includes(seatId)) {
-          throw commandError('failed-precondition', 'That seat is not part of the active roster.', 'conflict');
-        }
-        if (seat.get('roleId') !== seatId) {
-          throw commandError('failed-precondition', 'That seat record does not match its stable role id.', 'unavailable-service');
-        }
-        if (seatId === 'press-officer' || seat.get('roleId') === 'press-officer') {
-          throw commandError('failed-precondition', 'Press is optional and cannot be released as a core seat.', 'malformed-input');
-        }
-        if (seat.get('status') !== 'claimed' || typeof seat.get('holderUid') !== 'string') {
-          throw commandError('failed-precondition', 'That seat is not currently claimed.', 'conflict');
-        }
-
-        const holderUid = seat.get('holderUid') as string;
-        // Establish actor authority before reading the holder record. An ordinary
-        // non-holder must not learn whether another player's seat pointer is stale.
-        if (holderUid !== uid) {
-          if (actor.get('role') !== 'gm' || !revisioned.instanceId || !revisioned.reason) {
-            throw new HttpsError('permission-denied', 'A live GM instance and release reason are required.');
-          }
-          if (!gmInstance) {
-            gmInstance = (await requireFacilitatorInstance(
-              tx, sessionId, uid, revisioned.instanceId,
-            )).instance;
-          }
-        }
-        if (setupRevision(session) !== revisioned.expectedSetupRevision) {
-          const reply = {
-            status: 'stale',
-            requestId: revisioned.requestId,
-            entity: 'seat',
-            seatId,
-            expectedRevision: revisioned.expectedSetupRevision,
-            currentRevision: setupRevision(session),
-          } satisfies StaleAuthorityReceipt;
-          tx.set(requestRef, {
-            requestId: revisioned.requestId, action: 'release', sessionId, seatId, actorUid: uid,
-            reason: revisioned.reason ?? null,
-            fingerprint, reply, createdAt: FieldValue.serverTimestamp(),
-          });
-          tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-          return reply;
-        }
-        const holderRef = db.doc(`sessions/${sessionId}/players/${holderUid}`);
-        const holder = await tx.get(holderRef);
-        const staleHolder = !holder.exists || !isActivePlayer(holder) || holder.get('seatId') !== seatId;
-        if (staleHolder && !gmInstance) {
-          if (actor.get('role') !== 'gm' || !revisioned.instanceId || !revisioned.reason) {
+      const [session, seat, actor, instance] = await Promise.all([
+        tx.get(sessionRef), tx.get(seatRef), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+        instanceId === undefined ? Promise.resolve(undefined) : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+      ]);
+      if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      const actorSnapshots = { uid, player: actor, ...(instance ? { facilitatorInstance: instance } : {}), now: new Date() };
+      const gmIntervenes = actor.get('role') === 'gm' && instanceId !== undefined && reason !== undefined;
+      const { reply } = await runCommandReceipt(tx, db, {
+        admission: {
+          action: 'releaseSeat',
+          actor: actorSnapshots,
+          denialWording: JOIN_SESSION_WORDING,
+          authorize: () => {
+            if (!intervention) return;
+            if (!gmIntervenes) throw new HttpsError('permission-denied', GM_SEAT_RELEASE_REQUIRED);
+            if (!admitActor(['active-player', 'verified-facilitator'], actorSnapshots).admitted) {
+              throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
+            }
+          },
+          preconditions: () => {
+            requireCastingWindow(session);
+            if (!seat.exists) throw new HttpsError('not-found', 'No such seat.');
+            const configuredRoles = session.get('activeRoleIds');
+            if (!Array.isArray(configuredRoles) || !configuredRoles.includes(seatId)) {
+              throw commandError('failed-precondition', 'That seat is not part of the active roster.', 'conflict');
+            }
+            if (seat.get('roleId') !== seatId) {
+              throw commandError('failed-precondition', 'That seat record does not match its stable role id.', 'unavailable-service');
+            }
+            if (seatId === 'press-officer' || seat.get('roleId') === 'press-officer') {
+              throw commandError('failed-precondition', 'Press is optional and cannot be released as a core seat.', 'malformed-input');
+            }
+            if (seat.get('status') !== 'claimed' || typeof seat.get('holderUid') !== 'string') {
+              throw commandError('failed-precondition', 'That seat is not currently claimed.', 'conflict');
+            }
+            // Establish actor authority before reading the holder record. An
+            // ordinary non-holder must not learn whether another player's seat
+            // pointer is stale. As before, a retry replays without this check.
+            if (seat.get('holderUid') !== uid && !gmIntervenes) {
+              throw new HttpsError('permission-denied', GM_SEAT_RELEASE_REQUIRED);
+            }
+          },
+          revision: { current: setupRevision(session), stale: () => staleSeatReceipt(parsed, session) },
+        },
+        fingerprint: markerFingerprint,
+        label: 'seat release',
+        createdAt: FieldValue.serverTimestamp(),
+        isReply: isSeatMutationReceipt,
+        legacyRequestIds: { allowedPaths: [] },
+        unboundRecords: [eventRef.path],
+        legacyReceipt: {
+          path: requestRef.path,
+          replay: (prior) => replaySeatMutation(prior, fingerprint),
+          record: (stored) => ({
+            requestId, action: 'release', sessionId, seatId, actorUid: uid,
+            reason: reason ?? null,
+            fingerprint, reply: stored, createdAt: FieldValue.serverTimestamp(),
+          }),
+        },
+        step: async (): Promise<CommandStepResult<SeatMutationReceipt>> => {
+          const holderUid = seat.get('holderUid') as string;
+          const holderRef = db.doc(`sessions/${sessionId}/players/${holderUid}`);
+          const holder = await tx.get(holderRef);
+          const staleHolder = !playerRecordMeets(['active-player'], holder, new Date()) ||
+            holder.get('seatId') !== seatId;
+          if (staleHolder && !intervention) {
             throw commandError('failed-precondition', 'The claimed holder and seat pointer do not agree.', 'unavailable-service');
           }
-          gmInstance = (await requireFacilitatorInstance(
-            tx, sessionId, uid, revisioned.instanceId,
-          )).instance;
-        }
-        const nextRevision = revisioned.expectedSetupRevision + 1;
-        const reply: SeatMutationReceipt = {
-          status: 'committed', requestId: revisioned.requestId,
-          setupRevision: nextRevision, seatId,
-        };
-        tx.update(seatRef, { status: 'open', holderUid: null, claimedAt: null });
-        if (!staleHolder && shouldClearSeatPointer(holder.get('seatId'), seatId)) {
-          tx.update(holderRef, { seatId: null });
-        }
-        tx.update(sessionRef, { setupRevision: nextRevision, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
-          type: 'seat-release',
-          payload: {
-            seatId, actorUid: uid, revision: nextRevision,
-            requestId: revisioned.requestId, reason: revisioned.reason ?? null,
-            expectedSetupRevision: revisioned.expectedSetupRevision,
-          },
-          createdAt: FieldValue.serverTimestamp(),
-        }));
-        tx.set(requestRef, {
-          requestId: revisioned.requestId, action: 'release', sessionId, seatId, actorUid: uid,
-          reason: revisioned.reason ?? null,
-          fingerprint, reply, createdAt: FieldValue.serverTimestamp(),
-        });
-        tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-        return reply;
+          const nextRevision = parsed.expectedSetupRevision + 1;
+          const committed: SeatMutationReceipt = {
+            status: 'committed', requestId,
+            setupRevision: nextRevision, seatId,
+          };
+          return {
+            kind: 'commit',
+            reply: committed,
+            writes: [
+              { kind: 'update', reference: seatRef, fields: { status: 'open', holderUid: null, claimedAt: null } },
+              ...(!staleHolder && shouldClearSeatPointer(holder.get('seatId'), seatId)
+                ? [{ kind: 'update' as const, reference: holderRef, fields: { seatId: null } }]
+                : []),
+              { kind: 'update', reference: sessionRef, fields: {
+                setupRevision: nextRevision, updatedAt: FieldValue.serverTimestamp(),
+              } },
+              { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+                type: 'seat-release',
+                payload: {
+                  seatId, actorUid: uid, revision: nextRevision,
+                  requestId, reason: reason ?? null,
+                  expectedSetupRevision: parsed.expectedSetupRevision,
+                },
+                createdAt: FieldValue.serverTimestamp(),
+              }) },
+            ],
+          };
+        },
+      });
+      return reply;
     });
   },
 );
