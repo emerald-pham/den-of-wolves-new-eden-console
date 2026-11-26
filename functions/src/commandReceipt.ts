@@ -200,8 +200,9 @@ export type CommandReceiptInput<R> = Readonly<{
  * An action's older domain receipt. When one exists for the request it is
  * replayed exactly as the action always replayed it, after the shared receipt,
  * if any, has refused a foreign actor or a changed command; nothing is migrated
- * into the shared receipt. A shared receipt without it fails closed. Every
- * stored reply, committed, stale or no-op, writes both.
+ * into the shared receipt. A shared receipt without it fails closed, unless the
+ * shared receipt answers first. Every stored reply, committed, stale or no-op,
+ * writes both.
  */
 export type CommandLegacyReceipt<R> = Readonly<{
   path: string;
@@ -209,6 +210,12 @@ export type CommandLegacyReceipt<R> = Readonly<{
   replay(stored: CommandReceiptSnapshot): R;
   /** The record stored beside the shared receipt for this reply. */
   record(reply: R): Fields;
+  /**
+   * Which store answers a retry. By default the older receipt answers every
+   * retry. `without-shared-receipt`: the shared receipt replays as for any
+   * action, and the older one answers only a retry that has no shared receipt.
+   */
+  answers?: 'always' | 'without-shared-receipt';
 }>;
 
 export type CommandAudit<R> = Readonly<{
@@ -473,7 +480,7 @@ export async function runCommandReceipt<R>(
       throw commandError('permission-denied', `This ${label} request belongs to a different actor.`, 'unauthorized');
     }
     if (disposition.kind === 'collision') throw conflict(`This ${label} request id is bound to a different command.`);
-    if (ownLegacy) {
+    if (ownLegacy && ownLegacy.answers !== 'without-shared-receipt') {
       if (!ownLegacyReceipt?.exists) throw conflict(`This ${label} request has a marker without a replayable receipt.`);
       return { outcome: 'replayed', reply: ownLegacy.replay(ownLegacyReceipt) };
     }
