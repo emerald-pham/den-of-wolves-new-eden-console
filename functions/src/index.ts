@@ -9008,8 +9008,9 @@ export const repairConsolesFromChacau = onCall(async request => {
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
-    // Everything a new repair checks before its compare-and-set, in the order it always ran.
-    const read = readOnce(() => {
+    // Everything a new repair checks before its compare-and-set, in the order it
+    // always ran, in stages: the declared Engineer and holder rule runs between them.
+    const coordination = readOnce(() => {
       if (session.get('phase') !== 'active') {
         throw commandError('failed-precondition', 'Chacau repair is available only during active gameplay.', 'invalid-phase');
       }
@@ -9024,15 +9025,12 @@ export const repairConsolesFromChacau = onCall(async request => {
           !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
         throw commandError('failed-precondition', 'Chacau repair is available only during a live Coordination window.', 'invalid-phase');
       }
-      const assignedRoleId = actor.get('assignedRoleId');
-      const activeConsoleRoleId = actor.get('activeConsoleRoleId');
-      const activeRoleIds = session.get('activeRoleIds');
+      return { currentCycle: currentCycle as number };
+    });
+    // The Engineer is the declared after-receipt rule, checked between these stages.
+    const authority = readOnce(() => {
+      const { currentCycle } = coordination();
       const groupId = actor.get('fleetGroupId');
-      if (assignedRoleId !== 'refinery-124-engineer' ||
-          activeConsoleRoleId !== 'refinery-124-engineer' ||
-          !Array.isArray(activeRoleIds) || !activeRoleIds.includes('refinery-124-engineer')) {
-        throw commandError('failed-precondition', 'Only the current Refinery 124 Engineer may repair consoles with Chacau.', 'conflict');
-      }
       if (!callerGroup) {
         throw new HttpsError('permission-denied', 'The Refinery 124 Engineer has no fleet-group authority.');
       }
@@ -9051,10 +9049,15 @@ export const repairConsolesFromChacau = onCall(async request => {
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
           !control || !control.chacau || control.chacau.shuttleId !== 'chacau' ||
           control.chacau.ownerRoleId !== 'refinery-124-engineer' ||
-          control.chacau.holderUid !== uid || !Number.isSafeInteger(control.chacau.revision) ||
+          !Number.isSafeInteger(control.chacau.revision) ||
           !isRecord(fuelled) || !ledger) {
         throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
       }
+      return { currentCycle, group, activeVesselIds, rawDockings, control: control.chacau, fuelled, ledger };
+    });
+    // The holder is the declared after-receipt rule, checked before this stage.
+    const read = readOnce(() => {
+      const { currentCycle, group, activeVesselIds, rawDockings, control, fuelled, ledger } = authority();
       const chacauDockings = rawDockings.filter((docking) =>
         isRecord(docking) && docking.shuttleId === 'chacau');
       if (chacauDockings.length !== 1) {
@@ -9067,8 +9070,8 @@ export const repairConsolesFromChacau = onCall(async request => {
       }
 
       return {
-        currentCycle: currentCycle as number, currentControlRevision: control.chacau.revision,
-        currentRepairRevision: ledger.revision, ledger, control: control.chacau, group, rawDockings, fuelled, hostShipId,
+        currentCycle, currentControlRevision: control.revision,
+        currentRepairRevision: ledger.revision, ledger, control, group, rawDockings, fuelled, hostShipId,
       };
     });
     // The repair against the given compare-and-set values: the current ones for a
@@ -9128,6 +9131,21 @@ export const repairConsolesFromChacau = onCall(async request => {
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Refinery 124 Engineer may repair consoles with Chacau.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared Engineer and Chacau holder rule, each where a new repair
+        // always checked it, before the revision rule: a caller it refuses never
+        // hears a stale reply.
+        authorizeAfterReceipt: () => {
+          coordination();
+          const activeRoleIds = session.get('activeRoleIds');
+          if (actor.get('assignedRoleId') !== 'refinery-124-engineer' ||
+              actor.get('activeConsoleRoleId') !== 'refinery-124-engineer' ||
+              !Array.isArray(activeRoleIds) || !activeRoleIds.includes('refinery-124-engineer')) {
+            throw commandError('failed-precondition', 'Only the current Refinery 124 Engineer may repair consoles with Chacau.', 'conflict');
+          }
+          if (authority().control.holderUid !== uid) {
+            throw commandError('failed-precondition', 'The authoritative Chacau repair state is unavailable.', 'conflict');
+          }
+        },
         // The repair revision, then the cycle and control revision: any moved on
         // gives the unstored stale reply.
         revision: {

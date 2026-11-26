@@ -1884,14 +1884,15 @@ export const ACTION_ADMISSION = {
       'procedure always gave; a former holder still reads back a repair they committed.',
   },
   repairConsolesFromChacau: {
-    // The Engineer console and the Chacau holder are preconditions of a new
-    // repair only: a former holder still reads back a repair they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Refinery 124 Engineer both assigned and on console, holding Chacau control, fleet ' +
       'group containing the docked host, live Coordination window; expectedCycle also compared.',
+    actorAfterReceipt: 'The Refinery 124 Engineer, assigned and on console, then the Chacau holder, each refused ' +
+      'with the failed-precondition conflict a new repair always gave, before any stale reply; a former holder ' +
+      'still reads back a repair they committed.',
   },
   repairConsolesFromMacaw: {
     actor: [['active-player', 'player-role', 'console-holder']],
