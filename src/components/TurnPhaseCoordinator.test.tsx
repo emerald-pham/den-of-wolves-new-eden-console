@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import TurnPhaseCoordinator from './TurnPhaseCoordinator';
 import { useSessionStore } from '@/store/useSessionStore';
@@ -220,4 +220,82 @@ it('does not promote airspace while the emergency timer hold is active', async (
 
   await act(async () => { await vi.advanceTimersByTimeAsync(30 * 60_000); });
   expect(beginOpenAirspacePhase).not.toHaveBeenCalled();
+});
+
+/** The callable error Firebase surfaces, with the server's taxonomy detail and no meaningful message. */
+function commandRejection(code: string, commandError?: string): Error {
+  return Object.assign(new Error('Server text the client must not read.'), {
+    code: `functions/${code}`,
+    ...(commandError ? { details: { commandError } } : {}),
+  });
+}
+
+/** A device that slept through the whole restricted window wakes after it closed. */
+function wakeAfterWindowClosed() {
+  vi.setSystemTime(new Date('2026-09-06T12:30:00.000Z'));
+}
+
+it('stops retrying and shows the waiting copy when the server rejects a lapsed airspace window', async () => {
+  wakeAfterWindowClosed();
+  vi.mocked(beginOpenAirspacePhase).mockRejectedValue(commandRejection('failed-precondition', 'invalid-phase'));
+  render(<TurnPhaseCoordinator />);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+  expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('status')).toHaveTextContent(/wait for the next cycle/i);
+});
+
+it('keeps retrying an invalid-phase rejection while the local clock is still inside the airspace window', async () => {
+  // A client clock slightly ahead of the server reaches the team deadline first:
+  // the server answers "timer still active" with the same taxonomy, and must be retried.
+  vi.mocked(beginOpenAirspacePhase)
+    .mockRejectedValueOnce(commandRejection('failed-precondition', 'invalid-phase'))
+    .mockResolvedValue(undefined);
+  render(<TurnPhaseCoordinator />);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+  expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+
+  expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
+
+it('keeps retrying a retryable failure after the airspace window lapsed', async () => {
+  wakeAfterWindowClosed();
+  vi.mocked(beginOpenAirspacePhase).mockRejectedValue(commandRejection('unavailable'));
+  render(<TurnPhaseCoordinator />);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+
+  expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
+
+it.each(['cycle', 'window'] as const)('starts the handoff again when a new %s follows a lapsed window', async change => {
+  wakeAfterWindowClosed();
+  vi.mocked(beginOpenAirspacePhase)
+    .mockRejectedValueOnce(commandRejection('failed-precondition', 'invalid-phase'))
+    .mockResolvedValue(undefined);
+  render(<TurnPhaseCoordinator />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(screen.getByRole('status')).toHaveTextContent(/wait for the next cycle/i);
+
+  const session = useSessionStore.getState().session;
+  if (!session?.turnPhase) throw new Error('Expected the lapsed phase.');
+  await act(async () => {
+    useSessionStore.getState().setSession(change === 'cycle'
+      ? { ...session, currentTurn: 3, turnPhase: { ...session.turnPhase!, turn: 3,
+        teamPhaseEndsAt: '2026-09-06T12:35:00.000Z', openAirspaceEndsAt: '2026-09-06T12:50:00.000Z' } }
+      : { ...session, turnPhase: { ...session.turnPhase!, openAirspaceEndsAt: '2026-09-06T12:40:00.000Z' } });
+  });
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  await act(async () => { await vi.advanceTimersByTimeAsync(change === 'cycle' ? 5 * 60_000 : 0); });
+
+  expect(beginOpenAirspacePhase).toHaveBeenCalledTimes(2);
+  expect(beginOpenAirspacePhase).toHaveBeenLastCalledWith(change === 'cycle' ? 3 : 2);
 });
