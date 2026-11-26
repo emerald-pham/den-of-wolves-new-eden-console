@@ -202,6 +202,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Gorgoneion mission support': ['applyGorgoneionMissionSupport'],
   'ship maintenance and rollback': ['runMaintenance', 'rollbackMaintenance'],
   'Voyage 33-0 maintenance and Vulcan labour': ['runVoyage33Maintenance', 'runVulcanAdditionalLabour'],
+  'shuttle control transfer': ['transferShuttleControlCommand'],
 };
 
 /**
