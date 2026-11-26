@@ -1295,7 +1295,7 @@ export const getBoardingSecurityTeamLocations = onCall((request) =>
   getBoardingSecurityTeamLocationsCallable(request));
 
 /** Persist server-authoritative source events to the Press-only intake. */
-function writePressLogEvent(tx: Transaction, sessionId: string, event: PressLogEvent): void {
+function writePressLogEvent(tx: DomainWriter, sessionId: string, event: PressLogEvent): void {
   tx.set(db.doc(`sessions/${sessionId}/pressLog/${pressLogDocumentId(event)}`), { ...event });
 }
 
@@ -3980,7 +3980,7 @@ function releasedPressFields(player: DocumentSnapshot): Record<string, unknown> 
 }
 
 function removePressWolfRole(
-  tx: Transaction,
+  tx: DomainWriter,
   wolfSecretRef: DocumentReference,
   wolfSecret: DocumentSnapshot,
 ): void {
@@ -17664,7 +17664,7 @@ function storedGroupNotes(snapshot: DocumentSnapshot, groupId: string): readonly
 
 /** Append one ordinary note to the group's bounded (latest 20) history; a stored note without its receipt is refused. */
 function appendGroupNote(
-  tx: Transaction, notesRef: DocumentReference, notes: DocumentSnapshot, groupId: string, note: FleetGroupNote,
+  tx: DomainWriter, notesRef: DocumentReference, notes: DocumentSnapshot, groupId: string, note: FleetGroupNote,
 ): void {
   const current = storedGroupNotes(notes, groupId);
   if (current.some(existing => existing.id === note.id)) {
@@ -17797,9 +17797,10 @@ export const relayPdfColonelNews = onCall(async request => {
             'The Press is not enabled. Relay without the Press hand-off.', 'conflict');
         }
         const cycle = sessionTurn(session.get('currentTurn'));
-        appendGroupNote(tx, notesRef, notes, group.id, { id: data.requestId, actorUid: uid, text: data.text, sentAt: now });
+        const writes = recordCommandWrites();
+        appendGroupNote(writes, notesRef, notes, group.id, { id: data.requestId, actorUid: uid, text: data.text, sentAt: now });
         if (data.handToPress) {
-          writePressLogEvent(tx, data.sessionId, buildPdfNewsRelayPressLogEntry({
+          writePressLogEvent(writes, data.sessionId, buildPdfNewsRelayPressLogEntry({
             sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
           }));
         }
@@ -17808,7 +17809,7 @@ export const relayPdfColonelNews = onCall(async request => {
           handedToPress: data.handToPress, createdAt: FieldValue.serverTimestamp() });
         const result: PdfNewsRelayReply = { status: 'committed', groupId: group.id, messageId: data.requestId,
           handedToPress: data.handToPress };
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -20121,11 +20122,12 @@ export const setPressEnabled = onCall<{
       step: (): CommandStepResult<{ pressEnabled: boolean; revision: number }> => {
         if (setting.pressEnabled === currentEnabled) return { kind: 'no-op', reply: unchanged };
 
+        const writes = recordCommandWrites();
         const result = {
           pressEnabled: setting.pressEnabled,
           revision: currentRevision + 1,
         } as const;
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           pressEnabled: setting.pressEnabled,
           pressAvailabilityRevision: result.revision,
           ...(!setting.pressEnabled ? { pressHolderUid: null } : {}),
@@ -20138,19 +20140,19 @@ export const setPressEnabled = onCall<{
           players.docs
             .filter(hasPressState)
             .forEach((candidate) => {
-              tx.update(candidate.ref, releasedPressFields(candidate));
+              writes.update(candidate.ref, releasedPressFields(candidate));
               if (!hasCoreStation(candidate)) {
-                tx.delete(db.doc(`sessions/${setting.sessionId}/secrets/loyalty-${candidate.id}`));
-                tx.delete(db.doc(
+                writes.delete(db.doc(`sessions/${setting.sessionId}/secrets/loyalty-${candidate.id}`));
+                writes.delete(db.doc(
                   `sessions/${setting.sessionId}/intelligenceInvestigations/${candidate.id}`,
                 ));
                 removedLoyaltyUids.add(candidate.id);
               }
             });
-          removePressWolfRole(tx, wolfSecretRef, wolfSecret);
+          removePressWolfRole(writes, wolfSecretRef, wolfSecret);
           if (removedLoyaltyUids.size > 0) {
             setLoyaltyCensusFromSecrets(
-              tx,
+              writes,
               setting.sessionId,
               result.revision,
               secrets.docs ?? [],
@@ -20161,7 +20163,7 @@ export const setPressEnabled = onCall<{
             );
           }
         }
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'press-availability',
           payload: {
             actorUid: uid,
@@ -20172,7 +20174,7 @@ export const setPressEnabled = onCall<{
           },
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     // The stored reply may carry more fields than this action reports.
@@ -23594,6 +23596,7 @@ export const publishWolfCommanderAddress = onCall<{
         value.type === 'wolf-commander-address-result' && value.status === 'committed' &&
         value.sessionId === sessionId && value.cycle === cycle && value.eventId === eventId,
       step: (): CommandStepResult<Record<string, unknown>> => {
+        const writes = recordCommandWrites();
         const phase = turnPhaseState(session.get('turnPhase'));
         const nowMs = Date.now();
         if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || nowMs >= Date.parse(phase.teamPhaseEndsAt)) {
@@ -23608,17 +23611,17 @@ export const publishWolfCommanderAddress = onCall<{
           type: 'wolf-commander-address-result', status: 'committed', sessionId, requestId: raw.requestId,
           cycle, actorRoleId: 'wolf-commander', eventId, expiresAt,
         } as const;
-        tx.set(addressRef, {
+        writes.set(addressRef, {
           type: 'wolf-commander-address', status: 'committed', sessionId, cycle,
           actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
           message, expiresAt, createdAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           type: 'wolf-commander-address', action: 'published', sessionId, cycle,
           actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
           eventId, expiresAt, createdAt: FieldValue.serverTimestamp(),
         });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'wolf-commander-address',
           envelope: buildAuthoritativeEventEnvelope({
             sessionId, actorUid: uid, actorRoleId: 'wolf-commander', turn: cycle, phase: 'active',
@@ -23628,7 +23631,7 @@ export const publishWolfCommanderAddress = onCall<{
           payload: { cycle, message, expiresAt },
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -44989,6 +44992,7 @@ export const publishAdmiralDirectiveCommand = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isAdmiralDirectiveStateResult,
       step: (): CommandStepResult<ReturnType<typeof admiralDirectiveState>> => {
+        const writes = recordCommandWrites();
         if (event.exists) rejectLegacyEventReplay('Admiral directive');
         if (!stored) throw new Error('Admiral directive state passed its precondition without a value.');
         const current = stored;
@@ -45001,11 +45005,11 @@ export const publishAdmiralDirectiveCommand = onCall<{
           cycle: sessionTurn(session.get('currentTurn')),
           publishedAt: serverTime,
         });
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           admiralDirectives: next,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(
+        writes.set(
           eventRef,
           buildPrivacySafeEventRecord({
             type: 'admiral-directive',
@@ -45018,7 +45022,7 @@ export const publishAdmiralDirectiveCommand = onCall<{
             createdAt: FieldValue.serverTimestamp(),
           }),
         );
-        return { kind: 'commit', reply: next, writes: [] };
+        return { kind: 'commit', reply: next, writes: writes.writes };
       },
     });
     return reply;
