@@ -138,6 +138,27 @@ transactions; Firestore rules deny privileged client writes. Never commit a
 service-account key or App Check debug token. Production App Check, monitoring
 and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTION_HANDOFF.md).
 
+### GM access password
+
+The GM access password is never stored in this repository. `loginGmAccess`
+compares a SHA-256 digest of the submitted password with the server-only
+Firestore document `serverConfig/gmAccess`, which Firestore rules deny to every
+client. If that document is missing or malformed, every GM login fails with
+"GM access is not set up on the server yet." Remembered GM access already
+granted keeps working until its seven-day window ends.
+
+To set or change the password, work out its digest on your own machine. Leave no
+spaces around the password, because the server trims them before checking:
+
+```bash
+printf '%s' 'the new GM password' | shasum -a 256
+```
+
+Then, in the Firebase console for `dow-new-eden-console`, go to Firestore
+Database and open collection `serverConfig`, document `gmAccess`. Set its string
+field `passwordSha256` to the 64 lowercase hex characters before the `-`. Never
+commit or paste the password itself anywhere.
+
 ## Session lifecycle
 
 - Zustand holds local, per-browser view state only; Firestore holds shared
