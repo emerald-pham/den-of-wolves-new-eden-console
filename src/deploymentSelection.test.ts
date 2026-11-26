@@ -232,6 +232,27 @@ describe('Functions deployment selection from the import graph', () => {
     }
   });
 
+  // #551 re-review R2: any other way of reaching `module` can write exports too.
+  it('refuses an entrypoint that reaches module other than through module.exports', () => {
+    const index = BASE_TREE['functions/src/index.ts'] ?? '';
+    const declared = 'export const rollDice = onCall(async () => rollDie());\n';
+    for (const direct of [
+      '(module).exports.rollDice = onCall(async () => rollDie());\n',
+      'const m = module;\nm.exports.rollDice = onCall(async () => rollDie());\n',
+      'register(module, onCall(async () => rollDie()));\n',
+    ]) {
+      const after = withChanges({ 'functions/src/index.ts': index.replace(declared, direct) });
+      const read = (revision: string, file: string) => (revision === 'candidate' ? after : BASE_TREE)[file] ?? '';
+      expect(() => classifyDeploymentRange({
+        after: 'candidate', currentMainTip: 'candidate', manual: true, sourceAtRevision: read,
+      }), direct).toThrow(/writes exports directly/);
+      expect(() => deploymentPlan({
+        before: 'base', after: 'candidate', targets: ['hosting', 'functions'],
+        files: changedFiles(BASE_TREE, after), sourceAtRevision: read, isAncestor: () => false,
+      }), direct).toThrow(/writes exports directly/);
+    }
+  });
+
   it('fails closed with an explanation when a changed module has a shape it cannot attribute', () => {
     const lazyImport = withChanges({
       'functions/src/cargo.ts': `import { clamp } from './math';
