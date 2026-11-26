@@ -130,13 +130,10 @@ export function mockedTriggerOptions(fn: object): unknown {
   return 'options' in fn ? fn.options : undefined;
 }
 
-/** The Firestore client members server modules take by dependency injection. */
-export type InjectedFirestore = Pick<Firestore, 'doc' | 'collection' | 'runTransaction'>;
-
 /** The least an in-memory Firestore double must offer to stand in for the client. */
 export interface FirestoreDouble {
   doc(path: string): object;
-  runTransaction<T>(work: (transaction: unknown) => Promise<T>): Promise<T>;
+  runTransaction(work: (transaction: unknown) => Promise<unknown>): Promise<unknown>;
 }
 
 /**
@@ -144,8 +141,8 @@ export interface FirestoreDouble {
  * client. The double implements only the members the module uses, with
  * simplified references and snapshots.
  */
-export function injectedFirestore(double: FirestoreDouble): InjectedFirestore {
+export function injectedFirestore(double: FirestoreDouble): Firestore {
   // The Firestore client cannot be constructed without a project; the double
   // stands in for the members the module calls.
-  return double as object as InjectedFirestore;
+  return double as object as Firestore;
 }
