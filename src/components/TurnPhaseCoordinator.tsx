@@ -71,6 +71,14 @@ export default function TurnPhaseCoordinator() {
     };
   }, [sessionId, actorUid, connection]);
 
+  // Reconnecting is a fresh start: a spent retry budget does not outlive the link.
+  useEffect(() => {
+    if (connection === 'live') return;
+    failures.current = null;
+    exhausted.current = null;
+    setExhaustedKey(null);
+  }, [connection]);
+
   const attackLocked = attack?.sessionId === sessionId && attack?.turn === phase?.turn &&
     attack?.status === 'declared';
 
