@@ -184,6 +184,12 @@ type Advance = Readonly<{
   preconditions?: () => void;
   /** Authorization the action's row cannot express, run before the receipt. */
   authorize?: () => void;
+  /** #482: an action outside the standardized audit contract. */
+  unaudited?: boolean;
+  /** #482: the step also deletes the marker document. */
+  clearMarker?: boolean;
+  /** #482: records the action writes beside its receipt. */
+  unboundRecords?: readonly string[];
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -197,6 +203,8 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       detail: `sessions/${h.sessionId}/actionAuditDetails/${REQUEST}`,
       legacy: `sessions/${h.sessionId}/seatMutationRequests/${REQUEST}`,
       attack: `sessions/${h.sessionId}/wolfAttackState/current`,
+      marker: `sessions/${h.sessionId}/markers/m1`,
+      event: `sessions/${h.sessionId}/events/${REQUEST}`,
     });
 
     function fingerprint(options: Advance): CommandFingerprint {
@@ -232,8 +240,11 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         },
         createdAt: h.serverTimestamp(),
         isReply: isCounterReply,
-        audit: { action: 'fighter-construction', classifyReplay: classifyCounterReplay },
+        audit: options.unaudited
+          ? 'not-audited'
+          : { action: 'fighter-construction', classifyReplay: classifyCounterReplay },
         ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
+        ...(options.unboundRecords ? { unboundRecords: options.unboundRecords } : {}),
         step: async (): Promise<CommandStepResult<CounterReply>> => {
           stepRuns += 1;
           const sessionRef = h.db.doc(paths().session);
@@ -247,7 +258,10 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           return {
             kind: 'commit',
             reply,
-            writes: [{ kind: 'update', reference: sessionRef, fields: { counter: counter + 1, revision: revision + 1 } }],
+            writes: [
+              { kind: 'update', reference: sessionRef, fields: { counter: counter + 1, revision: revision + 1 } },
+              ...(options.clearMarker ? [{ kind: 'delete' as const, reference: h.db.doc(paths().marker) }] : []),
+            ],
             audit: {
               revision: revision + 1, actorRoleId: 'wing-commander', phase: 'active',
               detail: { choice: command.payload, result: reply },
@@ -408,6 +422,59 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
       expect(await h.read(paths().receipt)).toBeUndefined();
       expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    // #482: session, seat, setup and facilitator actions need these.
+    it('an action outside the standardized audit contract commits and replays without reading or writing an audit', async () => {
+      // A standardized audit at this id belongs to no command of this action.
+      await h.seed(paths().audit, { action: 'fighter-construction', requestId: REQUEST });
+
+      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().audit)).toEqual({ action: 'fighter-construction', requestId: REQUEST });
+      expect(await h.read(paths().detail)).toBeUndefined();
+      expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
+
+      stepRuns = 0;
+      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a domain step may delete a document together with its commit', async () => {
+      await h.seed(paths().marker, { held: true });
+
+      await expect(advance({ clearMarker: true })).resolves.toMatchObject({ outcome: 'committed' });
+      expect(await h.read(paths().marker)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+    });
+
+    it('a record the action writes beside its receipt, found without that receipt, is an unbound legacy command', async () => {
+      await h.seed(paths().event, { requestId: REQUEST });
+
+      await expect(advance({ legacyAllowedPaths: [], unboundRecords: [paths().event] })).rejects.toMatchObject({
+        code: 'failed-precondition',
+        message: expect.stringMatching(/legacy unbound receipt\. Refresh or resume the authoritative result/),
+        details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    it('the action\'s own record beside its receipt is neither foreign nor unbound on replay', async () => {
+      await advance({ legacyAllowedPaths: [], unboundRecords: [paths().event] });
+      await h.seed(paths().event, { requestId: REQUEST });
+      stepRuns = 0;
+
+      await expect(advance({ legacyAllowedPaths: [], unboundRecords: [paths().event] }))
+        .resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a foreign legacy command refusal tells the player how to recover', async () => {
+      await h.seed(paths().legacy, { requestId: REQUEST });
+
+      await expect(advance({ legacyAllowedPaths: [] })).rejects.toMatchObject({
+        message: expect.stringMatching(/already bound to a legacy command\. Refresh or resume the authoritative result/),
+      });
     });
 
     // #479: the declared actor paths are enforced before the receipt is read.
