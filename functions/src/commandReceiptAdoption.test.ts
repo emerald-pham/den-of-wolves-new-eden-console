@@ -309,14 +309,13 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
 const STEP_WRITES_STILL_DIRECT: readonly string[] = [
   'adjudicateFailedJump', 'admitVoyage33', 'advanceTurn',
   'commitPdfFighterAceCombat',
-  'commitWolfCommanderAttackDial',
   'confirmFleetPartition',
-  'confirmSetup', 'dealPrivateInitialCards', 'declareWolfAttack', 'deliverWolfCultIntelligence',
+  'confirmSetup', 'dealPrivateInitialCards', 'deliverWolfCultIntelligence',
   'evacuateShuttleSurvivorsCommand', 'fleeDestroyedShip', 'jumpShip', 'kickPlayer',
   'moveShipToLocation', 'popShipConfetti', 'requestScout', 'resolveShipMutiny',
   'resolveWolfConsoleSabotage', 'retargetShuttleTransit', 'rollHummingbirdHarvest',
-  'runMaintenance', 'sendScoutTaxiCourier', 'sendScoutTaxiTransfer', 'setEmergencyTimerPaused', 'setWolfAttackWindow',
-  'shareKnownSystemDetails', 'stageWolfAttackPreparation', 'startGame', 'submitCivilUnrestGrievance',
+  'runMaintenance', 'sendScoutTaxiCourier', 'sendScoutTaxiTransfer', 'setEmergencyTimerPaused',
+  'shareKnownSystemDetails', 'startGame', 'submitCivilUnrestGrievance',
   'submitWolfHomingBeacon', 'submitWolfIntelligence', 'submitWolfSupplySabotage',
 ];
 
