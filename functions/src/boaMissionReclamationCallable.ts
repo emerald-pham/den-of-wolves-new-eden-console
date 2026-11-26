@@ -11,6 +11,7 @@ import { laterCycleMissionOpportunityIds, missionOpportunityDocumentPath, missio
   parseStoredMissionOpportunity, type MissionOpportunityEligibility } from './missionEligibility';
 import { requireCandidateVesselsAvailable } from './candidateAvailability';
 import { requireSignedInUid } from './actor';
+import { isActiveSessionMember } from './actor';
 import { createBoaChoiceStore, type BoaChoiceTransaction } from './boaChoiceStore';
 import type {
   BoaMissionReclamationChoiceReply,
@@ -46,7 +47,6 @@ export interface BoaMissionReclamationCallableDatabase {
 
 export interface BoaMissionReclamationCallableDependencies {
   readonly db: BoaMissionReclamationCallableDatabase;
-  readonly isActivePlayer: (player: BoaMissionReclamationCallableSnapshot) => boolean;
   readonly serverTimestamp: () => unknown;
 }
 
@@ -195,7 +195,6 @@ function requireBoaActor(
   actor: BoaMissionReclamationCallableSnapshot,
   group: BoaMissionReclamationCallableSnapshot,
   actorUid: string,
-  isActivePlayer: (player: BoaMissionReclamationCallableSnapshot) => boolean,
 ): ActorContext {
   const groupId = actor.get('fleetGroupId');
   const activeRoleIds = session.get('activeRoleIds');
@@ -215,7 +214,7 @@ function requireBoaActor(
   const groupMembers = group.get('memberUids');
 
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!actor.exists || !isActivePlayer(actor) || actor.get('role') !== 'player' ||
+  if (!actor.exists || !isActiveSessionMember(actor) || actor.get('role') !== 'player' ||
       actor.get('assignedRoleId') !== ROLE_ID || actor.get('replacementStatus') != null ||
       actor.get('replacementRoleId') != null || actor.get('escapeState') != null ||
       !Array.isArray(activeRoleIds) || !activeRoleIds.includes('capybara-captain') ||
@@ -298,7 +297,7 @@ export function createBoaMissionReclamationCallables(dependencies: BoaMissionRec
         const group = requireDocument(await transaction.get(
           dependencies.db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`),
         ), 'The current fleet group');
-        const context = requireBoaActor(session, actor, group, actorUid, dependencies.isActivePlayer);
+        const context = requireBoaActor(session, actor, group, actorUid);
         const [navigation, opportunitiesRead, choicesRead] = await Promise.all([
           transaction.get(dependencies.db.doc(`sessions/${sessionId}/serverState/navigation`)),
           transaction.get(dependencies.db.collection(`sessions/${sessionId}/missionOpportunities`)),
@@ -431,7 +430,7 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
                 throw new HttpsError('permission-denied', 'Choose a current fleet group before using Boa.');
               }
               const group = requireDocument(groupRead, 'The current fleet group');
-              context = requireBoaActor(session, actor, group, actorUid, dependencies.isActivePlayer);
+              context = requireBoaActor(session, actor, group, actorUid);
             },
             // Boa control and the mission cycle are compared first, then the selection. A
             // changed, consumed or malformed selection (read as -1) is refused, never stored.

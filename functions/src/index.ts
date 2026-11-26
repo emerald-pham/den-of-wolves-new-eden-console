@@ -811,6 +811,7 @@ import {
 } from './commandReceipt';
 import { NO_DOMAIN_WRITES, REFUSE_LEGACY_REQUEST_IDS, replayCommandReceipt } from './commandReceipt';
 import { admitActor, playerRecordMeets, type ActorSnapshots } from './actor';
+import { isActiveSessionMember } from './actor';
 import {
   attackViewRevision, readOnce, receiptBoundReplayAudit, unstoredStaleRevision, type UnstoredStaleAssessment,
 } from './commandReceiptAdapters';
@@ -900,14 +901,12 @@ const sameTableTradeCallables = createSameTableTradeCallables({
 
 const gorgoneionMissionSupportCallables = createGorgoneionMissionSupportCallables({
   db,
-  isActivePlayer: (player) => isActivePlayer(player as DocumentSnapshot),
   serverTimestamp: () => FieldValue.serverTimestamp(),
 });
 
 const boaChoices = createBoaChoiceStore(db);
 const boaMissionReclamationCallables = createBoaMissionReclamationCallables({
   db,
-  isActivePlayer: (player) => isActivePlayer(player as DocumentSnapshot),
   serverTimestamp: () => FieldValue.serverTimestamp(),
 });
 
@@ -1054,7 +1053,6 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
     },
   },
   serverTimestamp: () => FieldValue.serverTimestamp(),
-  isActivePlayer: (player) => isActivePlayer(player as DocumentSnapshot),
   requireActiveGm: async (transaction, sessionId, uid, instanceId) => {
     await requireFacilitatorInstance(transaction as Transaction, sessionId, uid, instanceId);
   },
@@ -3808,16 +3806,6 @@ function isKickedPlayer(player: DocumentSnapshot): boolean {
   return player.exists && player.get('kickedAt') !== undefined && player.get('kickedAt') !== null;
 }
 
-function isActivePlayer(player: DocumentSnapshot): boolean {
-  if (!isConnectedPlayer(player)) return false;
-  const lastSeenAt = player.get('lastSeenAt');
-  // All current player records carry this timestamp. Keeping old records
-  // without it usable avoids evicting a legacy table during migration.
-  if (lastSeenAt === undefined) return true;
-  return lastSeenAt instanceof Timestamp &&
-    !isPresenceStale(lastSeenAt.toDate(), new Date());
-}
-
 /**
  * A reconnect gets a new identity generation so an older queued disconnect
  * cannot clean up the membership created by that reconnect. Legacy player
@@ -3917,7 +3905,7 @@ function liveGmInstanceDocs(
     const uid = instance.get('uid');
     if (typeof uid !== 'string') return false;
     const owner = playersByUid.get(uid);
-    if (!owner || !isActivePlayer(owner) || owner.get('role') !== 'gm') return false;
+    if (!owner || !isActiveSessionMember(owner) || owner.get('role') !== 'gm') return false;
     return isLiveSetupGm({
       id: instance.id,
       uid,
@@ -3933,7 +3921,7 @@ function isLiveGmInstance(
   uid: string,
 ): boolean {
   if (!instance.exists || instance.get('uid') !== uid ||
-      !isActivePlayer(player) || player.get('role') !== 'gm') return false;
+      !isActiveSessionMember(player) || player.get('role') !== 'gm') return false;
   return isLiveSetupGm({
     id: typeof instance.id === 'string' ? instance.id : '',
     uid,
@@ -3962,7 +3950,7 @@ function hasPressSeat(player: DocumentSnapshot): boolean {
 }
 
 function isAuthoritativePressHolder(player: DocumentSnapshot): boolean {
-  return isActivePlayer(player) && player.get('role') === 'player' &&
+  return isActiveSessionMember(player) && player.get('role') === 'player' &&
     player.get('activeConsoleRoleId') === 'press-officer' && !hasCoreStation(player);
 }
 
@@ -4744,7 +4732,7 @@ async function membershipIsActive(
   if (!sessionId) return false;
   const player = await tx.get(db.doc(`sessions/${sessionId}/players/${uid}`));
   const lastSeenAt = player.get('lastSeenAt') as Timestamp | undefined;
-  return isActivePlayer(player) && (
+  return isActiveSessionMember(player) && (
     lastSeenAt === undefined ||
     (lastSeenAt instanceof Timestamp && !isPresenceStale(lastSeenAt.toDate(), new Date()))
   );
@@ -6020,7 +6008,7 @@ async function requireFacilitatorInstance(
     }
     : null;
   if (
-    !isActivePlayer(player) || player.get('role') !== 'gm' ||
+    !isActiveSessionMember(player) || player.get('role') !== 'gm' ||
     liveInstance === null || liveInstance.uid !== uid ||
     !isLiveSetupGm(liveInstance)
   ) {
@@ -7034,7 +7022,7 @@ function shuttleControlOwner(players: readonly DocumentSnapshot[], shuttleId: st
 
 /** The shuttle's recipient: an active player record, or undefined. */
 function connectedShuttleRecipient(players: readonly DocumentSnapshot[], targetUid: string): DocumentSnapshot | undefined {
-  const target = players.filter(isActivePlayer).find((player) => player.id === targetUid);
+  const target = players.filter((player) => isActiveSessionMember(player)).find((player) => player.id === targetUid);
   return target?.get('role') === 'player' ? target : undefined;
 }
 
@@ -12490,7 +12478,7 @@ function isCanonicalLoyaltyHolder(
   players: readonly DocumentSnapshot[],
   activeRoleIds: readonly string[],
 ): boolean {
-  if (!player || !player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player') {
+  if (!player || !player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player') {
     return false;
   }
   const assignedRoleId = player.get('assignedRoleId');
@@ -12555,7 +12543,7 @@ function loyaltyCensusEntryFromSecret(
   if (!uid || !hasExactPrivateSecretAudience(secret, uid)) return null;
   const holder = players.find((candidate) => candidate.id === uid);
   const eligibleCoreHolder = isPersistedCanonicalLoyaltyHolder(holder, uid, players, activeRoleIds);
-  const eligiblePressHolder = Boolean(holder && isActivePlayer(holder) && holder.get('role') === 'player' && hasPressState(holder));
+  const eligiblePressHolder = Boolean(holder && isActiveSessionMember(holder) && holder.get('role') === 'player' && hasPressState(holder));
   if (!eligibleCoreHolder && !eligiblePressHolder) return null;
   const payload = secret.get('payload');
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null;
@@ -13997,7 +13985,7 @@ function isPdfFighterAceFatalReplay(
 }
 
 function currentPdfFighterAce(player: DocumentSnapshot, uid: string): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementStatus') != null || player.get('replacementRoleId') !== 'pdf-fighter-ace' ||
       player.get('activeConsoleRoleId') !== null) {
     throw new HttpsError('permission-denied', 'Only the current P.D.F. Fighter Ace can use this action.');
@@ -14269,7 +14257,7 @@ export const getPdfFighterAcePermissionView = onCall<{
   requireActiveGameplayPhase(session);
   requireUsableShip(session, sourceId === 'pdf-escort-fighter-wing' ? 'refinery-124' : 'aegis');
   const aceOwners = currentPdfFighterAceOwners(players.docs);
-  const ace = aceOwners.length === 1 && isActivePlayer(aceOwners[0]!) ? aceOwners[0] : undefined;
+  const ace = aceOwners.length === 1 && isActiveSessionMember(aceOwners[0]!) ? aceOwners[0] : undefined;
   let aceAvailable = false;
   if (ace && currentPlayerShipInGroups(ace, ace.id, fleetGroups.docs) === 'refinery-124' &&
       currentPlayerFleetGroupId(ace) === currentPlayerFleetGroupId(officer)) {
@@ -14837,7 +14825,7 @@ function isWolfCultIntelligenceResult(
 
 /** The uids of the session's active facilitators, who see facilitator-only projections. */
 function activeFacilitatorUids(players: readonly DocumentSnapshot[]): string[] {
-  return players.filter((player) => isActivePlayer(player) && player.get('role') === 'gm').map((player) => player.id);
+  return players.filter((player) => isActiveSessionMember(player) && player.get('role') === 'gm').map((player) => player.id);
 }
 
 /** Deliver the four source-defined Wolf Cult facts to its current holder. */
@@ -17659,7 +17647,7 @@ async function groupNoteAuthority(tx: Transaction, sessionId: string, uid: strin
     tx.get(db.doc(`sessions/${sessionId}`)), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
     tx.get(db.collection(`sessions/${sessionId}/players`)), tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
   ]);
-  if (!session.exists || !isActivePlayer(player)) throw new HttpsError('permission-denied', 'An active session member is required.');
+  if (!session.exists || !isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'An active session member is required.');
   requireActiveGameplayPhase(session);
   const parsedGroups = movementPursuitFleetGroups(activeVesselIdsForSession(session), groups, players);
   const groupId = player.get('fleetGroupId');
@@ -18070,7 +18058,7 @@ export const readFleetGroupNavigation = onCall(async request => {
   // Every live page samples this roster-wide plot automatically. Establish
   // membership, then charge the member's own bucket before the collection scans.
   const preflightActor = await db.doc(`sessions/${data.sessionId}/players/${uid}`).get();
-  if (!isActivePlayer(preflightActor)) {
+  if (!isActiveSessionMember(preflightActor)) {
     throw new HttpsError('permission-denied', 'A current session member is required.');
   }
   await enforceExpensiveCallableRateLimit(db, { callableName: 'readFleetGroupNavigation', sessionId: data.sessionId, uid });
@@ -18082,7 +18070,7 @@ export const readFleetGroupNavigation = onCall(async request => {
       tx.get(db.collection(`sessions/${data.sessionId}/players`)),
       tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)),
     ]);
-    if (!session.exists || !isActivePlayer(actor)) {
+    if (!session.exists || !isActiveSessionMember(actor)) {
       throw new HttpsError('permission-denied', 'A current session member is required.');
     }
     if (gmView) {
@@ -19593,7 +19581,7 @@ export const logoutGmAccess = onCall<{
       tx.delete(gmShipConsoleWriteGrantRef(logoutSessionId, logoutInstanceId));
       const anotherOwnedInstance = activeInstances.docs.some((candidate) =>
         candidate.id !== logoutInstanceId && candidate.get('uid') === uid);
-      if (isActivePlayer(player) && !anotherOwnedInstance) {
+      if (isActiveSessionMember(player) && !anotherOwnedInstance) {
         tx.update(playerRef, { role: 'player' });
       }
     });
@@ -19640,7 +19628,7 @@ export const claimGmInstance = onCall<{
       throw new HttpsError('permission-denied', 'Log in to GM access before claiming the GM console.');
     }
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
+    if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
     if (hasCoreSeat(player) || hasCoreAssignment(player)) {
       throw commandError('failed-precondition', 'Release your core station before joining as GM.', 'conflict');
     }
@@ -19798,7 +19786,7 @@ export const listGmInstances = onCall<{ sessionId?: string }>(async (request) =>
   const uid = requireUid(request.auth);
   const { sessionId } = requireSessionRequest(request.data ?? {});
   const player = await db.doc(`sessions/${sessionId}/players/${uid}`).get();
-  if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
+  if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
   await enforceExpensiveCallableRateLimit(db, { callableName: 'listGmInstances', sessionId, uid });
   const instances = await db.collection(`sessions/${sessionId}/gmInstances`)
     .orderBy('claimedAt', 'asc')
@@ -19940,7 +19928,7 @@ export const releaseGmInstance = onCall(async (request) => {
     // Releasing the final GM instance removes the very authority that sent
     // this command. Its still-active original member may recover only the
     // exact committed receipt; this never authorizes another mutation.
-    if (!liveCaller && !isActivePlayer(callerPlayer)) {
+    if (!liveCaller && !isActiveSessionMember(callerPlayer)) {
       throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
     }
     // Its own replay, kept by hand (see its admission row).
@@ -22349,7 +22337,7 @@ export const startSinglePlayerDemo = onCall<{
       tx.get(connectedPlayersQuery),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) {
+    if (!isActiveSessionMember(player)) {
       throw new HttpsError('permission-denied', 'Join the session first.');
     }
     if (session.get('phase') === 'closed') {
@@ -22437,7 +22425,7 @@ export const beginOpenAirspacePhase = onCall<{
       tx.get(sessionRef), tx.get(playerRef), tx.get(attackStateRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
+    if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
     requireActiveGameplayPhase(session);
     if (sessionTurn(session.get('currentTurn')) !== requestData.expectedTurn) {
       throw commandError('failed-precondition', 'The cycle changed. Wait for the live update and try again.', 'stale-revision');
@@ -24165,7 +24153,7 @@ export const getWolfAmnestyView = onCall<{ sessionId?: unknown }>(async request 
       tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(offerRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'An active session member is required.');
+    if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'An active session member is required.');
     const isGm = player.get('role') === 'gm';
     const isCommander = player.get('role') === 'player' && player.get('replacementRoleId') === 'wolf-commander' &&
       player.get('replacementStatus') == null && assignedWolfCommanderUidsFromPlayers(players).includes(uid);
@@ -26753,7 +26741,7 @@ function wolfAttackDecisionSummary(
     if (shipId) currentShipByUid.set(player.id, shipId);
   }
   const actor = (player: DocumentSnapshot): WolfAttackDecisionActorProjection => ({
-    uid: player.id, connected: isActivePlayer(player),
+    uid: player.id, connected: isActiveSessionMember(player),
   });
   const commanders = players.filter((player) => player.get('role') === 'player' &&
     player.get('replacementRoleId') === 'wolf-commander');
@@ -26848,7 +26836,7 @@ function wolfAttackDecisionSummary(
       : damage === 'unknown'
         ? { status: 'unavailable', actors: executiveOfficers.map(actor), reason: 'damage-unknown' }
         : { status: 'pending', actors: executiveOfficers.map(actor),
-          ...(!executiveOfficers.some((player) => isActivePlayer(player))
+          ...(!executiveOfficers.some((player) => isActiveSessionMember(player))
             ? { reason: 'executive-officer-disconnected' } : {}) };
   }
 
@@ -28271,7 +28259,7 @@ function wolfCommanderTargetingInputs(
 }
 
 function requireWolfCommanderPlayer(player: DocumentSnapshot, uid: string): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementStatus') != null) {
     throw new HttpsError('permission-denied', 'Only the active Wolf Commander player may use this action.');
   }
@@ -28486,7 +28474,7 @@ function currentRoleForAmnestyShip(player: DocumentSnapshot, targetShipId: strin
 }
 
 function requireAegisExecutiveOfficerPlayer(player: DocumentSnapshot, uid: string): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('activeConsoleRoleId') !== 'executive-officer' ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== 'executive-officer') {
     throw new HttpsError('permission-denied', 'The active AEGIS Executive Officer console is required.');
@@ -28539,7 +28527,7 @@ async function requireAegisAttackBerth(
 }
 
 function requireAegisWingCommanderPlayer(player: DocumentSnapshot, uid: string): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('activeConsoleRoleId') !== 'wing-commander' ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== 'wing-commander') {
     throw new HttpsError('permission-denied', 'The active AEGIS Wing Commander console is required.');
@@ -32063,7 +32051,7 @@ function requireWolfRangeSupportActor(
     requireCurrentWolfForceFieldCaptain(player, uid, { docs: players });
     return;
   }
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player') {
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player') {
     throw new HttpsError('permission-denied', 'The connected current shuttle holder is required.');
   }
   requirePlayerShipActionAuthority(player);
@@ -32492,7 +32480,7 @@ function requireCurrentWolfForceFieldCaptain(
   uid: string,
   players: { readonly docs: readonly DocumentSnapshot[] },
 ): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementRoleId') !== 'gorgoneion-captain' || player.get('replacementStatus') != null ||
       player.get('kickedAt') != null) {
     throw new HttpsError('permission-denied', 'The current Gorgoneion Captain replacement is required.');
@@ -32519,7 +32507,7 @@ function requireWolfForceFieldCaptainContext(
   if (rawChoice.turn !== turn) {
     throw commandError('failed-precondition', 'The saved Force Field choice no longer belongs to this attack.', 'stale-revision');
   }
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementRoleId') !== 'gorgoneion-captain' || player.get('replacementStatus') != null ||
       rawChoice.configuredCaptainUid !== uid) {
     throw new HttpsError('permission-denied', 'The current Gorgoneion Captain owns this choice.');
@@ -33209,7 +33197,7 @@ function requireWolfBoardingPlayerBerth(
   uid: string,
   groupSnapshot: DocumentSnapshot,
 ): Readonly<{ targetShipId: WolfFleetTargetId; groupId: string }> {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementStatus') != null) {
     throw new HttpsError('permission-denied', 'An active ship crew member is required to choose boarding defence.');
   }
@@ -33511,7 +33499,7 @@ function wolfBoardingStageCanBeActedBy(
 }
 
 function requireWolfBoardingSpecialPlayer(player: DocumentSnapshot, uid: string): void {
-  if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementStatus') != null) {
     throw new HttpsError('permission-denied', 'An active player with current boarding authority is required.');
   }
@@ -33542,7 +33530,7 @@ export const getWolfBoardingSpecialChoice = onCall<{
     if (!player.exists) throw new HttpsError('permission-denied', 'Join the session first.');
     const snapshot = wolfBoardingProtocolSnapshot(session, state, players.docs, groups.docs);
     const stage = snapshot.stage;
-    const committedRelocation = player.get('role') === 'player' && isActivePlayer(player)
+    const committedRelocation = player.get('role') === 'player' && isActiveSessionMember(player)
       ? wolfBoardingCommittedRelocationFor(state, uid, snapshot.inputs.turn, snapshot.supportCraft) : undefined;
     const noChoice = (reason: 'not-your-choice' | 'automatic-progress-pending' | 'no-special-choice') =>
       ({ type: 'wolf-boarding-special-choice-unavailable', sessionId, reason,
@@ -33576,7 +33564,7 @@ export const getWolfBoardingSpecialChoice = onCall<{
           legalHostIds: snapshot.inputs.targetRing.filter((target) => shuttleHostIsAllowed(stage.craftId, target)) } };
     }
     if (stage.kind === 'militia') {
-      if (!player.exists || player.id !== uid || !isActivePlayer(player) || player.get('role') !== 'player' ||
+      if (!player.exists || player.id !== uid || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
           player.get('replacementStatus') != null || player.get('replacementRoleId') !== 'rosal-militia-leader') {
         throw new HttpsError('permission-denied', 'The active Rosal Militia Leader is required.');
       }
@@ -34053,7 +34041,7 @@ function isDioneMaliadesLaunchResult(value: unknown): value is DioneMaliadesLaun
 }
 
 function requirePdfColonel(player: DocumentSnapshot): void {
-  if (!player.exists || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('activeConsoleRoleId') !== 'refinery-124-pdf-colonel' ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !==
         'refinery-124-pdf-colonel') {
@@ -34063,7 +34051,7 @@ function requirePdfColonel(player: DocumentSnapshot): void {
 }
 
 function requireDioneEngineer(player: DocumentSnapshot): void {
-  if (!player.exists || !isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!player.exists || !isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('activeConsoleRoleId') !== 'dione-engineer' ||
       boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) !== 'dione-engineer') {
     throw new HttpsError('permission-denied', 'The active Dione Engineer console is required.');
@@ -34937,7 +34925,7 @@ function wolfPlayerActionAuthorization(
 ): ReturnType<typeof wolfActionAuthorization> {
   return wolfActionAuthorization({
     actorUid,
-    active: isActivePlayer(player),
+    active: isActiveSessionMember(player),
     connectedRole: player.get('role'),
     assignedRoleId: player.get('assignedRoleId'),
     activeConsoleRoleId: player.get('activeConsoleRoleId'),
@@ -37002,7 +36990,7 @@ export const unlockPressAirspace = onCall<{ sessionId?: unknown; instanceId?: un
   const transitionServerTime = new Date().toISOString();
   return db.runTransaction(async tx => {
     const player = await tx.get(db.doc(`sessions/${requestData.sessionId}/players/${uid}`));
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
+    if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
     await requireConsoleAuthority(tx, requestData.sessionId, player, 'admiral', requestData.instanceId);
     const [session, attackState] = await Promise.all([
       tx.get(sessionRef), tx.get(attackStateRef),
@@ -37105,7 +37093,7 @@ function confettiConnectedOfficerRoles(
   connectedPlayers: QuerySnapshot, activeRoleIds: readonly string[], shipId: string,
 ): Array<{ uid: string; roleId: string }> {
   return connectedPlayers.docs
-    .filter((connectedPlayer) => isActivePlayer(connectedPlayer) &&
+    .filter((connectedPlayer) => isActiveSessionMember(connectedPlayer) &&
       ['player', 'gm'].includes(String(connectedPlayer.get('role'))) &&
       activeRoleIds.includes(String(connectedPlayer.get('activeConsoleRoleId'))) &&
       isOfficerRoleForShip(connectedPlayer.get('activeConsoleRoleId'), shipId))
@@ -37118,7 +37106,7 @@ function confettiConnectedOfficerRoles(
 /** The active console roles the connected crew holds, for the short-crew console rule. */
 function confettiCrewRoleIds(connectedPlayers: QuerySnapshot, activeRoleIds: readonly string[]): string[] {
   return connectedPlayers.docs
-    .filter(member => isActivePlayer(member) && ['player', 'gm'].includes(String(member.get('role'))))
+    .filter(member => isActiveSessionMember(member) && ['player', 'gm'].includes(String(member.get('role'))))
     .map(member => member.get('activeConsoleRoleId'))
     .filter((roleId): roleId is string => typeof roleId === 'string' && activeRoleIds.includes(roleId));
 }
@@ -37332,7 +37320,7 @@ export const getSessionPresence = onCall<{ sessionId?: string }>(async (request)
   const uid = requireUid(request.auth);
   const { sessionId } = requireSessionRequest(request.data ?? {});
   const member = await db.doc(`sessions/${sessionId}/players/${uid}`).get();
-  if (!isActivePlayer(member)) throw new HttpsError('permission-denied', 'Join the session first.');
+  if (!isActiveSessionMember(member)) throw new HttpsError('permission-denied', 'Join the session first.');
   await enforceExpensiveCallableRateLimit(db, { callableName: 'getSessionPresence', sessionId, uid });
   const connected = await db.collection(`sessions/${sessionId}/players`)
     .where('connected', '==', true)
@@ -37491,7 +37479,7 @@ export const refreshPresence = onCall<{
       instanceRef ? tx.get(instanceRef) : null,
       tx.get(reconciliationRef),
     ]);
-    if (!isActivePlayer(player)) {
+    if (!isActiveSessionMember(player)) {
       throw new HttpsError('permission-denied', 'Reconnect to the session first.');
     }
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
@@ -37663,7 +37651,7 @@ export const refreshPresence = onCall<{
       }
       const heldByAnotherPlayer = holders?.docs.some(
         (holder) => holder.id !== uid && (
-          isPressRequest ? isAuthoritativePressHolder(holder) : isActivePlayer(holder)
+          isPressRequest ? isAuthoritativePressHolder(holder) : isActiveSessionMember(holder)
         ),
       ) ?? false;
       if (!canSelectConsoleRole(
@@ -37983,7 +37971,7 @@ export const expireStalePlayers = onSchedule('* * * * *', async () => {
       ) return;
       const expiredMember = isConnectedPlayer(player) && presenceLeaseExpired(player.get('lastSeenAt'));
       const naturalGmMember = isConnectedPlayer(player) && player.get('role') === 'gm' &&
-        (isActivePlayer(player) || expiredMember);
+        (isActiveSessionMember(player) || expiredMember);
       // Classify all vanished siblings against the same original member role
       // before demoting it. A role=player claim is explicit loss, never expiry.
       for (const sibling of ownedInstances.docs) {
@@ -38000,7 +37988,7 @@ export const expireStalePlayers = onSchedule('* * * * *', async () => {
         tx.delete(gmShipConsoleWriteGrantRef(sessionId, sibling.id));
       }
       const liveSibling = ownedInstances.docs.some((sibling) => isLiveGmInstance(sibling, player, uid));
-      if (!liveSibling && isActivePlayer(player) && player.get('role') === 'gm') {
+      if (!liveSibling && isActiveSessionMember(player) && player.get('role') === 'gm') {
         tx.update(playerRef, { role: 'player' });
       }
     });
@@ -38497,7 +38485,7 @@ export const elevateToGm = onCall<{ sessionId: string; targetUid: string; instan
         tx.get(targetRef),
       ]);
       if (!sessionSnap.exists) throw new HttpsError('not-found', 'No such session.');
-      if (!isActivePlayer(caller)) {
+      if (!isActiveSessionMember(caller)) {
         throw new HttpsError('permission-denied', 'Join the session first.');
       }
       const owner = sessionSnap.get('ownerUid') === uid;
@@ -38508,7 +38496,7 @@ export const elevateToGm = onCall<{ sessionId: string; targetUid: string; instan
         !isLiveGmInstance(await tx.get(callerInstanceRef), caller, uid))) {
         throw new HttpsError('permission-denied', 'Active GM instance required.');
       }
-      if (!isActivePlayer(target)) {
+      if (!isActiveSessionMember(target)) {
         throw commandError('failed-precondition', 'That player is not connected.', 'conflict');
       }
       if (
@@ -38639,7 +38627,7 @@ async function activeCaptainForShip(
   }
   const players = await tx.get(db.collection(`sessions/${sessionId}/players`));
   const captain = players.docs.find((candidate) =>
-    isActivePlayer(candidate) && candidate.get('role') === 'player' &&
+    isActiveSessionMember(candidate) && candidate.get('role') === 'player' &&
     candidate.get('activeConsoleRoleId') === captainRoleId &&
     replacementAuthorityAllowsRole(
       candidate.get('replacementRoleId'), captainRoleId, candidate.get('replacementStatus'),
@@ -38664,7 +38652,7 @@ function commissarPurgeAuthorityProjection(
   state: StoredCommissarPurgeState,
   revisions?: Readonly<Record<string, number>>,
 ): Record<string, unknown> | null {
-  if (!isActivePlayer(player) || player.get('role') !== 'player' ||
+  if (!isActiveSessionMember(player) || player.get('role') !== 'player' ||
       player.get('replacementStatus') != null) return null;
   const revision = commissarPurgeProjectionRevision(session, revisions);
   if (player.get('replacementRoleId') === 'commissar' && player.get('activeConsoleRoleId') === null) {
@@ -38741,7 +38729,7 @@ async function requireShipCounterAuthority(
     tx.get(db.doc(`sessions/${sessionId}`)),
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
+  if (!isActiveSessionMember(player)) throw new HttpsError('permission-denied', 'Join the session first.');
   requirePlayerShipActionAuthority(player);
   if (!activeVesselIdsForSession(session).includes(shipId)) {
     throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
@@ -38841,7 +38829,7 @@ async function requireConsoleAuthority(
     throw new HttpsError('permission-denied', 'A role aboard this ship is required.');
   }
   const players = await tx.get(db.collection(`sessions/${sessionId}/players`));
-  const roles = players.docs.filter(member => isActivePlayer(member) &&
+  const roles = players.docs.filter(member => isActiveSessionMember(member) &&
     ['player', 'gm'].includes(String(member.get('role'))) &&
     activeRoleIds.includes(String(member.get('activeConsoleRoleId'))))
     .map(member => member.get('activeConsoleRoleId'));
@@ -39696,7 +39684,7 @@ export const getCommissarPurgeAuthority = onCall<{
       tx.get(commissarPurgeStateRef(authorityRequest.sessionId)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player) || player.get('replacementStatus') != null) {
+    if (!isActiveSessionMember(player) || player.get('replacementStatus') != null) {
       throw new HttpsError('permission-denied', 'Join the session first.');
     }
     const state = commissarPurgeState(purgeStateSnapshot.get('state') ?? purgeStateSnapshot.data());
@@ -39932,7 +39920,7 @@ export const resolveShipMutiny = onCall<{
           'conflict',
         );
       }
-      if (!newCaptain || newCaptain.id === oldCaptain.id || !isActivePlayer(newCaptain) ||
+      if (!newCaptain || newCaptain.id === oldCaptain.id || !isActiveSessionMember(newCaptain) ||
           newCaptain.get('role') !== 'player' || newCaptain.get('replacementRoleId') != null ||
           newCaptain.get('replacementStatus') != null ||
           playerEscapeState(newCaptain)) {
@@ -40169,7 +40157,7 @@ export const resolveShipMutiny = onCall<{
       const oldCaptain = players.docs.find((member) =>
         member.get('assignedRoleId') === captainRoleId);
       const newCaptain = players.docs.find((member) => member.id === data.newCaptainUid);
-      if (!newCaptain || !isActivePlayer(newCaptain) || newCaptain.get('role') !== 'player' ||
+      if (!newCaptain || !isActiveSessionMember(newCaptain) || newCaptain.get('role') !== 'player' ||
           typeof newCaptain.get('assignedRoleId') !== 'string' ||
           newCaptain.get('assignedRoleId') !== newCaptain.get('seatId') ||
           shipForRole(newCaptain.get('assignedRoleId')) !== data.shipId ||
@@ -40237,7 +40225,7 @@ export const resolveShipMutiny = onCall<{
         }));
         return reply;
       }
-      if (oldCaptain.id === newCaptain.id || !isActivePlayer(oldCaptain) ||
+      if (oldCaptain.id === newCaptain.id || !isActiveSessionMember(oldCaptain) ||
           oldCaptain.get('role') !== 'player' || oldCaptain.get('seatId') !== captainRoleId ||
           oldCaptain.get('replacementRoleId') != null || oldCaptain.get('replacementStatus') != null ||
           playerEscapeState(oldCaptain)) {
@@ -43026,7 +43014,7 @@ async function requireSmallShipCaptainAuthority(
     tx.get(db.doc(`sessions/${sessionId}`)),
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!isActivePlayer(player)) {
+  if (!isActiveSessionMember(player)) {
     throw new HttpsError('permission-denied', 'An active small-craft Captain or GM is required.');
   }
   requirePlayerShipActionAuthority(player);

@@ -16,6 +16,7 @@ import {
 } from './missionDeck';
 import { parseSmallShipState } from './smallShip';
 import { requireSignedInUid } from './actor';
+import { isActiveSessionMember } from './actor';
 
 type Data = Record<string, unknown>;
 type TransactionSnapshot = Readonly<{
@@ -66,7 +67,6 @@ export interface GorgoneionMissionSupportCallableDatabase {
 
 export interface GorgoneionMissionSupportCallableDependencies {
   readonly db: GorgoneionMissionSupportCallableDatabase;
-  readonly isActivePlayer: (player: GorgoneionMissionSupportCallableSnapshot) => boolean;
   readonly serverTimestamp: () => unknown;
 }
 
@@ -142,7 +142,7 @@ export function createGorgoneionMissionSupportCallables(
         const actor = requireDocumentSnapshot(actorRead);
         const players = requirePlayerQuery(playersRead);
         const deckSnapshot = requireDocumentSnapshot(deckRead);
-        requireCurrentCaptain(actor, players.docs, actorUid, dependencies.isActivePlayer);
+        requireCurrentCaptain(actor, players.docs, actorUid);
         if (!session.exists) throw new HttpsError('not-found', 'No such session.');
         const context = requireCurrentMissionSupportContext(session, actor, deckSnapshot);
         if (hasSupportAction(context.deckData)) {
@@ -214,9 +214,8 @@ function requireCurrentCaptain(
   actor: GorgoneionMissionSupportCallableSnapshot,
   players: readonly GorgoneionMissionSupportCallableSnapshot[],
   actorUid: string,
-  isActivePlayer: (player: GorgoneionMissionSupportCallableSnapshot) => boolean,
 ): void {
-  if (!isActivePlayer(actor) || actor.get('role') !== 'player' ||
+  if (!isActiveSessionMember(actor) || actor.get('role') !== 'player' ||
       actor.get('replacementRoleId') !== ROLE_ID || actor.get('replacementStatus') != null ||
       actor.get('activeConsoleRoleId') !== null || actor.get('seatId') !== null ||
       actor.get('escapeState') != null) {
@@ -404,7 +403,7 @@ export function createApplyGorgoneionMissionSupportCallable(
             },
             // Before the receipt, as before: the sole current Captain replacement, then the session.
             authorize: () => {
-              requireCurrentCaptain(actor, players.docs, actorUid, dependencies.isActivePlayer);
+              requireCurrentCaptain(actor, players.docs, actorUid);
               if (!session.exists) throw new HttpsError('not-found', 'No such session.');
             },
             preconditions: () => {
