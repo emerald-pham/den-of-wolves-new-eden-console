@@ -312,3 +312,52 @@ it('treats a Scientist with a blank fleet group id as missing Shepherd fleet sta
     .rejects.toMatchObject({ code: 'failed-precondition' });
   noWrites();
 });
+
+it('replays a science device build receipt and its audit as the previous release (0.5.87) stored them', async () => {
+  // Release 0.5.87 stored these for this exact build (captured from its own run of `command`).
+  const storedReply = {
+    status: 'committed', sessionId: 's1', requestId: 'build-1', cycle: 1, deviceId: 'ecm-device',
+    deviceRevision: 1, built: true, materialCost: 18, shepherdMaterials: 12,
+  };
+  const storedReceipt = {
+    fingerprint: {
+      action: 'endeavour-science-device-build', sessionId: 's1', requestId: 'build-1', actorUid: 'scientist',
+      instanceId: null, expectedRevision: 0,
+      payload: { expectedCycle: 1, expectedControlRevision: 2, expectedResearchRevision: 0, deviceId: 'ecm-device' },
+    },
+    result: storedReply,
+    createdAt: 'server-time',
+  };
+  const storedAudit = {
+    type: 'endeavour-science-device-built', sourceId: 'endeavour-printed-device-purchase', requestId: 'build-1',
+    actorUid: 'scientist', cycle: 1, deviceId: 'ecm-device', researchRevision: 0, deviceRevision: 1,
+    materialCost: 18, materialsBefore: 30, materialsAfter: 12,
+    before: { revision: 0, ecmBuilt: false, detectorBuilt: false },
+    after: { revision: 1, ecmBuilt: true, detectorBuilt: false },
+    createdAt: 'server-time',
+  };
+  const receiptPath = 'sessions/s1/commandReceipts/build-1';
+  const auditPath = 'sessions/s1/endeavourScienceDeviceAudits/build-1';
+  const fixture = structuredClone([...mock.documents]);
+
+  // A fresh build on this branch stores the same receipt and audit.
+  await expect(buildEndeavourScienceDevice.run(request(command))).resolves.toEqual(storedReply);
+  expect(mock.documents.get(receiptPath)).toEqual(storedReceipt);
+  expect(mock.documents.get(auditPath)).toEqual(storedAudit);
+
+  // The state 0.5.87's build left, with its receipt and audit.
+  mock.documents.clear();
+  for (const [path, fields] of fixture) mock.documents.set(path, fields);
+  (session().shipResources as Record<string, Fields>).shepherd!.materials = 12;
+  session().updatedAt = 'server-time';
+  put('sessions/s1/serverState/endeavourScienceDevices', { revision: 1, ecmBuilt: true, detectorBuilt: false });
+  put(receiptPath, structuredClone(storedReceipt));
+  put(auditPath, structuredClone(storedAudit));
+  const stored = JSON.stringify([...mock.documents]);
+  mock.set.mockClear(); mock.create.mockClear(); mock.update.mockClear();
+
+  // 0.5.87 answered its own retry with the stored reply marked replayed, and wrote nothing.
+  await expect(buildEndeavourScienceDevice.run(request(command))).resolves.toEqual({ ...storedReply, status: 'replayed' });
+  noWrites();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+});
