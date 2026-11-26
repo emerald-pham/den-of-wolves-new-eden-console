@@ -1362,7 +1362,7 @@ it('records configured slots in the shared worktree coordination file', () => {
   expect(configureEmulatorCommand).toContain('releaseConfiguredEmulatorSlot');
 });
 
-it('removes retired Cloud Functions during non-interactive deployment', () => {
+it('deploys named batches non-interactively with --force through the pinned CLI', () => {
   // #521: Deploy's only route to the CLI is the batching helper.
   const helper = readFileSync('scripts/deploy-firebase-surfaces.mjs', 'utf8');
   const deployment = helper.slice(helper.indexOf(`'${FIREBASE_CLI}', 'deploy'`));
