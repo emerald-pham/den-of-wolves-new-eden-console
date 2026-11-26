@@ -132,8 +132,6 @@ function seededDatabase(): MemoryDatabase {
 function dependencies(db: MemoryDatabase) {
   return createGorgoneionMissionSupportCallables({
     db,
-    isActivePlayer: (player) => player.exists && player.get('role') === 'player' &&
-      player.get('connected') === true && player.get('kickedAt') == null,
     serverTimestamp: () => 'server-time',
   });
 }
