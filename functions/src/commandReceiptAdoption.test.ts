@@ -315,10 +315,10 @@ const STEP_WRITES_STILL_DIRECT: readonly string[] = [
   'commitWolfRangeActionChoice', 'commitWolfRangeSupportActionChoice', 'completeShuttleArrival', 'confirmFleetPartition',
   'confirmSetup', 'dealPrivateInitialCards', 'declareWolfAttack', 'deliverWolfCultIntelligence',
   'evacuateShuttleSurvivorsCommand', 'finishWolfCommanderTargetingRerolls', 'fleeDestroyedShip', 'jumpShip', 'kickPlayer',
-  'moveShipToLocation', 'passWolfFighterLaunchChoice', 'popShipConfetti', 'requestScout', 'resolveShipMutiny',
-  'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage', 'retargetShuttleTransit', 'rollHummingbirdHarvest',
-  'runMaintenance', 'sendScoutTaxiCourier', 'sendScoutTaxiTransfer', 'setEmergencyTimerPaused', 'setWolfAttackWindow',
-  'shareKnownSystemDetails', 'stageWolfAttackPreparation', 'startGame', 'submitCivilUnrestGrievance',
+  'moveShipToLocation', 'passWolfFighterLaunchChoice', 'resolveShipMutiny',
+  'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage', 'rollHummingbirdHarvest',
+  'runMaintenance', 'setEmergencyTimerPaused', 'setWolfAttackWindow',
+  'stageWolfAttackPreparation', 'startGame', 'submitCivilUnrestGrievance',
   'submitWolfHomingBeacon', 'submitWolfIntelligence', 'submitWolfSupplySabotage', 'activateEndeavourEcmDevice',
 ];
 
