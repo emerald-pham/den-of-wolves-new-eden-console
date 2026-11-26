@@ -48,6 +48,7 @@ const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Wolf boarding special choice': ['commitWolfBoardingSpecialChoice'],
   'Wolf attack aftermath': ['resolveWolfAttackAftermath'],
   'VIP Lounge draw and unrest reroll': ['drawVipCard', 'rerollVipUnrest'],
+  'Wolf attack declaration': ['declareWolfAttack'],
 };
 
 /** Split-out politics action modules, read beside the main callables file. */
