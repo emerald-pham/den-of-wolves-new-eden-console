@@ -307,14 +307,14 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
  * listed action that no longer does either must leave it.
  */
 const STEP_WRITES_STILL_DIRECT: readonly string[] = [
-  'adjudicateFailedJump', 'advanceTurn', 'advanceWolfAttackToLongRange',
+  'advanceTurn', 'advanceWolfAttackToLongRange',
   'applyWolfCommanderRangeTargetAdjustment', 'applyWolfCommanderTargetRerolls', 'assignWolfRangeTargets',
   'chooseBoaMissionReclamationOpportunity', 'clearTurnAdvanceInterstitial',
   'commitWolfBoardingDefenceChoice', 'commitWolfBoardingSpecialChoice', 'commitWolfCommanderAttackDial',
   'commitWolfEscortRangeActionChoice', 'commitWolfFighterRangeActionChoice', 'commitWolfForceFieldChoice',
   'commitWolfRangeActionChoice', 'commitWolfRangeSupportActionChoice', 'completeShuttleArrival',
   'declareWolfAttack', 'deliverWolfCultIntelligence',
-  'finishWolfCommanderTargetingRerolls', 'jumpShip',
+  'finishWolfCommanderTargetingRerolls',
   'passWolfFighterLaunchChoice', 'resolveShipMutiny',
   'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage',
   'setEmergencyTimerPaused', 'setWolfAttackWindow',
