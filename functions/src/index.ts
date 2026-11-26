@@ -5405,14 +5405,6 @@ function vesselActionFingerprint(
   return { action, sessionId, requestId, actorUid, instanceId, expectedRevision, payload };
 }
 
-function rejectLegacyEventReplay(label: string): never {
-  throw commandError(
-    'failed-precondition',
-    `This ${label} request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`,
-    'conflict',
-  );
-}
-
 function isCastingMutationResult(value: unknown, sessionId: string): value is CastingMutationResult {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const result = value as Record<string, unknown>;
@@ -45410,9 +45402,9 @@ export const publishAdmiralDirectiveCommand = onCall<{
     instanceId: raw.instanceId as string | undefined,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const eventRef = db.doc(
-    `sessions/${data.sessionId}/events/admiral-directive-${data.expectedRevision + 1}`,
-  );
+  // Keyed by the revision this directive commits, not the request id.
+  const eventPath = `sessions/${data.sessionId}/events/admiral-directive-${data.expectedRevision + 1}`;
+  const eventRef = db.doc(eventPath);
   const fingerprint: CommandFingerprint = {
     action: 'publish-admiral-directive', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId ?? null,
@@ -45421,11 +45413,10 @@ export const publishAdmiralDirectiveCommand = onCall<{
   };
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [player, facilitatorInstance, session, event] = await Promise.all([
+    const [player, facilitatorInstance, session] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       readPresentedGmInstance(tx, data.sessionId, data.instanceId),
       tx.get(sessionRef),
-      tx.get(eventRef),
     ]);
     let stored: ReturnType<typeof admiralDirectiveState> | undefined;
     try {
@@ -45485,9 +45476,9 @@ export const publishAdmiralDirectiveCommand = onCall<{
       label: 'Admiral directive',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isAdmiralDirectiveStateResult,
+      revisionKeyedUnboundRecords: [eventPath],
       step: (): CommandStepResult<ReturnType<typeof admiralDirectiveState>> => {
         const writes = recordCommandWrites();
-        if (event.exists) rejectLegacyEventReplay('Admiral directive');
         if (!stored) throw new Error('Admiral directive state passed its precondition without a value.');
         const current = stored;
         const next = publishAdmiralDirective({
@@ -45556,9 +45547,9 @@ export const recordPresidentActionCommand = onCall<{
     instanceId: raw.instanceId as string | undefined,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const eventRef = db.doc(
-    `sessions/${data.sessionId}/events/president-action-${data.expectedRevision + 1}`,
-  );
+  // Keyed by the revision this action commits, not the request id.
+  const eventPath = `sessions/${data.sessionId}/events/president-action-${data.expectedRevision + 1}`;
+  const eventRef = db.doc(eventPath);
   const fingerprint: CommandFingerprint = {
     action: 'record-president-action', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId ?? null,
@@ -45568,7 +45559,7 @@ export const recordPresidentActionCommand = onCall<{
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
     const actor = await readPresidentOfficeActor(tx, data.sessionId, uid, data.instanceId);
-    const [session, event] = await Promise.all([tx.get(sessionRef), tx.get(eventRef)]);
+    const session = await tx.get(sessionRef);
     let current: ReturnType<typeof presidentWorkspaceState> | undefined;
     // Parsed once here; a malformed workspace is refused in order, after the phase checks.
     try {
@@ -45629,13 +45620,13 @@ export const recordPresidentActionCommand = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isPresidentWorkspaceStateResult,
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
+      revisionKeyedUnboundRecords: [eventPath],
       step: (): CommandStepResult<ReturnType<typeof presidentWorkspaceState>> => {
     const writes = recordCommandWrites();
     if (!current) throw new Error('A President action passed its preconditions without its workspace.');
     if (data.kind === 'address' && current.entries.some(entry => entry.kind === 'address' && entry.cycle === sessionTurn(session.get('currentTurn')))) {
       throw commandError('failed-precondition', 'The President has already given this cycle’s fleet address.', 'conflict');
     }
-    if (event.exists) rejectLegacyEventReplay('President action');
     const next = recordPresidentAction({
       current,
       expectedRevision: data.expectedRevision,
@@ -46427,7 +46418,9 @@ export const updatePoliticalCapital = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const outcomeRef = db.doc(`sessions/${data.sessionId}/crisisOutcomes/${data.crisisId}`);
-  const eventRef = db.doc(`sessions/${data.sessionId}/events/political-capital-${data.expectedRevision + 1}`);
+  // Keyed by the revision this change commits, not the request id.
+  const eventPath = `sessions/${data.sessionId}/events/political-capital-${data.expectedRevision + 1}`;
+  const eventRef = db.doc(eventPath);
   const fingerprint: CommandFingerprint = {
     action: 'update-political-capital', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId ?? null,
@@ -46437,9 +46430,7 @@ export const updatePoliticalCapital = onCall<{
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
     const actor = await readPresidentOfficeActor(tx, data.sessionId, uid, data.instanceId);
-    const [session, crisis, event] = await Promise.all([
-      tx.get(sessionRef), tx.get(outcomeRef), tx.get(eventRef),
-    ]);
+    const [session, crisis] = await Promise.all([tx.get(sessionRef), tx.get(outcomeRef)]);
     let current: PoliticalCapitalState | undefined;
     // Parsed once here; malformed capital is refused in order, after the crisis outcome check.
     try {
@@ -46502,10 +46493,10 @@ export const updatePoliticalCapital = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isPoliticalCapitalStateResult,
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
+      revisionKeyedUnboundRecords: [eventPath],
       step: (): CommandStepResult<PoliticalCapitalState> => {
     const writes = recordCommandWrites();
     if (!current) throw new Error('A political capital command passed its preconditions without its capital.');
-    if (event.exists) rejectLegacyEventReplay('political capital');
     if (data.action === 'gain' && crisis.get('capitalGranted') === true) {
       throw commandError(
         'failed-precondition',
