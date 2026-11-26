@@ -28,8 +28,10 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
     },
     changes: [
       'Consoles now keep titles, readouts and controls on screen when your phone uses very large text.',
+      'At very large text sizes, console headings, jump-drive labels and choice menus show whole words, and the jump-drive coordinate dials fit on the narrowest phones.',
       'A single-player demo left asleep through its Cycle 1 airspace window now settles when it wakes instead of getting stuck.',
       'A console that wakes after its airspace window closed now says so and waits for the next cycle instead of retrying in the background.',
+      'If a console cannot hand off to the next phase after several tries, it now stops and says to reload or wait for the next cycle, instead of retrying silently. Connection and airspace notices now stack instead of covering each other.',
       'Same-table trade keeps showing that it is checking your held-token counts until they arrive, instead of briefly saying your baseline is not recorded.',
       'Small-craft operations now show the specific instruction when an action is blocked, such as reconnecting first, instead of a generic error.',
       'The grievance, away-mission, small-craft Jump Drive and Endeavour research panels show plain-language guidance instead of raw error text when something unexpected fails.',
