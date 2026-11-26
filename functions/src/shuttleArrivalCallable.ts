@@ -7,7 +7,8 @@ import {
   shuttleMovementConflictDetails,
   shuttleMovementConflictForCurrentState,
 } from './shuttleMovementConflict';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import type { CommandFingerprint } from './commandIdempotency';
+import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import {
   ROLE_OWNED_CRAFT_CATALOG,
   shuttleDockingsAreParked,
@@ -18,12 +19,11 @@ import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { fleetGroupRecord } from './fleetGroups';
 import { isResourceShipId } from './resources';
 import { ROLE_IDS, recommendedRoleIds } from './roleConfiguration';
-import { admitActor, requireSignedInUid } from './actor';
+import { playerRecordMeets, requireSignedInUid } from './actor';
 import { parseShuttleControl } from './shuttleControl';
 import { parseShuttleArrivalVisitLog, completeShuttleArrival as applyShuttleArrival } from './shuttleArrival';
 import { parseShuttleTransitAuthority } from './shuttleTransit';
 import { turnPhaseState } from './turnZero';
-import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 import { ordinaryAirspaceClosureWindow } from './airspaceClosureTasks';
 
 type ShuttleArrivalReply = Readonly<{
@@ -111,32 +111,13 @@ function shuttleMovementConflictErrorForArrival(input: Readonly<{
     : commandError('failed-precondition', input.message, 'conflict');
 }
 
-function replayArrival(
-  receipt: DocumentSnapshot,
-  fingerprint: CommandFingerprint,
-  sessionId: string,
-  requestId: string,
-  transitRequestId: string,
-  shuttleId: string,
-  eventId: unknown,
-): ShuttleArrivalReply | null {
-  if (!receipt.exists) return null;
-  const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
-  if (disposition.kind === 'foreign-actor') {
-    throw new HttpsError('permission-denied', 'This shuttle arrival belongs to a different holder.');
-  }
-  if (disposition.kind === 'collision') {
-    throw commandError('failed-precondition', 'This shuttle arrival request id is bound to another command.', 'conflict');
-  }
-  const result = receipt.get('result');
-  if (!isShuttleArrivalReply(result, sessionId, requestId, transitRequestId, shuttleId)) {
-    throw commandError('failed-precondition', 'This shuttle arrival has no replayable result.', 'conflict');
-  }
-  if (typeof eventId !== 'string' || !/^shuttle-arrival-[\w-]{36}$/.test(eventId)) {
-    throw commandError('failed-precondition', 'This shuttle arrival has no replayable event.', 'conflict');
-  }
-  return result;
-}
+const CONNECTED_HOLDER_REFUSAL = 'Only a connected shuttle holder may complete arrival.';
+const ARRIVAL_DENIALS: Readonly<Partial<Record<AdmissionDenial, string>>> = {
+  'missing-player': CONNECTED_HOLDER_REFUSAL, 'kicked': CONNECTED_HOLDER_REFUSAL,
+  'disconnected': CONNECTED_HOLDER_REFUSAL, 'stale-presence': CONNECTED_HOLDER_REFUSAL,
+  'not-player-role': CONNECTED_HOLDER_REFUSAL,
+  'wolf-attack-hold': 'Shuttle arrival is locked during the unresolved Wolf attack.',
+};
 
 /** Complete one reached shuttle trip and publish only its docking/history result. */
 export function createCompleteShuttleArrivalCallable() {
@@ -172,186 +153,198 @@ export function createCompleteShuttleArrivalCallable() {
   const db = getFirestore();
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = db.doc(`sessions/${data.sessionId}/shuttleArrivalReceipts/${data.transitRequestId}`);
   const transitRef = db.doc(`sessions/${data.sessionId}/shuttleDepartures/${data.shuttleId}`);
   const transitChainRef = db.doc(`sessions/${data.sessionId}/shuttleTransitChains/${data.shuttleId}`);
-  const attackStateRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   const proposedEventId = `shuttle-arrival-${randomUUID()}`;
 
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, transitSnapshot, transitChainSnapshot, attackState] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(transitRef),
-      tx.get(transitChainRef), tx.get(attackStateRef),
+    const proposedEventRef = db.doc(`sessions/${data.sessionId}/events/${proposedEventId}`);
+    const [session, actor, transitSnapshot, transitChainSnapshot, proposedEvent] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(transitRef), tx.get(transitChainRef), tx.get(proposedEventRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const now = Date.now();
-    if (!admitActor(['active-player', 'player-role', 'not-escaping'], { uid, player: actor, now: new Date(now) }).admitted) {
-      throw new HttpsError('permission-denied', 'Only a connected shuttle holder may complete arrival.');
-    }
-    const eventId = receipt.exists ? receipt.get('eventId') : proposedEventId;
-    if (typeof eventId !== 'string' || !/^shuttle-arrival-[\w-]{36}$/.test(eventId)) {
-      throw commandError('failed-precondition', 'This shuttle arrival has no replayable event.', 'conflict');
-    }
-    const eventRef = db.doc(`sessions/${data.sessionId}/events/${eventId}`);
-    const eventSnapshot = await tx.get(eventRef);
-    const replay = replayArrival(
-      receipt, fingerprint, data.sessionId, requestId, data.transitRequestId, data.shuttleId, eventId,
-    );
-    if (replay) {
-      const replayAuthority = transitSnapshot.exists
-        ? parseShuttleTransitAuthority(
-          transitSnapshot.data(), transitChainSnapshot.exists ? transitChainSnapshot.data() : undefined,
-          data.shuttleId,
-        )
-        : null;
-      if ((transitSnapshot.exists || transitChainSnapshot.exists) &&
-          (!replayAuthority || replayAuthority.transit.transitRequestId !== data.transitRequestId ||
-            replayAuthority.transit.revision !== replay.transitRevision)) {
-        throw commandError('failed-precondition', 'The shuttle arrival chain is unavailable or stale.', 'conflict');
-      }
-      if (!eventSnapshot.exists || !isSafeArrivalEvent(eventSnapshot.data(), data.sessionId, requestId, data.shuttleId)) {
-        throw commandError('failed-precondition', 'The shuttle arrival event is unavailable or unsafe.', 'conflict');
-      }
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (eventSnapshot.exists) {
-      throw commandError('failed-precondition', 'The shuttle arrival event already exists without its receipt.', 'conflict');
-    }
-    if (session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Shuttle arrival is unavailable outside active gameplay.', 'invalid-phase');
-    }
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError('failed-precondition', 'Shuttle arrival is locked during the unresolved Wolf attack.', 'invalid-phase');
-    }
-    const authority = transitSnapshot.exists
+    const authorityOf = () => (transitSnapshot.exists
       ? parseShuttleTransitAuthority(
         transitSnapshot.data(), transitChainSnapshot.exists ? transitChainSnapshot.data() : undefined,
         data.shuttleId,
       )
-      : null;
-    const transit = authority?.transit;
+      : null);
     const actorGroupId = actor.get('fleetGroupId');
-    if (!transit || transit.transitRequestId !== data.transitRequestId) {
-      throw shuttleMovementConflictErrorForArrival({
-        message: 'The shuttle transit is no longer available.',
-        sessionId: data.sessionId,
-        shuttleId: data.shuttleId,
-        actorFleetGroupId: actorGroupId,
-        dockings: session.get('shuttleDockings'),
-        movement: transitSnapshot.exists ? transitSnapshot.data() : undefined,
-        transitChain: transitChainSnapshot.exists ? transitChainSnapshot.data() : undefined,
-      });
-    }
-    if (data.shuttleId === 'snn-press-shuttle' && session.get('pressEnabled') === false) {
-      throw new HttpsError('permission-denied', 'The SNN Press station is disabled.');
-    }
-    if (typeof actorGroupId !== 'string' || actorGroupId !== transit.fleetGroupId) {
-      throw new HttpsError('permission-denied', 'The shuttle holder no longer belongs to the transit fleet group.');
-    }
-    const [groupSnapshot] = await Promise.all([
-      tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${transit.fleetGroupId}`)),
-    ]);
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const roles = activeRoleIds(session);
-    const activeVesselIds = session.get('activeVesselIds');
-    const rawDockings = session.get('shuttleDockings');
+    const groupSnapshot = typeof actorGroupId === 'string' && actorGroupId.length > 0
+      ? await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${actorGroupId}`))
+      : undefined;
     const controls = parseShuttleControl(session.get('shuttleControl'));
-    const phase = turnPhaseState(session.get('turnPhase'));
-    const currentCycle = session.get('currentTurn');
-    if (!group || group.id !== transit.fleetGroupId || !roles ||
-        !Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        new Set(activeVesselIds).size !== activeVesselIds.length ||
-        group.vesselIds.some((shipId) => !activeVesselIds.includes(shipId)) ||
-        !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds as string[]) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(roles, rawDockings as { shuttleId: string; shipId: string }[]) ||
-        !controls?.[data.shuttleId] || !phase || !Number.isSafeInteger(currentCycle) ||
-        currentCycle !== phase.turn || (currentCycle as number) < transit.cycle) {
-      throw commandError('failed-precondition', 'The authoritative shuttle arrival state is unavailable.', 'conflict');
-    }
-    if (ordinaryAirspaceClosureWindow(phase) && phase.timerPause === undefined &&
-        now >= Date.parse(phase.openAirspaceEndsAt)) {
-      throw commandError(
-        'failed-precondition',
-        'The ordinary airspace deadline has passed. Wait for the live shuttle parking update.',
-        'invalid-phase',
-      );
-    }
-    const dockings = rawDockings as { shuttleId: string; shipId: string; dockedAt: string }[];
-    const visitLog = parseShuttleArrivalVisitLog(session.get('shuttleVisitLog'), dockings, activeVesselIds as string[]);
-    if (!visitLog) {
-      throw commandError('failed-precondition', 'The shuttle visit history is malformed.', 'conflict');
-    }
-    let arrival: ReturnType<typeof applyShuttleArrival>;
-    try {
-      arrival = applyShuttleArrival({
-        actorUid: uid,
-        expectedTransitRequestId: data.transitRequestId,
-        expectedControlRevision: data.expectedControlRevision,
-        currentCycle: currentCycle as number,
-        transit,
-        control: controls[data.shuttleId]!,
-        group,
-        activeRoleIds: roles,
-        activeVesselIds: activeVesselIds as string[],
-        dockings,
-        visitLog,
-        now,
-      });
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Shuttle arrival was rejected.',
-        'conflict',
-      );
-    }
-    const reply: ShuttleArrivalReply = {
-      status: 'arrived',
-      sessionId: data.sessionId,
-      requestId,
-      transitRequestId: data.transitRequestId,
-      shuttleId: data.shuttleId,
-      hostShipId: arrival.result.hostShipId,
-      arrivedAt: arrival.result.arrivedAt,
-      transitRevision: arrival.result.transitRevision,
-    };
-    const event = buildPrivacySafeEventRecord({
-      type: 'shuttle-arrival',
-      envelope: {
-        sessionId: data.sessionId,
-        actorUid: uid,
-        actorRoleId: null,
-        turn: currentCycle,
-        phase: 'active',
-        requestId,
-        revision: arrival.result.transitRevision + 1,
-        serverTime: arrival.result.arrivedAt,
-        visibility: EventVisibility.Member,
+    const { outcome, reply } = await runCommandReceipt<ShuttleArrivalReply>(tx, db, {
+      admission: {
+        action: 'completeShuttleArrival',
+        actor: { uid, player: actor, now: new Date(now) },
+        denialWording: ARRIVAL_DENIALS,
+        // As before, an escaping holder hears the connected-holder refusal.
+        authorize: () => {
+          if (!playerRecordMeets(['not-escaping'], actor, new Date(now))) {
+            throw new HttpsError('permission-denied', CONNECTED_HOLDER_REFUSAL);
+          }
+        },
+        preconditions: () => {
+          if (proposedEvent.exists) {
+            throw commandError('failed-precondition', 'The shuttle arrival event already exists without its receipt.', 'conflict');
+          }
+          if (session.get('phase') !== 'active') {
+            throw commandError('failed-precondition', 'Shuttle arrival is unavailable outside active gameplay.', 'invalid-phase');
+          }
+          const transit = authorityOf()?.transit;
+          if (!transit || transit.transitRequestId !== data.transitRequestId) {
+            throw shuttleMovementConflictErrorForArrival({
+              message: 'The shuttle transit is no longer available.',
+              sessionId: data.sessionId,
+              shuttleId: data.shuttleId,
+              actorFleetGroupId: actorGroupId,
+              dockings: session.get('shuttleDockings'),
+              movement: transitSnapshot.exists ? transitSnapshot.data() : undefined,
+              transitChain: transitChainSnapshot.exists ? transitChainSnapshot.data() : undefined,
+            });
+          }
+          if (data.shuttleId === 'snn-press-shuttle' && session.get('pressEnabled') === false) {
+            throw new HttpsError('permission-denied', 'The SNN Press station is disabled.');
+          }
+          if (typeof actorGroupId !== 'string' || actorGroupId !== transit.fleetGroupId) {
+            throw new HttpsError('permission-denied', 'The shuttle holder no longer belongs to the transit fleet group.');
+          }
+        },
+        revision: {
+          current: controls?.[data.shuttleId]?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition',
+              'The shuttle arrival authority changed; refresh before completing arrival.', 'conflict');
+          },
+        },
       },
-      payload: {
-        shuttleId: data.shuttleId,
-        holderUid: uid,
-        fleetGroupId: group.id,
-        originShipId: transit.originShipId,
-        destinationShipId: transit.destinationShipId,
-      },
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.update(sessionRef, {
-      shuttleDockings: arrival.dockings,
-      shuttleVisitLog: arrival.visitLog,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.delete(transitRef);
-    tx.delete(transitChainRef);
-    tx.create(eventRef, event);
-    tx.create(receiptRef, {
       fingerprint,
-      result: reply,
-      eventId,
+      label: 'shuttle arrival',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ShuttleArrivalReply =>
+        isShuttleArrivalReply(value, data.sessionId, requestId, data.transitRequestId, data.shuttleId),
+      receiptPath: `sessions/${data.sessionId}/shuttleArrivalReceipts/${data.transitRequestId}`,
+      receiptWrite: 'create',
+      receiptFields: {
+        record: () => ({ eventId: proposedEventId }),
+        replay: async (stored, replay) => {
+          const eventId = stored.get('eventId');
+          if (typeof eventId !== 'string' || !/^shuttle-arrival-[\w-]{36}$/.test(eventId)) {
+            throw commandError('failed-precondition', 'This shuttle arrival has no replayable event.', 'conflict');
+          }
+          const eventSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/events/${eventId}`));
+          const replayAuthority = authorityOf();
+          if ((transitSnapshot.exists || transitChainSnapshot.exists) &&
+              (!replayAuthority || replayAuthority.transit.transitRequestId !== data.transitRequestId ||
+                replayAuthority.transit.revision !== replay.transitRevision)) {
+            throw commandError('failed-precondition', 'The shuttle arrival chain is unavailable or stale.', 'conflict');
+          }
+          if (!eventSnapshot.exists || !isSafeArrivalEvent(eventSnapshot.data(), data.sessionId, requestId, data.shuttleId)) {
+            throw commandError('failed-precondition', 'The shuttle arrival event is unavailable or unsafe.', 'conflict');
+          }
+        },
+      },
+      step: (): CommandStepResult<ShuttleArrivalReply> => {
+        const transit = authorityOf()!.transit;
+        const group = groupSnapshot?.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+        const roles = activeRoleIds(session);
+        const activeVesselIds = session.get('activeVesselIds');
+        const rawDockings = session.get('shuttleDockings');
+        const phase = turnPhaseState(session.get('turnPhase'));
+        const currentCycle = session.get('currentTurn');
+        if (!group || group.id !== transit.fleetGroupId || !roles ||
+            !Array.isArray(activeVesselIds) || activeVesselIds.length === 0 ||
+            activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+            new Set(activeVesselIds).size !== activeVesselIds.length ||
+            group.vesselIds.some((shipId) => !activeVesselIds.includes(shipId)) ||
+            !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds as string[]) ||
+            !shuttleDockingsMatchActiveRoleOwnedSubset(roles, rawDockings as { shuttleId: string; shipId: string }[]) ||
+            !controls?.[data.shuttleId] || !phase || !Number.isSafeInteger(currentCycle) ||
+            currentCycle !== phase.turn || (currentCycle as number) < transit.cycle) {
+          throw commandError('failed-precondition', 'The authoritative shuttle arrival state is unavailable.', 'conflict');
+        }
+        if (ordinaryAirspaceClosureWindow(phase) && phase.timerPause === undefined &&
+            now >= Date.parse(phase.openAirspaceEndsAt)) {
+          throw commandError(
+            'failed-precondition',
+            'The ordinary airspace deadline has passed. Wait for the live shuttle parking update.',
+            'invalid-phase',
+          );
+        }
+        const dockings = rawDockings as { shuttleId: string; shipId: string; dockedAt: string }[];
+        const visitLog = parseShuttleArrivalVisitLog(session.get('shuttleVisitLog'), dockings, activeVesselIds as string[]);
+        if (!visitLog) {
+          throw commandError('failed-precondition', 'The shuttle visit history is malformed.', 'conflict');
+        }
+        let arrival: ReturnType<typeof applyShuttleArrival>;
+        try {
+          arrival = applyShuttleArrival({
+            actorUid: uid,
+            expectedTransitRequestId: data.transitRequestId,
+            expectedControlRevision: data.expectedControlRevision,
+            currentCycle: currentCycle as number,
+            transit,
+            control: controls[data.shuttleId]!,
+            group,
+            activeRoleIds: roles,
+            activeVesselIds: activeVesselIds as string[],
+            dockings,
+            visitLog,
+            now,
+          });
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'Shuttle arrival was rejected.',
+            'conflict',
+          );
+        }
+        const arrived: ShuttleArrivalReply = {
+          status: 'arrived',
+          sessionId: data.sessionId,
+          requestId,
+          transitRequestId: data.transitRequestId,
+          shuttleId: data.shuttleId,
+          hostShipId: arrival.result.hostShipId,
+          arrivedAt: arrival.result.arrivedAt,
+          transitRevision: arrival.result.transitRevision,
+        };
+        const event = buildPrivacySafeEventRecord({
+          type: 'shuttle-arrival',
+          envelope: {
+            sessionId: data.sessionId,
+            actorUid: uid,
+            actorRoleId: null,
+            turn: currentCycle,
+            phase: 'active',
+            requestId,
+            revision: arrival.result.transitRevision + 1,
+            serverTime: arrival.result.arrivedAt,
+            visibility: EventVisibility.Member,
+          },
+          payload: {
+            shuttleId: data.shuttleId,
+            holderUid: uid,
+            fleetGroupId: group.id,
+            originShipId: transit.originShipId,
+            destinationShipId: transit.destinationShipId,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.update(sessionRef, {
+          shuttleDockings: arrival.dockings,
+          shuttleVisitLog: arrival.visitLog,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.delete(transitRef);
+        tx.delete(transitChainRef);
+        tx.create(proposedEventRef, event);
+        return { kind: 'commit', reply: arrived, writes: [] };
+      },
     });
-    return reply;
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
   });
   });
 }

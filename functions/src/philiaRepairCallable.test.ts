@@ -425,3 +425,14 @@ it('writes no facilitator receipt detail for a denied actor', async () => {
   await expect(repairConsolesFromPhilia.run(request(command, 'stranger'))).rejects.toMatchObject({ code: expect.any(String) });
   expect([...mock.documents.keys()].some((path) => path.includes('/actionAuditDetails/'))).toBe(false);
 });
+
+it('refuses an escaping caller off the Engineer console with the console refusal, as before', async () => {
+  put('sessions/s1/players/escaper', {
+    role: 'player', connected: true, assignedRoleId: 'dione-captain', activeConsoleRoleId: null, fleetGroupId: 'fleet-1',
+    escapeState: { status: 'pending', shipId: 'dione', destructionEventId: 'damage-destroyed-dione', revision: 8 },
+  });
+  await expect(repairConsolesFromPhilia.run(request({ ...command, requestId: 'escaping-off-console' }, 'escaper')))
+    .rejects.toMatchObject({ code: 'permission-denied', message: 'The active Dione Engineer console is required.' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});

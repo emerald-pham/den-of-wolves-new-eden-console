@@ -416,7 +416,8 @@ describe('private security-denial telemetry', () => {
 
     expect(securityDenials()).toEqual([{
       type: 'security-denial', schemaVersion: 1, callableName: 'rollDice',
-      code: 'permission-denied', category: 'authorization', authState: 'present', appCheck: 'absent',
+      code: 'permission-denied', category: 'authorization', commandError: 'unauthorized',
+      authState: 'present', appCheck: 'absent',
       actorHash: expect.stringMatching(HASH), sessionHash: expect.stringMatching(HASH),
       requestHash: expect.stringMatching(HASH),
     }]);

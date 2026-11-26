@@ -65,6 +65,12 @@ export type ActionAdmissionDeclaration = Readonly<{
   trigger?: 'document-write' | 'task-queue' | 'schedule';
   /** A disagreement with same-kind actions, left for a rules decision. */
   openQuestion?: string;
+  /**
+   * Why this action keeps its own receipt path instead of the command-receipt
+   * module (#482). Only a reviewed exception may; every other receipt-writing
+   * action runs through the module.
+   */
+  ownReceipt?: string;
 }>;
 
 export const ACTION_ADMISSION = {
@@ -195,7 +201,7 @@ export const ACTION_ADMISSION = {
       'requireUsableShip for Quellon or the host, so a mutinous ship does not block allocation.',
   },
   applyAegisCommandAndControl: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires a declared attack in its targeting step after Commander ' +
       'rerolls are finished or no Commander is assigned.' },
     revision: 'required',
@@ -203,6 +209,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Console: active AEGIS Executive Officer console bound to the caller\'s seat, ' +
       'current fleet-group berth aboard aegis; pending replacement refused; aegis usable; Command ' +
       'and Control charged and undamaged; once per attack.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   applyCommissarPurge: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -355,7 +363,10 @@ export const ACTION_ADMISSION = {
       'airspace-closed timer ends and while the timer is not paused; idempotent once lifted.',
   },
   beginShuttleTransit: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is checked by the domain step of a new command, with
+    // the failed-precondition conflict it always gave; a former holder still
+    // reads back a command they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
@@ -461,7 +472,7 @@ export const ACTION_ADMISSION = {
       'current cycle and hold pausedAt must match.',
   },
   commitAegisEnrichedWarheadChoice: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires a declared current-turn Wolf attack at its targeting step ' +
       'with locked, restricted and unpaused airspace (an attack-start purchase), so it runs only ' +
       'during an attack.' },
@@ -470,6 +481,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Active AEGIS Executive Officer console bound to the caller\'s assigned role or seat ' +
       'and a current fleet-group berth aboard AEGIS; pending replacement refused; AEGIS must not be ' +
       'in mutiny; expectedTurn must also match; no GM path.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   commitAwayMissionLifecycleCommand: {
     actor: [['active-player'], ['active-player', 'verified-facilitator']],
@@ -488,7 +501,9 @@ export const ACTION_ADMISSION = {
       'participant; neither refuses an escaping player.',
   },
   commitPdfFighterAceCombat: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // An escaping Ace still reads back an earlier action; a new one is refused
+    // by the unique-current-Ace check in the step, as before.
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires a declared Wolf attack with airspace locked, the matching ' +
       'attackId, the selected open range not yet locked, and an unused Ace action.' },
     revision: 'required',
@@ -613,7 +628,8 @@ export const ACTION_ADMISSION = {
       'source host in its current fleet group.',
   },
   completeShuttleArrival: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The holder is checked by a new arrival's domain step, as before.
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
@@ -623,6 +639,8 @@ export const ACTION_ADMISSION = {
     openQuestion: 'completeShuttleArrival does not refuse a pending replacement ' +
       '(replacementStatus), while requestShuttleDeparture, beginShuttleTransit and ' +
       'retargetShuttleTransit do through requirePlayerShipActionAuthority.',
+    handlerAuthorization: 'Before the receipt, as before: an escaping player hears the ' +
+      'connected-holder refusal (permission-denied).',
   },
   configurePresidentialElection: {
     actor: [['active-player', 'verified-facilitator']],
@@ -686,6 +704,9 @@ export const ACTION_ADMISSION = {
     revisionFields: [],
     callSite: 'Refused when the caller already holds an active membership in another session; the ' +
       'caller becomes the new session\'s GM.',
+    ownReceipt: 'It has no session until it commits: its only receipt is its own ' +
+      'sessionCreationRequests record, and a code collision retries across transactions, so a shared ' +
+      'session receipt would add a document older releases never wrote.',
   },
   createWolfAmnestyOffer: {
     actor: [['active-player', 'player-role']],
@@ -824,7 +845,10 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: 'The first path admits only the session owner (ownerUid).',
   },
   evacuateShuttleSurvivorsCommand: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is checked by the domain step of a new command, with
+    // the failed-precondition conflict it always gave; a former holder still
+    // reads back a command they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedEvacuationRevision'],
@@ -1149,7 +1173,7 @@ export const ACTION_ADMISSION = {
       'requirePlayerShipActionAuthority.',
   },
   grantPdfFighterAcePermission: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires a declared Wolf attack with airspace locked, the matching ' +
       'attackId and an open, unlocked range in the current Team Phase.' },
     revision: 'required',
@@ -1157,6 +1181,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Console is the P.D.F. Colonel or AEGIS Wing Commander for the chosen source, ' +
       'aboard the source host ship and in the same fleet group as the unique current Fighter Ace; ' +
       'pending replacement refused.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   investigateAsIntelligenceAgent: {
     actor: [['active-player', 'player-role']],
@@ -1244,16 +1270,18 @@ export const ACTION_ADMISSION = {
     callSite: 'Cannot kick own uid; target must be an active player record whose role is not gm.',
   },
   launchAegisFighterWing: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires the current declared attack at its targeting step with ' +
       'restricted, unpaused airspace; the launch exists only inside an attack.' },
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedWingRevision'],
     callSite: 'Active AEGIS Wing Commander console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   launchDioneMaliades: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires the declared attack at its targeting step with restricted ' +
       'airspace; the launch exists only inside an attack.' },
     revision: 'required',
@@ -1263,9 +1291,11 @@ export const ACTION_ADMISSION = {
     openQuestion: 'Berth and custody are not checked here, but passWolfFighterLaunchChoice for ' +
       'Maliades requires a berth aboard Dione (requireWolfFighterLaunchCurrentBerth) and ' +
       'commitWolfEscortRangeActionChoice requires berth plus Maliades custody.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   launchPdfEscortWing: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires the declared attack at its targeting step with restricted ' +
       'airspace; the launch exists only inside an attack.' },
     revision: 'required',
@@ -1275,6 +1305,8 @@ export const ACTION_ADMISSION = {
       'check; no GM path.',
     openQuestion: 'launchPdfEscortWing checks no berth, but passWolfFighterLaunchChoice for the ' +
       'same source requires a berth aboard Refinery 124.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   listGmInstances: {
     actor: [['active-player']],
@@ -1361,7 +1393,7 @@ export const ACTION_ADMISSION = {
       'it retries early, reschedules a successor or drops as stale.',
   },
   passAegisCommandAndControl: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires a declared attack in its targeting step after Commander ' +
       'rerolls are finished or no Commander is assigned.' },
     revision: 'required',
@@ -1369,6 +1401,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Console: active AEGIS Executive Officer console bound to the caller\'s seat, ' +
       'current fleet-group berth aboard aegis; pending replacement refused; aegis usable; once per ' +
       'attack.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   passWolfFighterLaunchChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -1630,6 +1664,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Only the caller\'s own instance (instanceId must equal targetInstanceId); a caller ' +
       'whose instance is no longer live but who is still an active player may only replay its exact ' +
       'committed receipt.',
+    ownReceipt: 'Its original caller may replay its committed receipt after the released instance ' +
+      'stopped being live, which the module\'s actor check, run before any receipt, would refuse; that ' +
+      'check is never relaxed for one action.',
   },
   releaseRole: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1703,7 +1740,7 @@ export const ACTION_ADMISSION = {
       'group containing the docked host, live Coordination window; expectedCycle also compared.',
   },
   repairConsolesFromMacaw: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
@@ -1711,18 +1748,23 @@ export const ACTION_ADMISSION = {
       'host, live Coordination window; expectedCycle and expectedHostShipId also compared.',
     openQuestion: 'No explicit pursuit emergency window check, while Macaw permissioned ' +
       'dismantling calls requirePursuitEmergencyWindowAbsent.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   repairConsolesFromPhilia: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
     callSite: 'Active Dione Engineer console (activeConsoleRoleId plus bound assignment) holding ' +
       'Philia control, fleet group containing the docked host, live Coordination window; ' +
       'expectedCycle and expectedHostShipId also compared.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused.',
   },
   repairGorgoneionWithDrones: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The Captain is a replacement role with no console, so the handler checks it.
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRepairRevision', 'expectedDockingRevision', 'expectedCycle'],
@@ -1730,9 +1772,11 @@ export const ACTION_ADMISSION = {
       '\'gorgoneion-captain\', no pending replacementStatus, no seat or active console); Gorgoneion ' +
       'must be admitted, docked at the expected host and not in mutiny; live unpaused Coordination ' +
       'window only; no GM path.',
+    handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
+      'Captain refusal (permission-denied), then anyone but the current Gorgoneion Captain replacement.',
   },
   repairMaliades: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedControlRevision', 'expectedCycle'],
@@ -1744,9 +1788,12 @@ export const ACTION_ADMISSION = {
       'throwing (recorded as required). The Team Phase check does not refuse a timerPause, unlike ' +
       'other Team Phase actions here. Like repairConsolesFromAlly but unlike the drone repairs, it ' +
       'does not refuse a pending replacement.',
+    handlerAuthorization: 'Before the receipt, as before: an escaping player hears the Dione Engineer ' +
+      'console refusal (permission-denied).',
   },
   repairWarriorWithDrones: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The Captain is a replacement role with no console, so the handler checks it.
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRepairRevision', 'expectedDockingRevision', 'expectedCycle'],
@@ -1754,6 +1801,8 @@ export const ACTION_ADMISSION = {
       '\'warrior-captain\', no pending replacementStatus, no seat or active console); Warrior must be ' +
       'admitted, docked at the expected host and not in mutiny; live unpaused Coordination window ' +
       'only; no GM path.',
+    handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
+      'Captain refusal (permission-denied), then anyone but the current Warrior Captain replacement.',
   },
   replayTurnStartAnnouncement: {
     actor: [['active-player', 'verified-facilitator']],
@@ -1771,9 +1820,13 @@ export const ACTION_ADMISSION = {
       '(requireScoutEntitlement); craft entitlements also need activeConsoleRoleId equal to the ' +
       'craft owner role; anchor and receiving ships not in mutiny; Scouting action phase; no GM ' +
       'path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused.',
   },
   requestShuttleDeparture: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is checked by the domain step of a new command, with
+    // the failed-precondition conflict it always gave; a former holder still
+    // reads back a command they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
@@ -1922,7 +1975,9 @@ export const ACTION_ADMISSION = {
       'required); session not closed or retiring; no other active membership; rate limited.',
   },
   retargetShuttleTransit: {
-    actor: [['active-player', 'not-escaping', 'console-holder']],
+    // The holder is checked by a new retarget's domain step, as before; escape
+    // is refused only for a player, so it is the handler's.
+    actor: [['active-player']],
     wolfAttack: 'holds',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
@@ -1931,6 +1986,8 @@ export const ACTION_ADMISSION = {
       'only when role is player; open airspace; expectedCycle also compared.',
     openQuestion: 'retargetShuttleTransit does not require role player, while ' +
       'requestShuttleDeparture, beginShuttleTransit and completeShuttleArrival do.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement and, for role ' +
+      'player, an escape are refused, then the SNN Press shuttle while Press is disabled.',
   },
   revealAndroidProof: {
     actor: [['active-player', 'player-role']],
@@ -1980,7 +2037,9 @@ export const ACTION_ADMISSION = {
       'disposition; Quellon and host not in mutiny; Scouting action phase; no GM path.',
   },
   runHighwallMining: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The holder, dock and group are checked before the receipt by the handler,
+    // in their original order after a pending replacement and an escape.
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedControlRevision', 'expectedCycle'],
@@ -1990,6 +2049,9 @@ export const ACTION_ADMISSION = {
       'path.',
     openQuestion: 'No Wolf attack-state read; the lifted-airspace requirement may indirectly ' +
       'block mining during an attack because attack state keeps airspace restricted.',
+    handlerAuthorization: 'Before the receipt, as before: a pending replacement, an escape ' +
+      '(failed-precondition), then the Highwall configuration, holder (permission-denied), dock, fleet ' +
+      'group, fuel and mining state.',
   },
   runMaintenance: {
     actor: [
@@ -2395,7 +2457,8 @@ export const ACTION_ADMISSION = {
       'console-holder is not listed.',
   },
   transferBaseCapybaraCargo: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The Captain is a replacement role with no console, so the handler checks it.
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedDockingRevision', 'expectedCycle'],
@@ -2403,6 +2466,8 @@ export const ACTION_ADMISSION = {
       '(replacementRoleId \'capybara-small-captain\', no pending replacementStatus, no seat or active ' +
       'console); base-capybara vessel mode, small ship admitted, docked at the expected host and ' +
       'not in mutiny; live unpaused Coordination window only; no GM path.',
+    handlerAuthorization: 'Before the receipt, as before: an escaping player, or anyone but the sole ' +
+      'current base Capybara Captain replacement, hears the Captain refusal (permission-denied).',
   },
   transferShuttleCargoCommand: {
     // The shuttle holder is a precondition of a new transfer only: a former
