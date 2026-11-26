@@ -25507,8 +25507,12 @@ export const declareWolfAttack = onCall<{
     ? await Promise.all([preflightThreatRefs.schedule.get(), preflightThreatRefs.pressure.get()])
     : [undefined, undefined];
   // A declaration another request committed after the rate limit still replays.
-  const preflightReplay = await replayCommandReceipt(plainReads, db,
-    declarationCommand(preflightPlayer, preflightInstance));
+  // Its legacy unbound records are refused here, once the rate limit is spent,
+  // so no targeting dice are drawn for a request the transaction would refuse.
+  const preflightReplay = await replayCommandReceipt(plainReads, db, {
+    ...declarationCommand(preflightPlayer, preflightInstance),
+    unboundRecords: [eventRef.path, auditRef.path],
+  });
   if (preflightReplay) return preflightReplay.reply;
   const declaredAt = new Date().toISOString();
   const preflight = validateWolfAttackDeclaration(
