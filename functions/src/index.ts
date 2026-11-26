@@ -13312,78 +13312,90 @@ export const attestVipHostVisit = onCall<{
   const visitRef = db.doc(`sessions/${sessionId}/vipHostVisits/${expectedCycle}`);
   const grantRef = db.doc(`sessions/${sessionId}/vipHostMaintenanceGrants/${shipId}/cycles/${expectedCycle}`);
   const benefitRef = db.doc(`sessions/${sessionId}/vipHostMaintenanceBenefits/${shipId}/cycles/${expectedCycle}`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/vipHostVisitAudits/${requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'attest-vip-host-visit', sessionId, requestId, actorUid: uid, instanceId,
     expectedRevision: 0, payload: { expectedCycle, shipId },
   };
   return db.runTransaction(async (tx): Promise<VipHostVisitResult> => {
-    const [authority, visit, existingGrant, receipt, audit, players] = await Promise.all([
-      requireFacilitatorInstance(tx, sessionId, uid, instanceId), tx.get(visitRef), tx.get(grantRef),
-      tx.get(receiptRef), tx.get(auditRef), tx.get(playersRef),
+    const [authority, visit, existingGrant, audit, players] = await Promise.all([
+      readFacilitatorActor(tx, sessionId, uid, instanceId), tx.get(visitRef), tx.get(grantRef),
+      tx.get(auditRef), tx.get(playersRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is VipHostVisitResult => isVipHostVisitResult(value, sessionId), 'VIP Host visit');
-    if (replay) return { ...replay, status: 'replayed' };
-    await rejectForeignLegacyM1Command(tx, sessionId, requestId, 'VIP Host visit', []);
-    if (audit.exists) rejectLegacyEventReplay('VIP Host visit');
-    const session = authority.session;
-    const currentTurn = sessionTurn(session.get('currentTurn'));
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (session.get('phase') !== 'active' || currentTurn !== expectedCycle ||
-        !phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted' ||
-        phase.timerPause !== undefined || !Number.isFinite(Date.parse(phase.teamPhaseEndsAt)) ||
-        Date.now() >= Date.parse(phase.teamPhaseEndsAt)) {
-      throw commandError('failed-precondition', 'The VIP Host visit must be recorded during this cycle’s Team Phase.', 'invalid-phase');
-    }
-    const activeVessels = session.get('activeVesselIds');
-    if (!Array.isArray(activeVessels) || !activeVessels.includes(shipId) ||
-        shipId === 'capybara' && session.get('capybaraEnabled') === false) {
-      throw commandError('failed-precondition', 'The visited ship is not active in this session.', 'conflict');
-    }
-    const hosts = players.docs.filter((player) => isActivePlayer(player) && player.get('role') === 'player' &&
-      player.get('replacementRoleId') === 'vip-host' && player.get('replacementStatus') == null &&
-      player.get('activeConsoleRoleId') === null);
-    if (hosts.length !== 1 || hosts[0]!.id === uid) {
-      throw commandError('failed-precondition', 'A single active VIP Host must be present for the GM attestation.', 'conflict');
-    }
-    if (visit.exists || existingGrant.exists) {
-      throw commandError('failed-precondition', 'The VIP Host has already used this cycle’s Team Time visit.', 'conflict');
-    }
-    let nextGrant: ReturnType<typeof createHostedMaintenanceGrant>;
-    try {
-      nextGrant = createHostedMaintenanceGrant({
-        sessionId, cycle: currentTurn, hostUid: hosts[0]!.id, hostRoleId: 'vip-host',
-        hostShipId: 'dione', destinationShipId: shipId, destinationActive: true,
-        attestedByUid: uid, inTeamPhase: true,
-      });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The visit cannot be attested.', 'conflict');
-    }
-    const result: VipHostVisitResult = {
-      status: 'committed', type: 'vip-host-visit-attestation', sessionId, requestId,
-      shipId, cycle: currentTurn, revision: 1, benefitStatus: 'available',
-    };
-    tx.set(visitRef, {
-      type: 'vip-host-physical-visit', sessionId, cycle: currentTurn, hostUid: hosts[0]!.id,
-      hostRoleId: 'vip-host', hostShipId: 'dione', shipId, attestedByUid: uid,
-      instanceId, requestId, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(grantRef, { ...nextGrant, visitRequestId: requestId,
-      grantRequestId: requestId, updatedAt: FieldValue.serverTimestamp() });
-    // The member-readable projection intentionally omits Host and GM identities.
-    tx.set(benefitRef, {
-      type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: currentTurn,
-      status: 'available', revision: 1, requestId, updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'vip-host-visit-audit', sessionId, cycle: currentTurn, shipId,
-      hostUid: hosts[0]!.id, actorUid: uid, instanceId, requestId,
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'attestVipHostVisit',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('VIP Host visit');
+        },
+      },
+      fingerprint,
+      label: 'VIP Host visit',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is VipHostVisitResult => isVipHostVisitResult(value, sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<VipHostVisitResult> => {
+    const checkedAt = new Date();
+        const session = authority.session;
+        const currentTurn = sessionTurn(session.get('currentTurn'));
+        const phase = turnPhaseState(session.get('turnPhase'));
+        if (session.get('phase') !== 'active' || currentTurn !== expectedCycle ||
+            !phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted' ||
+            phase.timerPause !== undefined || !Number.isFinite(Date.parse(phase.teamPhaseEndsAt)) ||
+            Date.now() >= Date.parse(phase.teamPhaseEndsAt)) {
+          throw commandError('failed-precondition', 'The VIP Host visit must be recorded during this cycle’s Team Phase.', 'invalid-phase');
+        }
+        const activeVessels = session.get('activeVesselIds');
+        if (!Array.isArray(activeVessels) || !activeVessels.includes(shipId) ||
+            shipId === 'capybara' && session.get('capybaraEnabled') === false) {
+          throw commandError('failed-precondition', 'The visited ship is not active in this session.', 'conflict');
+        }
+        const hosts = players.docs.filter((player) => playerRecordMeets(['active-player', 'player-role'], player, checkedAt) &&
+          player.get('replacementRoleId') === 'vip-host' && player.get('replacementStatus') == null &&
+          player.get('activeConsoleRoleId') === null);
+        if (hosts.length !== 1 || hosts[0]!.id === uid) {
+          throw commandError('failed-precondition', 'A single active VIP Host must be present for the GM attestation.', 'conflict');
+        }
+        if (visit.exists || existingGrant.exists) {
+          throw commandError('failed-precondition', 'The VIP Host has already used this cycle’s Team Time visit.', 'conflict');
+        }
+        let nextGrant: ReturnType<typeof createHostedMaintenanceGrant>;
+        try {
+          nextGrant = createHostedMaintenanceGrant({
+            sessionId, cycle: currentTurn, hostUid: hosts[0]!.id, hostRoleId: 'vip-host',
+            hostShipId: 'dione', destinationShipId: shipId, destinationActive: true,
+            attestedByUid: uid, inTeamPhase: true,
+          });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The visit cannot be attested.', 'conflict');
+        }
+        const result: VipHostVisitResult = {
+          status: 'committed', type: 'vip-host-visit-attestation', sessionId, requestId,
+          shipId, cycle: currentTurn, revision: 1, benefitStatus: 'available',
+        };
+        tx.set(visitRef, {
+          type: 'vip-host-physical-visit', sessionId, cycle: currentTurn, hostUid: hosts[0]!.id,
+          hostRoleId: 'vip-host', hostShipId: 'dione', shipId, attestedByUid: uid,
+          instanceId, requestId, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(grantRef, { ...nextGrant, visitRequestId: requestId,
+          grantRequestId: requestId, updatedAt: FieldValue.serverTimestamp() });
+        // The member-readable projection intentionally omits Host and GM identities.
+        tx.set(benefitRef, {
+          type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: currentTurn,
+          status: 'available', revision: 1, requestId, updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          type: 'vip-host-visit-audit', sessionId, cycle: currentTurn, shipId,
+          hostUid: hosts[0]!.id, actorUid: uid, instanceId, requestId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' } : reply;
   });
 });
 
