@@ -69,10 +69,18 @@ function classifyCounterReplay(reply: CounterReply): CommandReplayAudit {
   return { kind: 'unaudited' };
 }
 
-/** The first declared action whose row says its handler authorizes more than its actor paths express. */
+/**
+ * The first declared action whose row says its handler authorizes more than
+ * its actor paths express, and which the default caller, a seated player
+ * holding the console, can reach.
+ */
 function actionWithHandlerAuthorization(): DeclaredActionName {
   const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
-  const found = names.find((name) => 'handlerAuthorization' in ACTION_ADMISSION[name]);
+  const found = names.find((name) => {
+    const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
+    return row.handlerAuthorization !== undefined &&
+      row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
+  });
   if (!found) throw new Error('No declared action records authorization its actor paths cannot express.');
   return found;
 }
@@ -190,7 +198,9 @@ type Advance = Readonly<{
   preconditions?: () => void;
   /** Authorization the action's row cannot express, run before the receipt. */
   authorize?: () => void;
-  /** An action that keeps only its own domain records and writes no standardized audit. */
+  /** The action's own replay rule, when it differs from the toy action's. */
+  classifyReplay?: (reply: CounterReply) => CommandReplayAudit;
+  /** An action that writes no standardized audit. */
   unaudited?: boolean;
 }>;
 
@@ -241,7 +251,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         createdAt: h.serverTimestamp(),
         isReply: isCounterReply,
         ...(options.unaudited ? {} : {
-          audit: { action: 'fighter-construction', classifyReplay: classifyCounterReplay },
+          audit: { action: 'fighter-construction', classifyReplay: options.classifyReplay ?? classifyCounterReplay },
         }),
         ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
         step: async (): Promise<CommandStepResult<CounterReply>> => {
@@ -254,16 +264,16 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           // The module owns the declared revision rule; the step never compares it.
           if (counter >= LIMIT) return { kind: 'no-op', reply: { ...base, status: 'unchanged', counter, revision } };
           const reply: CounterReply = { ...base, status: 'committed', counter: counter + 1, revision: revision + 1 };
+          const writes = [{ kind: 'update', reference: sessionRef, fields: { counter: counter + 1, revision: revision + 1 } }] as const;
+          if (options.unaudited) return { kind: 'commit', reply, writes };
           return {
             kind: 'commit',
             reply,
-            writes: [{ kind: 'update', reference: sessionRef, fields: { counter: counter + 1, revision: revision + 1 } }],
-            ...(options.unaudited ? {} : {
-              audit: {
-                revision: revision + 1, actorRoleId: 'wing-commander', phase: 'active',
-                detail: { choice: command.payload, result: reply },
-              },
-            }),
+            writes,
+            audit: {
+              revision: revision + 1, actorRoleId: 'wing-commander', phase: 'active',
+              detail: { choice: command.payload, result: reply },
+            },
           };
         },
         });
@@ -386,6 +396,44 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(await h.read(paths().detail)).toBeUndefined();
     });
 
+    it('a committed reply whose audit is never backfilled confirms an existing audit and leaves a missing one absent', async () => {
+      // An action whose receipts cannot prove their original attribution, or
+      // whose legacy receipts are ambiguous, validates an audit but never invents one.
+      const unbackfilled = (reply: CounterReply): CommandReplayAudit => reply.status === 'committed'
+        ? { kind: 'committed-if-audited', revision: reply.revision, actorRoleId: reply.actorRoleId, phase: reply.phase }
+        : classifyCounterReplay(reply);
+      await advance();
+      const audit = await h.read(paths().audit);
+      await expect(advance({ classifyReplay: unbackfilled })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().audit)).toEqual(audit);
+
+      await h.seed(paths().audit, { ...audit, revision: 7 });
+      await expect(advance({ classifyReplay: unbackfilled })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+
+      await h.remove(paths().audit);
+      await expect(advance({ classifyReplay: unbackfilled })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    it('an action with no standardized audit commits and replays its receipt without reading or writing an audit', async () => {
+      // Audit coverage for an action that has none is not this module's to add.
+      const foreign = { action: 'ship-damage', requestId: REQUEST };
+      await h.seed(paths().audit, foreign);
+
+      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
+      expect(await h.read(paths().detail)).toBeUndefined();
+
+      stepRuns = 0;
+      await h.remove(paths().audit);
+      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
     it('a request id already bound to a foreign legacy command fails closed unless the action allows it', async () => {
       await h.seed(paths().legacy, { requestId: REQUEST });
 
@@ -415,31 +463,6 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       });
     });
 
-    // #480: actions that keep only their own domain records run the same envelope without a standardized audit.
-    it('an action with no standardized audit commits its writes and receipt without one, and replays without one', async () => {
-      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
-      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
-      expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
-      expect(await h.read(paths().audit)).toBeUndefined();
-      expect(await h.read(paths().detail)).toBeUndefined();
-
-      stepRuns = 0;
-      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
-      expect(stepRuns).toBe(0);
-      expect(await h.read(paths().audit)).toBeUndefined();
-    });
-
-    // Such an action never read the standardized audit before the module, and
-    // many of its callable fixtures answer every unknown path as an existing
-    // document, so the module leaves that record alone for it.
-    it('an action with no standardized audit neither checks nor writes one under its request id', async () => {
-      await h.seed(paths().audit, { action: 'fighter-construction', requestId: REQUEST });
-
-      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
-      await expect(advance({ unaudited: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
-      expect(await h.read(paths().audit)).toEqual({ action: 'fighter-construction', requestId: REQUEST });
-    });
-
     // #480: an older client may still send a command with no request id; it gets
     // the same admission, hold and revision rule, and no receipt or audit.
     function advanceWithoutReceipt(options: Pick<Advance, 'actor' | 'expectedRevision' | 'action'> = {}) {
@@ -449,7 +472,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         const counter = current.get('counter') as number;
         const revision = current.get('revision') as number;
         const base = { requestId: REQUEST, actorRoleId: 'wing-commander', phase: 'active' } as const;
-        return runCommandWithoutReceipt(tx, h.db, {
+        return runCommandWithoutReceipt<CounterReply>(tx, h.db, {
           admission: {
             action: options.action ?? actionWithPaths(CONSOLE_OR_FACILITATOR),
             actor: options.actor ?? caller(),

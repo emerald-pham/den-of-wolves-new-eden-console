@@ -90,7 +90,7 @@ export type CommandStepResult<R> =
     kind: 'commit';
     reply: R;
     writes: readonly CommandWrite[];
-    /** The standardized audit; present exactly when the action declares one. */
+    /** Required for an audited action; an action with no standardized audit omits it. */
     audit?: CommandAuditBinding & Readonly<{ detail?: ActionAuditDetail }>;
   }>
   /** The session moved on: store the stale reply, write no audit. */
@@ -101,11 +101,15 @@ export type CommandStepResult<R> =
 /**
  * How a stored reply relates to its audit, decided by the action:
  * - `committed`: an exact bound replay; the audit must match or is backfilled;
+ * - `committed-if-audited`: a committed reply whose missing audit is never
+ *   backfilled, because the receipt cannot prove its original attribution or
+ *   a legacy receipt is ambiguous; an audit present must match, and an absent
+ *   one stays absent;
  * - `unaudited`: a stale or terminal no-op reply; an audit beside it is a conflict;
  * - `mismatch`: the stored reply does not belong to this request.
  */
 export type CommandReplayAudit =
-  | Readonly<{ kind: 'committed' } & CommandAuditBinding>
+  | Readonly<{ kind: 'committed' | 'committed-if-audited' } & CommandAuditBinding>
   | Readonly<{ kind: 'unaudited' }>
   | Readonly<{ kind: 'mismatch' }>;
 
@@ -155,8 +159,9 @@ export type CommandReceiptInput<R> = Readonly<{
   createdAt: unknown;
   isReply(value: unknown): value is R;
   /**
-   * The action's standardized audit. An action that keeps only its own domain
-   * records omits it: it commits and replays without reading or writing one.
+   * The action's standardized audit. An action that has none omits it: the
+   * module then neither reads nor writes an audit, since adding audit coverage
+   * to such an action is not the envelope's decision.
    */
   audit?: Readonly<{
     action: ActionAuditAction;
@@ -406,7 +411,7 @@ export async function runCommandReceipt<R>(
   ]);
 
   const allowedLegacy = new Set(input.legacyRequestIds?.allowedPaths ?? []);
-  if (legacy.some((snapshot, index) => snapshot.exists && !allowedLegacy.has(legacyPaths[index]!))) {
+  if (legacy.some((snapshot, index) => snapshot?.exists && !allowedLegacy.has(legacyPaths[index]!))) {
     throw conflict(`This ${label} request id is already bound to a legacy command.`);
   }
 
@@ -470,6 +475,8 @@ function replayAudit<R>(
     if (audit.exists) throw conflict(`This ${label} receipt conflicts with an existing standardized audit.`);
     return;
   }
+  // Nothing to confirm, and this receipt may not invent an audit.
+  if (classification.kind === 'committed-if-audited' && !audit.exists) return;
   let expected: ActionAuditRecord;
   try {
     expected = auditRecord(fingerprint, declared.action, classification, createdAt);

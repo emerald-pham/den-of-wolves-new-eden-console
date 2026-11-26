@@ -25,6 +25,7 @@ const mock = vi.hoisted(() => ({
   turnStartAnnouncement: undefined as unknown,
   pendingTeamAnnouncements: undefined as unknown,
   turnPhase: undefined as unknown, turnState: undefined as unknown, phase: 'active' as string,
+  singlePlayerDemo: undefined as unknown,
   smallShipStates: {} as Record<string, unknown>,
   turnLimit: 6 as 6 | 7 | 8, pressDispatch: undefined as unknown,
   fleetTicker: undefined as unknown,
@@ -532,6 +533,7 @@ beforeEach(() => {
   mock.activeRoleIds = undefined;
   mock.pursuitEmergencyWindow = undefined;
   mock.phase = 'active';
+  mock.singlePlayerDemo = undefined;
   mock.commandReceipts = {};
   mock.retry = false;
   mock.randomInt.mockReset();
@@ -640,6 +642,7 @@ beforeEach(() => {
           }
         : {
           phase: mock.phase,
+          singlePlayerDemo: mock.singlePlayerDemo,
           shipDamage: mock.damage,
           currentTurn: mock.currentTurn,
           turnLimit: mock.turnLimit,
@@ -3323,6 +3326,38 @@ it('does not reopen normal airspace after the coordination window has ended', as
   });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('settles a single-player demo whose Cycle 1 window lapsed while its device slept', async () => {
+  // A demo never reaches phase 'active', so no airspace-closure task covers its
+  // deadline. Rejecting this call left the demo client retrying it every 5 s.
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:40:00.000Z'));
+  mock.phase = 'lobby';
+  mock.singlePlayerDemo = { status: 'active', finalCycle: 1 };
+  mock.currentTurn = 1;
+  mock.turnPhase = {
+    turn: 1,
+    teamPhaseEndsAt: '2026-09-06T12:10:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:30:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  };
+
+  await expect(beginOpenAirspacePhase.run(request({
+    sessionId: 's1', expectedTurn: 1,
+  }))).resolves.toMatchObject({
+    turnPhase: {
+      turn: 1,
+      teamPhaseEndsAt: '2026-09-06T12:10:00.000Z',
+      openAirspaceEndsAt: '2026-09-06T12:30:00.000Z',
+      airspace: { state: 'lifted' },
+    },
+  });
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    turnPhase: expect.objectContaining({ airspace: expect.objectContaining({ state: 'lifted' }) }),
+  }));
+  // The window has already closed, so the fleet ticker never announces it as open.
+  expect(JSON.stringify(mock.update.mock.calls)).not.toContain('AIRSPACE OPEN');
 });
 
 it('keeps an overrunning Wolf attack locked through Team Phase while automatic resolution continues', async () => {
