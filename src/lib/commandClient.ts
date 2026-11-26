@@ -266,12 +266,33 @@ export function commandFailureMessage(cause: unknown): string {
  * normalised copy and a ClientGuardError its client-authored copy; a failure
  * that carries a transport code becomes normalised copy, so server text never
  * reaches the player; anything else (an engine TypeError, a plain Error, a
- * value that is not an Error) gets the panel's own fallback.
+ * value that is not an Error) gets the panel's own fallback, or the unknown
+ * command guidance when the panel names none.
  */
-export function caughtErrorMessage(cause: unknown, fallback: string): string {
+export function caughtErrorMessage(cause: unknown, fallback: string = commandErrorGuidance('unknown')): string {
   if (cause instanceof CommandFailure || cause instanceof ClientGuardError) return cause.message;
   if (typeof cause === 'object' && cause !== null && 'code' in cause) return normalizeCommandError(cause).message;
   return fallback;
+}
+
+/** A command that failed before anything was sent, for example because its request id could not be minted. */
+export type UnsentCommand = Readonly<{ kind: 'unsent'; message: string }>;
+
+/**
+ * Send a command, returning a failure thrown before anything was sent as an
+ * `unsent` outcome carrying its player copy (see `caughtErrorMessage`), so a
+ * panel handles every result without its own try block.
+ */
+export async function sendCommand<Reply>(
+  commands: Pick<CommandClient, 'send'>,
+  spec: ActionSpec<Reply>,
+  fallback?: string,
+): Promise<CommandResult<Reply> | UnsentCommand> {
+  try {
+    return await commands.send(spec);
+  } catch (cause) {
+    return { kind: 'unsent', message: caughtErrorMessage(cause, fallback) };
+  }
 }
 
 /** The client panels use unless a test supplies one built on the in-memory adapter. */

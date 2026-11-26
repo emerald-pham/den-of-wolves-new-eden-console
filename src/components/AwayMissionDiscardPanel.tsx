@@ -6,10 +6,8 @@ import {
 } from '@/lib/sessionService';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
 import type { AwayMissionHand, AwayMissionHandPointer } from '@/types/game';
-import { commandErrorGuidance } from '@/lib/commandErrors';
 import { caughtErrorMessage } from '@/lib/commandClient';
 
-const DISCARD_FALLBACK = commandErrorGuidance('unknown');
 
 interface AwayMissionParticipantPanelProps {
   readonly pointers?: readonly AwayMissionHandPointer[];
@@ -48,7 +46,7 @@ export function AwayMissionParticipantPanel({
       if (discardCard) await discardCard(pointer, hand);
       else await discardPrivateMissionCard(pointer.missionId, hand.cardId);
     } catch (error) {
-      setMessage(caughtErrorMessage(error, DISCARD_FALLBACK));
+      setMessage(caughtErrorMessage(error));
     } finally {
       setBusyHandId(null);
     }
@@ -136,7 +134,7 @@ function FacilitatorPanel() {
     try {
       await openPrivateMissionDiscards(missionId);
     } catch (error) {
-      setMessage(caughtErrorMessage(error, DISCARD_FALLBACK));
+      setMessage(caughtErrorMessage(error));
     } finally {
       setBusyMission(null);
     }
