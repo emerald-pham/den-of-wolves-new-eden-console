@@ -26,6 +26,9 @@ export type ActorRecord = Readonly<{
  * - `player-role`: the record's role is `player`.
  * - `gm-role`: the record's role is `gm`, without verifying a GM instance.
  * - `not-escaping`: no pending or fled escape state is recorded.
+ * - `player-not-escaping`: as not-escaping, but only for a `player` record. A
+ *   facilitator path uses it, because a former player who escaped and was
+ *   later made GM keeps the escape state on their record.
  * - `console-holder`: the caller is the current holder of the named console.
  * - `verified-facilitator`: role `gm` plus a live GM instance owned by the caller.
  */
@@ -35,6 +38,7 @@ export type ActorRequirement =
   | 'player-role'
   | 'gm-role'
   | 'not-escaping'
+  | 'player-not-escaping'
   | 'console-holder'
   | 'verified-facilitator';
 
@@ -111,7 +115,9 @@ function recordDenial(
   }
   if (required.has('player-role') && player.get('role') !== 'player') return 'not-player-role';
   if (required.has('gm-role') && player.get('role') !== 'gm') return 'not-gm-role';
-  if (required.has('not-escaping') && player.get('escapeState') != null) return 'escaping';
+  const escaping = player.get('escapeState') != null;
+  if (required.has('not-escaping') && escaping) return 'escaping';
+  if (required.has('player-not-escaping') && escaping && player.get('role') === 'player') return 'escaping';
   return undefined;
 }
 

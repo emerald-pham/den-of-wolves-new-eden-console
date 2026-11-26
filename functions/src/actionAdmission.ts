@@ -98,7 +98,7 @@ export const ACTION_ADMISSION = {
   },
   addShipDamage: {
     // An escaping player hears the escape refusal before the facilitator one.
-    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
+    actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
@@ -118,7 +118,7 @@ export const ACTION_ADMISSION = {
   },
   adjustShipPopulation: {
     // An escaping player hears the escape refusal before the facilitator one.
-    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
+    actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -127,7 +127,7 @@ export const ACTION_ADMISSION = {
   },
   adjustShipResource: {
     // An escaping player hears the escape refusal before the facilitator one.
-    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
+    actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -137,7 +137,7 @@ export const ACTION_ADMISSION = {
   },
   adjustShipUnrest: {
     // An escaping player hears the escape refusal before the facilitator one.
-    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
+    actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -249,7 +249,7 @@ export const ACTION_ADMISSION = {
   },
   applyShipCounterSteps: {
     // An escaping player hears the escape refusal before the facilitator one.
-    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
+    actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
@@ -1611,7 +1611,7 @@ export const ACTION_ADMISSION = {
   },
   repairAllShipDamage: {
     // An escaping player hears the escape refusal before the facilitator one.
-    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
+    actor: [['active-player', 'player-not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
