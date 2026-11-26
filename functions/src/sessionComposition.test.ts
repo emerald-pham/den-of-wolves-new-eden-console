@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 import type { TurnPhase } from './turnZero';
 
 type StoredDocument = Record<string, unknown>;
@@ -206,7 +206,7 @@ const mock = vi.hoisted(() => {
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('node:crypto', async (importOriginal) => {
-  const actual = await importOriginal();
+  const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
     randomInt: mock.randomInt,
@@ -276,6 +276,12 @@ import { PRESENCE_LEASE_MS } from './sessionLifecycle';
 import { airspaceClosureEventId, airspaceClosureTaskPlan } from './airspaceClosureTasks';
 import { callableRateLimitDocumentId } from './callableRateLimit';
 
+// The value of a race outcome the test already found fulfilled.
+function fulfilledValue<T>(outcome: PromiseSettledResult<T> | undefined): T {
+  if (outcome?.status !== 'fulfilled') throw new Error('Expected a fulfilled race outcome.');
+  return outcome.value;
+}
+
 type CompositionCount = 8 | 19 | 20;
 
 const EXPECTED_ROSTERS: Readonly<Record<CompositionCount, readonly string[]>> = {
@@ -303,7 +309,7 @@ const EXPECTED_ROSTERS: Readonly<Record<CompositionCount, readonly string[]>> = 
 };
 
 function request<T extends Record<string, unknown>>(data: T, uid: string) {
-  return { data, auth: { uid } } as CallableRequest<T>;
+  return callableRequest(data, uid);
 }
 
 function read(path: string) {
@@ -535,7 +541,7 @@ async function composeProductionSession(
     if (iaWinnerIndex < 0) throw new Error('The Intelligence Agent race produced no committed result.');
     iaRaceWinner = {
       request: iaRaceRequests[iaWinnerIndex]!,
-      result: iaRaceResults[iaWinnerIndex]!.value as Record<string, unknown>,
+      result: fulfilledValue(iaRaceResults[iaWinnerIndex]) as Record<string, unknown>,
     };
     setupRevision = iaRaceWinner.result.setupRevision as number;
     const iaWinnerUid = iaRaceWinner.request.targetUid as string;
@@ -616,9 +622,9 @@ async function composeProductionSession(
       startGame.run(request(startRaceRequests[1]!, extraGmUid)),
     ]);
     const committedIndex = startRaceResults.findIndex((result) =>
-      result.status === 'fulfilled' && result.value.status === 'committed');
+      result.status === 'fulfilled' && (result.value as StartedResult).status === 'committed');
     if (committedIndex < 0) throw new Error('The authorized start race produced no committed result.');
-    started = startRaceResults[committedIndex]!.value as StartedResult;
+    started = fulfilledValue(startRaceResults[committedIndex]) as StartedResult;
     startRequest = startRaceRequests[committedIndex]!;
   } else {
     started = await startGame.run(request(startRequest, ownerUid)) as StartedResult;
@@ -1086,7 +1092,7 @@ describe('Prompt 020 production lobby-to-Team-Phase composition', () => {
       pressEligibility: { claimed: pressClaimed },
     });
 
-    const storedSession = read(`sessions/${sessionId}`);
+    const storedSession = read(`sessions/${sessionId}`)!;
     expect(storedSession).toMatchObject({
       phase: 'active',
       currentTurn: 1,

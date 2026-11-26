@@ -52,7 +52,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { commandError } from './commandErrors';
+import { commandError, REQUEST_RECOVERY_GUIDANCE } from './commandErrors';
 import {
   DEMO_COMPLETE_RESULT,
   getSinglePlayerDemoAdvanceBoundary,
@@ -325,6 +325,7 @@ import {
   validateExplicitLoyaltySetup,
   vesselModeForConfiguration,
   type LoyaltyKind,
+  type SetupGmInstance,
 } from './gameSetup';
 import { liveLoyaltySuspicionDecision } from './loyaltySuspicion';
 import { calculateArrestPosseSize } from './arrestPosse';
@@ -803,9 +804,13 @@ import {
 import {
   legacyCommandPaths,
   runCommandReceipt,
+  type AdmissionDenial,
   type CommandReplayAudit,
   type CommandStepResult,
+  type CommandWrite,
 } from './commandReceipt';
+import { runCommandWithoutReceipt } from './commandReceipt';
+import { playerRecordMeets } from './actor';
 import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
@@ -3894,12 +3899,12 @@ function isCanonicalAndroidPayload(value: unknown): value is Record<string, unkn
 }
 
 /** A GM browser owns its own lease; legacy records use their immutable claim time. */
-function gmInstanceLeaseTimestamp(instance: Pick<DocumentSnapshot, 'get'>): string | number | Date | null | undefined {
+function gmInstanceLeaseTimestamp(instance: Pick<DocumentSnapshot, 'get'>): SetupGmInstance['lastSeenAt'] {
   // An absent timestamp is an old, unverifiable claim. The empty sentinel is
   // intentional: isLiveSetupGm treats undefined as a legacy-live value, so a
   // malformed/missing lease must reach its invalid-timestamp path instead.
-  const value = instance.get('lastSeenAt') ?? instance.get('claimedAt');
-  return (value === undefined ? '' : value) as string | number | Date | null | undefined;
+  const value: SetupGmInstance['lastSeenAt'] = instance.get('lastSeenAt') ?? instance.get('claimedAt');
+  return value === undefined ? '' : value;
 }
 
 /** Only a finite, past lease can establish natural expiry; malformed authority cannot recover. */
@@ -4833,9 +4838,6 @@ async function consumeJoinCodeAttempt(uid: string): Promise<void> {
  */
 const CODE_ATTEMPTS = 12;
 
-const REQUEST_RECOVERY_GUIDANCE =
-  'Refresh or resume the authoritative result before retrying; start a new action only after confirming the intended action was not applied.';
-
 function isSessionCreationReply(value: unknown, uid: string): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const reply = value as Record<string, unknown>;
@@ -4930,23 +4932,6 @@ function writeReceiptBoundActionAudit(
   writeActionAuditDetail(tx, binding, detail);
 }
 
-function writeShipDamageActionAudit(
-  tx: Transaction,
-  auditRef: DocumentReference,
-  sessionId: string,
-  actorUid: string,
-  actorRoleId: string | null,
-  phase: LifecyclePhase,
-  requestId: string,
-  revision: number,
-): void {
-  tx.set(auditRef, buildActionAuditRecord({
-    sessionId, actorUid, actorRoleId, action: 'ship-damage', phase, requestId, revision,
-    outcome: 'committed', resolutionSource: 'server-random',
-    createdAt: FieldValue.serverTimestamp(),
-  }));
-}
-
 function ensureVesselActionAuditForReplay(
   tx: Transaction,
   auditSnapshot: DocumentSnapshot,
@@ -5014,129 +4999,26 @@ function ensureVesselActionAuditForReplay(
   tx.set(auditRef, record);
 }
 
-function ensureShipDamageActionAuditForReplay(
-  tx: Transaction,
-  auditSnapshot: DocumentSnapshot,
-  auditRef: DocumentReference,
-  sessionId: string,
+/** A full ship repair replays only for its own ship and revision; otherwise it is a vessel action reply. */
+function repairAllShipDamageReplayAudit(
+  result: Record<string, unknown>,
   actorUid: string,
   shipId: string,
   requestId: string,
   expectedRevision: number | undefined,
-  result: Record<string, unknown>,
-): void {
-  const mismatch = () => commandError(
-    'failed-precondition',
-    'This ship damage receipt does not match its standardized audit request.',
-    'conflict',
-  );
-  if (result.actorUid !== actorUid || result.vesselId !== shipId ||
-      result.idempotencyKey !== requestId || result.auditId !== `add-damage-${requestId}` ||
-      typeof result.phase !== 'string' || !LIFECYCLE_PHASES.includes(result.phase as LifecyclePhase) ||
-      !Number.isSafeInteger(result.revision) || (result.revision as number) < 0 ||
-      (result.status !== undefined && result.status !== 'stale')) {
-    throw mismatch();
-  }
-
-  if (result.status === 'stale') {
-    if (auditSnapshot.exists || result.shipId !== shipId ||
-        result.currentRevision !== result.revision || expectedRevision === undefined ||
-        result.revision === expectedRevision) {
-      throw mismatch();
-    }
-    return;
-  }
-
-  let committedRevision: number;
-  if (result.destroyed === false && isRecord(result.card) &&
-      typeof result.card.card === 'string' && typeof result.card.systemId === 'string' &&
-      typeof result.card.systemName === 'string' && typeof result.recycled === 'boolean') {
-    if (expectedRevision !== undefined && result.revision !== expectedRevision) throw mismatch();
-    committedRevision = (result.revision as number) + 1;
-  } else if (result.destroyed === true && result.card === undefined) {
-    if (auditSnapshot.exists) {
-      if (expectedRevision !== undefined && result.revision !== expectedRevision &&
-          result.revision !== expectedRevision + 1) throw mismatch();
-      committedRevision = result.revision as number;
-    } else if (expectedRevision !== undefined && result.revision === expectedRevision + 1) {
-      // A newly destroyed ship advances the exact expected revision. This is
-      // the only legacy destroyed receipt that can be distinguished from a
-      // terminal no-op and safely backfilled without an existing audit.
-      committedRevision = result.revision as number;
-    } else if (expectedRevision === undefined || result.revision === expectedRevision) {
-      // Legacy terminal receipts can mean a no-op or a committed destruction
-      // when the optional CAS revision was omitted; preserve the exact reply
-      // and leave that ambiguous history unaudited.
-      return;
-    } else {
-      throw mismatch();
-    }
-  } else {
-    throw mismatch();
-  }
-
-  const record = buildActionAuditRecord({
-    sessionId,
-    actorUid,
-    actorRoleId: result.actorRoleId,
-    action: 'ship-damage',
-    phase: result.phase,
-    requestId,
-    revision: committedRevision,
-    outcome: 'committed',
-    resolutionSource: 'server-random',
-    createdAt: FieldValue.serverTimestamp(),
-  });
-  if (auditSnapshot.exists) {
-    const stored = auditSnapshot.data();
-    const keys = Object.keys(record).sort();
-    const storedKeys = isRecord(stored) ? Object.keys(stored).sort() : [];
-    const matches = isRecord(stored) && storedKeys.length === keys.length &&
-      storedKeys.every((key, index) => key === keys[index]) &&
-      keys.every((key) => key === 'createdAt' ||
-        stored[key] === (record as Record<string, unknown>)[key]) &&
-      stored.createdAt !== undefined && stored.createdAt !== null;
-    if (!matches) throw mismatch();
-    return;
-  }
-
-  tx.set(auditRef, record);
-}
-
-function ensureRepairAllShipDamageActionAuditForReplay(
-  tx: Transaction,
-  auditSnapshot: DocumentSnapshot,
-  auditRef: DocumentReference,
-  sessionId: string,
-  actorUid: string,
-  shipId: string,
-  requestId: string,
-  expectedRevision: number | undefined,
-  result: Record<string, unknown>,
-): void {
-  const mismatch = () => commandError(
-    'failed-precondition',
-    'This ship repair receipt does not match its standardized audit request.',
-    'conflict',
-  );
-  if (result.vesselId !== shipId || result.auditId !== `repair-damage-${requestId}`) {
-    throw mismatch();
-  }
+): CommandReplayAudit {
+  if (result.vesselId !== shipId || result.auditId !== `repair-damage-${requestId}`) return { kind: 'mismatch' };
   if (result.status === 'stale') {
     if (result.shipId !== shipId || result.currentRevision !== result.revision ||
         expectedRevision === undefined || result.revision === expectedRevision) {
-      throw mismatch();
+      return { kind: 'mismatch' };
     }
   } else if (result.status !== undefined || result.repaired !== true ||
       !Number.isSafeInteger(result.revision) || (result.revision as number) < 1 ||
       (expectedRevision !== undefined && result.revision !== expectedRevision + 1)) {
-    throw mismatch();
+    return { kind: 'mismatch' };
   }
-
-  ensureVesselActionAuditForReplay(
-    tx, auditSnapshot, auditRef, sessionId, actorUid,
-    'repair-damage', requestId, result,
-  );
+  return vesselActionReplayAudit(result, actorUid, requestId);
 }
 
 /**
@@ -6468,6 +6350,53 @@ async function requireFacilitatorInstance(
     throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
   }
   return { session, player, instance };
+}
+
+/**
+ * Facilitator-only actions on the command-receipt module keep the one refusal
+ * facilitators already see for every way the caller fails admission.
+ */
+const FACILITATOR_INSTANCE_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
+    .map((denial) => [denial, 'An active facilitator instance is required.']),
+);
+
+/** A mission card discard keeps its one refusal for every caller who is not an active player. */
+const MISSION_DISCARD_JOIN_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
+    .map((denial) => [denial, 'Join the session before discarding a mission card.']),
+);
+
+/** Member actions keep their one "join first" refusal for every inactive caller record. */
+const JOIN_SESSION_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence'] as const)
+    .map((denial) => [denial, 'Join the session first.']),
+);
+
+/** The writes a domain helper makes, to a transaction or to a command-write recorder. */
+type DomainWriter = {
+  set(
+    reference: DocumentReference,
+    fields: FirebaseFirestore.DocumentData,
+    options?: { merge: boolean } | { mergeFields: string[] },
+  ): unknown;
+  update(reference: DocumentReference, fields: FirebaseFirestore.DocumentData): unknown;
+  delete(reference: DocumentReference): unknown;
+};
+
+/** Collect a domain step's writes for the command-receipt module to apply. */
+function recordCommandWrites(): DomainWriter & { readonly writes: readonly CommandWrite[] } {
+  const writes: CommandWrite[] = [];
+  return {
+    writes,
+    set: (reference, fields, options) => writes.push({
+      kind: 'set', reference, fields,
+      ...(options && 'merge' in options && options.merge ? { merge: true as const } : {}),
+      ...(options && 'mergeFields' in options ? { mergeFields: options.mergeFields } : {}),
+    }),
+    update: (reference, fields) => writes.push({ kind: 'update', reference, fields }),
+    delete: (reference) => writes.push({ kind: 'delete', reference }),
+  };
 }
 
 // Additive companion endpoint. Existing shared GM checks remain unchanged.
@@ -11136,7 +11065,7 @@ export const dealPrivateInitialCards = onCall<{
 
 /** Keep older deployed discard clients on the same authoritative lifecycle. */
 function synchronizeLegacyMissionLifecycle(
-  tx: Transaction,
+  tx: DomainWriter,
   session: DocumentSnapshot,
   mission: DocumentSnapshot,
   sessionId: string,
@@ -11226,7 +11155,6 @@ export const openPrivateMissionDiscards = onCall<{
 }>(async (request) => {
   const uid = requireUid(request.auth);
   const command = requireAwayMissionDiscardReadyRequest(request.data ?? {});
-  const markerRef = commandReceiptRef(command.sessionId, command.requestId);
   const eventRef = db.doc(`sessions/${command.sessionId}/events/mission-discards-opened-${command.requestId}`);
   const missionRef = db.doc(
     `sessions/${command.sessionId}/serverState/awayMissions/instances/${command.missionId}`,
@@ -11242,132 +11170,122 @@ export const openPrivateMissionDiscards = onCall<{
   };
 
   return db.runTransaction(async (tx) => {
-    const [marker, authority, missionSnapshot, eventSnapshot] = await Promise.all([
-      tx.get(markerRef),
-      requireFacilitatorInstance(tx, command.sessionId, uid, command.instanceId),
+    const [authority, missionSnapshot] = await Promise.all([
+      readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
       tx.get(missionRef),
-      tx.get(eventRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx,
-      command.sessionId,
-      command.requestId,
-      'away-mission-discard-ready',
-      [eventRef.path],
-    );
-    if (!marker.exists && eventSnapshot.exists) rejectLegacyEventReplay('away-mission-discard-ready');
-    if (hasCompatibleCommandMarker(marker, markerFingerprint, 'away-mission-discard-ready')) {
-      const result = marker.get('result');
-      if (!isAwayMissionDiscardReadyReply(result, command.sessionId)) {
-        throw commandError('failed-precondition', 'This discard-ready command has no replayable result.', 'conflict');
-      }
-      return { ...result, status: 'replayed' as const };
-    }
-
     const currentSetupRevision = setupRevision(authority.session);
-    if (currentSetupRevision !== command.expectedSetupRevision) {
-      const reply: AwayMissionDiscardReadyReply = {
-        status: 'stale',
-        sessionId: command.sessionId,
-        requestId: command.requestId,
-        missionId: command.missionId,
-        participantCount: 0,
-        expectedSetupRevision: command.expectedSetupRevision,
-        currentSetupRevision,
-      };
-      tx.set(markerRef, {
-        fingerprint: markerFingerprint,
-        result: reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      return reply;
-    }
-    if (authority.session.get('phase') !== 'active') {
-      throw commandError('failed-precondition', 'Away-mission cards require an active game.', 'invalid-phase');
-    }
-    if (!missionSnapshot.exists || missionSnapshot.get('missionId') !== command.missionId) {
-      throw commandError('failed-precondition', 'That away-mission identity is unavailable.', 'conflict');
-    }
-    if (missionSnapshot.get('phase') !== 'awaiting-card-selection') {
-      throw commandError(
-        'failed-precondition',
-        'The facilitator must finish extra-card selection before opening private discards.',
-        'conflict',
-      );
-    }
-    const participants = awayMissionParticipantSnapshots(missionSnapshot.get('participantSnapshots'));
-    const storedHandIds = missionSnapshot.get('handIds');
-    if (!participants || !Array.isArray(storedHandIds) || storedHandIds.length !== participants.length ||
-        storedHandIds.some((handId) => typeof handId !== 'string')) {
-      throw commandError('failed-precondition', 'The away-mission hand roster is malformed.', 'malformed-input');
-    }
-    const pointerRefs = storedHandIds.map((handId) =>
-      db.doc(`sessions/${command.sessionId}/awayMissionHandPointers/${handId as string}`));
-    const pointerSnapshots = await Promise.all(pointerRefs.map((pointerRef) => tx.get(pointerRef)));
-    const missionGroupId = missionSnapshot.get('groupId');
-    const missionChart = missionSnapshot.get('chart');
-    const missionCoordinate = missionSnapshot.get('coordinate');
-    const missionSiteCode = missionSnapshot.get('siteCode');
-    const missionSourceCycle = missionSnapshot.get('sourceCycle');
-    const missionLeaderUid = missionSnapshot.get('missionLeaderUid');
-    const missionLeaderRoleId = missionSnapshot.get('missionLeaderRoleId');
-    if (pointerSnapshots.some((pointerSnapshot, index) => {
-      const pointer = pointerSnapshot.exists ? pointerSnapshot.data() : undefined;
-      const participant = participants[index];
-      return !isRecord(pointer) || !participant ||
-        storedHandIds[index] !== awayMissionHandId(command.missionId, participant.uid) ||
-        pointer.type !== 'away-mission-hand-pointer' ||
-        pointer.sessionId !== command.sessionId || pointer.participantUid !== participant.uid ||
-        pointer.missionId !== command.missionId || pointer.handId !== storedHandIds[index] ||
-        pointer.groupId !== missionGroupId || pointer.chart !== missionChart ||
-        pointer.coordinate !== missionCoordinate || pointer.siteCode !== missionSiteCode ||
-        pointer.sourceCycle !== missionSourceCycle || pointer.participantCount !== participants.length ||
-        pointer.missionLeaderUid !== missionLeaderUid ||
-        pointer.missionLeaderRoleId !== missionLeaderRoleId;
-    })) {
-      throw commandError(
-        'failed-precondition',
-        'An away-mission hand pointer is missing or no longer matches its mission context.',
-        'conflict',
-      );
-    }
-    const revision = missionSnapshot.get('revision');
-    if (!Number.isSafeInteger(revision) || (revision as number) < 0) {
-      throw commandError('failed-precondition', 'The away-mission revision is malformed.', 'malformed-input');
-    }
-    const reply: AwayMissionDiscardReadyReply = {
-      status: 'committed',
-      sessionId: command.sessionId,
-      requestId: command.requestId,
-      missionId: command.missionId,
-      participantCount: participants.length,
-      expectedSetupRevision: command.expectedSetupRevision,
-    };
-    synchronizeLegacyMissionLifecycle(tx, authority.session, missionSnapshot, command.sessionId, uid, command.requestId, 'openDiscards');
-    tx.update(missionRef, {
-      phase: 'discarding',
-      revision: (revision as number) + 1,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (missionSnapshot.get('lifecycleRecord') === undefined) participants.forEach((_participant, index) => {
-      tx.update(pointerRefs[index]!, {
-        phase: 'discarding',
-        revision: (revision as number) + 1,
-        discarded: false,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'mission-discards-opened',
-      payload: {},
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(markerRef, {
+    const { outcome, reply: stored } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'openPrivateMissionDiscards',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        revision: {
+          current: currentSetupRevision,
+          stale: (): AwayMissionDiscardReadyReply => ({
+            status: 'stale',
+            sessionId: command.sessionId,
+            requestId: command.requestId,
+            missionId: command.missionId,
+            participantCount: 0,
+            expectedSetupRevision: command.expectedSetupRevision,
+            currentSetupRevision,
+          }),
+        },
+      },
       fingerprint: markerFingerprint,
-      result: reply,
+      label: 'away-mission-discard-ready',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is AwayMissionDiscardReadyReply => isAwayMissionDiscardReadyReply(value, command.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: async (): Promise<CommandStepResult<AwayMissionDiscardReadyReply>> => {
+        const writes = recordCommandWrites();
+        if (authority.session.get('phase') !== 'active') {
+          throw commandError('failed-precondition', 'Away-mission cards require an active game.', 'invalid-phase');
+        }
+        if (!missionSnapshot.exists || missionSnapshot.get('missionId') !== command.missionId) {
+          throw commandError('failed-precondition', 'That away-mission identity is unavailable.', 'conflict');
+        }
+        if (missionSnapshot.get('phase') !== 'awaiting-card-selection') {
+          throw commandError(
+            'failed-precondition',
+            'The facilitator must finish extra-card selection before opening private discards.',
+            'conflict',
+          );
+        }
+        const participants = awayMissionParticipantSnapshots(missionSnapshot.get('participantSnapshots'));
+        const storedHandIds = missionSnapshot.get('handIds');
+        if (!participants || !Array.isArray(storedHandIds) || storedHandIds.length !== participants.length ||
+            storedHandIds.some((handId) => typeof handId !== 'string')) {
+          throw commandError('failed-precondition', 'The away-mission hand roster is malformed.', 'malformed-input');
+        }
+        const pointerRefs = storedHandIds.map((handId) =>
+          db.doc(`sessions/${command.sessionId}/awayMissionHandPointers/${handId as string}`));
+        const pointerSnapshots = await Promise.all(pointerRefs.map((pointerRef) => tx.get(pointerRef)));
+        const missionGroupId = missionSnapshot.get('groupId');
+        const missionChart = missionSnapshot.get('chart');
+        const missionCoordinate = missionSnapshot.get('coordinate');
+        const missionSiteCode = missionSnapshot.get('siteCode');
+        const missionSourceCycle = missionSnapshot.get('sourceCycle');
+        const missionLeaderUid = missionSnapshot.get('missionLeaderUid');
+        const missionLeaderRoleId = missionSnapshot.get('missionLeaderRoleId');
+        if (pointerSnapshots.some((pointerSnapshot, index) => {
+          const pointer = pointerSnapshot.exists ? pointerSnapshot.data() : undefined;
+          const participant = participants[index];
+          return !isRecord(pointer) || !participant ||
+            storedHandIds[index] !== awayMissionHandId(command.missionId, participant.uid) ||
+            pointer.type !== 'away-mission-hand-pointer' ||
+            pointer.sessionId !== command.sessionId || pointer.participantUid !== participant.uid ||
+            pointer.missionId !== command.missionId || pointer.handId !== storedHandIds[index] ||
+            pointer.groupId !== missionGroupId || pointer.chart !== missionChart ||
+            pointer.coordinate !== missionCoordinate || pointer.siteCode !== missionSiteCode ||
+            pointer.sourceCycle !== missionSourceCycle || pointer.participantCount !== participants.length ||
+            pointer.missionLeaderUid !== missionLeaderUid ||
+            pointer.missionLeaderRoleId !== missionLeaderRoleId;
+        })) {
+          throw commandError(
+            'failed-precondition',
+            'An away-mission hand pointer is missing or no longer matches its mission context.',
+            'conflict',
+          );
+        }
+        const revision = missionSnapshot.get('revision');
+        if (!Number.isSafeInteger(revision) || (revision as number) < 0) {
+          throw commandError('failed-precondition', 'The away-mission revision is malformed.', 'malformed-input');
+        }
+        const reply: AwayMissionDiscardReadyReply = {
+          status: 'committed',
+          sessionId: command.sessionId,
+          requestId: command.requestId,
+          missionId: command.missionId,
+          participantCount: participants.length,
+          expectedSetupRevision: command.expectedSetupRevision,
+        };
+        synchronizeLegacyMissionLifecycle(writes, authority.session, missionSnapshot, command.sessionId, uid, command.requestId, 'openDiscards');
+        writes.update(missionRef, {
+          phase: 'discarding',
+          revision: (revision as number) + 1,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (missionSnapshot.get('lifecycleRecord') === undefined) participants.forEach((_participant, index) => {
+          writes.update(pointerRefs[index]!, {
+            phase: 'discarding',
+            revision: (revision as number) + 1,
+            discarded: false,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'mission-discards-opened',
+          payload: {},
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply, writes: writes.writes };
+      },
     });
-    return reply;
+    // Every replay, including a stored stale reply, reads back as replayed.
+    return outcome === 'replayed' ? { ...stored, status: 'replayed' as const } : stored;
   });
 });
 
@@ -11429,7 +11347,6 @@ export const discardPrivateMissionCard = onCall<{
 }>(async (request) => {
   const uid = requireUid(request.auth);
   const command = requireAwayMissionCardDiscardRequest(request.data ?? {});
-  const markerRef = commandReceiptRef(command.sessionId, command.requestId);
   const eventRef = db.doc(`sessions/${command.sessionId}/events/mission-card-discarded-${command.requestId}`);
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
   const playerRef = db.doc(`sessions/${command.sessionId}/players/${uid}`);
@@ -11450,163 +11367,150 @@ export const discardPrivateMissionCard = onCall<{
   };
 
   return db.runTransaction(async (tx) => {
-    const [marker, session, player, missionSnapshot, handSnapshot, pointerSnapshot, eventSnapshot] = await Promise.all([
-      tx.get(markerRef),
+    const [session, player, missionSnapshot, handSnapshot, pointerSnapshot] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(missionRef),
       tx.get(handRef),
       tx.get(pointerRef),
-      tx.get(eventRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx,
-      command.sessionId,
-      command.requestId,
-      'away-mission-discard',
-      [eventRef.path],
-    );
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player) || player.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Join the session before discarding a mission card.');
-    }
-    if (!marker.exists && eventSnapshot.exists) rejectLegacyEventReplay('away-mission-discard');
-    if (hasCompatibleCommandMarker(marker, markerFingerprint, 'away-mission-discard')) {
-      const result = marker.get('result');
-      if (!isAwayMissionCardDiscardReply(result, command.sessionId)) {
-        throw commandError('failed-precondition', 'This away-mission discard has no replayable result.', 'conflict');
-      }
-      return { ...result, status: 'replayed' as const };
-    }
-
     const currentSetupRevision = setupRevision(session);
-    if (currentSetupRevision !== command.expectedSetupRevision) {
-      const reply: AwayMissionCardDiscardReply = {
-        status: 'stale',
-        sessionId: command.sessionId,
-        requestId: command.requestId,
-        missionId: command.missionId,
-        expectedSetupRevision: command.expectedSetupRevision,
-        currentSetupRevision,
-      };
-      tx.set(markerRef, {
-        fingerprint: markerFingerprint,
-        result: reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      return reply;
-    }
-    if (session.get('phase') !== 'active') {
-      throw commandError(
-        'failed-precondition',
-        'Away-mission cards require an active game.',
-        'invalid-phase',
-      );
-    }
-    if (!missionSnapshot.exists || missionSnapshot.get('missionId') !== command.missionId) {
-      throw commandError('failed-precondition', 'That away-mission hand is unavailable.', 'conflict');
-    }
-    if (missionSnapshot.get('phase') !== 'discarding') {
-      throw commandError(
-        'failed-precondition',
-        'The facilitator has not opened private discards for this away mission.',
-        'conflict',
-      );
-    }
-    const participants = awayMissionParticipantSnapshots(missionSnapshot.get('participantSnapshots'));
-    if (!participants) {
-      throw commandError('failed-precondition', 'The away-mission participant snapshot is malformed.', 'malformed-input');
-    }
-    const participant = participants.find((candidate) => candidate.uid === uid);
-    if (!participant) {
-      throw new HttpsError('permission-denied', 'Only a current mission participant may discard that hand.');
-    }
-    if (!pointerSnapshot.exists || pointerSnapshot.get('sessionId') !== command.sessionId ||
-        pointerSnapshot.get('participantUid') !== uid || pointerSnapshot.get('missionId') !== command.missionId ||
-        pointerSnapshot.get('handId') !== handId || pointerSnapshot.get('phase') !== 'discarding' ||
-        pointerSnapshot.get('discarded') === true) {
-      throw commandError('failed-precondition', 'Your private mission hand is not ready for a discard.', 'conflict');
-    }
-    const storedHandIds = missionSnapshot.get('handIds');
-    if (!Array.isArray(storedHandIds) || !storedHandIds.includes(handId)) {
-      throw commandError('failed-precondition', 'The away-mission hand is not part of this mission.', 'malformed-input');
-    }
-    if (!handSnapshot.exists || handSnapshot.get('sessionId') !== command.sessionId ||
-        handSnapshot.get('missionId') !== command.missionId ||
-        handSnapshot.get('participantUid') !== uid || handSnapshot.get('cardId') !== command.cardId) {
-      throw commandError('failed-precondition', 'That private card is not owned by this participant.', 'conflict');
-    }
-    if (handSnapshot.get('discarded') === true ||
-        (handSnapshot.get('discardedAt') !== undefined && handSnapshot.get('discardedAt') !== null)) {
-      throw commandError('failed-precondition', 'This private card has already been discarded.', 'conflict');
-    }
-    const discardedParticipantUids = awayMissionStringLedger(missionSnapshot.get('discardedParticipantUids'));
-    const discardedCardIds = awayMissionStringLedger(missionSnapshot.get('discardedCardIds'));
-    if (!discardedParticipantUids || !discardedCardIds) {
-      throw commandError('failed-precondition', 'The away-mission discard ledger is malformed.', 'malformed-input');
-    }
-    if (discardedParticipantUids.includes(uid) || discardedCardIds.includes(command.cardId)) {
-      throw commandError('failed-precondition', 'This participant has already discarded a mission card.', 'conflict');
-    }
-    const nextDiscardedParticipantUids = [...discardedParticipantUids, uid];
-    const nextDiscardedCardIds = [...discardedCardIds, command.cardId];
-    const allParticipantsDiscarded = participants.every(({ uid: participantUid }) =>
-      nextDiscardedParticipantUids.includes(participantUid));
-    const currentMissionRevision = missionSnapshot.get('revision');
-    const revision = currentMissionRevision === undefined
-      ? 0
-      : Number.isSafeInteger(currentMissionRevision) && (currentMissionRevision as number) >= 0
-        ? currentMissionRevision as number
-        : null;
-    if (revision === null) {
-      throw commandError('failed-precondition', 'The away-mission revision is malformed.', 'malformed-input');
-    }
-    const reply: AwayMissionCardDiscardReply = {
-      status: 'committed',
-      sessionId: command.sessionId,
-      requestId: command.requestId,
-      missionId: command.missionId,
-      expectedSetupRevision: command.expectedSetupRevision,
-    };
-    synchronizeLegacyMissionLifecycle(tx, session, missionSnapshot, command.sessionId, uid, command.requestId, 'discardCard', command.cardId);
-    tx.update(handRef, {
-      discarded: true,
-      discardedAt: FieldValue.serverTimestamp(),
-    });
-    tx.update(missionRef, {
-      phase: allParticipantsDiscarded ? 'assignment-ready' : 'discarding',
-      discardedParticipantUids: nextDiscardedParticipantUids,
-      discardedCardIds: nextDiscardedCardIds,
-      revision: revision + 1,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (missionSnapshot.get('lifecycleRecord') === undefined) tx.update(pointerRef, {
-      phase: allParticipantsDiscarded ? 'assignment-ready' : 'discarding',
-      revision: revision + 1,
-      discarded: true,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (allParticipantsDiscarded && missionSnapshot.get('lifecycleRecord') === undefined) {
-      participants.forEach((candidate) => {
-        if (candidate.uid === uid) return;
-        tx.update(db.doc(`sessions/${command.sessionId}/awayMissionHandPointers/${awayMissionHandId(command.missionId, candidate.uid)}`), {
-          phase: 'assignment-ready',
+    const { outcome, reply: stored } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'discardPrivateMissionCard',
+        actor: { uid, player, now: new Date() },
+        denialWording: MISSION_DISCARD_JOIN_WORDING,
+        revision: {
+          current: currentSetupRevision,
+          stale: (): AwayMissionCardDiscardReply => ({
+            status: 'stale',
+            sessionId: command.sessionId,
+            requestId: command.requestId,
+            missionId: command.missionId,
+            expectedSetupRevision: command.expectedSetupRevision,
+            currentSetupRevision,
+          }),
+        },
+      },
+      fingerprint: markerFingerprint,
+      label: 'away-mission-discard',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is AwayMissionCardDiscardReply => isAwayMissionCardDiscardReply(value, command.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: (): CommandStepResult<AwayMissionCardDiscardReply> => {
+        const writes = recordCommandWrites();
+        if (session.get('phase') !== 'active') {
+          throw commandError(
+            'failed-precondition',
+            'Away-mission cards require an active game.',
+            'invalid-phase',
+          );
+        }
+        if (!missionSnapshot.exists || missionSnapshot.get('missionId') !== command.missionId) {
+          throw commandError('failed-precondition', 'That away-mission hand is unavailable.', 'conflict');
+        }
+        if (missionSnapshot.get('phase') !== 'discarding') {
+          throw commandError(
+            'failed-precondition',
+            'The facilitator has not opened private discards for this away mission.',
+            'conflict',
+          );
+        }
+        const participants = awayMissionParticipantSnapshots(missionSnapshot.get('participantSnapshots'));
+        if (!participants) {
+          throw commandError('failed-precondition', 'The away-mission participant snapshot is malformed.', 'malformed-input');
+        }
+        const participant = participants.find((candidate) => candidate.uid === uid);
+        if (!participant) {
+          throw new HttpsError('permission-denied', 'Only a current mission participant may discard that hand.');
+        }
+        if (!pointerSnapshot.exists || pointerSnapshot.get('sessionId') !== command.sessionId ||
+            pointerSnapshot.get('participantUid') !== uid || pointerSnapshot.get('missionId') !== command.missionId ||
+            pointerSnapshot.get('handId') !== handId || pointerSnapshot.get('phase') !== 'discarding' ||
+            pointerSnapshot.get('discarded') === true) {
+          throw commandError('failed-precondition', 'Your private mission hand is not ready for a discard.', 'conflict');
+        }
+        const storedHandIds = missionSnapshot.get('handIds');
+        if (!Array.isArray(storedHandIds) || !storedHandIds.includes(handId)) {
+          throw commandError('failed-precondition', 'The away-mission hand is not part of this mission.', 'malformed-input');
+        }
+        if (!handSnapshot.exists || handSnapshot.get('sessionId') !== command.sessionId ||
+            handSnapshot.get('missionId') !== command.missionId ||
+            handSnapshot.get('participantUid') !== uid || handSnapshot.get('cardId') !== command.cardId) {
+          throw commandError('failed-precondition', 'That private card is not owned by this participant.', 'conflict');
+        }
+        if (handSnapshot.get('discarded') === true ||
+            (handSnapshot.get('discardedAt') !== undefined && handSnapshot.get('discardedAt') !== null)) {
+          throw commandError('failed-precondition', 'This private card has already been discarded.', 'conflict');
+        }
+        const discardedParticipantUids = awayMissionStringLedger(missionSnapshot.get('discardedParticipantUids'));
+        const discardedCardIds = awayMissionStringLedger(missionSnapshot.get('discardedCardIds'));
+        if (!discardedParticipantUids || !discardedCardIds) {
+          throw commandError('failed-precondition', 'The away-mission discard ledger is malformed.', 'malformed-input');
+        }
+        if (discardedParticipantUids.includes(uid) || discardedCardIds.includes(command.cardId)) {
+          throw commandError('failed-precondition', 'This participant has already discarded a mission card.', 'conflict');
+        }
+        const nextDiscardedParticipantUids = [...discardedParticipantUids, uid];
+        const nextDiscardedCardIds = [...discardedCardIds, command.cardId];
+        const allParticipantsDiscarded = participants.every(({ uid: participantUid }) =>
+          nextDiscardedParticipantUids.includes(participantUid));
+        const currentMissionRevision = missionSnapshot.get('revision');
+        const revision = currentMissionRevision === undefined
+          ? 0
+          : Number.isSafeInteger(currentMissionRevision) && (currentMissionRevision as number) >= 0
+            ? currentMissionRevision as number
+            : null;
+        if (revision === null) {
+          throw commandError('failed-precondition', 'The away-mission revision is malformed.', 'malformed-input');
+        }
+        const reply: AwayMissionCardDiscardReply = {
+          status: 'committed',
+          sessionId: command.sessionId,
+          requestId: command.requestId,
+          missionId: command.missionId,
+          expectedSetupRevision: command.expectedSetupRevision,
+        };
+        synchronizeLegacyMissionLifecycle(writes, session, missionSnapshot, command.sessionId, uid, command.requestId, 'discardCard', command.cardId);
+        writes.update(handRef, {
+          discarded: true,
+          discardedAt: FieldValue.serverTimestamp(),
+        });
+        writes.update(missionRef, {
+          phase: allParticipantsDiscarded ? 'assignment-ready' : 'discarding',
+          discardedParticipantUids: nextDiscardedParticipantUids,
+          discardedCardIds: nextDiscardedCardIds,
           revision: revision + 1,
           updatedAt: FieldValue.serverTimestamp(),
         });
-      });
-    }
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'mission-card-discarded',
-      payload: {},
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(markerRef, {
-      fingerprint: markerFingerprint,
-      result: reply,
-      createdAt: FieldValue.serverTimestamp(),
+        if (missionSnapshot.get('lifecycleRecord') === undefined) writes.update(pointerRef, {
+          phase: allParticipantsDiscarded ? 'assignment-ready' : 'discarding',
+          revision: revision + 1,
+          discarded: true,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (allParticipantsDiscarded && missionSnapshot.get('lifecycleRecord') === undefined) {
+          participants.forEach((candidate) => {
+            if (candidate.uid === uid) return;
+            writes.update(db.doc(`sessions/${command.sessionId}/awayMissionHandPointers/${awayMissionHandId(command.missionId, candidate.uid)}`), {
+              phase: 'assignment-ready',
+              revision: revision + 1,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          });
+        }
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'mission-card-discarded',
+          payload: {},
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply, writes: writes.writes };
+      },
     });
-    return reply;
+    // Every replay, including a stored stale reply, reads back as replayed.
+    return outcome === 'replayed' ? { ...stored, status: 'replayed' as const } : stored;
   });
 });
 
@@ -11621,7 +11525,6 @@ export const setShipPreference = onCall<{
   const sessionRef = db.doc(`sessions/${preference.sessionId}`);
   const playerRef = db.doc(`sessions/${preference.sessionId}/players/${uid}`);
   const eventRef = db.doc(`sessions/${preference.sessionId}/events/${preference.requestId}`);
-  const receiptRef = commandReceiptRef(preference.sessionId, preference.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-ship-preference',
     sessionId: preference.sessionId,
@@ -11633,49 +11536,63 @@ export const setShipPreference = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CastingMutationResult> => {
-    const [session, player, receipt, legacyEvent] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(receiptRef), tx.get(eventRef),
-    ]);
+    const [session, player] = await Promise.all([tx.get(sessionRef), tx.get(playerRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player)) throw new HttpsError('permission-denied', 'Join the session first.');
-    await rejectForeignLegacyM1Command(
-      tx, preference.sessionId, preference.requestId, 'preference', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is CastingMutationResult => isCastingMutationResult(value, preference.sessionId),
-      'preference',
-    );
-    if (replay) return replay;
-    if (legacyEvent.exists) rejectLegacyEventReplay('preference');
-    requireCastingWindow(session);
-    const lockedSetup = canonicalSetupForSession(session, configuredRoleIds(session));
-    const activeVessels = lockedSetup.activeVesselIds;
-    if (!activeVessels.includes(preference.shipId)) {
-      throw commandError('failed-precondition', 'That vessel is not active in this roster.', 'conflict');
-    }
-    const result = {
-      sessionId: preference.sessionId,
-      setupRevision: setupRevision(session) + 1,
-    } satisfies CastingMutationResult;
-    tx.update(playerRef, { shipPreferenceId: preference.shipId });
-    tx.update(sessionRef, {
-      phase: 'casting',
-      setupRevision: result.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'casting-preference',
-      payload: {
-        actorUid: uid,
-        shipId: preference.shipId,
-        requestId: preference.requestId,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setShipPreference',
+        actor: { uid, player, now: new Date() },
+        denialWording: JOIN_SESSION_WORDING,
+        preconditions: () => requireCastingWindow(session),
       },
+      fingerprint,
+      label: 'preference',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, preference.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: (): CommandStepResult<CastingMutationResult> => {
+        const lockedSetup = canonicalSetupForSession(session, configuredRoleIds(session));
+        const activeVessels = lockedSetup.activeVesselIds;
+        if (!activeVessels.includes(preference.shipId)) {
+          throw commandError('failed-precondition', 'That vessel is not active in this roster.', 'conflict');
+        }
+        const result = {
+          sessionId: preference.sessionId,
+          setupRevision: setupRevision(session) + 1,
+        } satisfies CastingMutationResult;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'update', reference: playerRef, fields: { shipPreferenceId: preference.shipId } },
+            {
+              kind: 'update',
+              reference: sessionRef,
+              fields: {
+                phase: 'casting',
+                setupRevision: result.setupRevision,
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+            {
+              kind: 'set',
+              reference: eventRef,
+              fields: buildPrivacySafeEventRecord({
+                type: 'casting-preference',
+                payload: {
+                  actorUid: uid,
+                  shipId: preference.shipId,
+                  requestId: preference.requestId,
+                },
+                createdAt: FieldValue.serverTimestamp(),
+              }),
+            },
+          ],
+        };
+      },
+    });
+    return reply;
   });
 });
 
@@ -11691,7 +11608,6 @@ export const assignRole = onCall<{
   const assignment = requireRoleAssignmentRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${assignment.sessionId}`);
   const eventRef = db.doc(`sessions/${assignment.sessionId}/events/${assignment.requestId}`);
-  const receiptRef = commandReceiptRef(assignment.sessionId, assignment.requestId);
   const playersRef = db.collection(`sessions/${assignment.sessionId}/players`);
   const fingerprint: CommandFingerprint = {
     action: 'assign-role',
@@ -11704,108 +11620,111 @@ export const assignRole = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CastingMutationResult> => {
-    const [receipt, legacyEvent, authority, target, players] = await Promise.all([
-      tx.get(receiptRef),
-      tx.get(eventRef),
-      requireFacilitatorInstance(tx, assignment.sessionId, uid, assignment.instanceId),
+    const [authority, target, players] = await Promise.all([
+      readFacilitatorActor(tx, assignment.sessionId, uid, assignment.instanceId),
       tx.get(db.doc(`sessions/${assignment.sessionId}/players/${assignment.targetUid}`)),
       tx.get(playersRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, assignment.sessionId, assignment.requestId, 'role assignment', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'assignRole',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireCastingWindow(authority.session),
+      },
       fingerprint,
-      (value): value is CastingMutationResult => isCastingMutationResult(value, assignment.sessionId),
-      'role assignment',
-    );
-    if (replay) return replay;
-    if (legacyEvent.exists) rejectLegacyEventReplay('role assignment');
-    requireCastingWindow(authority.session);
-    if (!isActivePlayer(target) || target.get('role') === 'observer') {
-      throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
-    }
-    if (
-      hasPressState(target) || hasPressSeat(target) ||
-      authority.session.get('pressHolderUid') === assignment.targetUid
-    ) {
-      throw commandError(
-        'failed-precondition',
-        'Release the player\'s Press station before assigning a core role.',
-        'conflict',
-      );
-    }
-    const storedSeatId = target.get('seatId');
-    const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`)
-      : undefined;
-    const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-    if (targetSeatRef) {
-      const canonicalHeldSeat = targetSeat?.exists &&
-        targetSeat.get('roleId') === storedSeatId &&
-        targetSeat.get('status') === 'claimed' &&
-        targetSeat.get('holderUid') === assignment.targetUid;
-      if (!canonicalHeldSeat || storedSeatId !== assignment.roleId) {
-        throw commandError(
-          'failed-precondition',
-          'Release the player\'s current station before assigning a different core role.',
-          'unavailable-service',
-        );
-      }
-    }
-    const activeRoleIds = configuredRoleIds(authority.session);
-    const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
-    const assignments = players.docs.filter((member) => !isKickedPlayer(member)).flatMap((member) => {
-      const roleId = member.get('assignedRoleId');
-      return typeof roleId === 'string' ? [{ uid: member.id, roleId }] : [];
-    });
-    const decision = roleAssignmentDecision(
-      assignments,
-      assignment.targetUid,
-      assignment.roleId,
-      activeRoleIds,
-    );
-    if (!decision.allowed) {
-      throw commandError('failed-precondition', `Role assignment rejected: ${decision.reason}.`, 'conflict');
-    }
-    const result = {
-      sessionId: assignment.sessionId,
-      setupRevision: setupRevision(authority.session) + 1,
-    } satisfies CastingMutationResult;
-    const privateBrief = serializedRoleBrief(
-      assignment.sessionId,
-      assignment.targetUid,
-      assignment.roleId,
-      result.setupRevision,
-      {
-        capybaraExpansion: lockedSetup.expansion === 'capybara',
-        activeRoleIds: lockedSetup.activeRoleIds,
-        voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
-      },
-    );
-    if (!privateBrief) {
-      throw commandError('failed-precondition', 'Role assignment rejected: brief-unavailable.', 'malformed-input');
-    }
-    tx.update(target.ref, { assignedRoleId: assignment.roleId, activeConsoleRoleId: null });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
-    tx.update(sessionRef, {
-      phase: 'casting',
-      setupRevision: result.setupRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'role-assignment',
-      payload: {
-        actorUid: uid,
-        targetUid: assignment.targetUid,
-        roleId: assignment.roleId,
-        requestId: assignment.requestId,
-      },
+      label: 'role assignment',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, assignment.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: async (): Promise<CommandStepResult<CastingMutationResult>> => {
+        const writes = recordCommandWrites();
+        if (!playerRecordMeets(['active-player'], target, new Date()) || target.get('role') === 'observer') {
+          throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
+        }
+        if (
+          hasPressState(target) || hasPressSeat(target) ||
+          authority.session.get('pressHolderUid') === assignment.targetUid
+        ) {
+          throw commandError(
+            'failed-precondition',
+            'Release the player\'s Press station before assigning a core role.',
+            'conflict',
+          );
+        }
+        const storedSeatId = target.get('seatId');
+        const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+          ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`)
+          : undefined;
+        const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
+        if (targetSeatRef) {
+          const canonicalHeldSeat = targetSeat?.exists &&
+            targetSeat.get('roleId') === storedSeatId &&
+            targetSeat.get('status') === 'claimed' &&
+            targetSeat.get('holderUid') === assignment.targetUid;
+          if (!canonicalHeldSeat || storedSeatId !== assignment.roleId) {
+            throw commandError(
+              'failed-precondition',
+              'Release the player\'s current station before assigning a different core role.',
+              'unavailable-service',
+            );
+          }
+        }
+        const activeRoleIds = configuredRoleIds(authority.session);
+        const lockedSetup = canonicalSetupForSession(authority.session, activeRoleIds);
+        const assignments = players.docs.filter((member) => !isKickedPlayer(member)).flatMap((member) => {
+          const roleId = member.get('assignedRoleId');
+          return typeof roleId === 'string' ? [{ uid: member.id, roleId }] : [];
+        });
+        const decision = roleAssignmentDecision(
+          assignments,
+          assignment.targetUid,
+          assignment.roleId,
+          activeRoleIds,
+        );
+        if (!decision.allowed) {
+          throw commandError('failed-precondition', `Role assignment rejected: ${decision.reason}.`, 'conflict');
+        }
+        const result = {
+          sessionId: assignment.sessionId,
+          setupRevision: setupRevision(authority.session) + 1,
+        } satisfies CastingMutationResult;
+        const privateBrief = serializedRoleBrief(
+          assignment.sessionId,
+          assignment.targetUid,
+          assignment.roleId,
+          result.setupRevision,
+          {
+            capybaraExpansion: lockedSetup.expansion === 'capybara',
+            activeRoleIds: lockedSetup.activeRoleIds,
+            voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
+          },
+        );
+        if (!privateBrief) {
+          throw commandError('failed-precondition', 'Role assignment rejected: brief-unavailable.', 'malformed-input');
+        }
+        writes.update(target.ref, { assignedRoleId: assignment.roleId, activeConsoleRoleId: null });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
+        writes.update(sessionRef, {
+          phase: 'casting',
+          setupRevision: result.setupRevision,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'role-assignment',
+          payload: {
+            actorUid: uid,
+            targetUid: assignment.targetUid,
+            roleId: assignment.roleId,
+            requestId: assignment.requestId,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
+    });
+    return reply;
   });
 });
 
@@ -11820,7 +11739,6 @@ export const releaseRole = onCall<{
   const release = requireRoleReleaseRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${release.sessionId}`);
   const eventRef = db.doc(`sessions/${release.sessionId}/events/${release.requestId}`);
-  const receiptRef = commandReceiptRef(release.sessionId, release.requestId);
   const targetSecretRef = db.doc(`sessions/${release.sessionId}/secrets/loyalty-${release.targetUid}`);
   const targetBriefRef = db.doc(`sessions/${release.sessionId}/roleBriefs/${release.targetUid}`);
   const playersRef = db.collection(`sessions/${release.sessionId}/players`);
@@ -11837,114 +11755,115 @@ export const releaseRole = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CastingMutationResult> => {
-    const [receipt, legacyEvent, authority] = await Promise.all([
-      tx.get(receiptRef),
-      tx.get(eventRef),
-      requireFacilitatorInstance(tx, release.sessionId, uid, release.instanceId),
-    ]);
-    await rejectForeignLegacyM1Command(
-      tx, release.sessionId, release.requestId, 'role release', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is CastingMutationResult => isCastingMutationResult(value, release.sessionId),
-      'role release',
-    );
-    if (replay) return { sessionId: replay.sessionId, setupRevision: replay.setupRevision };
-    if (legacyEvent.exists) rejectLegacyEventReplay('role release');
-    const [target, targetSecret, players, secrets, census] = await Promise.all([
-      tx.get(db.doc(`sessions/${release.sessionId}/players/${release.targetUid}`)),
-      tx.get(targetSecretRef),
-      tx.get(playersRef),
-      tx.get(secretsRef),
-      tx.get(censusRef),
-    ]);
-    const storedSeatId = target.get('seatId');
-    const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${release.sessionId}/seats/${storedSeatId}`)
-      : undefined;
-    const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-    let partnerSecretRef: DocumentReference | undefined;
-    const partnerUid = privateFriendPartnerUid(targetSecret, release.targetUid);
-    if (partnerUid) {
-      partnerSecretRef = db.doc(`sessions/${release.sessionId}/secrets/loyalty-${partnerUid}`);
-    }
-    const partnerSecret = partnerSecretRef ? await tx.get(partnerSecretRef) : undefined;
-    requireCastingWindow(authority.session);
-    canonicalSetupForSession(authority.session, configuredRoleIds(authority.session));
-    if (!isActivePlayer(target)) throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
-    if (
-      !hasCoreAssignment(target) || hasPressState(target) || hasPressSeat(target) ||
-      authority.session.get('pressHolderUid') === release.targetUid
-    ) {
-      throw commandError(
-        'failed-precondition',
-        'Only a player with an assigned core role can be released through casting.',
-        'conflict',
-      );
-    }
-    if (targetSeatRef && targetSeat) {
-      const assignedRoleId = target.get('assignedRoleId');
-      const roleMatchesSeat = assignedRoleId === null || assignedRoleId === undefined ||
-        assignedRoleId === '' || assignedRoleId === storedSeatId;
-      const canonicalSeat = roleMatchesSeat && targetSeat.get('roleId') === storedSeatId;
-      const targetOwnsSeat = targetSeat.get('status') === 'claimed' &&
-        targetSeat.get('holderUid') === release.targetUid;
-      const openSeat = targetSeat.get('status') === 'open' && targetSeat.get('holderUid') === null;
-      if (!canonicalSeat || (!targetOwnsSeat && !openSeat)) {
-        throw commandError(
-          'failed-precondition',
-          'The player role and station records do not agree; refresh before releasing the role.',
-          'unavailable-service',
-        );
-      }
-    }
-    const result = {
-      sessionId: release.sessionId,
-      setupRevision: setupRevision(authority.session) + 1,
-    } satisfies CastingMutationResult;
-    tx.update(target.ref, { assignedRoleId: null, activeConsoleRoleId: null, seatId: null });
-    if (targetSeatRef && targetSeat?.exists && targetSeat.get('status') === 'claimed') {
-      tx.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
-    }
-    tx.delete(targetBriefRef);
-    // Role release and loyalty cleanup commit together. Reading the private
-    // record above also makes a concurrent assignment retry against this
-    // transaction instead of leaving a stale hidden faction behind.
-    if (targetSecret.exists) tx.delete(targetSecretRef);
-    const removedUids = new Map<string, LoyaltyCensusEntry | null>([
-      [release.targetUid, null],
-    ]);
-    if (partnerSecret?.exists && partnerSecretRef && partnerUid) {
-      const reciprocal = privateFriendPartnerUid(partnerSecret, partnerUid) === release.targetUid;
-      if (reciprocal) {
-        tx.delete(partnerSecretRef);
-        removedUids.set(partnerUid, null);
-      }
-    }
-    setLoyaltyCensusFromSecrets(
-      tx,
-      release.sessionId,
-      result.setupRevision,
-      secrets.docs ?? [],
-      players.docs,
-      configuredRoleIds(authority.session),
-      removedUids,
-      census,
-    );
-    tx.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'role-release',
-      payload: {
-        actorUid: uid,
-        targetUid: release.targetUid,
-        requestId: release.requestId,
+    const authority = await readFacilitatorActor(tx, release.sessionId, uid, release.instanceId);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'releaseRole',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireCastingWindow(authority.session),
       },
+      fingerprint,
+      label: 'role release',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is CastingMutationResult => isCastingMutationResult(value, release.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      step: async (): Promise<CommandStepResult<CastingMutationResult>> => {
+        const writes = recordCommandWrites();
+        const [target, targetSecret, players, secrets, census] = await Promise.all([
+          tx.get(db.doc(`sessions/${release.sessionId}/players/${release.targetUid}`)),
+          tx.get(targetSecretRef),
+          tx.get(playersRef),
+          tx.get(secretsRef),
+          tx.get(censusRef),
+        ]);
+        const storedSeatId = target.get('seatId');
+        const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+          ? db.doc(`sessions/${release.sessionId}/seats/${storedSeatId}`)
+          : undefined;
+        const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
+        let partnerSecretRef: DocumentReference | undefined;
+        const partnerUid = privateFriendPartnerUid(targetSecret, release.targetUid);
+        if (partnerUid) {
+          partnerSecretRef = db.doc(`sessions/${release.sessionId}/secrets/loyalty-${partnerUid}`);
+        }
+        const partnerSecret = partnerSecretRef ? await tx.get(partnerSecretRef) : undefined;
+        canonicalSetupForSession(authority.session, configuredRoleIds(authority.session));
+        if (!playerRecordMeets(['active-player'], target, new Date())) throw commandError('failed-precondition', 'That player is not eligible for casting.', 'conflict');
+        if (
+          !hasCoreAssignment(target) || hasPressState(target) || hasPressSeat(target) ||
+          authority.session.get('pressHolderUid') === release.targetUid
+        ) {
+          throw commandError(
+            'failed-precondition',
+            'Only a player with an assigned core role can be released through casting.',
+            'conflict',
+          );
+        }
+        if (targetSeatRef && targetSeat) {
+          const assignedRoleId = target.get('assignedRoleId');
+          const roleMatchesSeat = assignedRoleId === null || assignedRoleId === undefined ||
+            assignedRoleId === '' || assignedRoleId === storedSeatId;
+          const canonicalSeat = roleMatchesSeat && targetSeat.get('roleId') === storedSeatId;
+          const targetOwnsSeat = targetSeat.get('status') === 'claimed' &&
+            targetSeat.get('holderUid') === release.targetUid;
+          const openSeat = targetSeat.get('status') === 'open' && targetSeat.get('holderUid') === null;
+          if (!canonicalSeat || (!targetOwnsSeat && !openSeat)) {
+            throw commandError(
+              'failed-precondition',
+              'The player role and station records do not agree; refresh before releasing the role.',
+              'unavailable-service',
+            );
+          }
+        }
+        const result = {
+          sessionId: release.sessionId,
+          setupRevision: setupRevision(authority.session) + 1,
+        } satisfies CastingMutationResult;
+        writes.update(target.ref, { assignedRoleId: null, activeConsoleRoleId: null, seatId: null });
+        if (targetSeatRef && targetSeat?.exists && targetSeat.get('status') === 'claimed') {
+          writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+        }
+        writes.delete(targetBriefRef);
+        // Role release and loyalty cleanup commit together. Reading the private
+        // record above also makes a concurrent assignment retry against this
+        // transaction instead of leaving a stale hidden faction behind.
+        if (targetSecret.exists) writes.delete(targetSecretRef);
+        const removedUids = new Map<string, LoyaltyCensusEntry | null>([
+          [release.targetUid, null],
+        ]);
+        if (partnerSecret?.exists && partnerSecretRef && partnerUid) {
+          const reciprocal = privateFriendPartnerUid(partnerSecret, partnerUid) === release.targetUid;
+          if (reciprocal) {
+            writes.delete(partnerSecretRef);
+            removedUids.set(partnerUid, null);
+          }
+        }
+        setLoyaltyCensusFromSecrets(
+          writes,
+          release.sessionId,
+          result.setupRevision,
+          secrets.docs ?? [],
+          players.docs,
+          configuredRoleIds(authority.session),
+          removedUids,
+          census,
+        );
+        writes.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'role-release',
+          payload: {
+            actorUid: uid,
+            targetUid: release.targetUid,
+            requestId: release.requestId,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
+    });
+    return { sessionId: reply.sessionId, setupRevision: reply.setupRevision };
   });
 });
 
@@ -11994,20 +11913,17 @@ function receiptRecordedAt(value: unknown): string | undefined {
   return date instanceof Date && Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
-function replayReplacementMutation(
-  receipt: DocumentSnapshot,
-  fingerprint: CommandFingerprint,
-  sessionId: string,
+/**
+ * A replayed replacement decision returns its stored fields, with the actor and
+ * the decision time; receipts from releases that stored no time use the
+ * receipt's own time.
+ */
+function replayedReplacementMutation(
+  replay: ReplayableReplacementMutationResult,
+  storedAt: unknown,
+  actorUid: string,
   label: string,
-): ReplacementMutationResult | null {
-  const replay = replayBoundCommand(
-    receipt,
-    fingerprint,
-    (value): value is ReplayableReplacementMutationResult =>
-      isReplayableReplacementMutationResult(value, sessionId),
-    label,
-  );
-  if (!replay) return null;
+): ReplacementMutationResult {
   if (replay.status === 'stale') return {
     status: 'stale',
     sessionId: replay.sessionId,
@@ -12018,11 +11934,11 @@ function replayReplacementMutation(
   };
   const recordedAt = typeof replay.recordedAt === 'string' && Number.isFinite(Date.parse(replay.recordedAt))
     ? replay.recordedAt
-    : receiptRecordedAt(receipt.get('createdAt'));
+    : receiptRecordedAt(storedAt);
   if (!recordedAt) {
     throw commandError('failed-precondition', `This ${label} request has no replayable decision time.`, 'conflict');
   }
-  return { ...replay, actorUid: fingerprint.actorUid, recordedAt };
+  return { ...replay, actorUid, recordedAt };
 }
 
 function replacementRevision(snapshot: DocumentSnapshot): number {
@@ -12071,7 +11987,6 @@ export const setReplacementEligibility = onCall<{
   const sessionRef = db.doc(`sessions/${decision.sessionId}`);
   const targetRef = db.doc(`sessions/${decision.sessionId}/players/${decision.targetUid}`);
   const eligibilityRef = db.doc(`sessions/${decision.sessionId}/replacementEligibility/${decision.targetUid}`);
-  const receiptRef = commandReceiptRef(decision.sessionId, decision.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-replacement-eligibility', sessionId: decision.sessionId,
     requestId: decision.requestId, actorUid: uid, instanceId: decision.instanceId,
@@ -12082,61 +11997,105 @@ export const setReplacementEligibility = onCall<{
     },
   };
   return db.runTransaction(async (tx): Promise<ReplacementMutationResult> => {
-    const [authority, target, eligibility, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, decision.sessionId, uid, decision.instanceId),
-      tx.get(targetRef), tx.get(eligibilityRef), tx.get(receiptRef),
+    const [authority, target, eligibility] = await Promise.all([
+      readFacilitatorActor(tx, decision.sessionId, uid, decision.instanceId),
+      tx.get(targetRef), tx.get(eligibilityRef),
     ]);
-    const replay = replayReplacementMutation(
-      receipt, fingerprint, decision.sessionId, 'replacement eligibility',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
-    if (!target.exists || target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'Only a player record can receive replacement eligibility.', 'conflict');
-    }
-    if (setupRevision(authority.session) !== decision.expectedSetupRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: decision.sessionId,
-        targetUid: decision.targetUid, revision: replacementRevision(eligibility),
-        setupRevision: setupRevision(authority.session),
-      } satisfies ReplacementMutationResult;
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
     const currentRevision = replacementRevision(eligibility);
-    if (currentRevision !== decision.expectedRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: decision.sessionId,
-        targetUid: decision.targetUid, revision: currentRevision,
-        setupRevision: setupRevision(authority.session),
-      } satisfies ReplacementMutationResult;
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const result = {
-      status: 'committed' as const, sessionId: decision.sessionId,
-      targetUid: decision.targetUid, revision: currentRevision + 1,
-      setupRevision: setupRevision(authority.session) + 1,
-      actorUid: uid, recordedAt: new Date().toISOString(),
-    } satisfies ReplacementMutationResult;
-    tx.set(eligibilityRef, {
-      sessionId: decision.sessionId, targetUid: decision.targetUid,
-      reason: decision.reason, eligible: true, revision: result.revision,
-      actorUid: uid, requestId: decision.requestId,
-      recordedAt: result.recordedAt,
-      updatedAt: FieldValue.serverTimestamp(),
+    // A changed setup and a changed eligibility decision store the same stale reply.
+    const stale = (): ReplacementMutationResult => ({
+      status: 'stale', sessionId: decision.sessionId,
+      targetUid: decision.targetUid, revision: currentRevision,
+      setupRevision: setupRevision(authority.session),
     });
-    tx.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(db.doc(`sessions/${decision.sessionId}/replacementEligibility/${decision.targetUid}/audit/${decision.requestId}`), {
-      sessionId: decision.sessionId, targetUid: decision.targetUid,
-      reason: decision.reason, revision: result.revision, actorUid: uid,
-      requestId: decision.requestId, recordedAt: result.recordedAt,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setReplacementEligibility',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (!target.exists || target.get('role') !== 'player') {
+            throw commandError('failed-precondition', 'Only a player record can receive replacement eligibility.', 'conflict');
+          }
+        },
+        revision: { current: currentRevision, stale },
+      },
+      fingerprint,
+      label: 'replacement eligibility',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ReplacementMutationResult =>
+        isReplayableReplacementMutationResult(value, decision.sessionId),
+      replayed: (stored, storedAt) => replayedReplacementMutation(stored, storedAt, uid, 'replacement eligibility'),
+      step: (): CommandStepResult<ReplacementMutationResult> => {
+    if (setupRevision(authority.session) !== decision.expectedSetupRevision) return { kind: 'stale', reply: stale() };
+        const writes = recordCommandWrites();
+        const result = {
+          status: 'committed' as const, sessionId: decision.sessionId,
+          targetUid: decision.targetUid, revision: currentRevision + 1,
+          setupRevision: setupRevision(authority.session) + 1,
+          actorUid: uid, recordedAt: new Date().toISOString(),
+        } satisfies ReplacementMutationResult;
+        writes.set(eligibilityRef, {
+          sessionId: decision.sessionId, targetUid: decision.targetUid,
+          reason: decision.reason, eligible: true, revision: result.revision,
+          actorUid: uid, requestId: decision.requestId,
+          recordedAt: result.recordedAt,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(db.doc(`sessions/${decision.sessionId}/replacementEligibility/${decision.targetUid}/audit/${decision.requestId}`), {
+          sessionId: decision.sessionId, targetUid: decision.targetUid,
+          reason: decision.reason, revision: result.revision, actorUid: uid,
+          requestId: decision.requestId, recordedAt: result.recordedAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
+
+/**
+ * The replacement role must be active in this session and the target a player
+ * record free to take it: one with no replacement role, or one replacing the
+ * holder of a destroyed ship with a role away from that ship.
+ */
+function requireReplacementCandidate(
+  session: DocumentSnapshot,
+  target: DocumentSnapshot,
+  replacementRoleId: string,
+): Readonly<{ role: ReplacementRoleDefinition; activeVesselIds: readonly string[] }> {
+  const role = replacementRoleFor(replacementRoleId);
+  const activeVesselIds = replacementVesselIds(session);
+  if (!role || !replacementRoleAvailable(replacementRoleId, {
+    activeVesselIds, expansion: String(session.get('expansion') ?? 'base'),
+    smallShipStates: session.get('smallShipStates'),
+    capybaraEnabled: session.get('capybaraEnabled'),
+  })) {
+    throw commandError('failed-precondition', 'That replacement role is not active in this session.', 'conflict');
+  }
+  if (!target.exists || target.get('role') !== 'player') {
+    throw commandError('failed-precondition', 'Only a player record can receive a replacement role.', 'conflict');
+  }
+  const existingReplacementRoleId = target.get('replacementRoleId');
+  const existingEscapeState = playerEscapeState(target);
+  const replacingDestroyedShipHolder = typeof existingReplacementRoleId === 'string' &&
+    existingEscapeState !== undefined &&
+    replacementRoleFor(existingReplacementRoleId)?.vesselId === existingEscapeState.shipId;
+  if (typeof existingReplacementRoleId === 'string' && !replacingDestroyedShipHolder) {
+    throw commandError('failed-precondition', 'This player already has an active replacement role.', 'conflict');
+  }
+  if (replacingDestroyedShipHolder && existingEscapeState && role.vesselId === existingEscapeState.shipId) {
+    throw commandError(
+      'failed-precondition',
+      'Choose a replacement role away from the destroyed ship.',
+      'conflict',
+    );
+  }
+  return { role, activeVesselIds };
+}
 
 /** Assign one source-defined replacement role after an explicit eligibility decision. */
 export const assignReplacementRole = onCall<{
@@ -12154,7 +12113,6 @@ export const assignReplacementRole = onCall<{
   const targetRef = db.doc(`sessions/${assignment.sessionId}/players/${assignment.targetUid}`);
   const targetSecretRef = db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${assignment.targetUid}`);
   const eligibilityRef = db.doc(`sessions/${assignment.sessionId}/replacementEligibility/${assignment.targetUid}`);
-  const receiptRef = commandReceiptRef(assignment.sessionId, assignment.requestId);
   const eventRef = db.doc(`sessions/${assignment.sessionId}/events/${assignment.requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'assign-replacement-role', sessionId: assignment.sessionId,
@@ -12166,166 +12124,160 @@ export const assignReplacementRole = onCall<{
     },
   };
   return db.runTransaction(async (tx): Promise<ReplacementMutationResult> => {
-    const authority = await requireFacilitatorInstance(tx, assignment.sessionId, uid, assignment.instanceId);
-    const [target, eligibility, players, fleetGroupSnapshots, storedNavigation, receipt, targetSecret] = await Promise.all([
+    const [authority, target, eligibility, players, fleetGroupSnapshots, storedNavigation, targetSecret] = await Promise.all([
+      readFacilitatorActor(tx, assignment.sessionId, uid, assignment.instanceId),
       tx.get(targetRef), tx.get(eligibilityRef),
       tx.get(db.collection(`sessions/${assignment.sessionId}/players`)),
       tx.get(db.collection(`sessions/${assignment.sessionId}/fleetGroups`)),
       tx.get(navigationStateRef(assignment.sessionId)),
-      tx.get(receiptRef),
       tx.get(targetSecretRef),
     ]);
-    const replay = replayReplacementMutation(
-      receipt, fingerprint, assignment.sessionId, 'replacement assignment',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
-    if (setupRevision(authority.session) !== assignment.expectedSetupRevision) {
-      const stale = {
-        status: 'stale' as const, sessionId: assignment.sessionId,
-        targetUid: assignment.targetUid, revision: replacementRevision(eligibility),
-        setupRevision: setupRevision(authority.session),
-      } satisfies ReplacementMutationResult;
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const role = replacementRoleFor(assignment.replacementRoleId);
-    const activeVesselIds = replacementVesselIds(authority.session);
-    if (!role || !replacementRoleAvailable(assignment.replacementRoleId, {
-      activeVesselIds, expansion: String(authority.session.get('expansion') ?? 'base'),
-      smallShipStates: authority.session.get('smallShipStates'),
-      capybaraEnabled: authority.session.get('capybaraEnabled'),
-    })) {
-      throw commandError('failed-precondition', 'That replacement role is not active in this session.', 'conflict');
-    }
-    if (!target.exists || target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'Only a player record can receive a replacement role.', 'conflict');
-    }
-    const existingReplacementRoleId = target.get('replacementRoleId');
-    const existingEscapeState = playerEscapeState(target);
-    const replacingDestroyedShipHolder = typeof existingReplacementRoleId === 'string' &&
-      existingEscapeState !== undefined &&
-      replacementRoleFor(existingReplacementRoleId)?.vesselId === existingEscapeState.shipId;
-    if (typeof existingReplacementRoleId === 'string' && !replacingDestroyedShipHolder) {
-      throw commandError('failed-precondition', 'This player already has an active replacement role.', 'conflict');
-    }
-    if (replacingDestroyedShipHolder && existingEscapeState && role.vesselId === existingEscapeState.shipId) {
-      throw commandError(
-        'failed-precondition',
-        'Choose a replacement role away from the destroyed ship.',
-        'conflict',
-      );
-    }
     const currentRevision = replacementRevision(eligibility);
-    if (eligibility.get('eligible') !== true || currentRevision !== assignment.expectedRevision) {
-      throw commandError('failed-precondition', 'The player has no matching live replacement eligibility decision.', 'stale-revision');
-    }
-    if (replacementRoleIsOccupied(players.docs, assignment.targetUid, role)) {
-      throw commandError('failed-precondition', 'That replacement role is already assigned.', 'conflict');
-    }
-    const storedSeatId = target.get('seatId');
-    const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
-      ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`) : undefined;
-    const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
-    if (targetSeatRef && (!targetSeat?.exists || targetSeat.get('holderUid') !== assignment.targetUid ||
-        targetSeat.get('status') !== 'claimed')) {
-      throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.', 'unavailable-service');
-    }
-    // A Friend counterpart may need the target's new replacement identity. Read
-    // and update that private secret only for a complete reciprocal pair with
-    // exact audiences; malformed or unrelated legacy records stay untouched.
-    const friendPartnerUid = privateFriendPartnerUid(targetSecret, assignment.targetUid);
-    const friendPartnerSecretRef = friendPartnerUid
-      ? db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${friendPartnerUid}`)
-      : undefined;
-    const friendPartnerSecret = friendPartnerSecretRef ? await tx.get(friendPartnerSecretRef) : undefined;
-    if (friendPartnerUid && friendPartnerSecretRef && isCompleteReciprocalFriendPair(
-      targetSecret, assignment.targetUid, target.get('assignedRoleId'),
-      friendPartnerSecret, friendPartnerUid, assignment.targetUid,
-    )) {
-      tx.update(friendPartnerSecretRef, { 'payload.partnerRoleId': assignment.replacementRoleId });
-    }
-    const result = {
-      status: 'committed' as const, sessionId: assignment.sessionId,
-      targetUid: assignment.targetUid, revision: currentRevision + 1,
-      setupRevision: setupRevision(authority.session) + 1,
-      replacementRoleId: assignment.replacementRoleId,
-      actorUid: uid, recordedAt: new Date().toISOString(),
-    } satisfies ReplacementMutationResult;
-    const privateBrief = serializedRoleBrief(
-      assignment.sessionId, assignment.targetUid, assignment.replacementRoleId,
-      result.setupRevision, {
-        capybaraExpansion: authority.session.get('expansion') === 'capybara',
-        activeRoleIds: configuredRoleIds(authority.session),
-        voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
+    const setupStale = setupRevision(authority.session) !== assignment.expectedSetupRevision;
+    const stale = (): ReplacementMutationResult => ({
+      status: 'stale', sessionId: assignment.sessionId,
+      targetUid: assignment.targetUid, revision: currentRevision,
+      setupRevision: setupRevision(authority.session),
+    });
+    const noLiveEligibility = () => commandError(
+      'failed-precondition', 'The player has no matching live replacement eligibility decision.', 'stale-revision',
+    );
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'assignReplacementRole',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireActiveGameplayPhase(authority.session),
+        revision: {
+          current: currentRevision,
+          // A changed setup stores the stale reply first; otherwise the role and
+          // target checks come before the eligibility refusal, as they always have.
+          stale: () => {
+            if (setupStale) return stale();
+            requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
+            throw noLiveEligibility();
+          },
+        },
       },
-    );
-    if (!privateBrief) {
-      throw commandError('failed-precondition', 'Replacement role brief is unavailable.', 'malformed-input');
-    }
-    const navigation = navigationStateForSession(storedNavigation, authority.session, activeVesselIds);
-    const rawNavigationRevision = storedNavigation.get('revision');
-    const navigationRevision = typeof rawNavigationRevision === 'number' &&
-      Number.isSafeInteger(rawNavigationRevision) && rawNavigationRevision >= 0 ? rawNavigationRevision : 0;
-    const candidateReveals = currentGroupCandidateReveals(
-      assignment.sessionId,
-      authority.session,
-      storedNavigation,
-      navigation,
-      players.docs ?? [],
-      fleetGroupSnapshots.docs ?? [],
-      assignment.targetUid,
-    );
-    const targetGroupId = target.get('fleetGroupId');
-    const targetGroupSnapshot = typeof targetGroupId === 'string'
-      ? fleetGroupSnapshots.docs?.find((snapshot) => snapshot.id === targetGroupId)
-      : undefined;
-    const targetGroup = targetGroupSnapshot ? fleetGroupRecord(targetGroupSnapshot.data()) : undefined;
-    writePlayerDiscoveryProjection(
-      tx, playerDiscoveryProjectionRef(assignment.sessionId, assignment.targetUid),
-      { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId : target.get(field) },
-      navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
-      targetGroup?.memberShipIds?.[assignment.targetUid],
-    );
-    tx.update(targetRef, {
-      replacementRoleId: assignment.replacementRoleId,
-      replacementStatus: null,
-      activeConsoleRoleId: null,
-      seatId: null,
-      ...(target.get('escapeState') !== undefined ? { escapeState: null } : {}),
-    });
-    if (targetSeatRef) tx.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
-    tx.set(eligibilityRef, {
-      ...eligibility.data(), eligible: false, consumedAt: FieldValue.serverTimestamp(),
-      replacementRoleId: assignment.replacementRoleId, consumedByRequestId: assignment.requestId,
-      revision: result.revision, updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}`), {
-      sessionId: assignment.sessionId, targetUid: assignment.targetUid,
-      sourceRoleId: typeof target.get('assignedRoleId') === 'string' ? target.get('assignedRoleId') : null,
-      replacementRoleId: assignment.replacementRoleId, reason: eligibility.get('reason'),
-      previousSeatId: storedSeatId ?? null, seatReleased: targetSeatRef !== undefined,
-      loyaltyPreserved: true, actorUid: uid, requestId: assignment.requestId,
-      revision: result.revision, setupRevision: result.setupRevision,
-      recordedAt: result.recordedAt,
+      fingerprint,
+      label: 'replacement assignment',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ReplacementMutationResult =>
+        isReplayableReplacementMutationResult(value, assignment.sessionId),
+      replayed: (stored, storedAt) => replayedReplacementMutation(stored, storedAt, uid, 'replacement assignment'),
+      step: async (): Promise<CommandStepResult<ReplacementMutationResult>> => {
+    if (setupStale) return { kind: 'stale', reply: stale() };
+    const { role, activeVesselIds } = requireReplacementCandidate(authority.session, target, assignment.replacementRoleId);
+    if (eligibility.get('eligible') !== true) throw noLiveEligibility();
+        const writes = recordCommandWrites();
+        if (replacementRoleIsOccupied(players.docs, assignment.targetUid, role)) {
+          throw commandError('failed-precondition', 'That replacement role is already assigned.', 'conflict');
+        }
+        const storedSeatId = target.get('seatId');
+        const targetSeatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
+          ? db.doc(`sessions/${assignment.sessionId}/seats/${storedSeatId}`) : undefined;
+        const targetSeat = targetSeatRef ? await tx.get(targetSeatRef) : undefined;
+        if (targetSeatRef && (!targetSeat?.exists || targetSeat.get('holderUid') !== assignment.targetUid ||
+            targetSeat.get('status') !== 'claimed')) {
+          throw commandError('failed-precondition', 'The player station pointer is stale; repair it before replacement.', 'unavailable-service');
+        }
+        // A Friend counterpart may need the target's new replacement identity. Read
+        // and update that private secret only for a complete reciprocal pair with
+        // exact audiences; malformed or unrelated legacy records stay untouched.
+        const friendPartnerUid = privateFriendPartnerUid(targetSecret, assignment.targetUid);
+        const friendPartnerSecretRef = friendPartnerUid
+          ? db.doc(`sessions/${assignment.sessionId}/secrets/loyalty-${friendPartnerUid}`)
+          : undefined;
+        const friendPartnerSecret = friendPartnerSecretRef ? await tx.get(friendPartnerSecretRef) : undefined;
+        if (friendPartnerUid && friendPartnerSecretRef && isCompleteReciprocalFriendPair(
+          targetSecret, assignment.targetUid, target.get('assignedRoleId'),
+          friendPartnerSecret, friendPartnerUid, assignment.targetUid,
+        )) {
+          writes.update(friendPartnerSecretRef, { 'payload.partnerRoleId': assignment.replacementRoleId });
+        }
+        const result = {
+          status: 'committed' as const, sessionId: assignment.sessionId,
+          targetUid: assignment.targetUid, revision: currentRevision + 1,
+          setupRevision: setupRevision(authority.session) + 1,
+          replacementRoleId: assignment.replacementRoleId,
+          actorUid: uid, recordedAt: new Date().toISOString(),
+        } satisfies ReplacementMutationResult;
+        const privateBrief = serializedRoleBrief(
+          assignment.sessionId, assignment.targetUid, assignment.replacementRoleId,
+          result.setupRevision, {
+            capybaraExpansion: authority.session.get('expansion') === 'capybara',
+            activeRoleIds: configuredRoleIds(authority.session),
+            voyage33Admitted: publicVoyage33Admission(authority.session.get('voyage33Admission'), assignment.sessionId) !== undefined,
+          },
+        );
+        if (!privateBrief) {
+          throw commandError('failed-precondition', 'Replacement role brief is unavailable.', 'malformed-input');
+        }
+        const navigation = navigationStateForSession(storedNavigation, authority.session, activeVesselIds);
+        const rawNavigationRevision = storedNavigation.get('revision');
+        const navigationRevision = typeof rawNavigationRevision === 'number' &&
+          Number.isSafeInteger(rawNavigationRevision) && rawNavigationRevision >= 0 ? rawNavigationRevision : 0;
+        const candidateReveals = currentGroupCandidateReveals(
+          assignment.sessionId,
+          authority.session,
+          storedNavigation,
+          navigation,
+          players.docs ?? [],
+          fleetGroupSnapshots.docs ?? [],
+          assignment.targetUid,
+        );
+        const targetGroupId = target.get('fleetGroupId');
+        const targetGroupSnapshot = typeof targetGroupId === 'string'
+          ? fleetGroupSnapshots.docs?.find((snapshot) => snapshot.id === targetGroupId)
+          : undefined;
+        const targetGroup = targetGroupSnapshot ? fleetGroupRecord(targetGroupSnapshot.data()) : undefined;
+        writePlayerDiscoveryProjection(
+          writes, playerDiscoveryProjectionRef(assignment.sessionId, assignment.targetUid),
+          { get: (field: string) => field === 'replacementRoleId' ? assignment.replacementRoleId : target.get(field) },
+          navigation, navigationRevision, targetGroup?.vesselIds ?? [], candidateReveals,
+          targetGroup?.memberShipIds?.[assignment.targetUid],
+        );
+        writes.update(targetRef, {
+          replacementRoleId: assignment.replacementRoleId,
+          replacementStatus: null,
+          activeConsoleRoleId: null,
+          seatId: null,
+          ...(target.get('escapeState') !== undefined ? { escapeState: null } : {}),
+        });
+        if (targetSeatRef) writes.update(targetSeatRef, { status: 'open', holderUid: null, claimedAt: null });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/roleBriefs/${assignment.targetUid}`), privateBrief);
+        writes.set(eligibilityRef, {
+          ...eligibility.data(), eligible: false, consumedAt: FieldValue.serverTimestamp(),
+          replacementRoleId: assignment.replacementRoleId, consumedByRequestId: assignment.requestId,
+          revision: result.revision, updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}`), {
+          sessionId: assignment.sessionId, targetUid: assignment.targetUid,
+          sourceRoleId: typeof target.get('assignedRoleId') === 'string' ? target.get('assignedRoleId') : null,
+          replacementRoleId: assignment.replacementRoleId, reason: eligibility.get('reason'),
+          previousSeatId: storedSeatId ?? null, seatReleased: targetSeatRef !== undefined,
+          loyaltyPreserved: true, actorUid: uid, requestId: assignment.requestId,
+          revision: result.revision, setupRevision: result.setupRevision,
+          recordedAt: result.recordedAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}/audit/${assignment.requestId}`), {
+          sessionId: assignment.sessionId, targetUid: assignment.targetUid,
+          replacementRoleId: assignment.replacementRoleId, actorUid: uid,
+          requestId: assignment.requestId, revision: result.revision,
+          recordedAt: result.recordedAt,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        writes.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'replacement-assignment',
+          payload: { actorUid: uid, requestId: assignment.requestId, revision: result.revision },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(db.doc(`sessions/${assignment.sessionId}/replacementAssignments/${assignment.requestId}/audit/${assignment.requestId}`), {
-      sessionId: assignment.sessionId, targetUid: assignment.targetUid,
-      replacementRoleId: assignment.replacementRoleId, actorUid: uid,
-      requestId: assignment.requestId, revision: result.revision,
-      recordedAt: result.recordedAt,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.update(sessionRef, { setupRevision: result.setupRevision, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'replacement-assignment',
-      payload: { actorUid: uid, requestId: assignment.requestId, revision: result.revision },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -12540,7 +12492,7 @@ function wolfCultHolderUids(entries: readonly LoyaltyCensusEntry[]): readonly st
 }
 
 function setLoyaltyCensusFromSecrets(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   revision: number,
   secrets: readonly DocumentSnapshot[],
@@ -12740,7 +12692,6 @@ export const setFacilitatorCensusNote = onCall<{
   const change = requireFacilitatorCensusNoteRequest(request.data ?? {});
   const censusRef = db.doc(`sessions/${change.sessionId}/loyaltyCensus/current`);
   const auditRef = db.doc(`sessions/${change.sessionId}/loyaltyCensus/current/audit/${change.requestId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-facilitator-census-note',
     sessionId: change.sessionId,
@@ -12752,74 +12703,91 @@ export const setFacilitatorCensusNote = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<FacilitatorCensusNoteResult> => {
-    const [authority, census, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, change.sessionId, uid, change.instanceId),
+    const [authority, census] = await Promise.all([
+      readFacilitatorActor(tx, change.sessionId, uid, change.instanceId),
       tx.get(censusRef),
-      tx.get(receiptRef),
-      tx.get(auditRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, change.sessionId, change.requestId, 'facilitator census note', [],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is FacilitatorCensusNoteResult => isFacilitatorCensusNoteResult(value, change.sessionId),
-      'facilitator census note',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('facilitator census note');
-    requireActiveGameplayPhase(authority.session);
     const currentRevision = census.exists && Number.isSafeInteger(census.get('revision')) &&
       (census.get('revision') as number) >= 0
       ? census.get('revision') as number
       : 0;
-    if (!census.exists || currentRevision !== change.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'The facilitator census changed. Wait for the live census and try again.',
-        'stale-revision',
-      );
-    }
-    const entries = storedLoyaltyCensusEntries(census);
-    if (!entries) {
-      throw commandError('failed-precondition', 'The facilitator census is malformed; refresh before retrying.', 'malformed-input');
-    }
-    if (!entries.some((entry) => entry.uid === change.targetUid)) {
-      throw commandError('failed-precondition', 'That identity is not currently in the facilitator census.', 'conflict');
-    }
-    const nextRevision = currentRevision + 1;
-    const nextEntries = entries.map((entry) => {
-      if (entry.uid !== change.targetUid) return entry;
-      return change.note ? { ...entry, note: change.note } : (() => {
-        const withoutNote = { ...entry };
-        delete withoutNote.note;
-        return withoutNote;
-      })();
-    });
-    const result: FacilitatorCensusNoteResult = {
-      sessionId: change.sessionId,
-      targetUid: change.targetUid,
-      revision: nextRevision,
-      note: change.note,
-    };
-    tx.set(censusRef, {
-      type: 'loyalty-census',
-      revision: nextRevision,
-      entries: nextEntries,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'loyalty-census-note',
-      action: change.note ? 'set' : 'clear',
-      targetUid: change.targetUid,
-      revision: nextRevision,
-      actorUid: uid,
-      instanceId: change.instanceId,
+    const censusChanged = () => commandError(
+      'failed-precondition',
+      'The facilitator census changed. Wait for the live census and try again.',
+      'stale-revision',
+    );
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setFacilitatorCensusNote',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (!census.exists) throw censusChanged();
+        },
+        revision: { current: currentRevision, stale: () => { throw censusChanged(); } },
+      },
+      fingerprint,
+      label: 'facilitator census note',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is FacilitatorCensusNoteResult => isFacilitatorCensusNoteResult(value, change.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<FacilitatorCensusNoteResult> => {
+        const entries = storedLoyaltyCensusEntries(census);
+        if (!entries) {
+          throw commandError('failed-precondition', 'The facilitator census is malformed; refresh before retrying.', 'malformed-input');
+        }
+        if (!entries.some((entry) => entry.uid === change.targetUid)) {
+          throw commandError('failed-precondition', 'That identity is not currently in the facilitator census.', 'conflict');
+        }
+        const nextRevision = currentRevision + 1;
+        const nextEntries = entries.map((entry) => {
+          if (entry.uid !== change.targetUid) return entry;
+          return change.note ? { ...entry, note: change.note } : (() => {
+            const withoutNote = { ...entry };
+            delete withoutNote.note;
+            return withoutNote;
+          })();
+        });
+        const result: FacilitatorCensusNoteResult = {
+          sessionId: change.sessionId,
+          targetUid: change.targetUid,
+          revision: nextRevision,
+          note: change.note,
+        };
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            {
+              kind: 'set',
+              reference: censusRef,
+              fields: {
+                type: 'loyalty-census',
+                revision: nextRevision,
+                entries: nextEntries,
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+            {
+              kind: 'set',
+              reference: auditRef,
+              fields: {
+                type: 'loyalty-census-note',
+                action: change.note ? 'set' : 'clear',
+                targetUid: change.targetUid,
+                revision: nextRevision,
+                actorUid: uid,
+                instanceId: change.instanceId,
+                createdAt: FieldValue.serverTimestamp(),
+              },
+            },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -12871,7 +12839,6 @@ export const calculateArrestPosse = onCall<{
   const censusRef = db.doc(`sessions/${calculation.sessionId}/loyaltyCensus/current`);
   const secretRef = db.doc(`sessions/${calculation.sessionId}/secrets/loyalty-${calculation.targetUid}`);
   const playersRef = db.collection(`sessions/${calculation.sessionId}/players`);
-  const receiptRef = commandReceiptRef(calculation.sessionId, calculation.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'calculate-arrest-posse',
     sessionId: calculation.sessionId,
@@ -12887,114 +12854,118 @@ export const calculateArrestPosse = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ArrestPosseCalculationResult> => {
-    const [authority, current, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, calculation.sessionId, uid, calculation.instanceId),
+    const [authority, current] = await Promise.all([
+      readFacilitatorActor(tx, calculation.sessionId, uid, calculation.instanceId),
       tx.get(currentRef),
-      tx.get(receiptRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, calculation.sessionId, calculation.requestId, 'arrest posse calculation', [],
-    );
-    const replay = replayBoundCommand(
-      receipt,
+    const projection = current.exists ? current.data() : undefined;
+    const currentRevision = projection === undefined ? 0
+      : isArrestPosseCalculationResult(projection, calculation.sessionId) ? projection.revision : -1;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'calculateArrestPosse',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (currentRevision < 0) {
+            throw commandError(
+              'failed-precondition',
+              'The current arrest calculation is malformed; refresh the facilitator console.',
+              'malformed-input',
+            );
+          }
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'The arrest calculation changed. Wait for the live facilitator readout and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
       fingerprint,
-      (value): value is ArrestPosseCalculationResult =>
+      label: 'arrest posse calculation',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArrestPosseCalculationResult =>
         isArrestPosseCalculationResult(value, calculation.sessionId),
-      'arrest posse calculation',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<ArrestPosseCalculationResult>> => {
+        if (currentRevision >= Number.MAX_SAFE_INTEGER) {
+          throw commandError(
+            'failed-precondition',
+            'The arrest calculation revision cannot advance safely.',
+            'malformed-input',
+          );
+        }
 
-    let currentRevision = 0;
-    if (current.exists) {
-      const projection = current.data();
-      if (!isArrestPosseCalculationResult(projection, calculation.sessionId)) {
-        throw commandError(
-          'failed-precondition',
-          'The current arrest calculation is malformed; refresh the facilitator console.',
-          'malformed-input',
+        const [census, secret, players] = await Promise.all([
+          tx.get(censusRef), tx.get(secretRef), tx.get(playersRef),
+        ]);
+        const censusRevision = census.get('revision');
+        if (!census.exists || census.get('type') !== 'loyalty-census' ||
+            !Number.isSafeInteger(censusRevision) || (censusRevision as number) < 0) {
+          throw commandError(
+            'failed-precondition',
+            'The facilitator loyalty census is unavailable or malformed; refresh before calculating.',
+            'malformed-input',
+          );
+        }
+        const censusEntries = storedLoyaltyCensusEntries(census);
+        if (!censusEntries) {
+          throw commandError(
+            'failed-precondition',
+            'The facilitator loyalty census is malformed; refresh before calculating.',
+            'malformed-input',
+          );
+        }
+        const censusTarget = censusEntries.find((entry) => entry.uid === calculation.targetUid);
+        const authoritativeTarget = loyaltyCensusEntryFromSecret(
+          secret, players.docs, sessionActiveRoleIds(authority.session),
         );
-      }
-      currentRevision = projection.revision;
-    }
-    if (currentRevision !== calculation.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'The arrest calculation changed. Wait for the live facilitator readout and try again.',
-        'stale-revision',
-      );
-    }
-    if (currentRevision >= Number.MAX_SAFE_INTEGER) {
-      throw commandError(
-        'failed-precondition',
-        'The arrest calculation revision cannot advance safely.',
-        'malformed-input',
-      );
-    }
+        if (!censusTarget || !authoritativeTarget ||
+            censusTarget.kind !== authoritativeTarget.kind ||
+            censusTarget.suspicion !== authoritativeTarget.suspicion ||
+            !Number.isSafeInteger(authoritativeTarget.suspicion) ||
+            (authoritativeTarget.suspicion as number) < 0) {
+          throw commandError(
+            'failed-precondition',
+            'The selected player has no matching current loyalty record; refresh the facilitator census.',
+            'conflict',
+          );
+        }
 
-    const [census, secret, players] = await Promise.all([
-      tx.get(censusRef), tx.get(secretRef), tx.get(playersRef),
-    ]);
-    const censusRevision = census.get('revision');
-    if (!census.exists || census.get('type') !== 'loyalty-census' ||
-        !Number.isSafeInteger(censusRevision) || (censusRevision as number) < 0) {
-      throw commandError(
-        'failed-precondition',
-        'The facilitator loyalty census is unavailable or malformed; refresh before calculating.',
-        'malformed-input',
-      );
-    }
-    const censusEntries = storedLoyaltyCensusEntries(census);
-    if (!censusEntries) {
-      throw commandError(
-        'failed-precondition',
-        'The facilitator loyalty census is malformed; refresh before calculating.',
-        'malformed-input',
-      );
-    }
-    const censusTarget = censusEntries.find((entry) => entry.uid === calculation.targetUid);
-    const authoritativeTarget = loyaltyCensusEntryFromSecret(
-      secret, players.docs, sessionActiveRoleIds(authority.session),
-    );
-    if (!censusTarget || !authoritativeTarget ||
-        censusTarget.kind !== authoritativeTarget.kind ||
-        censusTarget.suspicion !== authoritativeTarget.suspicion ||
-        !Number.isSafeInteger(authoritativeTarget.suspicion) ||
-        (authoritativeTarget.suspicion as number) < 0) {
-      throw commandError(
-        'failed-precondition',
-        'The selected player has no matching current loyalty record; refresh the facilitator census.',
-        'conflict',
-      );
-    }
-
-    const nextRevision = currentRevision + 1;
-    let requiredPlayers: number;
-    try {
-      requiredPlayers = calculateArrestPosseSize(
-        authoritativeTarget.suspicion, calculation.defenders, calculation.adjustment,
-      );
-    } catch {
-      throw commandError(
-        'failed-precondition',
-        'The arrest count exceeds the supported integer range; check the defender count.',
-        'malformed-input',
-      );
-    }
-    const result: ArrestPosseCalculationResult = {
-      type: 'arrest-posse-calculation',
-      sessionId: calculation.sessionId,
-      revision: nextRevision,
-      requestId: calculation.requestId,
-      targetUid: calculation.targetUid,
-      defenders: calculation.defenders,
-      ...(calculation.adjustment === undefined ? {} : { adjustment: calculation.adjustment }),
-      requiredPlayers,
-      censusRevision: censusRevision as number,
-    };
-    tx.set(currentRef, result);
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+        const nextRevision = currentRevision + 1;
+        let requiredPlayers: number;
+        try {
+          requiredPlayers = calculateArrestPosseSize(
+            authoritativeTarget.suspicion, calculation.defenders, calculation.adjustment,
+          );
+        } catch {
+          throw commandError(
+            'failed-precondition',
+            'The arrest count exceeds the supported integer range; check the defender count.',
+            'malformed-input',
+          );
+        }
+        const result: ArrestPosseCalculationResult = {
+          type: 'arrest-posse-calculation',
+          sessionId: calculation.sessionId,
+          revision: nextRevision,
+          requestId: calculation.requestId,
+          targetUid: calculation.targetUid,
+          defenders: calculation.defenders,
+          ...(calculation.adjustment === undefined ? {} : { adjustment: calculation.adjustment }),
+          requiredPlayers,
+          censusRevision: censusRevision as number,
+        };
+        return { kind: 'commit', reply: result, writes: [{ kind: 'set', reference: currentRef, fields: result }] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -13067,7 +13038,6 @@ export const resolveArrestPosse = onCall<{
   const censusRef = db.doc(`sessions/${command.sessionId}/loyaltyCensus/current`);
   const playersRef = db.collection(`sessions/${command.sessionId}/players`);
   const caseRef = db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}`);
-  const receiptRef = commandReceiptRef(command.sessionId, command.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'resolve-arrest-posse', sessionId: command.sessionId, requestId: command.requestId,
     actorUid: uid, instanceId: command.instanceId, expectedRevision: command.expectedRevision,
@@ -13076,88 +13046,107 @@ export const resolveArrestPosse = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ArrestPosseOutcomeResult> => {
-    const [authority, current, target, secret, census, players, currentCase, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, command.sessionId, uid, command.instanceId),
+    const [authority, current, target, secret, census, players, currentCase] = await Promise.all([
+      readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
       tx.get(currentRef), tx.get(targetRef), tx.get(secretRef), tx.get(censusRef),
-      tx.get(playersRef), tx.get(caseRef), tx.get(receiptRef),
+      tx.get(playersRef), tx.get(caseRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is ArrestPosseOutcomeResult => isArrestPosseOutcomeResult(value, command.sessionId),
-      'arrest-posse resolution');
-    if (replay) return replay;
-    await rejectForeignLegacyM1Command(tx, command.sessionId, command.requestId, 'arrest-posse resolution', []);
-    requireActiveGameplayPhase(authority.session);
     const turn = sessionTurn(authority.session.get('currentTurn'));
-    if (turn !== command.expectedCycle) {
-      throw commandError('failed-precondition', 'The cycle changed. Refresh the current posse calculation.', 'stale-revision');
-    }
     const calculation = current.exists ? current.data() : undefined;
-    if (!isArrestPosseCalculationResult(calculation, command.sessionId) ||
-        calculation.revision !== command.expectedRevision || calculation.targetUid !== command.targetUid) {
-      throw commandError('failed-precondition', 'Calculate the current posse for this target before resolving attendance.', 'stale-revision');
-    }
-    const censusRevision = census.get('revision');
-    const entries = census.exists ? storedLoyaltyCensusEntries(census) : undefined;
-    const censusTarget = entries?.find((entry) => entry.uid === command.targetUid);
-    const authoritativeTarget = loyaltyCensusEntryFromSecret(
-      secret, players.docs, sessionActiveRoleIds(authority.session),
-    );
-    if (!Number.isSafeInteger(censusRevision) || censusRevision !== calculation.censusRevision ||
-        !censusTarget || !authoritativeTarget || censusTarget.kind !== authoritativeTarget.kind ||
-        censusTarget.suspicion !== authoritativeTarget.suspicion || !isActivePlayer(target) ||
-        target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'The selected player or facilitator census changed; recalculate the posse.', 'conflict');
-    }
-    if (currentCase.exists) {
-      const rawCase = currentCase.data();
-      if (!isRecord(rawCase) || rawCase.type !== 'arrest-case' ||
-          rawCase.sessionId !== command.sessionId || rawCase.targetUid !== command.targetUid ||
-          !Number.isSafeInteger(rawCase.revision) || (rawCase.revision as number) < 1 ||
-          !['not-arrested', 'released', 'executed', 'facilitator-resolution'].includes(String(rawCase.status))) {
-        throw commandError('failed-precondition', 'The current prisoner case must be resolved before another attempt.', 'conflict');
-      }
-      if ((rawCase.status === 'not-arrested' || rawCase.status === 'released') &&
-          (rawCase.revision as number) >= Number.MAX_SAFE_INTEGER) {
-        throw commandError('failed-precondition', 'The arrest-case revision cannot advance safely.', 'malformed-input');
-      }
-      if (rawCase.status === 'executed' || rawCase.status === 'facilitator-resolution') {
-        throw commandError('failed-precondition', 'This player already has a terminal arrest outcome.', 'conflict');
-      }
-    }
-    const livePlayerUids = new Set(players.docs.filter((player) => player.id !== command.targetUid &&
-      isActivePlayer(player) && player.get('role') === 'player' && player.get('replacementStatus') == null)
-      .map((player) => player.id));
-    if (command.presentPlayerUids.some((presentUid) => !livePlayerUids.has(presentUid))) {
-      throw commandError('failed-precondition', 'Every posse member must be a current connected player.', 'conflict');
-    }
-    const outcome = resolveArrestOutcome(calculation.requiredPlayers, command.presentPlayerUids.length);
-    const oldCaseRevision = currentCase.exists ? currentCase.get('revision') as number : 0;
-    if (oldCaseRevision >= Number.MAX_SAFE_INTEGER || turn >= Number.MAX_SAFE_INTEGER && outcome === 'arrested') {
-      throw commandError('failed-precondition', 'The arrest-cycle record cannot advance safely.', 'malformed-input');
-    }
-    const deadlineCycle = outcome === 'arrested' ? turn + 1 : undefined;
-    const nextRevision = oldCaseRevision + 1;
-    const result: ArrestPosseOutcomeResult = {
-      status: 'committed', type: 'arrest-posse-outcome', sessionId: command.sessionId,
-      requestId: command.requestId, turn, revision: nextRevision, targetUid: command.targetUid,
-      requiredPlayers: calculation.requiredPlayers, presentPlayers: command.presentPlayerUids.length,
-      outcome, ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
-    };
-    tx.set(caseRef, {
-      type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
-      status: outcome === 'arrested' ? 'pending-resolution' : 'not-arrested', outcome,
-      turn, revision: nextRevision, requiredPlayers: calculation.requiredPlayers,
-      presentPlayers: command.presentPlayerUids.length,
-      ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
-      createdBy: uid, requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
+    const calculated = isArrestPosseCalculationResult(calculation, command.sessionId) &&
+      calculation.targetUid === command.targetUid ? calculation : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolveArrestPosse',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (turn !== command.expectedCycle) {
+            throw commandError('failed-precondition', 'The cycle changed. Refresh the current posse calculation.', 'stale-revision');
+          }
+        },
+        revision: {
+          // A missing or other-target calculation is stale for every expected revision.
+          current: calculated?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Calculate the current posse for this target before resolving attendance.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'arrest-posse resolution',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArrestPosseOutcomeResult => isArrestPosseOutcomeResult(value, command.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<ArrestPosseOutcomeResult> => {
+        if (!calculated) throw new Error('A current arrest-posse calculation passed the revision rule.');
+        const checkedAt = new Date();
+        const censusRevision = census.get('revision');
+        const entries = census.exists ? storedLoyaltyCensusEntries(census) : undefined;
+        const censusTarget = entries?.find((entry) => entry.uid === command.targetUid);
+        const authoritativeTarget = loyaltyCensusEntryFromSecret(
+          secret, players.docs, sessionActiveRoleIds(authority.session),
+        );
+        if (!Number.isSafeInteger(censusRevision) || censusRevision !== calculated.censusRevision ||
+            !censusTarget || !authoritativeTarget || censusTarget.kind !== authoritativeTarget.kind ||
+            censusTarget.suspicion !== authoritativeTarget.suspicion ||
+            !playerRecordMeets(['active-player', 'player-role'], target, checkedAt)) {
+          throw commandError('failed-precondition', 'The selected player or facilitator census changed; recalculate the posse.', 'conflict');
+        }
+        if (currentCase.exists) {
+          const rawCase = currentCase.data();
+          if (!isRecord(rawCase) || rawCase.type !== 'arrest-case' ||
+              rawCase.sessionId !== command.sessionId || rawCase.targetUid !== command.targetUid ||
+              !Number.isSafeInteger(rawCase.revision) || (rawCase.revision as number) < 1 ||
+              !['not-arrested', 'released', 'executed', 'facilitator-resolution'].includes(String(rawCase.status))) {
+            throw commandError('failed-precondition', 'The current prisoner case must be resolved before another attempt.', 'conflict');
+          }
+          if ((rawCase.status === 'not-arrested' || rawCase.status === 'released') &&
+              (rawCase.revision as number) >= Number.MAX_SAFE_INTEGER) {
+            throw commandError('failed-precondition', 'The arrest-case revision cannot advance safely.', 'malformed-input');
+          }
+          if (rawCase.status === 'executed' || rawCase.status === 'facilitator-resolution') {
+            throw commandError('failed-precondition', 'This player already has a terminal arrest outcome.', 'conflict');
+          }
+        }
+        const livePlayerUids = new Set(players.docs.filter((player) => player.id !== command.targetUid &&
+          playerRecordMeets(['active-player', 'player-role'], player, checkedAt) && player.get('replacementStatus') == null)
+          .map((player) => player.id));
+        if (command.presentPlayerUids.some((presentUid) => !livePlayerUids.has(presentUid))) {
+          throw commandError('failed-precondition', 'Every posse member must be a current connected player.', 'conflict');
+        }
+        const outcome = resolveArrestOutcome(calculated.requiredPlayers, command.presentPlayerUids.length);
+        const oldCaseRevision = currentCase.exists ? currentCase.get('revision') as number : 0;
+        if (oldCaseRevision >= Number.MAX_SAFE_INTEGER || turn >= Number.MAX_SAFE_INTEGER && outcome === 'arrested') {
+          throw commandError('failed-precondition', 'The arrest-cycle record cannot advance safely.', 'malformed-input');
+        }
+        const deadlineCycle = outcome === 'arrested' ? turn + 1 : undefined;
+        const nextRevision = oldCaseRevision + 1;
+        const result: ArrestPosseOutcomeResult = {
+          status: 'committed', type: 'arrest-posse-outcome', sessionId: command.sessionId,
+          requestId: command.requestId, turn, revision: nextRevision, targetUid: command.targetUid,
+          requiredPlayers: calculated.requiredPlayers, presentPlayers: command.presentPlayerUids.length,
+          outcome, ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
+        };
+        return { kind: 'commit', reply: result, writes: [
+        { kind: 'set', reference: caseRef, fields: {
+          type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
+          status: outcome === 'arrested' ? 'pending-resolution' : 'not-arrested', outcome,
+          turn, revision: nextRevision, requiredPlayers: calculated.requiredPlayers,
+          presentPlayers: command.presentPlayerUids.length,
+          ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
+          createdBy: uid, requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
+        } },
+        { kind: 'set', reference: db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}/audit/${command.requestId}`), fields: {
+          type: 'arrest-posse-attendance-audit', targetUid: command.targetUid, actorUid: uid,
+          requestId: command.requestId, turn, requiredPlayers: calculated.requiredPlayers,
+          presentPlayerUids: [...command.presentPlayerUids], outcome, createdAt: FieldValue.serverTimestamp(),
+        } },
+        ] };
+      },
     });
-    tx.set(db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}/audit/${command.requestId}`), {
-      type: 'arrest-posse-attendance-audit', targetUid: command.targetUid, actorUid: uid,
-      requestId: command.requestId, turn, requiredPlayers: calculation.requiredPlayers,
-      presentPlayerUids: [...command.presentPlayerUids], outcome, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -13238,7 +13227,6 @@ export const resolveArrestCaseDisposition = onCall<{
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
   const caseRef = db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}`);
   const eligibilityRef = db.doc(`sessions/${command.sessionId}/replacementEligibility/${command.targetUid}`);
-  const receiptRef = commandReceiptRef(command.sessionId, command.requestId);
   const auditRef = db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}/audit/${command.requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'resolve-arrest-case-disposition', sessionId: command.sessionId,
@@ -13249,96 +13237,115 @@ export const resolveArrestCaseDisposition = onCall<{
       ruling: command.ruling ?? null },
   };
   return db.runTransaction(async (tx): Promise<ArrestCaseDispositionResult> => {
-    const [authority, currentCase, eligibility, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, command.sessionId, uid, command.instanceId),
-      tx.get(caseRef), tx.get(eligibilityRef), tx.get(receiptRef), tx.get(auditRef),
+    const [authority, currentCase, eligibility, audit] = await Promise.all([
+      readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
+      tx.get(caseRef), tx.get(eligibilityRef), tx.get(auditRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is ArrestCaseDispositionResult => isArrestCaseDispositionResult(value, command.sessionId),
-      'arrest-case disposition');
-    if (replay) return replay;
-    await rejectForeignLegacyM1Command(tx, command.sessionId, command.requestId, 'arrest-case disposition', []);
-    if (audit.exists) rejectLegacyEventReplay('arrest-case disposition');
-    requireActiveGameplayPhase(authority.session);
     const currentTurn = sessionTurn(authority.session.get('currentTurn'));
     const setupRevisionBefore = setupRevision(authority.session);
-    if (currentTurn !== command.expectedCycle || setupRevisionBefore !== command.expectedSetupRevision) {
-      throw commandError('failed-precondition', 'The current cycle or setup changed; refresh the prisoner case.', 'stale-revision');
-    }
     const stored = currentCase.exists ? currentCase.data() : undefined;
     const deadlineCycle = isRecord(stored) ? stored.deadlineCycle : undefined;
     const caseRevision = isRecord(stored) ? stored.revision : undefined;
-    if (!isRecord(stored) || stored.type !== 'arrest-case' || stored.sessionId !== command.sessionId ||
-        stored.targetUid !== command.targetUid || stored.status !== 'pending-resolution' || stored.outcome !== 'arrested' ||
-        !Number.isSafeInteger(deadlineCycle) || (deadlineCycle as number) < 2 ||
-        !Number.isSafeInteger(caseRevision) || caseRevision !== command.expectedRevision ||
-        (caseRevision as number) >= Number.MAX_SAFE_INTEGER) {
-      throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
-    }
-    if (currentTurn < (deadlineCycle as number)) {
-      throw commandError('failed-precondition', 'The prisoner outcome is due in the next Team Phase; keep the case pending.', 'invalid-phase');
-    }
-    const phase = turnPhaseState(authority.session.get('turnPhase'));
-    const deadlineOpen = currentTurn === deadlineCycle && phase?.turn === currentTurn &&
-      phase.airspace.state === 'restricted' && phase.timerPause === undefined &&
-      Date.now() < Date.parse(phase.teamPhaseEndsAt);
-    if (!deadlineOpen && (command.disposition !== 'facilitator-resolution' || !command.ruling)) {
-      throw commandError('failed-precondition',
-        'After the next Team Phase deadline, record a reasoned facilitator resolution.', 'invalid-phase');
-    }
-    let eligibilityRevision: number | undefined;
-    let setupRevisionAfter = setupRevisionBefore;
-    if (command.disposition === 'executed') {
-      if (setupRevisionBefore >= Number.MAX_SAFE_INTEGER) {
-        throw commandError('failed-precondition', 'The session setup revision cannot advance safely.', 'malformed-input');
-      }
-      const priorRevision = eligibility.exists ? eligibility.get('revision') : 0;
-      if (!Number.isSafeInteger(priorRevision) || (priorRevision as number) < 0 ||
-          (priorRevision as number) >= Number.MAX_SAFE_INTEGER ||
-          eligibility.exists && (eligibility.get('sessionId') !== command.sessionId ||
-            eligibility.get('targetUid') !== command.targetUid || typeof eligibility.get('eligible') !== 'boolean' ||
-            !isReplacementEligibilityReason(eligibility.get('reason')))) {
-        throw commandError('failed-precondition', 'The arrested replacement-eligibility record is malformed.', 'malformed-input');
-      }
-      eligibilityRevision = (priorRevision as number) + 1;
-      setupRevisionAfter += 1;
-    }
-    const result: ArrestCaseDispositionResult = {
-      status: 'committed', type: 'arrest-case-disposition', sessionId: command.sessionId,
-      requestId: command.requestId, targetUid: command.targetUid, turn: currentTurn,
-      revision: (caseRevision as number) + 1, deadlineCycle: deadlineCycle as number,
-      deadlineMet: deadlineOpen, disposition: command.disposition, setupRevision: setupRevisionAfter,
-      ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
-      ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
-    };
-    tx.set(caseRef, {
-      type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
-      status: command.disposition, outcome: 'arrested', turn: stored.turn,
-      revision: result.revision, requiredPlayers: stored.requiredPlayers,
-      presentPlayers: stored.presentPlayers, deadlineCycle: deadlineCycle as number,
-      createdBy: stored.createdBy,
-      ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
-      requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (command.disposition === 'executed' && eligibilityRevision !== undefined) {
-      tx.set(eligibilityRef, {
-        sessionId: command.sessionId, targetUid: command.targetUid, reason: 'arrested', eligible: true,
-        revision: eligibilityRevision, actorUid: uid, requestId: command.requestId,
-        recordedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.update(sessionRef, { setupRevision: setupRevisionAfter, updatedAt: FieldValue.serverTimestamp() });
-    }
-    tx.set(auditRef, {
-      type: 'arrest-case-disposition-audit', sessionId: command.sessionId,
-      targetUid: command.targetUid, requestId: command.requestId, actorUid: uid,
-      disposition: command.disposition, turn: currentTurn, deadlineCycle: deadlineCycle as number,
-      deadlineMet: deadlineOpen, expectedRevision: command.expectedRevision,
-      ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
-      ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
+    const pendingCase = isRecord(stored) && stored.type === 'arrest-case' && stored.sessionId === command.sessionId &&
+      stored.targetUid === command.targetUid && stored.status === 'pending-resolution' && stored.outcome === 'arrested' &&
+      Number.isSafeInteger(deadlineCycle) && (deadlineCycle as number) >= 2 &&
+      Number.isSafeInteger(caseRevision) && (caseRevision as number) < Number.MAX_SAFE_INTEGER ? stored : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolveArrestCaseDisposition',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('arrest-case disposition');
+          requireActiveGameplayPhase(authority.session);
+          if (currentTurn !== command.expectedCycle || setupRevisionBefore !== command.expectedSetupRevision) {
+            throw commandError('failed-precondition', 'The current cycle or setup changed; refresh the prisoner case.', 'stale-revision');
+          }
+        },
+        revision: {
+          // A case that is not pending has no revision this disposition can match.
+          current: pendingCase ? caseRevision as number : -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
+          },
+        },
+      },
+      fingerprint,
+      label: 'arrest-case disposition',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArrestCaseDispositionResult => isArrestCaseDispositionResult(value, command.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<ArrestCaseDispositionResult> => {
+        if (!pendingCase) {
+          throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
+        }
+        if (currentTurn < (deadlineCycle as number)) {
+          throw commandError('failed-precondition', 'The prisoner outcome is due in the next Team Phase; keep the case pending.', 'invalid-phase');
+        }
+        const phase = turnPhaseState(authority.session.get('turnPhase'));
+        const deadlineOpen = currentTurn === deadlineCycle && phase?.turn === currentTurn &&
+          phase.airspace.state === 'restricted' && phase.timerPause === undefined &&
+          Date.now() < Date.parse(phase.teamPhaseEndsAt);
+        if (!deadlineOpen && (command.disposition !== 'facilitator-resolution' || !command.ruling)) {
+          throw commandError('failed-precondition',
+            'After the next Team Phase deadline, record a reasoned facilitator resolution.', 'invalid-phase');
+        }
+        let eligibilityRevision: number | undefined;
+        let setupRevisionAfter = setupRevisionBefore;
+        if (command.disposition === 'executed') {
+          if (setupRevisionBefore >= Number.MAX_SAFE_INTEGER) {
+            throw commandError('failed-precondition', 'The session setup revision cannot advance safely.', 'malformed-input');
+          }
+          const priorRevision = eligibility.exists ? eligibility.get('revision') : 0;
+          if (!Number.isSafeInteger(priorRevision) || (priorRevision as number) < 0 ||
+              (priorRevision as number) >= Number.MAX_SAFE_INTEGER ||
+              eligibility.exists && (eligibility.get('sessionId') !== command.sessionId ||
+                eligibility.get('targetUid') !== command.targetUid || typeof eligibility.get('eligible') !== 'boolean' ||
+                !isReplacementEligibilityReason(eligibility.get('reason')))) {
+            throw commandError('failed-precondition', 'The arrested replacement-eligibility record is malformed.', 'malformed-input');
+          }
+          eligibilityRevision = (priorRevision as number) + 1;
+          setupRevisionAfter += 1;
+        }
+        const result: ArrestCaseDispositionResult = {
+          status: 'committed', type: 'arrest-case-disposition', sessionId: command.sessionId,
+          requestId: command.requestId, targetUid: command.targetUid, turn: currentTurn,
+          revision: (caseRevision as number) + 1, deadlineCycle: deadlineCycle as number,
+          deadlineMet: deadlineOpen, disposition: command.disposition, setupRevision: setupRevisionAfter,
+          ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
+          ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
+        };
+        const writes: CommandWrite[] = [{ kind: 'set', reference: caseRef, fields: {
+          type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
+          status: command.disposition, outcome: 'arrested', turn: pendingCase.turn,
+          revision: result.revision, requiredPlayers: pendingCase.requiredPlayers,
+          presentPlayers: pendingCase.presentPlayers, deadlineCycle: deadlineCycle as number,
+          createdBy: pendingCase.createdBy,
+          ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
+          requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
+        } }];
+        if (command.disposition === 'executed' && eligibilityRevision !== undefined) {
+          writes.push({ kind: 'set', reference: eligibilityRef, fields: {
+            sessionId: command.sessionId, targetUid: command.targetUid, reason: 'arrested', eligible: true,
+            revision: eligibilityRevision, actorUid: uid, requestId: command.requestId,
+            recordedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
+          } });
+          writes.push({ kind: 'update', reference: sessionRef,
+            fields: { setupRevision: setupRevisionAfter, updatedAt: FieldValue.serverTimestamp() } });
+        }
+        writes.push({ kind: 'set', reference: auditRef, fields: {
+          type: 'arrest-case-disposition-audit', sessionId: command.sessionId,
+          targetUid: command.targetUid, requestId: command.requestId, actorUid: uid,
+          disposition: command.disposition, turn: currentTurn, deadlineCycle: deadlineCycle as number,
+          deadlineMet: deadlineOpen, expectedRevision: command.expectedRevision,
+          ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
+          ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
+          createdAt: FieldValue.serverTimestamp(),
+        } });
+        return { kind: 'commit', reply: result, writes };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -13389,78 +13396,90 @@ export const attestVipHostVisit = onCall<{
   const visitRef = db.doc(`sessions/${sessionId}/vipHostVisits/${expectedCycle}`);
   const grantRef = db.doc(`sessions/${sessionId}/vipHostMaintenanceGrants/${shipId}/cycles/${expectedCycle}`);
   const benefitRef = db.doc(`sessions/${sessionId}/vipHostMaintenanceBenefits/${shipId}/cycles/${expectedCycle}`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/vipHostVisitAudits/${requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'attest-vip-host-visit', sessionId, requestId, actorUid: uid, instanceId,
     expectedRevision: 0, payload: { expectedCycle, shipId },
   };
   return db.runTransaction(async (tx): Promise<VipHostVisitResult> => {
-    const [authority, visit, existingGrant, receipt, audit, players] = await Promise.all([
-      requireFacilitatorInstance(tx, sessionId, uid, instanceId), tx.get(visitRef), tx.get(grantRef),
-      tx.get(receiptRef), tx.get(auditRef), tx.get(playersRef),
+    const [authority, visit, existingGrant, audit, players] = await Promise.all([
+      readFacilitatorActor(tx, sessionId, uid, instanceId), tx.get(visitRef), tx.get(grantRef),
+      tx.get(auditRef), tx.get(playersRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is VipHostVisitResult => isVipHostVisitResult(value, sessionId), 'VIP Host visit');
-    if (replay) return { ...replay, status: 'replayed' };
-    await rejectForeignLegacyM1Command(tx, sessionId, requestId, 'VIP Host visit', []);
-    if (audit.exists) rejectLegacyEventReplay('VIP Host visit');
-    const session = authority.session;
-    const currentTurn = sessionTurn(session.get('currentTurn'));
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (session.get('phase') !== 'active' || currentTurn !== expectedCycle ||
-        !phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted' ||
-        phase.timerPause !== undefined || !Number.isFinite(Date.parse(phase.teamPhaseEndsAt)) ||
-        Date.now() >= Date.parse(phase.teamPhaseEndsAt)) {
-      throw commandError('failed-precondition', 'The VIP Host visit must be recorded during this cycle’s Team Phase.', 'invalid-phase');
-    }
-    const activeVessels = session.get('activeVesselIds');
-    if (!Array.isArray(activeVessels) || !activeVessels.includes(shipId) ||
-        shipId === 'capybara' && session.get('capybaraEnabled') === false) {
-      throw commandError('failed-precondition', 'The visited ship is not active in this session.', 'conflict');
-    }
-    const hosts = players.docs.filter((player) => isActivePlayer(player) && player.get('role') === 'player' &&
-      player.get('replacementRoleId') === 'vip-host' && player.get('replacementStatus') == null &&
-      player.get('activeConsoleRoleId') === null);
-    if (hosts.length !== 1 || hosts[0]!.id === uid) {
-      throw commandError('failed-precondition', 'A single active VIP Host must be present for the GM attestation.', 'conflict');
-    }
-    if (visit.exists || existingGrant.exists) {
-      throw commandError('failed-precondition', 'The VIP Host has already used this cycle’s Team Time visit.', 'conflict');
-    }
-    let nextGrant: ReturnType<typeof createHostedMaintenanceGrant>;
-    try {
-      nextGrant = createHostedMaintenanceGrant({
-        sessionId, cycle: currentTurn, hostUid: hosts[0]!.id, hostRoleId: 'vip-host',
-        hostShipId: 'dione', destinationShipId: shipId, destinationActive: true,
-        attestedByUid: uid, inTeamPhase: true,
-      });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The visit cannot be attested.', 'conflict');
-    }
-    const result: VipHostVisitResult = {
-      status: 'committed', type: 'vip-host-visit-attestation', sessionId, requestId,
-      shipId, cycle: currentTurn, revision: 1, benefitStatus: 'available',
-    };
-    tx.set(visitRef, {
-      type: 'vip-host-physical-visit', sessionId, cycle: currentTurn, hostUid: hosts[0]!.id,
-      hostRoleId: 'vip-host', hostShipId: 'dione', shipId, attestedByUid: uid,
-      instanceId, requestId, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(grantRef, { ...nextGrant, visitRequestId: requestId,
-      grantRequestId: requestId, updatedAt: FieldValue.serverTimestamp() });
-    // The member-readable projection intentionally omits Host and GM identities.
-    tx.set(benefitRef, {
-      type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: currentTurn,
-      status: 'available', revision: 1, requestId, updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'vip-host-visit-audit', sessionId, cycle: currentTurn, shipId,
-      hostUid: hosts[0]!.id, actorUid: uid, instanceId, requestId,
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'attestVipHostVisit',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('VIP Host visit');
+        },
+      },
+      fingerprint,
+      label: 'VIP Host visit',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is VipHostVisitResult => isVipHostVisitResult(value, sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<VipHostVisitResult> => {
+    const checkedAt = new Date();
+        const session = authority.session;
+        const currentTurn = sessionTurn(session.get('currentTurn'));
+        const phase = turnPhaseState(session.get('turnPhase'));
+        if (session.get('phase') !== 'active' || currentTurn !== expectedCycle ||
+            !phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted' ||
+            phase.timerPause !== undefined || !Number.isFinite(Date.parse(phase.teamPhaseEndsAt)) ||
+            Date.now() >= Date.parse(phase.teamPhaseEndsAt)) {
+          throw commandError('failed-precondition', 'The VIP Host visit must be recorded during this cycle’s Team Phase.', 'invalid-phase');
+        }
+        const activeVessels = session.get('activeVesselIds');
+        if (!Array.isArray(activeVessels) || !activeVessels.includes(shipId) ||
+            shipId === 'capybara' && session.get('capybaraEnabled') === false) {
+          throw commandError('failed-precondition', 'The visited ship is not active in this session.', 'conflict');
+        }
+        const hosts = players.docs.filter((player) => playerRecordMeets(['active-player', 'player-role'], player, checkedAt) &&
+          player.get('replacementRoleId') === 'vip-host' && player.get('replacementStatus') == null &&
+          player.get('activeConsoleRoleId') === null);
+        if (hosts.length !== 1 || hosts[0]!.id === uid) {
+          throw commandError('failed-precondition', 'A single active VIP Host must be present for the GM attestation.', 'conflict');
+        }
+        if (visit.exists || existingGrant.exists) {
+          throw commandError('failed-precondition', 'The VIP Host has already used this cycle’s Team Time visit.', 'conflict');
+        }
+        let nextGrant: ReturnType<typeof createHostedMaintenanceGrant>;
+        try {
+          nextGrant = createHostedMaintenanceGrant({
+            sessionId, cycle: currentTurn, hostUid: hosts[0]!.id, hostRoleId: 'vip-host',
+            hostShipId: 'dione', destinationShipId: shipId, destinationActive: true,
+            attestedByUid: uid, inTeamPhase: true,
+          });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The visit cannot be attested.', 'conflict');
+        }
+        const result: VipHostVisitResult = {
+          status: 'committed', type: 'vip-host-visit-attestation', sessionId, requestId,
+          shipId, cycle: currentTurn, revision: 1, benefitStatus: 'available',
+        };
+        tx.set(visitRef, {
+          type: 'vip-host-physical-visit', sessionId, cycle: currentTurn, hostUid: hosts[0]!.id,
+          hostRoleId: 'vip-host', hostShipId: 'dione', shipId, attestedByUid: uid,
+          instanceId, requestId, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(grantRef, { ...nextGrant, visitRequestId: requestId,
+          grantRequestId: requestId, updatedAt: FieldValue.serverTimestamp() });
+        // The member-readable projection intentionally omits Host and GM identities.
+        tx.set(benefitRef, {
+          type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: currentTurn,
+          status: 'available', revision: 1, requestId, updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          type: 'vip-host-visit-audit', sessionId, cycle: currentTurn, shipId,
+          hostUid: hosts[0]!.id, actorUid: uid, instanceId, requestId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' } : reply;
   });
 });
 
@@ -14821,7 +14840,6 @@ export const transitionCrisis = onCall<{
   const civilUnrestResolutionRef = db.doc(`sessions/${crisis.sessionId}/civilUnrestResolutions/current`);
   const outcomeRef = db.doc(`sessions/${crisis.sessionId}/crisisOutcomes/${crisis.crisisId}`);
   const auditRef = db.doc(`sessions/${crisis.sessionId}/crisisState/current/audit/${crisis.requestId}`);
-  const receiptRef = commandReceiptRef(crisis.sessionId, crisis.requestId);
   const eventRef = db.doc(
     `sessions/${crisis.sessionId}/events/crisis-${crisis.crisisId}-${crisis.requestId}`,
   );
@@ -14853,324 +14871,333 @@ export const transitionCrisis = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<CrisisTransitionResult> => {
-    const [authority, current, approachingVesselResponseSnapshot, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, crisis.sessionId, uid, crisis.instanceId),
+    const [authority, current, approachingVesselResponseSnapshot] = await Promise.all([
+      readFacilitatorActor(tx, crisis.sessionId, uid, crisis.instanceId),
       tx.get(currentRef),
       tx.get(approachingVesselResponseRef),
-      tx.get(receiptRef),
-      tx.get(auditRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, crisis.sessionId, crisis.requestId, 'crisis transition', []);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is CrisisTransitionResult => isCrisisTransitionResult(value, crisis.sessionId),
-      'crisis transition',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('crisis transition');
-    requireActiveGameplayPhase(authority.session);
-
     const currentRevision = current.exists && Number.isSafeInteger(current.get('revision')) &&
       (current.get('revision') as number) >= 0 ? current.get('revision') as number : 0;
-    if (current.exists && (
-      current.get('type') !== 'crisis-state' || current.get('sessionId') !== crisis.sessionId ||
-      typeof current.get('crisisId') !== 'string' || current.get('crisisId').length === 0 ||
-      current.get('crisisId').length > 80 || !isCrisisState(current.get('state')) ||
-      !Number.isSafeInteger(current.get('revision')) || (current.get('revision') as number) < 0 ||
-      typeof current.get('title') !== 'string' || current.get('title').length === 0 ||
-      current.get('title').length > 160 ||
-      typeof current.get('details') !== 'string' || current.get('details').length > 2_000
-    )) {
-      throw commandError('failed-precondition', 'The crisis projection is malformed; refresh before retrying.', 'malformed-input');
-    }
-    if (currentRevision !== crisis.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'The crisis changed. Refresh the facilitator projection and try again.',
-        'stale-revision',
-      );
-    }
-    const previousState = current.exists ? current.get('state') as CrisisStateName : undefined;
-    const previousCrisisId = current.exists ? current.get('crisisId') as string : undefined;
-    const replacingClosedCrisis = previousState === 'closed' && previousCrisisId !== crisis.crisisId;
-    if (replacingClosedCrisis) {
-      if (crisis.state !== 'draft') {
-        throw commandError('failed-precondition', 'A new crisis must begin in draft.', 'conflict');
-      }
-    } else {
-      if (previousCrisisId !== undefined && previousCrisisId !== crisis.crisisId) {
-        throw commandError('failed-precondition', 'Close the current crisis before starting another.', 'conflict');
-      }
-      if (!canTransitionCrisis(previousState, crisis.state)) {
-        throw commandError('failed-precondition', 'That crisis lifecycle transition is not valid.', 'invalid-phase');
-      }
-      if (current.exists && (crisis.title !== current.get('title') || crisis.details !== current.get('details'))) {
-        throw commandError('failed-precondition', 'Crisis content is fixed after draft creation.', 'conflict');
-      }
-    }
-    // Older clients omit configuration fields; continuing the same crisis must
-    // retain its private configuration rather than reclassifying its identifier.
-    const sameCrisis = current.exists && previousCrisisId === crisis.crisisId;
-    const storedKind = current.get('crisisKind');
-    const storedOverride = current.get('configurationOverride');
-    const storedDeliveryPressure = current.get('deliveryPressure');
-    if (storedDeliveryPressure !== undefined && !isCrisisDeliveryPressure(storedDeliveryPressure)) {
-      throw commandError('failed-precondition', 'The crisis delivery-pressure record is malformed; refresh before retrying.', 'malformed-input');
-    }
-    const deliveryPressure = crisis.deliveryPressure ?? (sameCrisis && isCrisisDeliveryPressure(storedDeliveryPressure)
-      ? storedDeliveryPressure : undefined);
-    if (crisis.state === 'delivered' && !deliveryPressure) {
-      throw commandError('failed-precondition', 'Choose a delivery-pressure policy before delivering a crisis.', 'conflict');
-    }
-    if (sameCrisis && storedDeliveryPressure !== undefined && crisis.deliveryPressure !== undefined &&
-        crisis.deliveryPressure !== storedDeliveryPressure) {
-      throw commandError('failed-precondition', 'Delivery pressure is fixed after delivery.', 'conflict');
-    }
-    const crisisKind = request.data?.crisisKind === undefined && sameCrisis && isCrisisKind(storedKind)
-      ? storedKind : crisis.crisisKind;
-    const configurationOverride = request.data?.configurationOverride === undefined && sameCrisis && typeof storedOverride === 'string'
-      ? storedOverride : crisis.configurationOverride;
-    if (current.exists && !replacingClosedCrisis && (
-      crisisKind !== (current.get('crisisKind') ?? (isCrisisKind(previousCrisisId) ? previousCrisisId : 'custom')) ||
-      (crisis.state !== 'delivered' && configurationOverride !== (current.get('configurationOverride') ?? ''))
-    )) throw commandError('failed-precondition', 'Crisis configuration is fixed after draft creation.', 'conflict');
-    const storedQuarantine = authority.session.get('quarantineDocking');
-    const activeQuarantine = parseQuarantineDockingState(storedQuarantine);
-    if (storedQuarantine !== undefined && !activeQuarantine) {
-      throw commandError('failed-precondition', 'The quarantine docking state is malformed.', 'conflict');
-    }
-    if (crisis.state === 'closed' && crisisKind === 'disease-outbreak' &&
-        activeQuarantine?.status === 'active' && activeQuarantine.crisisId === crisis.crisisId) {
-      throw commandError(
-        'failed-precondition',
-        'Release the active quarantine before closing this Disease Outbreak.',
-        'conflict',
-      );
-    }
-    const activeRoles = authority.session.get('activeRoleIds') ?? DEFAULT_ACTIVE_ROLE_IDS;
-    const blocker = crisisConfigurationBlocker(crisisKind, {
-      presidentEnabled: authority.session.get('dioneEnabled') !== false && Array.isArray(activeRoles) && activeRoles.includes('dione-president'),
-      universalArbourEnabled: authority.session.get('universalArbourEnabled') === true,
-      wolfCultEnabled: authority.session.get('wolfCultEnabled') === true,
-    });
-    if ((crisis.state === 'draft' || crisis.state === 'delivered') && blocker && !configurationOverride) {
-      throw commandError('failed-precondition', blocker, 'conflict');
-    }
-    if (crisis.state === 'resolved' && crisisKind === 'approaching-vessel') {
-      const vesselResponse = approachingVesselResponseSnapshot.exists
-        ? parseStoredApproachingVesselResponse(approachingVesselResponseSnapshot.data()) : null;
-      if (!vesselResponse || vesselResponse.sessionId !== crisis.sessionId || vesselResponse.crisisId !== crisis.crisisId ||
-          vesselResponse.crisisRevision !== currentRevision) {
-        throw commandError('failed-precondition',
-          'Record the response and current vessel adjudication during the debated crisis before resolving it.', 'conflict');
-      }
-    }
-    const storedDisease = sameCrisis ? current.get('diseaseOutbreak') : undefined;
-    const diseaseValue = request.data?.diseaseOutbreak === undefined ? storedDisease : crisis.diseaseOutbreak;
-    const disease = diseaseValue === undefined ? undefined : parseDiseaseOutbreak(diseaseValue);
-    if (disease === null || (disease && crisisKind !== 'disease-outbreak')) {
-      throw commandError('failed-precondition', 'The outbreak details are not valid for this crisis.', 'malformed-input');
-    }
-    if (sameCrisis && crisis.state !== 'delivered' && JSON.stringify(disease) !== JSON.stringify(storedDisease)) {
-      throw commandError('failed-precondition', 'Outbreak details are fixed after delivery.', 'conflict');
-    }
-    if (crisisKind === 'disease-outbreak' && crisis.state === 'delivered' && !disease) {
-      throw commandError('failed-precondition', 'Record affected ships, work restrictions and escalation risk before delivery.', 'conflict');
-    }
-    if (disease && (crisis.state === 'draft' || crisis.state === 'delivered')) {
-      const activeShips = activeVesselIdsForSession(authority.session);
-      if (disease.affectedShipIds.some(id => !activeShips.includes(id) || !isFleetShipId(id))) {
-        throw commandError('failed-precondition', 'Every affected ship must be active in this session.', 'conflict');
-      }
-    }
-    const revision = currentRevision + 1;
-    const result: CrisisTransitionResult = {
-      status: 'committed',
-      sessionId: crisis.sessionId,
-      crisisId: crisis.crisisId,
-      state: crisis.state,
-      revision,
-      title: crisis.title,
-      ...(deliveryPressure ? { deliveryPressure } : {}),
-    };
-    let resolvedCapitalAward: { readonly state: PoliticalCapitalState; readonly applied: boolean } | undefined;
-    if (crisis.state === 'resolved') {
-      let currentCapital: PoliticalCapitalState;
-      try {
-        currentCapital = politicalCapitalState(authority.session.get('politicalCapital'));
-      } catch {
-        throw commandError('failed-precondition',
-          'Stored political capital is invalid; recover it before resolving this crisis.', 'conflict');
-      }
-      const applied = currentCapital.balance < MAX_POLITICAL_CAPITAL;
-      let capital = currentCapital;
-      if (applied) {
-        try {
-          capital = applyPoliticalCapital({
-            current: currentCapital, expectedRevision: currentCapital.revision,
-            id: `political-capital:crisis-${crisis.crisisId}-${revision}`, action: 'gain',
-            crisisId: crisis.crisisId, crisisRevision: revision, crisisTitle: crisis.title,
-            cycle: sessionTurn(authority.session.get('currentTurn')), recordedAt: new Date().toISOString(),
-          });
-        } catch (error) {
-          throw commandError('failed-precondition', error instanceof Error ? error.message
-            : 'Political capital could not be awarded with this resolution.', 'conflict');
-        }
-      }
-      resolvedCapitalAward = { state: capital, applied };
-      const pendingTeamAnnouncements = crisis.formalAnnouncement
-        ? appendPendingTeamAnnouncement(authority.session.get('pendingTeamAnnouncements'), {
-          id: `crisis-${crisis.crisisId}-${revision}`,
-          kind: 'binding-resolution',
-          title: crisis.formalAnnouncement.title,
-          details: crisis.formalAnnouncement.details,
-          decidedCycle: sessionTurn(authority.session.get('currentTurn')),
-        })
-        : undefined;
-      if (crisis.formalAnnouncement && !pendingTeamAnnouncements) {
-        throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept another record.', 'conflict');
-      }
-      const outcome = {
-        type: 'crisis-outcome', sessionId: crisis.sessionId, crisisId: crisis.crisisId,
-        revision, title: crisis.title, capitalGranted: true, capitalApplied: applied,
-        capitalDelta: applied ? 1 : 0, capitalBalance: capital.balance, capitalRevision: capital.revision,
-        resolvedAt: FieldValue.serverTimestamp(), capitalGrantedAt: FieldValue.serverTimestamp(),
-      };
-      tx.set(outcomeRef, outcome);
-      tx.update(db.doc(`sessions/${crisis.sessionId}`), {
-        politicalCapital: capital,
-        resolvedCrisisOutcome: { crisisId: crisis.crisisId, revision, title: crisis.title,
-          capitalApplied: applied, capitalDelta: applied ? 1 : 0 },
-        ...(pendingTeamAnnouncements ? { pendingTeamAnnouncements } : {}),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-    tx.set(currentRef, {
-      type: 'crisis-state',
-      sessionId: crisis.sessionId,
-      crisisId: crisis.crisisId,
-      state: crisis.state,
-      revision,
-      title: crisis.title,
-      details: crisis.details,
-      crisisKind,
-      configurationOverride,
-      ...(deliveryPressure ? { deliveryPressure } : {}),
-      ...(crisis.formalAnnouncement ? { formalAnnouncement: crisis.formalAnnouncement } : {}),
-      ...(disease ? { diseaseOutbreak: disease } : {}),
-      actorUid: uid,
-      instanceId: crisis.instanceId,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'crisis-state',
-      action: 'transition',
-      sessionId: crisis.sessionId,
-      crisisId: crisis.crisisId,
-      state: crisis.state,
-      revision,
-      title: crisis.title,
-      details: crisis.details,
-      crisisKind,
-      configurationOverride,
-      ...(deliveryPressure ? { deliveryPressure } : {}),
-      ...(resolvedCapitalAward ? { capitalAction: 'gain', capitalAmount: 1,
-        capitalApplied: resolvedCapitalAward.applied, capitalDelta: resolvedCapitalAward.applied ? 1 : 0,
-        capitalBalance: resolvedCapitalAward.state.balance, capitalRevision: resolvedCapitalAward.state.revision } : {}),
-      ...(crisis.formalAnnouncement ? { formalAnnouncement: crisis.formalAnnouncement } : {}),
-      ...(disease ? { diseaseOutbreak: disease } : {}),
-      actorUid: uid,
-      instanceId: crisis.instanceId,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'transitionCrisis',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (current.exists && (
+            current.get('type') !== 'crisis-state' || current.get('sessionId') !== crisis.sessionId ||
+            typeof current.get('crisisId') !== 'string' || current.get('crisisId').length === 0 ||
+            current.get('crisisId').length > 80 || !isCrisisState(current.get('state')) ||
+            !Number.isSafeInteger(current.get('revision')) || (current.get('revision') as number) < 0 ||
+            typeof current.get('title') !== 'string' || current.get('title').length === 0 ||
+            current.get('title').length > 160 ||
+            typeof current.get('details') !== 'string' || current.get('details').length > 2_000
+          )) {
+            throw commandError('failed-precondition', 'The crisis projection is malformed; refresh before retrying.', 'malformed-input');
+          }
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'The crisis changed. Refresh the facilitator projection and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
+      fingerprint,
+      label: 'crisis transition',
       createdAt: FieldValue.serverTimestamp(),
-    });
-    const reportRef = db.doc(`sessions/${crisis.sessionId}/crisisReports/current`);
-    const civilUnrestPublicRef = db.doc(`sessions/${crisis.sessionId}/civilUnrestPublic/current`);
-    const civilUnrestCurrentRefs = CIVIL_UNREST_SHIP_IDS.map((shipId) =>
-      db.doc(`sessions/${crisis.sessionId}/civilUnrestGrievances/${shipId}`));
-    const civilUnrestShips = activeVesselIdsForSession(authority.session)
-      .filter((shipId) => CIVIL_UNREST_SHIP_IDS.includes(shipId as (typeof CIVIL_UNREST_SHIP_IDS)[number]))
-      .map((shipId) => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId);
-    const playerReport = crisisKind === 'approaching-vessel' ? APPROACHING_VESSEL_REPORT
-      : crisisKind === 'religious-zealotry' ? RELIGIOUS_ZEALOTRY_REPORT
-      : crisisKind === 'presidential-election' ? PRESIDENTIAL_ELECTION_REPORT
-      : crisisKind === 'civil-unrest' ? civilUnrestReport(civilUnrestShips)
-      : crisisKind === 'disease-outbreak' && disease ? diseaseOutbreakReport(disease, disease.affectedShipIds.map(id => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[id] ?? id)) : null;
-    if (crisis.state === 'draft') {
-      // A new draft must never retain the previously delivered crisis report.
-      tx.delete(reportRef);
-      // Hidden truth and facilitator rationale never bleed into a new crisis.
-      tx.delete(approachingVesselResponseRef);
-      if (replacingClosedCrisis) {
-        // The current facilitator decision belongs to the closed crisis. Keep
-        // immutable history and audit, but force a fresh decision for the new
-        // crisis rather than letting the private projection bleed across IDs.
-        tx.delete(zealotryResponseRef);
-        tx.delete(civilUnrestResolutionRef);
-      }
-      tx.delete(civilUnrestPublicRef);
-      civilUnrestCurrentRefs.forEach((ref) => tx.delete(ref));
-    } else {
-      if (crisis.state === 'closed') {
-        // Retire the current grievance projections while preserving their GM-only
-        // audit subcollections under the deleted parent documents.
-        tx.delete(civilUnrestPublicRef);
-        civilUnrestCurrentRefs.forEach((ref) => tx.delete(ref));
-        // A resolution is current only while its debated crisis is live. Its
-        // history and facilitator audit remain immutable for later review.
-        tx.delete(civilUnrestResolutionRef);
-      }
-      if (playerReport) {
-        const approachingResponse = crisisKind === 'approaching-vessel' && approachingVesselResponseSnapshot.exists
-          ? parseStoredApproachingVesselResponse(approachingVesselResponseSnapshot.data()) : null;
-        // Only this fixed player report crosses the private crisis boundary.
-        // The facilitator's reality, difficulty and override notes stay private.
-        tx.set(reportRef, {
+      isReply: (value): value is CrisisTransitionResult => isCrisisTransitionResult(value, crisis.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<CrisisTransitionResult> => {
+        const writes = recordCommandWrites();
+        const previousState = current.exists ? current.get('state') as CrisisStateName : undefined;
+        const previousCrisisId = current.exists ? current.get('crisisId') as string : undefined;
+        const replacingClosedCrisis = previousState === 'closed' && previousCrisisId !== crisis.crisisId;
+        if (replacingClosedCrisis) {
+          if (crisis.state !== 'draft') {
+            throw commandError('failed-precondition', 'A new crisis must begin in draft.', 'conflict');
+          }
+        } else {
+          if (previousCrisisId !== undefined && previousCrisisId !== crisis.crisisId) {
+            throw commandError('failed-precondition', 'Close the current crisis before starting another.', 'conflict');
+          }
+          if (!canTransitionCrisis(previousState, crisis.state)) {
+            throw commandError('failed-precondition', 'That crisis lifecycle transition is not valid.', 'invalid-phase');
+          }
+          if (current.exists && (crisis.title !== current.get('title') || crisis.details !== current.get('details'))) {
+            throw commandError('failed-precondition', 'Crisis content is fixed after draft creation.', 'conflict');
+          }
+        }
+        // Older clients omit configuration fields; continuing the same crisis must
+        // retain its private configuration rather than reclassifying its identifier.
+        const sameCrisis = current.exists && previousCrisisId === crisis.crisisId;
+        const storedKind = current.get('crisisKind');
+        const storedOverride = current.get('configurationOverride');
+        const storedDeliveryPressure = current.get('deliveryPressure');
+        if (storedDeliveryPressure !== undefined && !isCrisisDeliveryPressure(storedDeliveryPressure)) {
+          throw commandError('failed-precondition', 'The crisis delivery-pressure record is malformed; refresh before retrying.', 'malformed-input');
+        }
+        const deliveryPressure = crisis.deliveryPressure ?? (sameCrisis && isCrisisDeliveryPressure(storedDeliveryPressure)
+          ? storedDeliveryPressure : undefined);
+        if (crisis.state === 'delivered' && !deliveryPressure) {
+          throw commandError('failed-precondition', 'Choose a delivery-pressure policy before delivering a crisis.', 'conflict');
+        }
+        if (sameCrisis && storedDeliveryPressure !== undefined && crisis.deliveryPressure !== undefined &&
+            crisis.deliveryPressure !== storedDeliveryPressure) {
+          throw commandError('failed-precondition', 'Delivery pressure is fixed after delivery.', 'conflict');
+        }
+        const crisisKind = request.data?.crisisKind === undefined && sameCrisis && isCrisisKind(storedKind)
+          ? storedKind : crisis.crisisKind;
+        const configurationOverride = request.data?.configurationOverride === undefined && sameCrisis && typeof storedOverride === 'string'
+          ? storedOverride : crisis.configurationOverride;
+        if (current.exists && !replacingClosedCrisis && (
+          crisisKind !== (current.get('crisisKind') ?? (isCrisisKind(previousCrisisId) ? previousCrisisId : 'custom')) ||
+          (crisis.state !== 'delivered' && configurationOverride !== (current.get('configurationOverride') ?? ''))
+        )) throw commandError('failed-precondition', 'Crisis configuration is fixed after draft creation.', 'conflict');
+        const storedQuarantine = authority.session.get('quarantineDocking');
+        const activeQuarantine = parseQuarantineDockingState(storedQuarantine);
+        if (storedQuarantine !== undefined && !activeQuarantine) {
+          throw commandError('failed-precondition', 'The quarantine docking state is malformed.', 'conflict');
+        }
+        if (crisis.state === 'closed' && crisisKind === 'disease-outbreak' &&
+            activeQuarantine?.status === 'active' && activeQuarantine.crisisId === crisis.crisisId) {
+          throw commandError(
+            'failed-precondition',
+            'Release the active quarantine before closing this Disease Outbreak.',
+            'conflict',
+          );
+        }
+        const activeRoles = authority.session.get('activeRoleIds') ?? DEFAULT_ACTIVE_ROLE_IDS;
+        const blocker = crisisConfigurationBlocker(crisisKind, {
+          presidentEnabled: authority.session.get('dioneEnabled') !== false && Array.isArray(activeRoles) && activeRoles.includes('dione-president'),
+          universalArbourEnabled: authority.session.get('universalArbourEnabled') === true,
+          wolfCultEnabled: authority.session.get('wolfCultEnabled') === true,
+        });
+        if ((crisis.state === 'draft' || crisis.state === 'delivered') && blocker && !configurationOverride) {
+          throw commandError('failed-precondition', blocker, 'conflict');
+        }
+        if (crisis.state === 'resolved' && crisisKind === 'approaching-vessel') {
+          const vesselResponse = approachingVesselResponseSnapshot.exists
+            ? parseStoredApproachingVesselResponse(approachingVesselResponseSnapshot.data()) : null;
+          if (!vesselResponse || vesselResponse.sessionId !== crisis.sessionId || vesselResponse.crisisId !== crisis.crisisId ||
+              vesselResponse.crisisRevision !== currentRevision) {
+            throw commandError('failed-precondition',
+              'Record the response and current vessel adjudication during the debated crisis before resolving it.', 'conflict');
+          }
+        }
+        const storedDisease = sameCrisis ? current.get('diseaseOutbreak') : undefined;
+        const diseaseValue = request.data?.diseaseOutbreak === undefined ? storedDisease : crisis.diseaseOutbreak;
+        const disease = diseaseValue === undefined ? undefined : parseDiseaseOutbreak(diseaseValue);
+        if (disease === null || (disease && crisisKind !== 'disease-outbreak')) {
+          throw commandError('failed-precondition', 'The outbreak details are not valid for this crisis.', 'malformed-input');
+        }
+        if (sameCrisis && crisis.state !== 'delivered' && JSON.stringify(disease) !== JSON.stringify(storedDisease)) {
+          throw commandError('failed-precondition', 'Outbreak details are fixed after delivery.', 'conflict');
+        }
+        if (crisisKind === 'disease-outbreak' && crisis.state === 'delivered' && !disease) {
+          throw commandError('failed-precondition', 'Record affected ships, work restrictions and escalation risk before delivery.', 'conflict');
+        }
+        if (disease && (crisis.state === 'draft' || crisis.state === 'delivered')) {
+          const activeShips = activeVesselIdsForSession(authority.session);
+          if (disease.affectedShipIds.some(id => !activeShips.includes(id) || !isFleetShipId(id))) {
+            throw commandError('failed-precondition', 'Every affected ship must be active in this session.', 'conflict');
+          }
+        }
+        const revision = currentRevision + 1;
+        const result: CrisisTransitionResult = {
+          status: 'committed',
           sessionId: crisis.sessionId,
           crisisId: crisis.crisisId,
-          crisisKind,
           state: crisis.state,
           revision,
-          ...playerReport,
-          ...(deliveryPressure ? { deliveryPressure,
-            deliveryPressureLabel: deliveryPressure === 'increase' ? 'Increase urgency'
-              : deliveryPressure === 'decrease' ? 'Decrease urgency' : 'Hold steady' } : {}),
-          ...(approachingResponse && approachingResponse.crisisId === crisis.crisisId
-            ? { approachingVesselResponse: publicApproachingVesselResponse(approachingResponse) } : {}),
-          body: `${playerReport.body}${deliveryPressure ? `\n\nFacilitator delivery pressure: ${deliveryPressure === 'increase' ? 'increase urgency' : deliveryPressure === 'decrease' ? 'decrease urgency' : 'hold steady'}.` : ''}`,
-          updatedAt: FieldValue.serverTimestamp(),
-      });
-      }
-    }
-    if (crisis.state !== 'draft') {
-      tx.set(eventRef, buildPrivacySafeEventRecord({
-        type: 'crisis-state',
-        envelope: buildAuthoritativeEventEnvelope({
-          sessionId: crisis.sessionId,
-          actorUid: uid,
-          actorRoleId: null,
-          turn: sessionTurn(authority.session.get('currentTurn')),
-          phase: vesselActionPhase(authority.session),
+          title: crisis.title,
+          ...(deliveryPressure ? { deliveryPressure } : {}),
+        };
+        let resolvedCapitalAward: { readonly state: PoliticalCapitalState; readonly applied: boolean } | undefined;
+        if (crisis.state === 'resolved') {
+          let currentCapital: PoliticalCapitalState;
+          try {
+            currentCapital = politicalCapitalState(authority.session.get('politicalCapital'));
+          } catch {
+            throw commandError('failed-precondition',
+              'Stored political capital is invalid; recover it before resolving this crisis.', 'conflict');
+          }
+          const applied = currentCapital.balance < MAX_POLITICAL_CAPITAL;
+          let capital = currentCapital;
+          if (applied) {
+            try {
+              capital = applyPoliticalCapital({
+                current: currentCapital, expectedRevision: currentCapital.revision,
+                id: `political-capital:crisis-${crisis.crisisId}-${revision}`, action: 'gain',
+                crisisId: crisis.crisisId, crisisRevision: revision, crisisTitle: crisis.title,
+                cycle: sessionTurn(authority.session.get('currentTurn')), recordedAt: new Date().toISOString(),
+              });
+            } catch (error) {
+              throw commandError('failed-precondition', error instanceof Error ? error.message
+                : 'Political capital could not be awarded with this resolution.', 'conflict');
+            }
+          }
+          resolvedCapitalAward = { state: capital, applied };
+          const pendingTeamAnnouncements = crisis.formalAnnouncement
+            ? appendPendingTeamAnnouncement(authority.session.get('pendingTeamAnnouncements'), {
+              id: `crisis-${crisis.crisisId}-${revision}`,
+              kind: 'binding-resolution',
+              title: crisis.formalAnnouncement.title,
+              details: crisis.formalAnnouncement.details,
+              decidedCycle: sessionTurn(authority.session.get('currentTurn')),
+            })
+            : undefined;
+          if (crisis.formalAnnouncement && !pendingTeamAnnouncements) {
+            throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept another record.', 'conflict');
+          }
+          const outcome = {
+            type: 'crisis-outcome', sessionId: crisis.sessionId, crisisId: crisis.crisisId,
+            revision, title: crisis.title, capitalGranted: true, capitalApplied: applied,
+            capitalDelta: applied ? 1 : 0, capitalBalance: capital.balance, capitalRevision: capital.revision,
+            resolvedAt: FieldValue.serverTimestamp(), capitalGrantedAt: FieldValue.serverTimestamp(),
+          };
+          writes.set(outcomeRef, outcome);
+          writes.update(db.doc(`sessions/${crisis.sessionId}`), {
+            politicalCapital: capital,
+            resolvedCrisisOutcome: { crisisId: crisis.crisisId, revision, title: crisis.title,
+              capitalApplied: applied, capitalDelta: applied ? 1 : 0 },
+            ...(pendingTeamAnnouncements ? { pendingTeamAnnouncements } : {}),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        writes.set(currentRef, {
           type: 'crisis-state',
-          requestId: crisis.requestId,
+          sessionId: crisis.sessionId,
+          crisisId: crisis.crisisId,
+          state: crisis.state,
           revision,
-          serverTime: new Date(),
-          visibility: EventVisibility.Member,
-        }),
-      payload: {
-        crisisId: crisis.crisisId, state: crisis.state, title: crisis.title, details: crisis.details,
-        ...(deliveryPressure ? { deliveryPressure } : {}),
-        ...(resolvedCapitalAward ? { politicalCapitalAction: 'gain', politicalCapitalAmount: 1,
-          politicalCapitalApplied: resolvedCapitalAward.applied,
-          politicalCapitalDelta: resolvedCapitalAward.applied ? 1 : 0,
-          politicalCapitalBalance: resolvedCapitalAward.state.balance,
-          politicalCapitalRevision: resolvedCapitalAward.state.revision } : {}),
+          title: crisis.title,
+          details: crisis.details,
+          crisisKind,
+          configurationOverride,
+          ...(deliveryPressure ? { deliveryPressure } : {}),
+          ...(crisis.formalAnnouncement ? { formalAnnouncement: crisis.formalAnnouncement } : {}),
+          ...(disease ? { diseaseOutbreak: disease } : {}),
+          actorUid: uid,
+          instanceId: crisis.instanceId,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(auditRef, {
+          type: 'crisis-state',
+          action: 'transition',
+          sessionId: crisis.sessionId,
+          crisisId: crisis.crisisId,
+          state: crisis.state,
+          revision,
+          title: crisis.title,
+          details: crisis.details,
+          crisisKind,
+          configurationOverride,
+          ...(deliveryPressure ? { deliveryPressure } : {}),
+          ...(resolvedCapitalAward ? { capitalAction: 'gain', capitalAmount: 1,
+            capitalApplied: resolvedCapitalAward.applied, capitalDelta: resolvedCapitalAward.applied ? 1 : 0,
+            capitalBalance: resolvedCapitalAward.state.balance, capitalRevision: resolvedCapitalAward.state.revision } : {}),
+          ...(crisis.formalAnnouncement ? { formalAnnouncement: crisis.formalAnnouncement } : {}),
+          ...(disease ? { diseaseOutbreak: disease } : {}),
+          actorUid: uid,
+          instanceId: crisis.instanceId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        const reportRef = db.doc(`sessions/${crisis.sessionId}/crisisReports/current`);
+        const civilUnrestPublicRef = db.doc(`sessions/${crisis.sessionId}/civilUnrestPublic/current`);
+        const civilUnrestCurrentRefs = CIVIL_UNREST_SHIP_IDS.map((shipId) =>
+          db.doc(`sessions/${crisis.sessionId}/civilUnrestGrievances/${shipId}`));
+        const civilUnrestShips = activeVesselIdsForSession(authority.session)
+          .filter((shipId) => CIVIL_UNREST_SHIP_IDS.includes(shipId as (typeof CIVIL_UNREST_SHIP_IDS)[number]))
+          .map((shipId) => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[shipId] ?? shipId);
+        const playerReport = crisisKind === 'approaching-vessel' ? APPROACHING_VESSEL_REPORT
+          : crisisKind === 'religious-zealotry' ? RELIGIOUS_ZEALOTRY_REPORT
+          : crisisKind === 'presidential-election' ? PRESIDENTIAL_ELECTION_REPORT
+          : crisisKind === 'civil-unrest' ? civilUnrestReport(civilUnrestShips)
+          : crisisKind === 'disease-outbreak' && disease ? diseaseOutbreakReport(disease, disease.affectedShipIds.map(id => (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[id] ?? id)) : null;
+        if (crisis.state === 'draft') {
+          // A new draft must never retain the previously delivered crisis report.
+          writes.delete(reportRef);
+          // Hidden truth and facilitator rationale never bleed into a new crisis.
+          writes.delete(approachingVesselResponseRef);
+          if (replacingClosedCrisis) {
+            // The current facilitator decision belongs to the closed crisis. Keep
+            // immutable history and audit, but force a fresh decision for the new
+            // crisis rather than letting the private projection bleed across IDs.
+            writes.delete(zealotryResponseRef);
+            writes.delete(civilUnrestResolutionRef);
+          }
+          writes.delete(civilUnrestPublicRef);
+          civilUnrestCurrentRefs.forEach((ref) => writes.delete(ref));
+        } else {
+          if (crisis.state === 'closed') {
+            // Retire the current grievance projections while preserving their GM-only
+            // audit subcollections under the deleted parent documents.
+            writes.delete(civilUnrestPublicRef);
+            civilUnrestCurrentRefs.forEach((ref) => writes.delete(ref));
+            // A resolution is current only while its debated crisis is live. Its
+            // history and facilitator audit remain immutable for later review.
+            writes.delete(civilUnrestResolutionRef);
+          }
+          if (playerReport) {
+            const approachingResponse = crisisKind === 'approaching-vessel' && approachingVesselResponseSnapshot.exists
+              ? parseStoredApproachingVesselResponse(approachingVesselResponseSnapshot.data()) : null;
+            // Only this fixed player report crosses the private crisis boundary.
+            // The facilitator's reality, difficulty and override notes stay private.
+            writes.set(reportRef, {
+              sessionId: crisis.sessionId,
+              crisisId: crisis.crisisId,
+              crisisKind,
+              state: crisis.state,
+              revision,
+              ...playerReport,
+              ...(deliveryPressure ? { deliveryPressure,
+                deliveryPressureLabel: deliveryPressure === 'increase' ? 'Increase urgency'
+                  : deliveryPressure === 'decrease' ? 'Decrease urgency' : 'Hold steady' } : {}),
+              ...(approachingResponse && approachingResponse.crisisId === crisis.crisisId
+                ? { approachingVesselResponse: publicApproachingVesselResponse(approachingResponse) } : {}),
+              body: `${playerReport.body}${deliveryPressure ? `\n\nFacilitator delivery pressure: ${deliveryPressure === 'increase' ? 'increase urgency' : deliveryPressure === 'decrease' ? 'decrease urgency' : 'hold steady'}.` : ''}`,
+              updatedAt: FieldValue.serverTimestamp(),
+          });
+          }
+        }
+        if (crisis.state !== 'draft') {
+          writes.set(eventRef, buildPrivacySafeEventRecord({
+            type: 'crisis-state',
+            envelope: buildAuthoritativeEventEnvelope({
+              sessionId: crisis.sessionId,
+              actorUid: uid,
+              actorRoleId: null,
+              turn: sessionTurn(authority.session.get('currentTurn')),
+              phase: vesselActionPhase(authority.session),
+              type: 'crisis-state',
+              requestId: crisis.requestId,
+              revision,
+              serverTime: new Date(),
+              visibility: EventVisibility.Member,
+            }),
+          payload: {
+            crisisId: crisis.crisisId, state: crisis.state, title: crisis.title, details: crisis.details,
+            ...(deliveryPressure ? { deliveryPressure } : {}),
+            ...(resolvedCapitalAward ? { politicalCapitalAction: 'gain', politicalCapitalAmount: 1,
+              politicalCapitalApplied: resolvedCapitalAward.applied,
+              politicalCapitalDelta: resolvedCapitalAward.applied ? 1 : 0,
+              politicalCapitalBalance: resolvedCapitalAward.state.balance,
+              politicalCapitalRevision: resolvedCapitalAward.state.revision } : {}),
+          },
+            createdAt: FieldValue.serverTimestamp(),
+          }));
+        }
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
-        createdAt: FieldValue.serverTimestamp(),
-      }));
-    }
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    });
+    return reply;
   });
 });
 
@@ -15243,93 +15270,104 @@ export const setDiseaseQuarantine = onCall<{
   const crisisRef = db.doc(`sessions/${data.sessionId}/crisisState/current`);
   const auditRef = db.doc(`sessions/${data.sessionId}/quarantineDockingAudit/${data.requestId}`);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/quarantine-${data.requestId}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   return db.runTransaction(async (tx): Promise<DiseaseQuarantineResult> => {
-    const [authority, crisis, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, data.sessionId, uid, data.instanceId),
-      tx.get(crisisRef), tx.get(receiptRef), tx.get(auditRef),
+    const [authority, crisis] = await Promise.all([
+      readFacilitatorActor(tx, data.sessionId, uid, data.instanceId),
+      tx.get(crisisRef),
     ]);
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is DiseaseQuarantineResult =>
-        isDiseaseQuarantineResult(value, data.sessionId),
-      'disease quarantine',
-    );
-    if (replay) return { ...replay, status: 'replayed' as const };
-    if (audit.exists) rejectLegacyEventReplay('disease quarantine');
-    requireActiveGameplayPhase(authority.session);
     const crisisState = crisis.get('state');
     const crisisRevision = crisis.get('revision');
     const crisisId = crisis.get('crisisId');
     const outbreak = parseDiseaseOutbreak(crisis.get('diseaseOutbreak'));
-    if (!crisis.exists || crisis.get('type') !== 'crisis-state' ||
-        crisis.get('crisisKind') !== 'disease-outbreak' ||
-        !isCrisisState(crisisState) || crisisState === 'draft' || crisisState === 'closed' ||
-        typeof crisisId !== 'string' || crisisId.length === 0 ||
-        crisisRevision !== data.expectedCrisisRevision || !outbreak) {
-      throw commandError(
-        'failed-precondition',
-        'A delivered current Disease Outbreak is required to change quarantine.',
-        'conflict',
-      );
-    }
     const stored = authority.session.get('quarantineDocking');
     const existing = parseQuarantineDockingState(stored);
-    if (stored !== undefined && !existing) {
-      throw commandError('failed-precondition', 'The quarantine docking state is malformed.', 'conflict');
-    }
-    if ((existing?.revision ?? 0) !== data.expectedQuarantineRevision ||
-        (data.action === 'release' &&
-          (!existing || existing.crisisId !== crisisId || existing.status !== 'active')) ||
-        (data.action === 'activate' && existing?.crisisId === crisisId && existing.status === 'active')) {
-      throw commandError(
-        'failed-precondition',
-        'The quarantine policy changed. Refresh before trying again.',
-        'stale-revision',
-      );
-    }
-    const activeShips = activeVesselIdsForSession(authority.session);
-    if (outbreak.affectedShipIds.some((shipId) => !activeShips.includes(shipId))) {
-      throw commandError(
-        'failed-precondition',
-        'Every quarantined ship must still be active in this session.',
-        'conflict',
-      );
-    }
-    const next = setQuarantineDockingPolicy({
-      existing, action: data.action, crisisId, crisisRevision,
-      affectedShipIds: outbreak.affectedShipIds,
-    });
-    const result: DiseaseQuarantineResult = {
-      status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-      action: data.action, crisisId, crisisRevision, revision: next.revision,
-      affectedShipIds: next.affectedShipIds, communications: 'allowed',
-    };
-    tx.update(sessionRef, { quarantineDocking: next, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, {
-      type: 'quarantine-docking-audit', sessionId: data.sessionId,
-      requestId: data.requestId, action: data.action, crisisId, crisisRevision,
-      revision: next.revision, affectedShipIds: next.affectedShipIds,
-      communications: 'allowed', actorUid: uid, instanceId: data.instanceId,
+    const policyChanged = () => commandError(
+      'failed-precondition',
+      'The quarantine policy changed. Refresh before trying again.',
+      'stale-revision',
+    );
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setDiseaseQuarantine',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (!crisis.exists || crisis.get('type') !== 'crisis-state' ||
+              crisis.get('crisisKind') !== 'disease-outbreak' ||
+              !isCrisisState(crisisState) || crisisState === 'draft' || crisisState === 'closed' ||
+              typeof crisisId !== 'string' || crisisId.length === 0 ||
+              crisisRevision !== data.expectedCrisisRevision || !outbreak) {
+            throw commandError(
+              'failed-precondition',
+              'A delivered current Disease Outbreak is required to change quarantine.',
+              'conflict',
+            );
+          }
+          if (stored !== undefined && !existing) {
+            throw commandError('failed-precondition', 'The quarantine docking state is malformed.', 'conflict');
+          }
+        },
+        revision: { current: existing?.revision ?? 0, stale: () => { throw policyChanged(); } },
+      },
+      fingerprint,
+      label: 'disease quarantine',
       createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'quarantine-docking',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId: null,
-        turn: sessionTurn(authority.session.get('currentTurn')),
-        phase: vesselActionPhase(authority.session), type: 'quarantine-docking',
-        requestId: data.requestId, revision: next.revision,
-        serverTime: new Date(), visibility: EventVisibility.Member,
-      }),
-      payload: {
-        status: next.status, affectedShipIds: next.affectedShipIds,
-        communications: 'allowed',
+      isReply: (value): value is DiseaseQuarantineResult => isDiseaseQuarantineResult(value, data.sessionId),
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<DiseaseQuarantineResult> => {
+        // The preconditions established a delivered outbreak with a crisis id.
+        if (typeof crisisId !== 'string' || !outbreak) throw policyChanged();
+        if ((data.action === 'release' &&
+              (!existing || existing.crisisId !== crisisId || existing.status !== 'active')) ||
+            (data.action === 'activate' && existing?.crisisId === crisisId && existing.status === 'active')) {
+          throw policyChanged();
+        }
+        const activeShips = activeVesselIdsForSession(authority.session);
+        if (outbreak.affectedShipIds.some((shipId) => !activeShips.includes(shipId))) {
+          throw commandError(
+            'failed-precondition',
+            'Every quarantined ship must still be active in this session.',
+            'conflict',
+          );
+        }
+        const next = setQuarantineDockingPolicy({
+          existing, action: data.action, crisisId, crisisRevision,
+          affectedShipIds: outbreak.affectedShipIds,
+        });
+        const result: DiseaseQuarantineResult = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          action: data.action, crisisId, crisisRevision, revision: next.revision,
+          affectedShipIds: next.affectedShipIds, communications: 'allowed',
+        };
+        const writes = recordCommandWrites();
+        writes.update(sessionRef, { quarantineDocking: next, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(auditRef, {
+          type: 'quarantine-docking-audit', sessionId: data.sessionId,
+          requestId: data.requestId, action: data.action, crisisId, crisisRevision,
+          revision: next.revision, affectedShipIds: next.affectedShipIds,
+          communications: 'allowed', actorUid: uid, instanceId: data.instanceId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'quarantine-docking',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId: data.sessionId, actorUid: uid, actorRoleId: null,
+            turn: sessionTurn(authority.session.get('currentTurn')),
+            phase: vesselActionPhase(authority.session), type: 'quarantine-docking',
+            requestId: data.requestId, revision: next.revision,
+            serverTime: new Date(), visibility: EventVisibility.Member,
+          }),
+          payload: {
+            status: next.status, affectedShipIds: next.affectedShipIds,
+            communications: 'allowed',
       },
       createdAt: FieldValue.serverTimestamp(),
     }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return { kind: 'commit', reply: result, writes: writes.writes };
+      },
+    });
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
   });
 });
 
@@ -15681,7 +15719,6 @@ export const recordApproachingVesselResponse = onCall<{
   const historyRef = db.doc(`sessions/${decision.sessionId}/approachingVesselResponses/history-${decision.requestId}`);
   const auditRef = db.doc(`sessions/${decision.sessionId}/approachingVesselResponses/audit-${decision.requestId}`);
   const reportRef = db.doc(`sessions/${decision.sessionId}/crisisReports/current`);
-  const receiptRef = commandReceiptRef(decision.sessionId, decision.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'record-approaching-vessel-response', sessionId: decision.sessionId,
     requestId: decision.requestId, actorUid: uid, instanceId: decision.instanceId,
@@ -15698,59 +15735,91 @@ export const recordApproachingVesselResponse = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ApproachingVesselResponseResult> => {
-    const [authority, crisisSnapshot, currentResponseSnapshot, reportSnapshot, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, decision.sessionId, uid, decision.instanceId),
-      tx.get(crisisRef), tx.get(responseRef), tx.get(reportRef), tx.get(receiptRef), tx.get(auditRef),
+    const [authority, crisisSnapshot, currentResponseSnapshot, reportSnapshot] = await Promise.all([
+      readFacilitatorActor(tx, decision.sessionId, uid, decision.instanceId),
+      tx.get(crisisRef), tx.get(responseRef), tx.get(reportRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, decision.sessionId, decision.requestId, 'Approaching Vessel response', []);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is ApproachingVesselResponseResult => isApproachingVesselResponseResult(value, decision.sessionId),
-      'Approaching Vessel response');
-    if (replay) return { ...replay, status: 'replayed' };
-    if (audit.exists) rejectLegacyEventReplay('Approaching Vessel response');
-    requireActiveGameplayPhase(authority.session);
-
-    if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
-        crisisSnapshot.get('sessionId') !== decision.sessionId || crisisSnapshot.get('crisisId') !== decision.crisisId ||
-        crisisSnapshot.get('crisisKind') !== 'approaching-vessel' || crisisSnapshot.get('state') !== 'debated') {
-      throw commandError('failed-precondition', 'Record the response only for the current debated Approaching Vessel crisis.', 'invalid-phase');
-    }
-    if (!Number.isSafeInteger(crisisSnapshot.get('revision')) || crisisSnapshot.get('revision') !== decision.expectedCrisisRevision) {
-      throw commandError('failed-precondition', 'The Approaching Vessel crisis changed. Refresh before recording this response.', 'stale-revision');
-    }
-    if (!reportSnapshot.exists || reportSnapshot.get('sessionId') !== decision.sessionId ||
-        reportSnapshot.get('crisisId') !== decision.crisisId || reportSnapshot.get('crisisKind') !== 'approaching-vessel') {
-      throw commandError('failed-precondition', 'The member crisis report is unavailable; refresh before recording this response.', 'conflict');
-    }
-    const prior = currentResponseSnapshot.exists
-      ? parseStoredApproachingVesselResponse(currentResponseSnapshot.data()) : null;
-    if (currentResponseSnapshot.exists && (!prior || prior.sessionId !== decision.sessionId || prior.crisisId !== decision.crisisId)) {
-      throw commandError('failed-precondition', 'The current Approaching Vessel response is malformed; refresh before retrying.', 'malformed-input');
-    }
-    const priorRevision = prior?.revision ?? 0;
-    if (priorRevision !== decision.expectedResponseRevision) {
-      throw commandError('failed-precondition', 'The facilitator response changed. Refresh and review the recorded decision.', 'stale-revision');
-    }
-    const revision = priorRevision + 1;
-    const stored: StoredApproachingVesselResponse = {
-      type: 'approaching-vessel-response', sessionId: decision.sessionId, crisisId: decision.crisisId,
-      crisisRevision: decision.expectedCrisisRevision, state: 'debated', revision,
-      ...decision.response, actorUid: uid, instanceId: decision.instanceId,
-    };
-    const result: ApproachingVesselResponseResult = {
-      status: 'committed', sessionId: decision.sessionId, crisisId: decision.crisisId,
-      crisisRevision: decision.expectedCrisisRevision, revision,
-      vesselReality: stored.vesselReality, responseChoices: stored.responseChoices,
-      coordinationActions: stored.coordinationActions,
-    };
-    tx.set(responseRef, { ...stored, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(historyRef, { ...stored, requestId: decision.requestId, createdAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { ...stored, action: 'record', requestId: decision.requestId, createdAt: FieldValue.serverTimestamp() });
-    tx.update(reportRef, {
-      approachingVesselResponse: publicApproachingVesselResponse(stored), updatedAt: FieldValue.serverTimestamp(),
+    const crisisRevision = crisisSnapshot.get('revision');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'recordApproachingVesselResponse',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
+              crisisSnapshot.get('sessionId') !== decision.sessionId || crisisSnapshot.get('crisisId') !== decision.crisisId ||
+              crisisSnapshot.get('crisisKind') !== 'approaching-vessel' || crisisSnapshot.get('state') !== 'debated') {
+            throw commandError('failed-precondition', 'Record the response only for the current debated Approaching Vessel crisis.', 'invalid-phase');
+          }
+        },
+        // A malformed stored crisis revision matches no expected revision.
+        revision: {
+          current: Number.isSafeInteger(crisisRevision) ? crisisRevision as number : -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'The Approaching Vessel crisis changed. Refresh before recording this response.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Approaching Vessel response',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ApproachingVesselResponseResult => isApproachingVesselResponseResult(value, decision.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<ApproachingVesselResponseResult> => {
+        if (!reportSnapshot.exists || reportSnapshot.get('sessionId') !== decision.sessionId ||
+            reportSnapshot.get('crisisId') !== decision.crisisId || reportSnapshot.get('crisisKind') !== 'approaching-vessel') {
+          throw commandError('failed-precondition', 'The member crisis report is unavailable; refresh before recording this response.', 'conflict');
+        }
+        const prior = currentResponseSnapshot.exists
+          ? parseStoredApproachingVesselResponse(currentResponseSnapshot.data()) : null;
+        if (currentResponseSnapshot.exists && (!prior || prior.sessionId !== decision.sessionId || prior.crisisId !== decision.crisisId)) {
+          throw commandError('failed-precondition', 'The current Approaching Vessel response is malformed; refresh before retrying.', 'malformed-input');
+        }
+        const priorRevision = prior?.revision ?? 0;
+        if (priorRevision !== decision.expectedResponseRevision) {
+          throw commandError('failed-precondition', 'The facilitator response changed. Refresh and review the recorded decision.', 'stale-revision');
+        }
+        const revision = priorRevision + 1;
+        const stored: StoredApproachingVesselResponse = {
+          type: 'approaching-vessel-response', sessionId: decision.sessionId, crisisId: decision.crisisId,
+          crisisRevision: decision.expectedCrisisRevision, state: 'debated', revision,
+          ...decision.response, actorUid: uid, instanceId: decision.instanceId,
+        };
+        const result: ApproachingVesselResponseResult = {
+          status: 'committed', sessionId: decision.sessionId, crisisId: decision.crisisId,
+          crisisRevision: decision.expectedCrisisRevision, revision,
+          vesselReality: stored.vesselReality, responseChoices: stored.responseChoices,
+          coordinationActions: stored.coordinationActions,
+        };
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: responseRef, fields: { ...stored, updatedAt: FieldValue.serverTimestamp() } },
+            {
+              kind: 'set',
+              reference: historyRef,
+              fields: { ...stored, requestId: decision.requestId, createdAt: FieldValue.serverTimestamp() },
+            },
+            {
+              kind: 'set',
+              reference: auditRef,
+              fields: { ...stored, action: 'record', requestId: decision.requestId, createdAt: FieldValue.serverTimestamp() },
+            },
+            {
+              kind: 'update',
+              reference: reportRef,
+              fields: {
+                approachingVesselResponse: publicApproachingVesselResponse(stored), updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' } : reply;
   });
 });
 
@@ -15772,7 +15841,6 @@ export const recordZealotryResponse = onCall<{
   const historyRef = db.doc(`sessions/${response.sessionId}/zealotryResponses/history-${response.requestId}`);
   const auditRef = db.doc(`sessions/${response.sessionId}/zealotryResponses/audit-${response.requestId}`);
   const censusRef = db.doc(`sessions/${response.sessionId}/loyaltyCensus/current`);
-  const receiptRef = commandReceiptRef(response.sessionId, response.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'record-zealotry-response',
     sessionId: response.sessionId,
@@ -15789,106 +15857,117 @@ export const recordZealotryResponse = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ZealotryResponseResult> => {
-    const [authority, crisisSnapshot, currentResponseSnapshot, censusSnapshot, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, response.sessionId, uid, response.instanceId),
+    const [authority, crisisSnapshot, currentResponseSnapshot, censusSnapshot] = await Promise.all([
+      readFacilitatorActor(tx, response.sessionId, uid, response.instanceId),
       tx.get(currentCrisisRef),
       tx.get(currentResponseRef),
       tx.get(censusRef),
-      tx.get(receiptRef),
-      tx.get(auditRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, response.sessionId, response.requestId, 'Zealotry response', []);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is ZealotryResponseResult => isZealotryResponseResult(value, response.sessionId),
-      'Zealotry response',
+    // A changed crisis revision and a different crisis get the same refusal.
+    const notCurrentCrisis = () => commandError(
+      'failed-precondition',
+      'Record a response only for the current debated Religious Zealotry crisis.',
+      'stale-revision',
     );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Zealotry response');
-    requireActiveGameplayPhase(authority.session);
-
-    if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
-        crisisSnapshot.get('sessionId') !== response.sessionId ||
-        crisisSnapshot.get('crisisId') !== response.crisisId ||
-        crisisSnapshot.get('crisisKind') !== 'religious-zealotry' ||
-        crisisSnapshot.get('state') !== 'debated' ||
-        crisisSnapshot.get('revision') !== response.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Record a response only for the current debated Religious Zealotry crisis.',
-        'stale-revision',
-      );
-    }
-    if (!Number.isSafeInteger(crisisSnapshot.get('revision')) ||
-        (crisisSnapshot.get('revision') as number) < 1) {
-      throw commandError('failed-precondition', 'The current crisis projection is malformed.', 'malformed-input');
-    }
-
-    const priorResponse = currentResponseSnapshot.exists
-      ? parseStoredZealotryResponse(currentResponseSnapshot.data())
-      : null;
-    if (currentResponseSnapshot.exists && (!priorResponse || priorResponse.sessionId !== response.sessionId)) {
-      throw commandError('failed-precondition', 'The current Zealotry response projection is malformed.', 'malformed-input');
-    }
-    const censusRevision = censusSnapshot.exists
-      ? Number.isSafeInteger(censusSnapshot.get('revision')) && (censusSnapshot.get('revision') as number) >= 0 &&
-        storedLoyaltyCensusEntries(censusSnapshot) !== null
-        ? censusSnapshot.get('revision') as number
-        : null
-      : null;
-    if (censusSnapshot.exists && censusRevision === null) {
-      throw commandError('failed-precondition', 'The social-deduction census is malformed; refresh before retrying.', 'malformed-input');
-    }
-    const revision = (priorResponse?.revision ?? 0) + 1;
-    const result: ZealotryResponseResult = {
-      status: 'committed',
-      sessionId: response.sessionId,
-      crisisId: response.crisisId,
-      crisisRevision: response.expectedRevision,
-      revision,
-      actions: response.actions,
-      ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
-      rationale: response.rationale,
-      loyaltyCensusRevision: censusRevision,
-      label: 'ZEALOTRY RESPONSE',
-    };
-    const projection = {
-      type: 'zealotry-response',
-      sessionId: response.sessionId,
-      crisisId: response.crisisId,
-      crisisRevision: response.expectedRevision,
-      state: 'debated' as const,
-      revision,
-      actions: response.actions,
-      ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
-      rationale: response.rationale,
-      loyaltyCensusRevision: censusRevision,
-      actorUid: uid,
-      instanceId: response.instanceId,
-      label: 'ZEALOTRY RESPONSE' as const,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    tx.set(currentResponseRef, projection);
-    tx.set(historyRef, { ...projection, requestId: response.requestId, createdAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, {
-      type: 'zealotry-response',
-      action: 'record',
-      sessionId: response.sessionId,
-      crisisId: response.crisisId,
-      crisisRevision: response.expectedRevision,
-      revision,
-      requestId: response.requestId,
-      actions: response.actions,
-      ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
-      rationale: response.rationale,
-      loyaltyCensusRevision: censusRevision,
-      actorUid: uid,
-      instanceId: response.instanceId,
+    const crisisRevision = crisisSnapshot.get('revision');
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'recordZealotryResponse',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => requireActiveGameplayPhase(authority.session),
+        // A missing or malformed stored crisis revision matches no expected revision.
+        revision: {
+          current: Number.isSafeInteger(crisisRevision) ? crisisRevision as number : -1,
+          stale: () => { throw notCurrentCrisis(); },
+        },
+      },
+      fingerprint,
+      label: 'Zealotry response',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ZealotryResponseResult => isZealotryResponseResult(value, response.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<ZealotryResponseResult> => {
+        if (!crisisSnapshot.exists || crisisSnapshot.get('type') !== 'crisis-state' ||
+            crisisSnapshot.get('sessionId') !== response.sessionId ||
+            crisisSnapshot.get('crisisId') !== response.crisisId ||
+            crisisSnapshot.get('crisisKind') !== 'religious-zealotry' ||
+            crisisSnapshot.get('state') !== 'debated') {
+          throw notCurrentCrisis();
+        }
+        if (!Number.isSafeInteger(crisisSnapshot.get('revision')) ||
+            (crisisSnapshot.get('revision') as number) < 1) {
+          throw commandError('failed-precondition', 'The current crisis projection is malformed.', 'malformed-input');
+        }
+
+        const priorResponse = currentResponseSnapshot.exists
+          ? parseStoredZealotryResponse(currentResponseSnapshot.data())
+          : null;
+        if (currentResponseSnapshot.exists && (!priorResponse || priorResponse.sessionId !== response.sessionId)) {
+          throw commandError('failed-precondition', 'The current Zealotry response projection is malformed.', 'malformed-input');
+        }
+        const censusRevision = censusSnapshot.exists
+          ? Number.isSafeInteger(censusSnapshot.get('revision')) && (censusSnapshot.get('revision') as number) >= 0 &&
+            storedLoyaltyCensusEntries(censusSnapshot) !== null
+            ? censusSnapshot.get('revision') as number
+            : null
+          : null;
+        if (censusSnapshot.exists && censusRevision === null) {
+          throw commandError('failed-precondition', 'The social-deduction census is malformed; refresh before retrying.', 'malformed-input');
+        }
+        const revision = (priorResponse?.revision ?? 0) + 1;
+        const result: ZealotryResponseResult = {
+          status: 'committed',
+          sessionId: response.sessionId,
+          crisisId: response.crisisId,
+          crisisRevision: response.expectedRevision,
+          revision,
+          actions: response.actions,
+          ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
+          rationale: response.rationale,
+          loyaltyCensusRevision: censusRevision,
+          label: 'ZEALOTRY RESPONSE',
+        };
+        const projection = {
+          type: 'zealotry-response',
+          sessionId: response.sessionId,
+          crisisId: response.crisisId,
+          crisisRevision: response.expectedRevision,
+          state: 'debated' as const,
+          revision,
+          actions: response.actions,
+          ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
+          rationale: response.rationale,
+          loyaltyCensusRevision: censusRevision,
+          actorUid: uid,
+          instanceId: response.instanceId,
+          label: 'ZEALOTRY RESPONSE' as const,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        const writes = recordCommandWrites();
+        writes.set(currentResponseRef, projection);
+        writes.set(historyRef, { ...projection, requestId: response.requestId, createdAt: FieldValue.serverTimestamp() });
+        writes.set(auditRef, {
+          type: 'zealotry-response',
+          action: 'record',
+          sessionId: response.sessionId,
+          crisisId: response.crisisId,
+          crisisRevision: response.expectedRevision,
+          revision,
+          requestId: response.requestId,
+          actions: response.actions,
+          ...(response.customResponse === undefined ? {} : { customResponse: response.customResponse }),
+          rationale: response.rationale,
+          loyaltyCensusRevision: censusRevision,
+          actorUid: uid,
+          instanceId: response.instanceId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -16233,7 +16312,6 @@ export const authorArbourVision = onCall<{
   const censusRef = db.doc(`sessions/${vision.sessionId}/loyaltyCensus/current`);
   const authorityRef = db.doc(`sessions/${vision.sessionId}/arbourVisionAuthority/current`);
   const auditRef = db.doc(`sessions/${vision.sessionId}/arbourVisions/current/audit/${vision.requestId}`);
-  const receiptRef = commandReceiptRef(vision.sessionId, vision.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'author-arbour-vision',
     sessionId: vision.sessionId,
@@ -16249,118 +16327,128 @@ export const authorArbourVision = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ArbourVisionResult> => {
-    const [authority, current, target, secret, census, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, vision.sessionId, uid, vision.instanceId),
+    const [authority, current, target, secret, census] = await Promise.all([
+      readFacilitatorActor(tx, vision.sessionId, uid, vision.instanceId),
       tx.get(currentRef),
       tx.get(targetRef),
       tx.get(secretRef),
       tx.get(censusRef),
-      tx.get(receiptRef),
-      tx.get(auditRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, vision.sessionId, vision.requestId, 'Arbour vision', []);
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is ArbourVisionResult => isArbourVisionResult(value, vision.sessionId),
-      'Arbour vision',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Arbour vision');
-    requireActiveGameplayPhase(authority.session);
-    const activeRoleIds = sessionActiveRoleIds(authority.session);
-    const censusEntries = storedLoyaltyCensusEntries(census);
-    const targetRoleId = target.get('assignedRoleId');
-    if (!target.exists || isKickedPlayer(target) || target.get('role') !== 'player' ||
-        target.get('replacementStatus') != null ||
-        typeof targetRoleId !== 'string' || !activeRoleIds.includes(targetRoleId) ||
-        !censusEntries?.some((entry) => entry.uid === vision.targetUid && entry.kind === 'universal-arbour')) {
-      throw commandError(
-        'failed-precondition',
-        'The selected player is not the current canonical Universal Arbour holder.',
-        'conflict',
-      );
-    }
-    const secretPayload = secret.get('payload');
-    if (typeof secretPayload !== 'object' || secretPayload === null || Array.isArray(secretPayload) ||
-        (secretPayload as Record<string, unknown>).type !== 'loyalty' ||
-        (secretPayload as Record<string, unknown>).kind !== 'universal-arbour' ||
-        !hasExactPrivateSecretAudience(secret, vision.targetUid)) {
-      throw commandError(
-        'failed-precondition',
-        'The selected player does not have a current Universal Arbour loyalty card.',
-        'conflict',
-      );
-    }
     const currentRevision = current.exists && Number.isSafeInteger(current.get('revision')) &&
       (current.get('revision') as number) >= 0 ? current.get('revision') as number : 0;
-    if (current.exists && current.get('type') !== 'arbour-visions') {
-      throw commandError('failed-precondition', 'The Arbour vision projection is malformed.', 'malformed-input');
-    }
-    if (currentRevision !== vision.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'The Arbour vision changed. Refresh the private projection and try again.',
-        'stale-revision',
-      );
-    }
-    const revision = currentRevision + 1;
-    const result: ArbourVisionResult = {
-      status: 'committed',
-      sessionId: vision.sessionId,
-      recipientUid: vision.targetUid,
-      revision,
-      kind: vision.kind,
-      text: vision.text,
-      label: 'FACILITATOR CALL',
-    };
-    const projection = {
-      type: 'arbour-vision',
-      sessionId: vision.sessionId,
-      recipientUid: vision.targetUid,
-      visibleToUids: [vision.targetUid],
-      revision,
-      kind: vision.kind,
-      text: vision.text,
-      label: 'FACILITATOR CALL',
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    const previousRecipientUid = current.get('recipientUid');
-    tx.set(currentRef, {
-      type: 'arbour-visions',
-      sessionId: vision.sessionId,
-      recipientUid: vision.targetUid,
-      visibleToUids: [uid],
-      revision,
-      kind: vision.kind,
-      text: vision.text,
-      label: 'FACILITATOR CALL',
-      actorUid: uid,
-      instanceId: vision.instanceId,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(recipientRef, projection);
-    tx.set(authorityRef, {
-      type: 'arbour-vision-authority',
-      sessionId: vision.sessionId,
-      recipientUid: vision.targetUid,
-      revision,
-    });
-    if (typeof previousRecipientUid === 'string' && previousRecipientUid !== vision.targetUid) {
-      tx.delete(db.doc(`sessions/${vision.sessionId}/arbourVisions/${previousRecipientUid}`));
-    }
-    tx.set(auditRef, {
-      type: 'arbour-vision',
-      action: 'author',
-      recipientUid: vision.targetUid,
-      kind: vision.kind,
-      revision,
-      actorUid: uid,
-      instanceId: vision.instanceId,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'authorArbourVision',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          const activeRoleIds = sessionActiveRoleIds(authority.session);
+          const censusEntries = storedLoyaltyCensusEntries(census);
+          const targetRoleId = target.get('assignedRoleId');
+          if (!target.exists || isKickedPlayer(target) || target.get('role') !== 'player' ||
+              target.get('replacementStatus') != null ||
+              typeof targetRoleId !== 'string' || !activeRoleIds.includes(targetRoleId) ||
+              !censusEntries?.some((entry) => entry.uid === vision.targetUid && entry.kind === 'universal-arbour')) {
+            throw commandError(
+              'failed-precondition',
+              'The selected player is not the current canonical Universal Arbour holder.',
+              'conflict',
+            );
+          }
+          const secretPayload = secret.get('payload');
+          if (typeof secretPayload !== 'object' || secretPayload === null || Array.isArray(secretPayload) ||
+              (secretPayload as Record<string, unknown>).type !== 'loyalty' ||
+              (secretPayload as Record<string, unknown>).kind !== 'universal-arbour' ||
+              !hasExactPrivateSecretAudience(secret, vision.targetUid)) {
+            throw commandError(
+              'failed-precondition',
+              'The selected player does not have a current Universal Arbour loyalty card.',
+              'conflict',
+            );
+          }
+          if (current.exists && current.get('type') !== 'arbour-visions') {
+            throw commandError('failed-precondition', 'The Arbour vision projection is malformed.', 'malformed-input');
+          }
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'The Arbour vision changed. Refresh the private projection and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
+      fingerprint,
+      label: 'Arbour vision',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArbourVisionResult => isArbourVisionResult(value, vision.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<ArbourVisionResult> => {
+        const writes = recordCommandWrites();
+        const revision = currentRevision + 1;
+        const result: ArbourVisionResult = {
+          status: 'committed',
+          sessionId: vision.sessionId,
+          recipientUid: vision.targetUid,
+          revision,
+          kind: vision.kind,
+          text: vision.text,
+          label: 'FACILITATOR CALL',
+        };
+        const projection = {
+          type: 'arbour-vision',
+          sessionId: vision.sessionId,
+          recipientUid: vision.targetUid,
+          visibleToUids: [vision.targetUid],
+          revision,
+          kind: vision.kind,
+          text: vision.text,
+          label: 'FACILITATOR CALL',
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        const previousRecipientUid = current.get('recipientUid');
+        writes.set(currentRef, {
+          type: 'arbour-visions',
+          sessionId: vision.sessionId,
+          recipientUid: vision.targetUid,
+          visibleToUids: [uid],
+          revision,
+          kind: vision.kind,
+          text: vision.text,
+          label: 'FACILITATOR CALL',
+          actorUid: uid,
+          instanceId: vision.instanceId,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        writes.set(recipientRef, projection);
+        writes.set(authorityRef, {
+          type: 'arbour-vision-authority',
+          sessionId: vision.sessionId,
+          recipientUid: vision.targetUid,
+          revision,
+        });
+        if (typeof previousRecipientUid === 'string' && previousRecipientUid !== vision.targetUid) {
+          writes.delete(db.doc(`sessions/${vision.sessionId}/arbourVisions/${previousRecipientUid}`));
+        }
+        writes.set(auditRef, {
+          type: 'arbour-vision',
+          action: 'author',
+          recipientUid: vision.targetUid,
+          kind: vision.kind,
+          revision,
+          actorUid: uid,
+          instanceId: vision.instanceId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -16643,7 +16731,6 @@ export const setCandidatePlanCheckpoint = onCall<{
   const uid = requireUid(request.auth);
   const change = requireCandidatePlanCheckpointRequest(request.data ?? {});
   const navigationRef = navigationStateRef(change.sessionId);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'set-candidate-plan-checkpoint',
     sessionId: change.sessionId,
@@ -16655,73 +16742,77 @@ export const setCandidatePlanCheckpoint = onCall<{
   };
   const checkedAt = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const [authority, navigationDoc, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, change.sessionId, uid, change.instanceId),
+    const [authority, navigationDoc] = await Promise.all([
+      readFacilitatorActor(tx, change.sessionId, uid, change.instanceId),
       tx.get(navigationRef),
-      tx.get(receiptRef),
     ]);
-    const replay = replayBoundCommand(
-      receipt,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setCandidatePlanCheckpoint',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (authority.session.get('currentTurn') !== 6) {
+            throw commandError(
+              'failed-precondition',
+              'The candidate plan checkpoint is available only during Cycle 6.',
+              'invalid-phase',
+            );
+          }
+        },
+      },
       fingerprint,
-      (value): value is CandidatePlanCheckpointResult =>
-        isCandidatePlanCheckpointResult(value, change.sessionId),
-      'candidate plan checkpoint',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
-    if (authority.session.get('currentTurn') !== 6) {
-      throw commandError(
-        'failed-precondition',
-        'The candidate plan checkpoint is available only during Cycle 6.',
-        'invalid-phase',
-      );
-    }
-    const activeVesselIds = activeVesselIdsForSession(authority.session);
-    const currentNavigation = navigationStateForSession(
-      navigationDoc,
-      authority.session,
-      activeVesselIds,
-    );
-    const checkpoint = recordCandidatePlanCheckpoint(change.planExists, checkedAt);
-    if (!checkpoint) {
-      throw commandError('failed-precondition', 'The candidate plan checkpoint could not be recorded.', 'malformed-input');
-    }
-    const storedRevision = navigationDoc.exists ? navigationDoc.get('revision') : 0;
-    if (!Number.isSafeInteger(storedRevision) || (storedRevision as number) < 0) {
-      throw commandError('failed-precondition', 'Navigation authority is malformed.', 'malformed-input');
-    }
-    const revision = (storedRevision as number) + 1;
-    const nextNavigation: NavigationState = {
-      ...currentNavigation,
-      candidatePlanCheckpoint: checkpoint,
-    };
-    tx.set(navigationRef, {
-      ...navigationProjectionFields(nextNavigation),
-      revision,
-      updatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true });
-    const gmProjection = {
-      ...gmNavigationProjectionFields(nextNavigation),
-      revision,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    tx.set(gmDiscoveryProjectionRef(change.sessionId), gmProjection, {
-      mergeFields: Object.keys(gmProjection),
-    });
-    const result: CandidatePlanCheckpointResult = {
-      status: 'committed',
-      sessionId: change.sessionId,
-      cycle: 6,
-      planExists: change.planExists,
-      checkedAt,
-      revision,
-    };
-    tx.set(receiptRef, {
-      fingerprint,
-      result,
+      label: 'candidate plan checkpoint',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is CandidatePlanCheckpointResult =>
+        isCandidatePlanCheckpointResult(value, change.sessionId),
+      step: (): CommandStepResult<CandidatePlanCheckpointResult> => {
+        const writes = recordCommandWrites();
+        const activeVesselIds = activeVesselIdsForSession(authority.session);
+        const currentNavigation = navigationStateForSession(
+          navigationDoc,
+          authority.session,
+          activeVesselIds,
+        );
+        const checkpoint = recordCandidatePlanCheckpoint(change.planExists, checkedAt);
+        if (!checkpoint) {
+          throw commandError('failed-precondition', 'The candidate plan checkpoint could not be recorded.', 'malformed-input');
+        }
+        const storedRevision = navigationDoc.exists ? navigationDoc.get('revision') : 0;
+        if (!Number.isSafeInteger(storedRevision) || (storedRevision as number) < 0) {
+          throw commandError('failed-precondition', 'Navigation authority is malformed.', 'malformed-input');
+        }
+        const revision = (storedRevision as number) + 1;
+        const nextNavigation: NavigationState = {
+          ...currentNavigation,
+          candidatePlanCheckpoint: checkpoint,
+        };
+        writes.set(navigationRef, {
+          ...navigationProjectionFields(nextNavigation),
+          revision,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        const gmProjection = {
+          ...gmNavigationProjectionFields(nextNavigation),
+          revision,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        writes.set(gmDiscoveryProjectionRef(change.sessionId), gmProjection, {
+          mergeFields: Object.keys(gmProjection),
+        });
+        const result: CandidatePlanCheckpointResult = {
+          status: 'committed',
+          sessionId: change.sessionId,
+          cycle: 6,
+          planExists: change.planExists,
+          checkedAt,
+          revision,
+        };
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    return result;
+    return reply;
   });
 });
 
@@ -17326,46 +17417,67 @@ export const relayPdfColonelNews = onCall(async request => {
   const fingerprint: CommandFingerprint = { action: 'relay-pdf-colonel-news', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: null, expectedRevision: null,
     payload: { groupId: data.expectedGroupId, text: data.text, handToPress: data.handToPress } };
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/pdfNewsRelayAudits/${data.requestId}`);
-  const attackStateRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   const now = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const actor = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
-    requirePdfColonel(actor);
-    const group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
-    const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${group.id}`);
-    const [session, notes, receipt, audit, attackState] = await Promise.all([
-      tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(notesRef), tx.get(receiptRef),
-      tx.get(auditRef), tx.get(attackStateRef),
+    const [actor, audit] = await Promise.all([
+      tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)), tx.get(auditRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint, (value): value is PdfNewsRelayReply =>
-      isPdfNewsRelayReply(value) && value.groupId === data.expectedGroupId && value.messageId === data.requestId &&
-        value.handedToPress === data.handToPress, 'P.D.F. news relay');
-    if (replay) return replay;
-    if (audit.exists) throw commandError('failed-precondition', 'The P.D.F. news relay has no replay receipt.', 'conflict');
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError('failed-precondition',
-        'P.D.F. news relays wait until the Wolf attack is resolved.', 'invalid-phase');
-    }
-    if (data.handToPress && session.get('pressEnabled') === false) {
-      throw commandError('failed-precondition',
-        'The Press is not enabled. Relay without the Press hand-off.', 'conflict');
-    }
-    const cycle = sessionTurn(session.get('currentTurn'));
-    appendGroupNote(tx, notesRef, notes, group.id, { id: data.requestId, actorUid: uid, text: data.text, sentAt: now });
-    if (data.handToPress) {
-      writePressLogEvent(tx, data.sessionId, buildPdfNewsRelayPressLogEntry({
-        sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
-      }));
-    }
-    tx.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
-      actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
-      handedToPress: data.handToPress, createdAt: FieldValue.serverTimestamp() });
-    const result: PdfNewsRelayReply = { status: 'committed', groupId: group.id, messageId: data.requestId,
-      handedToPress: data.handToPress };
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    let group: Awaited<ReturnType<typeof groupNoteAuthority>> | undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'relayPdfColonelNews',
+        actor: {
+          uid,
+          player: actor,
+          consoleHolderUid: actor.get('activeConsoleRoleId') === 'refinery-124-pdf-colonel' &&
+            boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) === 'refinery-124-pdf-colonel'
+            ? uid : undefined,
+          now: new Date(),
+        },
+        authorize: async () => {
+          requirePlayerReplacementSettled(actor);
+          group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
+        },
+        denialWording: {
+          ...politicsActorWording('The active P.D.F. Colonel console is required.',
+            POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
+          'wolf-attack-hold': 'P.D.F. news relays wait until the Wolf attack is resolved.',
+        },
+        preconditions: () => {
+          if (audit.exists) throw commandError('failed-precondition', 'The P.D.F. news relay has no replay receipt.', 'conflict');
+        },
+      },
+      fingerprint,
+      label: 'P.D.F. news relay',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is PdfNewsRelayReply =>
+        isPdfNewsRelayReply(value) && value.groupId === data.expectedGroupId && value.messageId === data.requestId &&
+          value.handedToPress === data.handToPress,
+      step: async (): Promise<CommandStepResult<PdfNewsRelayReply>> => {
+        if (!group) throw new Error('The P.D.F. news relay ran without its fleet group authority.');
+        const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${group.id}`);
+        const [session, notes] = await Promise.all([tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(notesRef)]);
+        if (data.handToPress && session.get('pressEnabled') === false) {
+          throw commandError('failed-precondition',
+            'The Press is not enabled. Relay without the Press hand-off.', 'conflict');
+        }
+        const cycle = sessionTurn(session.get('currentTurn'));
+        appendGroupNote(tx, notesRef, notes, group.id, { id: data.requestId, actorUid: uid, text: data.text, sentAt: now });
+        if (data.handToPress) {
+          writePressLogEvent(tx, data.sessionId, buildPdfNewsRelayPressLogEntry({
+            sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
+          }));
+        }
+        tx.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
+          actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
+          handedToPress: data.handToPress, createdAt: FieldValue.serverTimestamp() });
+        const result: PdfNewsRelayReply = { status: 'committed', groupId: group.id, messageId: data.requestId,
+          handedToPress: data.handToPress };
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -19434,7 +19546,6 @@ export const setPressEnabled = onCall<{
   const eventRef = db.doc(
     `sessions/${setting.sessionId}/events/press-availability-${setting.requestId}`,
   );
-  const receiptRef = commandReceiptRef(setting.sessionId, setting.requestId);
   const playersRef = db.collection(`sessions/${setting.sessionId}/players`);
   const secretsRef = db.collection(`sessions/${setting.sessionId}/secrets`);
   const wolfSecretRef = db.doc(`sessions/${setting.sessionId}/secrets/wolf-assignment`);
@@ -19450,126 +19561,113 @@ export const setPressEnabled = onCall<{
   };
 
   const result = await db.runTransaction(async (tx) => {
-    const [session, player, instance, players, secrets, receipt, legacyEvent, wolfSecret, census] = await Promise.all([
+    const [session, player, instance, players, secrets, legacyEvent, wolfSecret, census] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(instanceRef),
       tx.get(playersRef),
       tx.get(secretsRef),
-      tx.get(receiptRef),
       tx.get(eventRef),
       tx.get(wolfSecretRef),
       tx.get(censusRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const liveInstance = instance.exists
-      ? {
-        id: instance.id,
-        uid: typeof instance.get('uid') === 'string' ? instance.get('uid') as string : '',
-        connected: instance.get('connected') !== false,
-        lastSeenAt: gmInstanceLeaseTimestamp(instance),
-      }
-      : null;
-    if (
-      !isActivePlayer(player) || player.get('role') !== 'gm' ||
-      liveInstance === null || liveInstance.uid !== uid || !isLiveSetupGm(liveInstance)
-    ) {
-      throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
-    }
-    requireActiveGameplayPhase(session);
-    await rejectForeignLegacyM1Command(
-      tx, setting.sessionId, setting.requestId, 'Press availability', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is { pressEnabled: boolean; revision: number } =>
-        typeof value === 'object' && value !== null && !Array.isArray(value) &&
-        typeof (value as { pressEnabled?: unknown }).pressEnabled === 'boolean' &&
-        Number.isSafeInteger((value as { revision?: unknown }).revision),
-      'Press availability',
-    );
-    if (replay) {
-      return { pressEnabled: replay.pressEnabled, revision: replay.revision };
-    }
-    if (legacyEvent.exists) rejectLegacyEventReplay('Press availability');
-
     const storedRevision = session.get('pressAvailabilityRevision');
     const currentRevision = Number.isSafeInteger(storedRevision) && storedRevision >= 0
       ? storedRevision as number
       : 0;
     const currentEnabled = session.get('pressEnabled') !== false;
-    if (setting.expectedRevision !== currentRevision) {
-      if (setting.pressEnabled === currentEnabled) {
-        const result = { pressEnabled: currentEnabled, revision: currentRevision } as const;
-        tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-        return result;
-      }
-      throw commandError(
-        'failed-precondition',
-        'Press availability changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    if (setting.pressEnabled === currentEnabled) {
-      const result = { pressEnabled: currentEnabled, revision: currentRevision } as const;
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    }
-
-    const result = {
-      pressEnabled: setting.pressEnabled,
-      revision: currentRevision + 1,
-    } as const;
-    tx.update(sessionRef, {
-      pressEnabled: setting.pressEnabled,
-      pressAvailabilityRevision: result.revision,
-      ...(!setting.pressEnabled ? { pressHolderUid: null } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (!setting.pressEnabled) {
-      // Revoke live and stale station authority, while preserving assignments,
-      // dispatch history, and every counted/core roster field.
-      const removedLoyaltyUids = new Set<string>();
-      players.docs
-        .filter(hasPressState)
-        .forEach((candidate) => {
-          tx.update(candidate.ref, releasedPressFields(candidate));
-          if (!hasCoreStation(candidate)) {
-            tx.delete(db.doc(`sessions/${setting.sessionId}/secrets/loyalty-${candidate.id}`));
-            tx.delete(db.doc(
-              `sessions/${setting.sessionId}/intelligenceInvestigations/${candidate.id}`,
-            ));
-            removedLoyaltyUids.add(candidate.id);
-          }
-        });
-      removePressWolfRole(tx, wolfSecretRef, wolfSecret);
-      if (removedLoyaltyUids.size > 0) {
-        setLoyaltyCensusFromSecrets(
-          tx,
-          setting.sessionId,
-          result.revision,
-          secrets.docs ?? [],
-          players.docs,
-          configuredRoleIds(session),
-          new Map([...removedLoyaltyUids].map((removedUid) => [removedUid, null])),
-          census,
-        );
-      }
-    }
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'press-availability',
-      payload: {
-        actorUid: uid,
-        requestId: setting.requestId,
-        expectedRevision: setting.expectedRevision,
-        previousPressEnabled: currentEnabled,
-        pressEnabled: setting.pressEnabled,
+    const unchanged = { pressEnabled: currentEnabled, revision: currentRevision } as const;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setPressEnabled',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        // Before the receipt, as before: no retry outside the gameplay phase.
+        authorize: () => requireActiveGameplayPhase(session),
+        denialWording: politicsActorWording('This GM instance is no longer active.'),
+        preconditions: () => {
+          if (legacyEvent.exists) rejectLegacyEventReplay('Press availability');
+        },
+        revision: {
+          current: currentRevision,
+          // A stale request that asks for the current setting is already satisfied.
+          stale: () => {
+            if (setting.pressEnabled === currentEnabled) return unchanged;
+            throw commandError(
+              'failed-precondition',
+              'Press availability changed. Wait for the live update and try again.',
+              'stale-revision',
+            );
+          },
+        },
       },
+      fingerprint,
+      label: 'Press availability',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is { pressEnabled: boolean; revision: number } =>
+        typeof value === 'object' && value !== null && !Array.isArray(value) &&
+        typeof (value as { pressEnabled?: unknown }).pressEnabled === 'boolean' &&
+        Number.isSafeInteger((value as { revision?: unknown }).revision),
+      legacyRequestIds: { allowedPaths: [eventRef.path] },
+      step: (): CommandStepResult<{ pressEnabled: boolean; revision: number }> => {
+        if (setting.pressEnabled === currentEnabled) return { kind: 'no-op', reply: unchanged };
+
+        const result = {
+          pressEnabled: setting.pressEnabled,
+          revision: currentRevision + 1,
+        } as const;
+        tx.update(sessionRef, {
+          pressEnabled: setting.pressEnabled,
+          pressAvailabilityRevision: result.revision,
+          ...(!setting.pressEnabled ? { pressHolderUid: null } : {}),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (!setting.pressEnabled) {
+          // Revoke live and stale station authority, while preserving assignments,
+          // dispatch history, and every counted/core roster field.
+          const removedLoyaltyUids = new Set<string>();
+          players.docs
+            .filter(hasPressState)
+            .forEach((candidate) => {
+              tx.update(candidate.ref, releasedPressFields(candidate));
+              if (!hasCoreStation(candidate)) {
+                tx.delete(db.doc(`sessions/${setting.sessionId}/secrets/loyalty-${candidate.id}`));
+                tx.delete(db.doc(
+                  `sessions/${setting.sessionId}/intelligenceInvestigations/${candidate.id}`,
+                ));
+                removedLoyaltyUids.add(candidate.id);
+              }
+            });
+          removePressWolfRole(tx, wolfSecretRef, wolfSecret);
+          if (removedLoyaltyUids.size > 0) {
+            setLoyaltyCensusFromSecrets(
+              tx,
+              setting.sessionId,
+              result.revision,
+              secrets.docs ?? [],
+              players.docs,
+              configuredRoleIds(session),
+              new Map([...removedLoyaltyUids].map((removedUid) => [removedUid, null])),
+              census,
+            );
+          }
+        }
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'press-availability',
+          payload: {
+            actorUid: uid,
+            requestId: setting.requestId,
+            expectedRevision: setting.expectedRevision,
+            previousPressEnabled: currentEnabled,
+            pressEnabled: setting.pressEnabled,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    // The stored reply may carry more fields than this action reports.
+    return { pressEnabled: reply.pressEnabled, revision: reply.revision };
   });
 
   return result;
@@ -21637,7 +21735,13 @@ export const beginOpenAirspacePhase = onCall<{
         'invalid-phase',
       );
     }
-    requireLiveAirspaceWindow(phase);
+    // A demo never reaches phase 'active', so no airspace-closure task settles its
+    // deadline. A demo whose device slept through the window is lifted here, already
+    // closed, instead of rejecting the handoff its client would retry every 5 s. It
+    // announces like any other lift: the ATC baseline follows the 'lifted' state.
+    const demoWindowLapsed = publicSinglePlayerDemoState(session.get('singlePlayerDemo')) !== null &&
+      phase.airspace.state === 'restricted' && Date.now() >= Date.parse(phase.openAirspaceEndsAt);
+    if (!demoWindowLapsed) requireLiveAirspaceWindow(phase);
     if (Date.now() < Date.parse(phase.teamPhaseEndsAt)) {
       throw commandError('failed-precondition', 'The airspace-closed timer is still active.', 'invalid-phase');
     }
@@ -22848,7 +22952,6 @@ export const publishWolfCommanderAddress = onCall<{
   const auditRef = db.doc(`sessions/${sessionId}/wolfCommanderAddresses/cycle-${cycle}/audit/${raw.requestId}`);
   const eventId = `wolf-commander-address-${cycle}`;
   const eventRef = db.doc(`sessions/${sessionId}/events/${eventId}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'publish-wolf-commander-address', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: null, expectedRevision: cycle,
@@ -22856,65 +22959,73 @@ export const publishWolfCommanderAddress = onCall<{
   };
 
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, players, address, event, receipt, audit] = await Promise.all([
+    const [session, player, players, address, event, audit] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(addressRef),
-      tx.get(eventRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(eventRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireWolfCommanderPlayer(player, uid);
-    const assigned = assignedWolfCommanderUidsFromPlayers(players);
-    if (assigned.length !== 1 || assigned[0] !== uid) {
-      throw new HttpsError('permission-denied', 'A single currently assigned Wolf Commander is required.');
-    }
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) &&
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'publishWolfCommanderAddress',
+        actor: { uid, player, now: new Date() },
+        authorize: () => requireAssignedWolfCommander(player, uid, players),
+        denialWording: politicsActorWording('Only the active Wolf Commander player may use this action.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf Commander address');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: sessionTurn(session.get('currentTurn')),
+          stale: () => {
+            throw commandError('failed-precondition', 'The cycle changed. Refresh the Commander address.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf Commander address',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) &&
         value.type === 'wolf-commander-address-result' && value.status === 'committed' &&
         value.sessionId === sessionId && value.cycle === cycle && value.eventId === eventId,
-      'Wolf Commander address',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf Commander address');
-    requireActiveGameplayPhase(session);
-    if (sessionTurn(session.get('currentTurn')) !== cycle) {
-      throw commandError('failed-precondition', 'The cycle changed. Refresh the Commander address.', 'stale-revision');
-    }
-    const phase = turnPhaseState(session.get('turnPhase'));
-    const nowMs = Date.now();
-    if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || nowMs >= Date.parse(phase.teamPhaseEndsAt)) {
-      throw commandError('failed-precondition', 'The Commander address is available only during the live Team Phase.', 'invalid-phase');
-    }
-    if (address.exists || event.exists) {
-      throw commandError('failed-precondition', 'The Commander has already addressed the fleet this cycle.', 'conflict');
-    }
-    const expiresAt = new Date(nowMs + 30_000).toISOString();
-    const serverTime = new Date(nowMs);
-    const result = {
-      type: 'wolf-commander-address-result', status: 'committed', sessionId, requestId: raw.requestId,
-      cycle, actorRoleId: 'wolf-commander', eventId, expiresAt,
-    } as const;
-    tx.set(addressRef, {
-      type: 'wolf-commander-address', status: 'committed', sessionId, cycle,
-      actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
-      message, expiresAt, createdAt: FieldValue.serverTimestamp(),
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const phase = turnPhaseState(session.get('turnPhase'));
+        const nowMs = Date.now();
+        if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || nowMs >= Date.parse(phase.teamPhaseEndsAt)) {
+          throw commandError('failed-precondition', 'The Commander address is available only during the live Team Phase.', 'invalid-phase');
+        }
+        if (address.exists || event.exists) {
+          throw commandError('failed-precondition', 'The Commander has already addressed the fleet this cycle.', 'conflict');
+        }
+        const expiresAt = new Date(nowMs + 30_000).toISOString();
+        const serverTime = new Date(nowMs);
+        const result = {
+          type: 'wolf-commander-address-result', status: 'committed', sessionId, requestId: raw.requestId,
+          cycle, actorRoleId: 'wolf-commander', eventId, expiresAt,
+        } as const;
+        tx.set(addressRef, {
+          type: 'wolf-commander-address', status: 'committed', sessionId, cycle,
+          actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+          message, expiresAt, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          type: 'wolf-commander-address', action: 'published', sessionId, cycle,
+          actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+          eventId, expiresAt, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'wolf-commander-address',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId, actorUid: uid, actorRoleId: 'wolf-commander', turn: cycle, phase: 'active',
+            type: 'wolf-commander-address', requestId: raw.requestId as string, revision: 1,
+            serverTime, visibility: EventVisibility.Member,
+          }),
+          payload: { cycle, message, expiresAt },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    tx.set(auditRef, {
-      type: 'wolf-commander-address', action: 'published', sessionId, cycle,
-      actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
-      eventId, expiresAt, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'wolf-commander-address',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId, actorUid: uid, actorRoleId: 'wolf-commander', turn: cycle, phase: 'active',
-        type: 'wolf-commander-address', requestId: raw.requestId as string, revision: 1,
-        serverTime, visibility: EventVisibility.Member,
-      }),
-      payload: { cycle, message, expiresAt },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -22948,85 +23059,98 @@ export const createWolfAmnestyOffer = onCall<{
   const addressRef = db.doc(`sessions/${sessionId}/wolfCommanderAddresses/cycle-${cycle}`);
   const offerRef = db.doc(`sessions/${sessionId}/wolfCommanderAmnesty/current`);
   const auditRef = db.doc(`sessions/${sessionId}/wolfCommanderAmnesty/current/audit/${raw.requestId}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'create-wolf-amnesty-offer', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: null, expectedRevision: cycle,
     payload: { expectedCycle: cycle, targetShipId, responseDeadlineMinutes: deadlineMinutes },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, players, address, current, receipt, audit] = await Promise.all([
+    const [session, player, players, address, current, audit] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(addressRef),
-      tx.get(offerRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(offerRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireWolfCommanderPlayer(player, uid);
-    const assigned = assignedWolfCommanderUidsFromPlayers(players);
-    if (assigned.length !== 1 || assigned[0] !== uid) {
-      throw new HttpsError('permission-denied', 'A single currently assigned Wolf Commander is required.');
-    }
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
-        value.sessionId === sessionId && value.commanderUid === uid,
-      'Wolf amnesty offer',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf amnesty offer');
-    requireActiveGameplayPhase(session);
-    if (sessionTurn(session.get('currentTurn')) !== cycle) {
-      throw commandError('failed-precondition', 'The cycle changed. Refresh the amnesty offer.', 'stale-revision');
-    }
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || Date.now() >= Date.parse(phase.openAirspaceEndsAt)) {
-      throw commandError('failed-precondition', 'Offer amnesty during the current live cycle.', 'invalid-phase');
-    }
-    if (!address.exists || address.get('type') !== 'wolf-commander-address' ||
-        address.get('status') !== 'committed' || address.get('actorUid') !== uid || address.get('cycle') !== cycle) {
-      throw commandError('failed-precondition', 'The Commander must address the fleet before offering amnesty.', 'conflict');
-    }
-    if (!activeVesselIdsForSession(session).includes(targetShipId)) {
-      throw commandError('failed-precondition', 'Choose a currently active ship for the amnesty offer.', 'conflict');
-    }
-    const targetCaptainRole = targetShipId === 'aegis' ? 'admiral' : `${targetShipId}-captain`;
-    const targetCaptains = players.docs.filter((candidate) =>
-      isActivePlayer(candidate) && candidate.get('role') === 'player' &&
-      candidate.get('replacementStatus') == null && currentRoleForAmnestyShip(candidate, targetShipId) === targetCaptainRole);
-    if (targetCaptains.length !== 1) {
-      throw commandError('failed-precondition', 'The target ship has no unique current captain to receive this offer.', 'conflict');
-    }
-    const previous = current.exists ? wolfAmnestyStoredOffer(current.data()) : undefined;
-    if (current.exists && !previous) {
-      throw commandError('failed-precondition', 'The private amnesty record is malformed.', 'conflict');
-    }
-    if (previous && (previous.status === 'offered' || previous.status === 'accepted-pending-facilitator')) {
-      throw commandError('failed-precondition', 'Resolve the existing private amnesty offer before making another.', 'conflict');
-    }
-    const now = Date.now();
-    const offerId = `amnesty-${cycle}-${raw.requestId}`;
-    const responseDeadline = new Date(now + deadlineMinutes * 60_000).toISOString();
-    const revision = (previous?.revision ?? 0) + 1;
-    const offer = {
-      type: 'wolf-amnesty-offer', sessionId, offerId, cycle, revision,
-      commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
-      condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
-      status: 'offered', createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
-    } as const;
-    const result = {
-      type: offer.type, sessionId, offerId, cycle, revision, commanderUid: uid,
-      targetShipId, targetUid: targetCaptains[0]!.id,
-      condition: offer.condition, responseDeadline, status: offer.status,
-    } as const;
-    tx.set(offerRef, offer);
-    tx.set(auditRef, {
-      type: 'wolf-amnesty-audit', action: 'offered', sessionId, offerId, cycle, revision,
-      commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
-      condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
-      actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'createWolfAmnestyOffer',
+        actor: { uid, player, now: new Date() },
+        authorize: () => requireAssignedWolfCommander(player, uid, players),
+        denialWording: politicsActorWording('Only the active Wolf Commander player may use this action.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty offer');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: sessionTurn(session.get('currentTurn')),
+          stale: () => {
+            throw commandError('failed-precondition', 'The cycle changed. Refresh the amnesty offer.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf amnesty offer',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
+        value.sessionId === sessionId && value.commanderUid === uid,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const phase = turnPhaseState(session.get('turnPhase'));
+        if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || Date.now() >= Date.parse(phase.openAirspaceEndsAt)) {
+          throw commandError('failed-precondition', 'Offer amnesty during the current live cycle.', 'invalid-phase');
+        }
+        if (!address.exists || address.get('type') !== 'wolf-commander-address' ||
+            address.get('status') !== 'committed' || address.get('actorUid') !== uid || address.get('cycle') !== cycle) {
+          throw commandError('failed-precondition', 'The Commander must address the fleet before offering amnesty.', 'conflict');
+        }
+        if (!activeVesselIdsForSession(session).includes(targetShipId)) {
+          throw commandError('failed-precondition', 'Choose a currently active ship for the amnesty offer.', 'conflict');
+        }
+        const targetCaptainRole = targetShipId === 'aegis' ? 'admiral' : `${targetShipId}-captain`;
+        const checkedAt = new Date();
+        const targetCaptains = players.docs.filter((candidate) =>
+          playerRecordMeets(['active-player', 'player-role'], candidate, checkedAt) &&
+          candidate.get('replacementStatus') == null && currentRoleForAmnestyShip(candidate, targetShipId) === targetCaptainRole);
+        if (targetCaptains.length !== 1) {
+          throw commandError('failed-precondition', 'The target ship has no unique current captain to receive this offer.', 'conflict');
+        }
+        const previous = current.exists ? wolfAmnestyStoredOffer(current.data()) : undefined;
+        if (current.exists && !previous) {
+          throw commandError('failed-precondition', 'The private amnesty record is malformed.', 'conflict');
+        }
+        if (previous && (previous.status === 'offered' || previous.status === 'accepted-pending-facilitator')) {
+          throw commandError('failed-precondition', 'Resolve the existing private amnesty offer before making another.', 'conflict');
+        }
+        const now = Date.now();
+        const offerId = `amnesty-${cycle}-${raw.requestId}`;
+        const responseDeadline = new Date(now + deadlineMinutes * 60_000).toISOString();
+        const revision = (previous?.revision ?? 0) + 1;
+        const offer = {
+          type: 'wolf-amnesty-offer', sessionId, offerId, cycle, revision,
+          commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
+          condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
+          status: 'offered', createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+        } as const;
+        const result = {
+          type: offer.type, sessionId, offerId, cycle, revision, commanderUid: uid,
+          targetShipId, targetUid: targetCaptains[0]!.id,
+          condition: offer.condition, responseDeadline, status: offer.status,
+        } as const;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: offerRef, fields: offer },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'wolf-amnesty-audit', action: 'offered', sessionId, offerId, cycle, revision,
+              commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
+              condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
+              actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+              createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -23053,71 +23177,100 @@ export const respondToWolfAmnesty = onCall<{
   const auditRef = db.doc(`sessions/${sessionId}/wolfCommanderAmnesty/current/audit/${raw.requestId}`);
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'respond-to-wolf-amnesty', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: null, expectedRevision: raw.expectedRevision as number,
     payload: { answer },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, offerSnapshot, receipt, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(offerRef), tx.get(receiptRef), tx.get(auditRef),
+    const [session, player, offerSnapshot, audit] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(offerRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player) || player.get('role') !== 'player' || player.get('replacementStatus') != null) {
-      throw new HttpsError('permission-denied', 'An active ship captain is required to respond to amnesty.');
-    }
     const current = offerSnapshot.exists ? wolfAmnestyStoredOffer(offerSnapshot.data()) : undefined;
-    if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to answer.', 'invalid-phase');
-    if (current.targetUid !== uid || currentRoleForAmnestyShip(player, current.targetShipId) !==
-        (current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`)) {
-      throw new HttpsError('permission-denied', 'Only the current captain of the offered ship may respond.');
-    }
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
-        value.sessionId === sessionId && value.offerId === current.offerId && value.response === answer,
-      'Wolf amnesty response',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf amnesty response');
-    requireActiveGameplayPhase(session);
-    const expectedRevision = raw.expectedRevision as number;
-    if (current.revision !== expectedRevision) {
-      throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before responding.', 'stale-revision');
-    }
-    let resolved: WolfAmnestyOffer;
-    try {
-      resolved = resolveWolfAmnestyDecision(
-        current, { kind: 'response', answer }, current.cycle, new Date().toISOString(),
-      );
-    } catch (error) {
-      throw commandError(
-        'failed-precondition', error instanceof Error ? error.message : 'The amnesty response is no longer available.', 'invalid-phase',
-      );
-    }
-    const revision = expectedRevision + 1;
-    const nextRecord = {
-      ...offerSnapshot.data(), status: resolved.status, response: resolved.response,
-      responseActorUid: uid, revision, updatedAt: FieldValue.serverTimestamp(),
-    };
-    const result = {
-      type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
-      cycle: current.cycle, revision, commanderUid: current.commanderUid,
-      targetShipId: current.targetShipId, targetUid: current.targetUid,
-      condition: current.condition, responseDeadline: current.responseDeadline,
-      status: resolved.status, response: resolved.response,
-    } as const;
-    tx.set(offerRef, nextRecord);
-    tx.set(auditRef, {
-      type: 'wolf-amnesty-audit', action: `response-${answer}`, sessionId,
-      offerId: current.offerId, cycle: current.cycle, revision,
-      targetShipId: current.targetShipId, targetUid: uid, response: answer,
-      actorUid: uid, actorRoleId: current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`,
-      requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+    const captainRole = current && (current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'respondToWolfAmnesty',
+        actor: {
+          uid,
+          player,
+          // The console is the offered ship's captaincy. With no current offer
+          // there is none to hold; authorize refuses that case as before.
+          consoleHolderUid: !current || currentRoleForAmnestyShip(player, current.targetShipId) === captainRole
+            ? uid : undefined,
+          now: new Date(),
+        },
+        authorize: () => {
+          if (player.get('replacementStatus') != null) {
+            throw new HttpsError('permission-denied', 'An active ship captain is required to respond to amnesty.');
+          }
+          if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to answer.', 'invalid-phase');
+          if (current.targetUid !== uid) {
+            throw new HttpsError('permission-denied', 'Only the current captain of the offered ship may respond.');
+          }
+        },
+        denialWording: {
+          ...politicsActorWording('An active ship captain is required to respond to amnesty.'),
+          'not-console-holder': 'Only the current captain of the offered ship may respond.',
+        },
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty response');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: current?.revision ?? 0,
+          stale: () => {
+            throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before responding.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf amnesty response',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
+        value.sessionId === sessionId && value.offerId === current?.offerId && value.response === answer,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to answer.', 'invalid-phase');
+        let resolved: WolfAmnestyOffer;
+        try {
+          resolved = resolveWolfAmnestyDecision(
+            current, { kind: 'response', answer }, current.cycle, new Date().toISOString(),
+          );
+        } catch (error) {
+          throw commandError(
+            'failed-precondition', error instanceof Error ? error.message : 'The amnesty response is no longer available.', 'invalid-phase',
+          );
+        }
+        const revision = current.revision + 1;
+        const nextRecord = {
+          ...offerSnapshot.data(), status: resolved.status, response: resolved.response,
+          responseActorUid: uid, revision, updatedAt: FieldValue.serverTimestamp(),
+        };
+        const result = {
+          type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
+          cycle: current.cycle, revision, commanderUid: current.commanderUid,
+          targetShipId: current.targetShipId, targetUid: current.targetUid,
+          condition: current.condition, responseDeadline: current.responseDeadline,
+          status: resolved.status, response: resolved.response,
+        } as const;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: offerRef, fields: nextRecord },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'wolf-amnesty-audit', action: `response-${answer}`, sessionId,
+              offerId: current.offerId, cycle: current.cycle, revision,
+              targetShipId: current.targetShipId, targetUid: uid, response: answer,
+              actorUid: uid, actorRoleId: captainRole,
+              requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -23147,70 +23300,86 @@ export const recordWolfAmnestyConsequence = onCall<{
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
   const instanceRef = db.doc(`sessions/${sessionId}/gmInstances/${raw.instanceId}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'record-wolf-amnesty-consequence', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: raw.instanceId, expectedRevision: raw.expectedRevision as number,
     payload: { text },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, instance, offerSnapshot, receipt, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(offerRef), tx.get(receiptRef), tx.get(auditRef),
+    const [session, player, instance, offerSnapshot, audit] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(offerRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isLiveGmInstance(instance, player, uid)) {
-      throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-    }
     const current = offerSnapshot.exists ? wolfAmnestyStoredOffer(offerSnapshot.data()) : undefined;
-    if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to adjudicate.', 'invalid-phase');
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
-        value.sessionId === sessionId && value.offerId === current.offerId && value.status === 'facilitator-ruled',
-      'Wolf amnesty consequence',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf amnesty consequence');
-    requireActiveGameplayPhase(session);
-    const expectedRevision = raw.expectedRevision as number;
-    if (current.revision !== expectedRevision) {
-      throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before adjudicating.', 'stale-revision');
-    }
-    let resolved: WolfAmnestyOffer;
-    try {
-      resolved = resolveWolfAmnestyDecision(
-        current, { kind: 'facilitator-consequence', text }, current.cycle, new Date().toISOString(),
-      );
-    } catch (error) {
-      throw commandError(
-        'failed-precondition', error instanceof Error ? error.message : 'The amnesty offer is not ready for facilitator ruling.', 'invalid-phase',
-      );
-    }
-    const revision = expectedRevision + 1;
-    const nextRecord = {
-      ...offerSnapshot.data(), status: resolved.status, ruling: resolved.ruling,
-      facilitatorConsequence: resolved.facilitatorConsequence, rulingActorUid: uid,
-      revision, updatedAt: FieldValue.serverTimestamp(),
-    };
-    const result = {
-      type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
-      cycle: current.cycle, revision, commanderUid: current.commanderUid,
-      targetShipId: current.targetShipId, targetUid: current.targetUid,
-      condition: current.condition, responseDeadline: current.responseDeadline,
-      status: resolved.status, ...(current.response ? { response: current.response } : {}),
-      ruling: resolved.ruling,
-    } as const;
-    tx.set(offerRef, nextRecord);
-    tx.set(auditRef, {
-      type: 'wolf-amnesty-audit', action: 'facilitator-consequence', sessionId,
-      offerId: current.offerId, cycle: current.cycle, revision,
-      targetShipId: current.targetShipId, targetUid: current.targetUid,
-      ...(current.response ? { response: current.response } : {}),
-      ruling: resolved.ruling, actorUid: uid, actorRoleId: 'gm',
-      requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'recordWolfAmnestyConsequence',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        // Before the receipt, as before: a replay needs the current offer it answers.
+        authorize: () => {
+          if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to adjudicate.', 'invalid-phase');
+        },
+        denialWording: politicsActorWording('An active facilitator instance is required.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty consequence');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: current?.revision ?? 0,
+          stale: () => {
+            throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before adjudicating.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf amnesty consequence',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
+        value.sessionId === sessionId && value.offerId === current?.offerId && value.status === 'facilitator-ruled',
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to adjudicate.', 'invalid-phase');
+        let resolved: WolfAmnestyOffer;
+        try {
+          resolved = resolveWolfAmnestyDecision(
+            current, { kind: 'facilitator-consequence', text }, current.cycle, new Date().toISOString(),
+          );
+        } catch (error) {
+          throw commandError(
+            'failed-precondition', error instanceof Error ? error.message : 'The amnesty offer is not ready for facilitator ruling.', 'invalid-phase',
+          );
+        }
+        const revision = current.revision + 1;
+        const nextRecord = {
+          ...offerSnapshot.data(), status: resolved.status, ruling: resolved.ruling,
+          facilitatorConsequence: resolved.facilitatorConsequence, rulingActorUid: uid,
+          revision, updatedAt: FieldValue.serverTimestamp(),
+        };
+        const result = {
+          type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
+          cycle: current.cycle, revision, commanderUid: current.commanderUid,
+          targetShipId: current.targetShipId, targetUid: current.targetUid,
+          condition: current.condition, responseDeadline: current.responseDeadline,
+          status: resolved.status, ...(current.response ? { response: current.response } : {}),
+          ruling: resolved.ruling,
+        } as const;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: offerRef, fields: nextRecord },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'wolf-amnesty-audit', action: 'facilitator-consequence', sessionId,
+              offerId: current.offerId, cycle: current.cycle, revision,
+              targetShipId: current.targetShipId, targetUid: current.targetUid,
+              ...(current.response ? { response: current.response } : {}),
+              ruling: resolved.ruling, actorUid: uid, actorRoleId: 'gm',
+              requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -27306,6 +27475,142 @@ function requireWolfCommanderPlayer(player: DocumentSnapshot, uid: string): void
   }
   if (player.get('replacementRoleId') !== 'wolf-commander') {
     throw new HttpsError('permission-denied', 'The historical role does not grant Wolf Commander authority.');
+  }
+}
+
+const POLITICS_ACTOR_DENIALS = [
+  'missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role',
+  'not-gm-role', 'escaping', 'not-console-holder', 'not-verified-facilitator',
+] as const satisfies readonly AdmissionDenial[];
+
+/**
+ * One existing refusal for every actor denial a politics action's row can
+ * produce, so a command-receipt move keeps the wording its players know.
+ */
+function politicsActorWording(
+  message: string,
+  denials: readonly AdmissionDenial[] = POLITICS_ACTOR_DENIALS,
+): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  return Object.fromEntries(denials.map((denial) => [denial, message]));
+}
+
+/**
+ * Read the session, caller and presented GM instance for a facilitator action
+ * on the command-receipt module, which decides admission from them.
+ */
+async function readFacilitatorActor(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  instanceId: string,
+): Promise<{ session: DocumentSnapshot; player: DocumentSnapshot; instance: DocumentSnapshot }> {
+  const [session, player, instance] = await Promise.all([
+    tx.get(db.doc(`sessions/${sessionId}`)),
+    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+  ]);
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  return { session, player, instance };
+}
+
+/** The admission a facilitator action declares, keeping its existing refusal. */
+function facilitatorAdmissionActor(
+  uid: string,
+  authority: { player: DocumentSnapshot; instance: DocumentSnapshot },
+) {
+  return { uid, player: authority.player, facilitatorInstance: authority.instance, now: new Date() };
+}
+
+const FACILITATOR_INSTANCE_REQUIRED = 'An active facilitator instance is required.';
+
+/**
+ * A ship console's declared holder for the actor module: a player whose active
+ * console is aboard that ship. Which crew member may operate which console
+ * stays with the console authority the action runs as its authorize.
+ */
+function shipConsoleHolderUid(player: DocumentSnapshot, uid: string, targetRole: string): string | undefined {
+  const ownRole = player.get('activeConsoleRoleId');
+  return typeof ownRole === 'string' && shipForRole(ownRole) !== undefined &&
+    shipForRole(ownRole) === shipForRole(targetRole) ? uid : undefined;
+}
+
+/** The caller's presented GM instance, read only when one was presented. */
+function readPresentedGmInstance(
+  tx: Transaction, sessionId: string, instanceId: string | undefined,
+): Promise<DocumentSnapshot | undefined> {
+  return instanceId === undefined
+    ? Promise.resolve(undefined)
+    : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`));
+}
+
+type PressDispatchReply = { dispatches: readonly unknown[]; revision: number };
+
+/**
+ * The declared Press Officer admission for a dispatch: the console is the Press
+ * post held with no core station and matching the session's Press holder. The
+ * Press toggle and gameplay phase stay before the receipt, so a retry is refused
+ * once Press is disabled or the session closes, as before.
+ */
+function pressDispatchAdmission(
+  action: 'publishPressDispatch' | 'dismissPressDispatch',
+  uid: string,
+  player: DocumentSnapshot,
+  session: DocumentSnapshot,
+  refusal: string,
+  current: number,
+  staleMessage: string,
+  gameplayGate: () => void,
+) {
+  const holder = session.get('pressHolderUid');
+  return {
+    action,
+    actor: {
+      uid,
+      player,
+      consoleHolderUid: player.get('activeConsoleRoleId') === 'press-officer' && !hasCoreStation(player) &&
+        (typeof holder !== 'string' || holder === uid) ? uid : undefined,
+      now: new Date(),
+    },
+    authorize: () => {
+      requirePlayerReplacementSettled(player);
+      if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      if (session.get('pressEnabled') === false) {
+        throw new HttpsError('permission-denied', 'Press is disabled.');
+      }
+      if (session.get('phase') === 'closed') {
+        throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+      }
+      gameplayGate();
+    },
+    denialWording: politicsActorWording(refusal, POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
+    revision: {
+      current,
+      stale: () => {
+        throw commandError('failed-precondition', staleMessage, 'stale-revision');
+      },
+    },
+  } as const;
+}
+
+/**
+ * The Wolf Commander authority a declared active player-role path cannot
+ * express: the caller's own record, no pending replacement, the Wolf Commander
+ * replacement role, and the single currently assigned Commander.
+ */
+function requireAssignedWolfCommander(
+  player: DocumentSnapshot,
+  uid: string,
+  players: QuerySnapshot,
+): void {
+  if (player.id !== uid || player.get('replacementStatus') != null) {
+    throw new HttpsError('permission-denied', 'Only the active Wolf Commander player may use this action.');
+  }
+  if (player.get('replacementRoleId') !== 'wolf-commander') {
+    throw new HttpsError('permission-denied', 'The historical role does not grant Wolf Commander authority.');
+  }
+  const assigned = assignedWolfCommanderUidsFromPlayers(players);
+  if (assigned.length !== 1 || assigned[0] !== uid) {
+    throw new HttpsError('permission-denied', 'A single currently assigned Wolf Commander is required.');
   }
 }
 
@@ -37143,8 +37448,6 @@ export const scavengeDestroyedShipStores = onCall<{
   const auditRef = db.doc(
     `sessions/${change.sessionId}/shipStoreScavenges/${change.sourceShipId}/audit/${change.requestId}`,
   );
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, change.requestId);
-  const receiptRef = commandReceiptRef(change.sessionId, change.requestId);
   const allocationFingerprint = JSON.stringify(Object.fromEntries(
     Object.entries(change.allocations).sort(([left], [right]) => left.localeCompare(right)).map(
       ([shipId, resources]) => [shipId, Object.fromEntries(
@@ -37163,186 +37466,252 @@ export const scavengeDestroyedShipStores = onCall<{
   );
 
   return db.runTransaction(async (tx) => {
-    const [session, player, instance, prior, priorState, groups, actionAudit] = await Promise.all([
+    const [session, player, instance, priorState, groups] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(instanceRef),
-      tx.get(receiptRef),
       tx.get(stateRef),
       tx.get(db.collection(`sessions/${change.sessionId}/fleetGroups`)),
-      tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player) || player.get('role') !== 'gm' ||
-        !isLiveGmInstance(instance, player, uid)) {
-      throw new HttpsError('permission-denied', 'Active GM instance required.');
-    }
-    requirePlayerShipActionAuthority(player);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'destroyed-ship store scavenge');
-    if (replay) {
-      ensureVesselActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid,
-        'ship-store-scavenge', change.requestId, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError(
-        'failed-precondition',
-        'This destroyed-ship store request has a standardized audit without its bound receipt.',
-        'conflict',
-      );
-    }
-    requireActiveGameplayPhase(session);
-    if (priorState.exists) {
-      throw commandError(
-        'already-exists',
-        'This destroyed ship has already had its stores reconciled.',
-        'conflict',
-      );
-    }
     const currentRevision = vesselActionRevision(session, change.sourceShipId);
-    if (change.expectedRevision !== currentRevision) {
-      const stale = {
-        status: 'stale' as const,
-        sourceShipId: change.sourceShipId,
-        currentRevision,
-        requestId: change.requestId,
-        ...vesselActionEnvelope(
-          session,
-          player,
-          uid,
-          change.sourceShipId,
-          currentRevision,
-          change.requestId,
-          'scavenge-destroyed-ship-stores',
-        ),
-      };
-      tx.set(receiptRef, {
-        fingerprint, result: stale, createdAt: FieldValue.serverTimestamp(),
-      });
-      return stale;
-    }
-
-    const fleetGroupIds: Record<string, string> = {};
-    for (const snapshot of groups.docs) {
-      const group = fleetGroupRecord(snapshot.data());
-      if (!group || group.id !== snapshot.id) {
-        throw commandError(
-          'failed-precondition',
-          'The fleet-group authority is malformed; stores cannot be scavenged.',
-          'malformed-input',
-        );
-      }
-      for (const vesselId of group.vesselIds) {
-        if (fleetGroupIds[vesselId]) {
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'scavengeDestroyedShipStores',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        preconditions: () => {
+          requireActiveGameplayPhase(session);
+          if (priorState.exists) {
+            throw commandError(
+              'already-exists',
+              'This destroyed ship has already had its stores reconciled.',
+              'conflict',
+            );
+          }
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            return {
+              status: 'stale' as const,
+              sourceShipId: change.sourceShipId,
+              currentRevision,
+              requestId: change.requestId,
+              ...vesselActionEnvelope(
+                session,
+                player,
+                uid,
+                change.sourceShipId,
+                currentRevision,
+                change.requestId,
+                'scavenge-destroyed-ship-stores',
+              ),
+            };
+          },
+        },
+      },
+      fingerprint,
+      label: 'destroyed-ship store scavenge',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'ship-store-scavenge',
+        classifyReplay: (result) => vesselActionReplayAudit(result, uid, change.requestId),
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const fleetGroupIds: Record<string, string> = {};
+        for (const snapshot of groups.docs) {
+          const group = fleetGroupRecord(snapshot.data());
+          if (!group || group.id !== snapshot.id) {
+            throw commandError(
+              'failed-precondition',
+              'The fleet-group authority is malformed; stores cannot be scavenged.',
+              'malformed-input',
+            );
+          }
+          for (const vesselId of group.vesselIds) {
+            if (fleetGroupIds[vesselId]) {
+              throw commandError(
+                'failed-precondition',
+                'A vessel appears in more than one fleet group; stores cannot be scavenged.',
+                'malformed-input',
+              );
+            }
+            fleetGroupIds[vesselId] = group.id;
+          }
+        }
+        const damages = shipDamage(session.get('shipDamage'));
+        let plan: ReturnType<typeof planShipStoreScavenge>;
+        try {
+          plan = planShipStoreScavenge({
+            sourceShipId: change.sourceShipId,
+            allocations: change.allocations,
+            activeVesselIds: activeVesselIdsForSession(session),
+            destroyedShipIds: Object.entries(damages)
+              .filter(([, damage]) => damage.destroyed)
+              .map(([shipId]) => shipId),
+            shipFleetGroupIds: fleetGroupIds,
+            inventories: requireScavengeInventories(
+              session.get('shipResources'),
+              [change.sourceShipId, ...Object.keys(change.allocations)],
+            ),
+          });
+        } catch (error) {
           throw commandError(
             'failed-precondition',
-            'A vessel appears in more than one fleet group; stores cannot be scavenged.',
-            'malformed-input',
+            error instanceof Error ? error.message : 'The destroyed-ship allocation is invalid.',
+            'conflict',
           );
         }
-        fleetGroupIds[vesselId] = group.id;
-      }
-    }
-    const damages = shipDamage(session.get('shipDamage'));
-    let plan: ReturnType<typeof planShipStoreScavenge>;
-    try {
-      plan = planShipStoreScavenge({
-        sourceShipId: change.sourceShipId,
-        allocations: change.allocations,
-        activeVesselIds: activeVesselIdsForSession(session),
-        destroyedShipIds: Object.entries(damages)
-          .filter(([, damage]) => damage.destroyed)
-          .map(([shipId]) => shipId),
-        shipFleetGroupIds: fleetGroupIds,
-        inventories: requireScavengeInventories(
-          session.get('shipResources'),
-          [change.sourceShipId, ...Object.keys(change.allocations)],
-        ),
-      });
-    } catch (error) {
-      throw commandError(
-        'failed-precondition',
-        error instanceof Error ? error.message : 'The destroyed-ship allocation is invalid.',
-        'conflict',
-      );
-    }
 
-    const changedShipIds = [
-      change.sourceShipId,
-      ...plan.transfers.map((transfer) => transfer.recipientShipId),
-    ];
-    const updates: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
-    const revisions: Record<string, number> = {};
-    const storedVesselRevisions = session.get('vesselActionRevisions');
-    for (const shipId of changedShipIds) {
-      updates[`shipResources.${shipId}`] = plan.inventories[shipId];
-      const storedRevision = isRecord(storedVesselRevisions)
-        ? storedVesselRevisions[shipId]
-        : undefined;
-      if (storedRevision !== undefined &&
-          (!Number.isSafeInteger(storedRevision) || (storedRevision as number) < 0)) {
-        throw commandError(
-          'failed-precondition',
-          'A vessel revision ledger is malformed; stores were not changed.',
-          'malformed-input',
-        );
-      }
-      const currentShipRevision = vesselActionRevision(session, shipId);
-      if (currentShipRevision >= Number.MAX_SAFE_INTEGER) {
-        throw commandError(
-          'failed-precondition',
-          'A vessel revision has reached the safe ledger limit; stores were not changed.',
-          'conflict',
-        );
-      }
-      const revision = currentShipRevision + 1;
-      Object.assign(updates, vesselActionRevisionPatch(shipId, revision));
-      revisions[shipId] = revision;
-    }
-    tx.update(sessionRef, updates);
-    const result = {
-      status: 'committed' as const,
-      sourceShipId: change.sourceShipId,
-      transfers: plan.transfers,
-      inventories: Object.fromEntries(changedShipIds.map((shipId) => [shipId, plan.inventories[shipId]])),
-      revisions,
-      requestId: change.requestId,
-      ...vesselActionEnvelope(
-        session,
-        player,
-        uid,
-        change.sourceShipId,
-        revisions[change.sourceShipId]!,
-        change.requestId,
-        'scavenge-destroyed-ship-stores',
-      ),
-    };
-    const authorityRecord = {
-      type: 'destroyed-ship-store-scavenge',
-      sessionId: change.sessionId,
-      sourceShipId: change.sourceShipId,
-      actorUid: uid,
-      instanceId: change.instanceId,
-      requestId: change.requestId,
-      transfers: plan.transfers,
-      revisions,
-      completedAt: FieldValue.serverTimestamp(),
-    };
-    tx.set(stateRef, authorityRecord);
-    tx.set(auditRef, authorityRecord);
-    writeVesselActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      'ship-store-scavenge', vesselActionPhase(session), change.requestId,
-      revisions[change.sourceShipId]!,
-    );
-    tx.set(receiptRef, {
-      fingerprint, result, createdAt: FieldValue.serverTimestamp(),
+        const changedShipIds = [
+          change.sourceShipId,
+          ...plan.transfers.map((transfer) => transfer.recipientShipId),
+        ];
+        const updates: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
+        const revisions: Record<string, number> = {};
+        const storedVesselRevisions = session.get('vesselActionRevisions');
+        for (const shipId of changedShipIds) {
+          updates[`shipResources.${shipId}`] = plan.inventories[shipId];
+          const storedRevision = isRecord(storedVesselRevisions)
+            ? storedVesselRevisions[shipId]
+            : undefined;
+          if (storedRevision !== undefined &&
+              (!Number.isSafeInteger(storedRevision) || (storedRevision as number) < 0)) {
+            throw commandError(
+              'failed-precondition',
+              'A vessel revision ledger is malformed; stores were not changed.',
+              'malformed-input',
+            );
+          }
+          const currentShipRevision = vesselActionRevision(session, shipId);
+          if (currentShipRevision >= Number.MAX_SAFE_INTEGER) {
+            throw commandError(
+              'failed-precondition',
+              'A vessel revision has reached the safe ledger limit; stores were not changed.',
+              'conflict',
+            );
+          }
+          const revision = currentShipRevision + 1;
+          Object.assign(updates, vesselActionRevisionPatch(shipId, revision));
+          revisions[shipId] = revision;
+        }
+        tx.update(sessionRef, updates);
+        const result = {
+          status: 'committed' as const,
+          sourceShipId: change.sourceShipId,
+          transfers: plan.transfers,
+          inventories: Object.fromEntries(changedShipIds.map((shipId) => [shipId, plan.inventories[shipId]])),
+          revisions,
+          requestId: change.requestId,
+          ...vesselActionEnvelope(
+            session,
+            player,
+            uid,
+            change.sourceShipId,
+            revisions[change.sourceShipId]!,
+            change.requestId,
+            'scavenge-destroyed-ship-stores',
+          ),
+        };
+        const authorityRecord = {
+          type: 'destroyed-ship-store-scavenge',
+          sessionId: change.sessionId,
+          sourceShipId: change.sourceShipId,
+          actorUid: uid,
+          instanceId: change.instanceId,
+          requestId: change.requestId,
+          transfers: plan.transfers,
+          revisions,
+          completedAt: FieldValue.serverTimestamp(),
+        };
+        tx.set(stateRef, authorityRecord);
+        tx.set(auditRef, authorityRecord);
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [],
+          audit: {
+            revision: revisions[change.sourceShipId]!,
+            actorRoleId: vesselActorRoleId(player),
+            phase: vesselActionPhase(session),
+          },
+        };
+      },
     });
-    return result;
+    return reply;
   });
 });
+
+type ShipCounterCommand = Readonly<{
+  session: DocumentSnapshot;
+  player: DocumentSnapshot;
+  facilitatorInstance: DocumentSnapshot | undefined;
+}>;
+
+/**
+ * Read what a facilitator ship-counter command needs inside its transaction,
+ * and refuse a target its declared row cannot express: an unknown ship, a
+ * missing session or a ship that is not active in it. Who may act is the
+ * declared row's to decide, in the command-receipt module.
+ */
+async function readShipCounterCommand(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  shipId: string,
+  instanceId: string | undefined,
+): Promise<ShipCounterCommand> {
+  if (!isResourceShipId(shipId)) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
+  const [session, player, facilitatorInstance] = await Promise.all([
+    tx.get(db.doc(`sessions/${sessionId}`)),
+    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    instanceId === undefined
+      ? Promise.resolve(undefined)
+      : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+  ]);
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  if (!activeVesselIdsForSession(session).includes(shipId)) {
+    throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
+  }
+  return { session, player, facilitatorInstance };
+}
+
+/** The facilitator actor snapshots a ship-counter command presents to its declared row. */
+function shipCounterActor(uid: string, command: ShipCounterCommand) {
+  return {
+    uid,
+    player: command.player,
+    facilitatorInstance: command.facilitatorInstance,
+    now: new Date(),
+  };
+}
+
+/**
+ * How a stored vessel action reply relates to its audit: a stale reply stays
+ * unaudited, and a committed one carries the revision, role and phase it
+ * committed with. Anything else does not belong to this request.
+ */
+function vesselActionReplayAudit(
+  result: Record<string, unknown>,
+  actorUid: string,
+  requestId: string,
+): CommandReplayAudit {
+  if (result.actorUid !== actorUid || result.idempotencyKey !== requestId ||
+      typeof result.phase !== 'string' ||
+      !LIFECYCLE_PHASES.includes(result.phase as LifecyclePhase) ||
+      (result.status !== undefined && result.status !== 'committed' && result.status !== 'stale')) {
+    return { kind: 'mismatch' };
+  }
+  if (result.status === 'stale') return { kind: 'unaudited' };
+  if (!Number.isSafeInteger(result.revision) || (result.revision as number) < 1) return { kind: 'mismatch' };
+  return {
+    kind: 'committed',
+    revision: result.revision as number,
+    actorRoleId: result.actorRoleId,
+    phase: result.phase,
+  };
+}
 
 export const adjustShipResource = onCall<{
   sessionId: string; shipId: string; resourceId: string; delta: number; instanceId?: string;
@@ -37352,68 +37721,66 @@ export const adjustShipResource = onCall<{
   const change = requireShipCounterRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'adjust-resource', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     identity.expectedRevision ?? null, { shipId: change.shipId, resourceId: change.resourceId, delta: change.delta },
   );
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, true,
-    );
-    const [session, player, prior, actionAudit] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'resource adjustment');
-    if (replay) {
-      ensureVesselActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid,
-        'ship-resource-adjustment', identity.requestId, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError('failed-precondition',
-        'This resource adjustment has a standardized audit without its bound receipt.', 'conflict');
-    }
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'adjust-resource');
-      const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const inventories = shipResources(session.get('shipResources'));
-    const inventory = inventories[change.shipId];
-    const current = inventory?.[change.resourceId];
-    if (current === undefined) {
-      throw commandError('failed-precondition', 'That ship does not hold this resource.', 'malformed-input');
-    }
-    const amount = nextResourceAmount(current, change.delta);
-    tx.update(sessionRef, {
-      [`shipResources.${change.shipId}.${change.resourceId}`]: amount,
-      ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
-      updatedAt: FieldValue.serverTimestamp(),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'adjustShipResource',
+        actor: shipCounterActor(uid, command),
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'adjust-resource'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'resource adjustment',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'ship-resource-adjustment',
+        classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const inventories = shipResources(session.get('shipResources'));
+        const inventory = inventories[change.shipId];
+        const current = inventory?.[change.resourceId];
+        if (current === undefined) {
+          throw commandError('failed-precondition', 'That ship does not hold this resource.', 'malformed-input');
+        }
+        const amount = nextResourceAmount(current, change.delta);
+        const revision = currentRevision + 1;
+        return {
+          kind: 'commit',
+          reply: {
+            amount,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
+              identity.requestId, 'adjust-resource'),
+          },
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              [`shipResources.${change.shipId}.${change.resourceId}`]: amount,
+              ...vesselActionRevisionPatch(change.shipId, revision),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+          audit: { revision, actorRoleId: vesselActorRoleId(player), phase: vesselActionPhase(session) },
+        };
+      },
     });
-    const result = {
-      amount,
-      ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
-        identity.requestId, 'adjust-resource'),
-    };
-    writeVesselActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      'ship-resource-adjustment', vesselActionPhase(session), identity.requestId,
-      currentRevision + 1,
-    );
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -37425,83 +37792,82 @@ export const adjustShipUnrest = onCall<{
   const change = requireShipUnrestRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'adjust-unrest', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     identity.expectedRevision ?? null, { shipId: change.shipId, delta: change.delta },
   );
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, true,
-    );
-    const [session, player, prior, actionAudit] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'unrest adjustment');
-    if (replay) {
-      ensureVesselActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid,
-        'ship-unrest-adjustment', identity.requestId, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError('failed-precondition',
-        'This unrest adjustment has a standardized audit without its bound receipt.', 'conflict');
-    }
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'adjust-unrest');
-      const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-    const amounts = shipUnrest(session.get('shipUnrest'));
-    const result = unrestChange(amounts[change.shipId] ?? 0, change.delta, Boolean(alerts[change.shipId]));
-    if (result.kind === 'blocked') {
-      throw commandError('failed-precondition', 'The GM unrest alert must be dismissed first.', 'invalid-phase');
-    }
-    const nextAlerts = { ...alerts };
-    if (result.kind === 'overflow') {
-      const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
-      const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
-      if (targetGmInstanceIds.length > 0) {
-        nextAlerts[change.shipId] = {
-          shipId: change.shipId,
-          shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
-            ?? change.shipId,
-          targetGmInstanceIds,
-          createdAt: new Date().toISOString(),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'adjustShipUnrest',
+        actor: shipCounterActor(uid, command),
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'adjust-unrest'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'unrest adjustment',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'ship-unrest-adjustment',
+        classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+        const amounts = shipUnrest(session.get('shipUnrest'));
+        const result = unrestChange(amounts[change.shipId] ?? 0, change.delta, Boolean(alerts[change.shipId]));
+        if (result.kind === 'blocked') {
+          throw commandError('failed-precondition', 'The GM unrest alert must be dismissed first.', 'invalid-phase');
+        }
+        const nextAlerts = { ...alerts };
+        if (result.kind === 'overflow') {
+          const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
+          const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
+          if (targetGmInstanceIds.length > 0) {
+            nextAlerts[change.shipId] = {
+              shipId: change.shipId,
+              shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
+                ?? change.shipId,
+              targetGmInstanceIds,
+              createdAt: new Date().toISOString(),
+            };
+          }
+        }
+        const sessionPatch = {
+          [`shipUnrest.${change.shipId}`]: result.amount,
+          unrestAlerts: nextAlerts,
+          ...shipMutinyTransitionPatch(session, change.shipId,
+            amounts[change.shipId] ?? 0, result.amount, new Date().toISOString()),
+          ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
+          updatedAt: FieldValue.serverTimestamp(),
         };
-      }
-    }
-    tx.update(sessionRef, {
-      [`shipUnrest.${change.shipId}`]: result.amount,
-      unrestAlerts: nextAlerts,
-      ...shipMutinyTransitionPatch(session, change.shipId,
-        amounts[change.shipId] ?? 0, result.amount, new Date().toISOString()),
-      ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
-      updatedAt: FieldValue.serverTimestamp(),
+        const reply = {
+          amount: result.amount, alertRaised: result.kind === 'overflow',
+          ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
+            identity.requestId, 'adjust-unrest'),
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [{ kind: 'update', reference: sessionRef, fields: sessionPatch }],
+          audit: {
+            revision: currentRevision + 1,
+            actorRoleId: vesselActorRoleId(player),
+            phase: vesselActionPhase(session),
+          },
+        };
+      },
     });
-    const reply = {
-      amount: result.amount, alertRaised: result.kind === 'overflow',
-      ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
-        identity.requestId, 'adjust-unrest'),
-    };
-    writeVesselActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      'ship-unrest-adjustment', vesselActionPhase(session), identity.requestId,
-      currentRevision + 1,
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -38414,6 +38780,68 @@ export const resolveShipMutiny = onCall<{
 });
 
 /**
+ * How a stored ship damage reply relates to its audit. A drawn card commits at
+ * the next revision; a newly destroyed ship commits at the revision it
+ * advanced to. A destroyed reply at the observed revision, or with no
+ * revision, may be a terminal no-op or a re-created catastrophe, so an
+ * existing audit is confirmed and a missing one is never invented.
+ */
+function shipDamageReplayAudit(
+  result: Record<string, unknown>,
+  actorUid: string,
+  shipId: string,
+  requestId: string,
+  expectedRevision: number | undefined,
+): CommandReplayAudit {
+  if (result.actorUid !== actorUid || result.vesselId !== shipId ||
+      result.idempotencyKey !== requestId || result.auditId !== `add-damage-${requestId}` ||
+      typeof result.phase !== 'string' || !LIFECYCLE_PHASES.includes(result.phase as LifecyclePhase) ||
+      !Number.isSafeInteger(result.revision) || (result.revision as number) < 0 ||
+      (result.status !== undefined && result.status !== 'stale')) {
+    return { kind: 'mismatch' };
+  }
+  const revision = result.revision as number;
+  if (result.status === 'stale') {
+    return result.shipId === shipId && result.currentRevision === revision &&
+      expectedRevision !== undefined && revision !== expectedRevision
+      ? { kind: 'unaudited' } : { kind: 'mismatch' };
+  }
+  const binding = (committed: number) => ({ revision: committed, actorRoleId: result.actorRoleId, phase: result.phase });
+  if (result.destroyed === false && isRecord(result.card) &&
+      typeof result.card.card === 'string' && typeof result.card.systemId === 'string' &&
+      typeof result.card.systemName === 'string' && typeof result.recycled === 'boolean') {
+    if (expectedRevision !== undefined && revision !== expectedRevision) return { kind: 'mismatch' };
+    return { kind: 'committed', ...binding(revision + 1) };
+  }
+  if (result.destroyed === true && result.card === undefined) {
+    if (expectedRevision !== undefined && revision === expectedRevision + 1) {
+      return { kind: 'committed', ...binding(revision) };
+    }
+    if (expectedRevision === undefined || revision === expectedRevision) {
+      return { kind: 'committed-if-audited', ...binding(revision) };
+    }
+  }
+  return { kind: 'mismatch' };
+}
+
+/**
+ * A facilitator changes a ship's damage only after selecting that ship for GM
+ * write access from this console instance. The declared row cannot express it.
+ */
+async function requireGmShipConsoleWriteGrant(
+  tx: Transaction,
+  sessionId: string,
+  instanceId: string,
+  uid: string,
+  shipId: string,
+): Promise<void> {
+  const grant = await tx.get(gmShipConsoleWriteGrantRef(sessionId, instanceId));
+  if (!hasGmShipConsoleWriteGrant(grant, sessionId, instanceId, uid, shipId)) {
+    throw new HttpsError('permission-denied', 'Select this ship for GM write access first.');
+  }
+}
+
+/**
  * Draw randomly from the remaining deck for the GM damage control. Gameplay
  * mechanics use the same deck resolver inside their authoritative transactions.
  */
@@ -38428,8 +38856,6 @@ export const addShipDamage = onCall<{
     throw new HttpsError('invalid-argument', 'This ship has no implemented damage deck.');
   }
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'add-damage', change.sessionId, identity.requestId, uid, change.instanceId,
     identity.expectedRevision ?? null, { shipId: change.shipId },
@@ -38441,207 +38867,197 @@ export const addShipDamage = onCall<{
   let stableOccurredAt: string | undefined;
   const eventId = `damage-${identity.requestId}`;
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, true, true,
-    );
-    const session = await tx.get(sessionRef);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const player = await tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`));
-    const prior = await tx.get(receiptRef);
-    const actionAudit = await tx.get(actionAuditRef);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'ship damage');
-    if (replay) {
-      ensureShipDamageActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid, change.shipId,
-        identity.requestId, identity.expectedRevision, replay,
-      );
-      return replay;
-    }
-    // Only an exact replay of an already-bound receipt may omit the revision;
-    // a new draw is unique to the vessel revision the console observed.
-    if (identity.expectedRevision === undefined) {
-      throw commandError('invalid-argument',
-        'expectedRevision is required for a new ship damage command.', 'malformed-input');
-    }
-    if (actionAudit.exists) {
-      throw commandError(
-        'failed-precondition',
-        'This ship damage request has a standardized audit without its bound receipt.',
-        'conflict',
-      );
-    }
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'add-damage');
-      const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    drawEntropy ??= randomInt(0, entropyRange);
-    stableOccurredAt ??= new Date().toISOString();
-    const storedDamage = shipDamage(session.get('shipDamage'));
-    const current = storedDamage[change.shipId] ?? { damagedSystemIds: [], destroyed: false };
-    let result: ReturnType<typeof drawShipDamage>;
-    try {
-      result = drawShipDamage(
-        change.shipId,
-        current,
-        (upperBound) => Math.floor(((drawEntropy ?? 0) / entropyRange) * upperBound),
-      );
-    } catch (cause) {
-      if (cause instanceof CapybaraDamageDeckExhaustedError) {
-        throw new HttpsError('failed-precondition', cause.message, {
-          commandError: 'conflict', reason: 'capybara-damage-deck-exhausted',
-        });
-      }
-      throw cause;
-    }
-    let catastropheEventExists = false;
-    if (result.destroyed && current.destroyed) {
-      catastropheEventExists = (await tx.get(
-        db.doc(`sessions/${change.sessionId}/damageDraws/${destructionTransition(change.shipId, true, false).eventId}`),
-      )).exists;
-    }
-    const destruction = result.destroyed
-      ? destructionTransition(change.shipId, current.destroyed, catastropheEventExists)
-      : undefined;
-    // An already-destroyed ship is a terminal result.  Keep the callable
-    // replayable, but do not advance its vessel revision or emit a second
-    // catastrophe when a caller draws again.
-    if (destruction && current.destroyed && !destruction.createEvent) {
-      const reply = { destroyed: true,
-        ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-          identity.requestId, 'add-damage') };
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-
-    const currentPopulation = populationForShip(change.shipId, session.get('shipSurvivors'))!;
-    const takesCasualties = !result.destroyed && !result.card.systemId.startsWith('armoured-hull') && currentPopulation > 0;
-    const nextPopulation = takesCasualties
-      ? populationChange(change.shipId, currentPopulation, -1, false).amount : currentPopulation;
-    const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
-    const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-    const unrest = shipUnrest(session.get('shipUnrest'))[change.shipId]!;
-    const nextUnrest = takesCasualties && nextPopulation === 0 ? Math.min(10, unrest + 2) : unrest;
-    if (takesCasualties && populationTrackForShip(change.shipId)?.thresholds.includes(nextPopulation)) {
-      const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
-      const targetGmInstanceIds = instances.docs.map(instance => instance.id);
-      if (targetGmInstanceIds.length) {
-        const alert = { shipId: change.shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId] ?? change.shipId, targetGmInstanceIds, createdAt: stableOccurredAt };
-        populationAlerts[change.shipId] = { ...alert, population: nextPopulation };
-        if (unrest < 8 && nextUnrest >= 8) unrestAlerts[change.shipId] = alert;
-      }
-    }
-    const newlyDestroyed = Boolean(destruction && !current.destroyed);
-    const affectedPlayers = newlyDestroyed
-      ? await tx.get(db.collection(`sessions/${change.sessionId}/players`))
-      : undefined;
-    const retainedShuttleTransition = newlyDestroyed
-      ? retainedShuttleTransitionForDestruction(
-        session,
-        affectedPlayers?.docs ?? [],
-        change.shipId,
-        stableOccurredAt,
-      )
-      : undefined;
-    if (newlyDestroyed && destruction) {
-      markPlayersForShipEscape(
-        tx,
-        affectedPlayers?.docs ?? [],
-        change.shipId,
-        destruction.eventId,
-        currentRevision + 1,
-      );
-    }
-    if (!result.destroyed || newlyDestroyed) {
-      const terminalPatch = newlyDestroyed
-        ? totalFleetLossTerminalPatch(change.sessionId, session, change.shipId, result.state, stableOccurredAt)
-        : {};
-      tx.update(sessionRef, {
-        [`shipDamage.${change.shipId}`]: result.state,
-        [`shipSurvivors.${change.shipId}`]: nextPopulation,
-        [`shipUnrest.${change.shipId}`]: nextUnrest,
-        populationAlerts, unrestAlerts,
-        ...shipMutinyTransitionPatch(session, change.shipId,
-          unrest, nextUnrest, stableOccurredAt),
-        ...(retainedShuttleTransition ? {
-          shuttleDockings: retainedShuttleTransition.dockings,
-          shuttleControl: retainedShuttleTransition.control,
-          retainedShuttles: retainedShuttleTransition.retained,
-        } : {}),
-        ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
-        ...terminalPatch,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-    const revision = newlyDestroyed ? currentRevision + 1 : currentRevision;
-    if (result.destroyed) {
-      if (!destruction) throw new Error('Missing destruction transition.');
-      for (const shuttleId of retainedShuttleTransition?.retainedShuttleIds ?? []) {
-        tx.delete(db.doc(`sessions/${change.sessionId}/shuttleDepartures/${shuttleId}`));
-        tx.delete(db.doc(`sessions/${change.sessionId}/shuttleTransitChains/${shuttleId}`));
-      }
-      if (destruction.createEvent) tx.set(db.doc(
-        `sessions/${change.sessionId}/damageDraws/${destruction.eventId}`,
-      ), {
-        type: 'ship-destroyed',
-        shipId: change.shipId,
-        podCapacity: destruction.capacity.podCapacity,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      const reply = { destroyed: true,
-        ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
-          identity.requestId, 'add-damage') };
-      if (destruction.createEvent) {
-        writeShipDamageActionAudit(
-          tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-          vesselActionPhase(session), identity.requestId, revision,
-        );
-        writeActionAuditDetail(tx, {
-          sessionId: change.sessionId, actorUid: uid, action: 'ship-damage',
-          requestId: identity.requestId, revision,
-        }, { choice: fingerprint.payload, result: reply });
-      }
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-    if (nextPopulation !== currentPopulation) {
-      writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
-        sourceId: `ship-damage:${identity.requestId}`,
-        cause: 'ship-damage',
-        vesselId: change.shipId,
-        cycle: sessionTurn(session.get('currentTurn')),
-        recordedAt: stableOccurredAt!,
-        fromPopulation: currentPopulation,
-        toPopulation: nextPopulation,
-      }));
-    }
-    tx.set(db.doc(`sessions/${change.sessionId}/damageDraws/${eventId}`), {
-      type: 'ship-damage',
-      shipId: change.shipId,
-      card: result.card.card,
-      systemId: result.card.systemId,
-      systemName: result.card.systemName,
-      recycled: result.recycled,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'addShipDamage',
+        actor: shipCounterActor(uid, command),
+        authorize: () => requireGmShipConsoleWriteGrant(tx, change.sessionId, change.instanceId, uid, change.shipId),
+        preconditions: () => requireActiveGameplayPhase(session),
+        // Only an exact replay of an already-bound receipt may omit the
+        // revision: a new draw is unique to the vessel revision the console
+        // observed, so the declared required revision refuses it.
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'add-damage'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'ship damage',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'ship-damage',
+        classifyReplay: (result) => shipDamageReplayAudit(
+          result, uid, change.shipId, identity.requestId, identity.expectedRevision,
+        ),
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const committed = (
+          result: Record<string, unknown>,
+          revision: number,
+        ): CommandStepResult<Record<string, unknown>> => ({
+          kind: 'commit',
+          reply: result,
+          writes: [],
+          audit: {
+            revision,
+            actorRoleId: vesselActorRoleId(player),
+            phase: vesselActionPhase(session),
+            detail: { choice: fingerprint.payload, result },
+          },
+        });
+        drawEntropy ??= randomInt(0, entropyRange);
+        stableOccurredAt ??= new Date().toISOString();
+        const storedDamage = shipDamage(session.get('shipDamage'));
+        const current = storedDamage[change.shipId] ?? { damagedSystemIds: [], destroyed: false };
+        let result: ReturnType<typeof drawShipDamage>;
+        try {
+          result = drawShipDamage(
+            change.shipId,
+            current,
+            (upperBound) => Math.floor(((drawEntropy ?? 0) / entropyRange) * upperBound),
+          );
+        } catch (cause) {
+          if (cause instanceof CapybaraDamageDeckExhaustedError) {
+            throw new HttpsError('failed-precondition', cause.message, {
+              commandError: 'conflict', reason: 'capybara-damage-deck-exhausted',
+            });
+          }
+          throw cause;
+        }
+        let catastropheEventExists = false;
+        if (result.destroyed && current.destroyed) {
+          catastropheEventExists = (await tx.get(
+            db.doc(`sessions/${change.sessionId}/damageDraws/${destructionTransition(change.shipId, true, false).eventId}`),
+          )).exists;
+        }
+        const destruction = result.destroyed
+          ? destructionTransition(change.shipId, current.destroyed, catastropheEventExists)
+          : undefined;
+        // An already-destroyed ship is a terminal result.  Keep the callable
+        // replayable, but do not advance its vessel revision or emit a second
+        // catastrophe when a caller draws again.
+        if (destruction && current.destroyed && !destruction.createEvent) {
+          const reply = { destroyed: true,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'add-damage') };
+          return { kind: 'no-op', reply };
+        }
+
+        const currentPopulation = populationForShip(change.shipId, session.get('shipSurvivors'))!;
+        const takesCasualties = !result.destroyed && !result.card.systemId.startsWith('armoured-hull') && currentPopulation > 0;
+        const nextPopulation = takesCasualties
+          ? populationChange(change.shipId, currentPopulation, -1, false).amount : currentPopulation;
+        const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
+        const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+        const unrest = shipUnrest(session.get('shipUnrest'))[change.shipId]!;
+        const nextUnrest = takesCasualties && nextPopulation === 0 ? Math.min(10, unrest + 2) : unrest;
+        if (takesCasualties && populationTrackForShip(change.shipId)?.thresholds.includes(nextPopulation)) {
+          const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
+          const targetGmInstanceIds = instances.docs.map(instance => instance.id);
+          if (targetGmInstanceIds.length) {
+            const alert = { shipId: change.shipId, shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId] ?? change.shipId, targetGmInstanceIds, createdAt: stableOccurredAt };
+            populationAlerts[change.shipId] = { ...alert, population: nextPopulation };
+            if (unrest < 8 && nextUnrest >= 8) unrestAlerts[change.shipId] = alert;
+          }
+        }
+        const newlyDestroyed = Boolean(destruction && !current.destroyed);
+        const affectedPlayers = newlyDestroyed
+          ? await tx.get(db.collection(`sessions/${change.sessionId}/players`))
+          : undefined;
+        const retainedShuttleTransition = newlyDestroyed
+          ? retainedShuttleTransitionForDestruction(
+            session,
+            affectedPlayers?.docs ?? [],
+            change.shipId,
+            stableOccurredAt,
+          )
+          : undefined;
+        if (newlyDestroyed && destruction) {
+          markPlayersForShipEscape(
+            tx,
+            affectedPlayers?.docs ?? [],
+            change.shipId,
+            destruction.eventId,
+            currentRevision + 1,
+          );
+        }
+        if (!result.destroyed || newlyDestroyed) {
+          const terminalPatch = newlyDestroyed
+            ? totalFleetLossTerminalPatch(change.sessionId, session, change.shipId, result.state, stableOccurredAt)
+            : {};
+          tx.update(sessionRef, {
+            [`shipDamage.${change.shipId}`]: result.state,
+            [`shipSurvivors.${change.shipId}`]: nextPopulation,
+            [`shipUnrest.${change.shipId}`]: nextUnrest,
+            populationAlerts, unrestAlerts,
+            ...shipMutinyTransitionPatch(session, change.shipId,
+              unrest, nextUnrest, stableOccurredAt),
+            ...(retainedShuttleTransition ? {
+              shuttleDockings: retainedShuttleTransition.dockings,
+              shuttleControl: retainedShuttleTransition.control,
+              retainedShuttles: retainedShuttleTransition.retained,
+            } : {}),
+            ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
+            ...terminalPatch,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        const revision = newlyDestroyed ? currentRevision + 1 : currentRevision;
+        if (result.destroyed) {
+          if (!destruction) throw new Error('Missing destruction transition.');
+          for (const shuttleId of retainedShuttleTransition?.retainedShuttleIds ?? []) {
+            tx.delete(db.doc(`sessions/${change.sessionId}/shuttleDepartures/${shuttleId}`));
+            tx.delete(db.doc(`sessions/${change.sessionId}/shuttleTransitChains/${shuttleId}`));
+          }
+          if (destruction.createEvent) tx.set(db.doc(
+            `sessions/${change.sessionId}/damageDraws/${destruction.eventId}`,
+          ), {
+            type: 'ship-destroyed',
+            shipId: change.shipId,
+            podCapacity: destruction.capacity.podCapacity,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+          const reply = { destroyed: true,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
+              identity.requestId, 'add-damage') };
+          return destruction.createEvent ? committed(reply, revision) : { kind: 'no-op', reply };
+        }
+        if (nextPopulation !== currentPopulation) {
+          writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
+            sourceId: `ship-damage:${identity.requestId}`,
+            cause: 'ship-damage',
+            vesselId: change.shipId,
+            cycle: sessionTurn(session.get('currentTurn')),
+            recordedAt: stableOccurredAt!,
+            fromPopulation: currentPopulation,
+            toPopulation: nextPopulation,
+          }));
+        }
+        tx.set(db.doc(`sessions/${change.sessionId}/damageDraws/${eventId}`), {
+          type: 'ship-damage',
+          shipId: change.shipId,
+          card: result.card.card,
+          systemId: result.card.systemId,
+          systemName: result.card.systemName,
+          recycled: result.recycled,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        const reply = {
+          card: result.card, recycled: result.recycled, destroyed: false,
+          ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
+            identity.requestId, 'add-damage'),
+        };
+        return committed(reply, currentRevision + 1);
+      },
     });
-    const reply = {
-      card: result.card, recycled: result.recycled, destroyed: false,
-      ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
-        identity.requestId, 'add-damage'),
-    };
-    writeShipDamageActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      vesselActionPhase(session), identity.requestId, currentRevision + 1,
-    );
-    writeActionAuditDetail(tx, {
-      sessionId: change.sessionId, actorUid: uid, action: 'ship-damage',
-      requestId: identity.requestId, revision: currentRevision + 1,
-    }, { choice: fingerprint.payload, result: reply });
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -38723,110 +39139,111 @@ export const adjustShipPopulation = onCall<{
     throw new HttpsError('invalid-argument', 'This ship has no survivor track.');
   }
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'adjust-population', change.sessionId, identity.requestId, uid, change.instanceId ?? null,
     identity.expectedRevision ?? null, { shipId: change.shipId, delta: change.delta },
   );
   let recordedAt: string | undefined;
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(tx, change.sessionId, uid, change.shipId, change.instanceId, true);
-    const [session, player, prior, actionAudit] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'population adjustment');
-    if (replay) {
-      ensureVesselActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid,
-        'ship-population-adjustment', identity.requestId, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError('failed-precondition',
-        'This population adjustment has a standardized audit without its bound receipt.', 'conflict');
-    }
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'adjust-population');
-      const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
-    const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-    const population = populationForShip(change.shipId, session.get('shipSurvivors'));
-    if (population === undefined) throw new HttpsError('invalid-argument', 'Unknown survivor track.');
-    let result: ReturnType<typeof populationChange>;
-    try {
-      result = populationChange(
-        change.shipId,
-        population,
-        change.delta,
-        Boolean(alerts[change.shipId]),
-      );
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Invalid population change.', 'conflict');
-    }
-    if (result.amount !== population) recordedAt ??= new Date().toISOString();
-    const nextAlerts = { ...alerts };
-    const nextUnrestAlerts = { ...unrestAlerts };
-    const unrest = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
-    const nextUnrest = population > 0 && result.amount === 0
-      ? Math.min(10, unrest + 2)
-      : unrest;
-    if (result.alertRaised) {
-      const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
-      const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
-      if (targetGmInstanceIds.length > 0) {
-        const alert = {
-          shipId: change.shipId,
-          shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId] ?? change.shipId,
-          targetGmInstanceIds, createdAt: recordedAt ?? new Date().toISOString(),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'adjustShipPopulation',
+        actor: shipCounterActor(uid, command),
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'adjust-population'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'population adjustment',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'ship-population-adjustment',
+        classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
+        const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+        const population = populationForShip(change.shipId, session.get('shipSurvivors'));
+        if (population === undefined) throw new HttpsError('invalid-argument', 'Unknown survivor track.');
+        let result: ReturnType<typeof populationChange>;
+        try {
+          result = populationChange(
+            change.shipId,
+            population,
+            change.delta,
+            Boolean(alerts[change.shipId]),
+          );
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'Invalid population change.', 'conflict');
+        }
+        if (result.amount !== population) recordedAt ??= new Date().toISOString();
+        const nextAlerts = { ...alerts };
+        const nextUnrestAlerts = { ...unrestAlerts };
+        const unrest = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
+        const nextUnrest = population > 0 && result.amount === 0
+          ? Math.min(10, unrest + 2)
+          : unrest;
+        if (result.alertRaised) {
+          const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
+          const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
+          if (targetGmInstanceIds.length > 0) {
+            const alert = {
+              shipId: change.shipId,
+              shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId] ?? change.shipId,
+              targetGmInstanceIds, createdAt: recordedAt ?? new Date().toISOString(),
+            };
+            nextAlerts[change.shipId] = { ...alert, population: result.amount };
+            if (unrest < 8 && nextUnrest >= 8) nextUnrestAlerts[change.shipId] = alert;
+          }
+        }
+        const sessionPatch = {
+          [`shipSurvivors.${change.shipId}`]: result.amount,
+          [`shipUnrest.${change.shipId}`]: nextUnrest,
+          populationAlerts: nextAlerts,
+          unrestAlerts: nextUnrestAlerts,
+          ...shipMutinyTransitionPatch(session, change.shipId,
+            unrest, nextUnrest, recordedAt ?? new Date().toISOString()),
+          ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
+          updatedAt: FieldValue.serverTimestamp(),
         };
-        nextAlerts[change.shipId] = { ...alert, population: result.amount };
-        if (unrest < 8 && nextUnrest >= 8) nextUnrestAlerts[change.shipId] = alert;
-      }
-    }
-    tx.update(sessionRef, {
-      [`shipSurvivors.${change.shipId}`]: result.amount,
-      [`shipUnrest.${change.shipId}`]: nextUnrest,
-      populationAlerts: nextAlerts,
-      unrestAlerts: nextUnrestAlerts,
-      ...shipMutinyTransitionPatch(session, change.shipId,
-        unrest, nextUnrest, recordedAt ?? new Date().toISOString()),
-      ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
-      updatedAt: FieldValue.serverTimestamp(),
+        if (result.amount !== population) {
+          writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
+            sourceId: `population-adjustment:${identity.requestId}`,
+            cause: 'population-adjustment',
+            vesselId: change.shipId,
+            cycle: sessionTurn(session.get('currentTurn')),
+            recordedAt: recordedAt!,
+            fromPopulation: population,
+            toPopulation: result.amount,
+          }));
+        }
+        const reply = {
+          ...result,
+          ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
+            identity.requestId, 'adjust-population'),
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [{ kind: 'update', reference: sessionRef, fields: sessionPatch }],
+          audit: {
+            revision: currentRevision + 1,
+            actorRoleId: vesselActorRoleId(player),
+            phase: vesselActionPhase(session),
+          },
+        };
+      },
     });
-    if (result.amount !== population) {
-      writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
-        sourceId: `population-adjustment:${identity.requestId}`,
-        cause: 'population-adjustment',
-        vesselId: change.shipId,
-        cycle: sessionTurn(session.get('currentTurn')),
-        recordedAt: recordedAt!,
-        fromPopulation: population,
-        toPopulation: result.amount,
-      }));
-    }
-    const reply = {
-      ...result,
-      ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
-        identity.requestId, 'adjust-population'),
-    };
-    writeVesselActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      'ship-population-adjustment', vesselActionPhase(session), identity.requestId,
-      currentRevision + 1,
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -38848,9 +39265,6 @@ export const applyShipCounterSteps = onCall<{
   const uid = requireUid(request.auth);
   const change = requireShipCounterBatchRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
-  if (identity.expectedRevision === undefined) {
-    throw new HttpsError('invalid-argument', 'expectedRevision is required for a counter batch.');
-  }
   if (change.counter === 'population' && !populationTrackForShip(change.shipId)) {
     throw new HttpsError('invalid-argument', 'This ship has no survivor track.');
   }
@@ -38864,8 +39278,6 @@ export const applyShipCounterSteps = onCall<{
     expectedRevision: identity.expectedRevision,
   };
   const sessionRef = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'counter-batch', change.sessionId, identity.requestId, uid, change.instanceId,
     identity.expectedRevision ?? null,
@@ -38873,208 +39285,197 @@ export const applyShipCounterSteps = onCall<{
   );
   let recordedAt: string | undefined;
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, true,
-    );
-    const [session, player, prior, actionAudit] = await Promise.all([
-      tx.get(sessionRef),
-      tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'counter batch');
-    if (replay) {
-      ensureVesselActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid,
-        'ship-counter-batch', identity.requestId, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError('failed-precondition',
-        'This counter batch has a standardized audit without its bound receipt.', 'conflict');
-    }
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const currentAmount = change.counter === 'resource'
-        ? shipResources(session.get('shipResources'))[change.shipId]?.[change.resourceId]
-        : change.counter === 'unrest'
-          ? shipUnrest(session.get('shipUnrest'))[change.shipId]
-          : populationForShip(change.shipId, session.get('shipSurvivors'));
-      const populationTrack = change.counter === 'population'
-        ? populationTrackForShip(change.shipId)
-        : undefined;
-      if (!Number.isSafeInteger(currentAmount) || (currentAmount as number) < 0 ||
-          (change.counter === 'unrest' && (currentAmount as number) > 10) ||
-          (populationTrack && !isSupportedShipPopulation(change.shipId, currentAmount))) {
-        throw commandError(
-          'failed-precondition',
-          'The current ship counter is unavailable; refresh the live session before retrying.',
-          'malformed-input',
-        );
-      }
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'counter-batch');
-      const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-      const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
-      const retryBlockedByAlert = change.counter === 'unrest'
-        ? Boolean(unrestAlerts[change.shipId])
-        : change.counter === 'population'
-          ? Boolean(populationAlerts[change.shipId])
-          : false;
-      const stale = {
-        status: 'stale' as const,
-        ...batchContext,
-        amount: currentAmount as number,
-        alertRaised: false,
-        retryBlockedByAlert,
-        currentRevision,
-        ...envelope,
-      };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const revision = currentRevision + 1;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'applyShipCounterSteps',
+        actor: shipCounterActor(uid, command),
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            const currentAmount = change.counter === 'resource'
+              ? shipResources(session.get('shipResources'))[change.shipId]?.[change.resourceId]
+              : change.counter === 'unrest'
+                ? shipUnrest(session.get('shipUnrest'))[change.shipId]
+                : populationForShip(change.shipId, session.get('shipSurvivors'));
+            const populationTrack = change.counter === 'population'
+              ? populationTrackForShip(change.shipId)
+              : undefined;
+            if (!Number.isSafeInteger(currentAmount) || (currentAmount as number) < 0 ||
+                (change.counter === 'unrest' && (currentAmount as number) > 10) ||
+                (populationTrack && !isSupportedShipPopulation(change.shipId, currentAmount))) {
+              throw commandError(
+                'failed-precondition',
+                'The current ship counter is unavailable; refresh the live session before retrying.',
+                'malformed-input',
+              );
+            }
+            const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'counter-batch');
+            const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+            const populationAlerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
+            const retryBlockedByAlert = change.counter === 'unrest'
+              ? Boolean(unrestAlerts[change.shipId])
+              : change.counter === 'population'
+                ? Boolean(populationAlerts[change.shipId])
+                : false;
+            return {
+              status: 'stale' as const,
+              ...batchContext,
+              amount: currentAmount as number,
+              alertRaised: false,
+              retryBlockedByAlert,
+              currentRevision,
+              ...envelope,
+            };
+          },
+        },
+      },
+      fingerprint,
+      label: 'counter batch',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'ship-counter-batch',
+        classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
+      },
+      step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const revision = currentRevision + 1;
+        const committed = (result: Record<string, unknown>): CommandStepResult<Record<string, unknown>> => ({
+          kind: 'commit',
+          reply: result,
+          writes: [],
+          audit: { revision, actorRoleId: vesselActorRoleId(player), phase: vesselActionPhase(session) },
+        });
 
-    if (change.counter === 'resource') {
-      const inventories = shipResources(session.get('shipResources'));
-      const inventory = inventories[change.shipId];
-      const current = inventory?.[change.resourceId];
-      if (current === undefined) {
-        throw commandError('failed-precondition', 'That ship does not hold this resource.', 'malformed-input');
-      }
-      const result = applyResourceSteps(current, change.steps);
-      tx.update(sessionRef, {
-        [`shipResources.${change.shipId}.${change.resourceId}`]: result.amount,
-        ...vesselActionRevisionPatch(change.shipId, revision),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
-        revision, identity.requestId, 'counter-batch') };
-      writeVesselActionAudit(
-        tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-        'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
-      );
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-
-    if (change.counter === 'unrest') {
-      const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-      const current = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
-      let result: ReturnType<typeof applyUnrestSteps>;
-      try {
-        result = applyUnrestSteps(current, change.steps, Boolean(alerts[change.shipId]));
-      } catch (cause) {
-        throw commandError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Invalid unrest change.',
-          'conflict',
-        );
-      }
-      const nextAlerts = { ...alerts };
-      if (result.alertRaised) {
-        const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
-        const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
-        if (targetGmInstanceIds.length > 0) {
-          nextAlerts[change.shipId] = {
-            shipId: change.shipId,
-            shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
-              ?? change.shipId,
-            targetGmInstanceIds,
-            createdAt: new Date().toISOString(),
-          };
+        if (change.counter === 'resource') {
+          const inventories = shipResources(session.get('shipResources'));
+          const inventory = inventories[change.shipId];
+          const current = inventory?.[change.resourceId];
+          if (current === undefined) {
+            throw commandError('failed-precondition', 'That ship does not hold this resource.', 'malformed-input');
+          }
+          const result = applyResourceSteps(current, change.steps);
+          tx.update(sessionRef, {
+            [`shipResources.${change.shipId}.${change.resourceId}`]: result.amount,
+            ...vesselActionRevisionPatch(change.shipId, revision),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
+            revision, identity.requestId, 'counter-batch') };
+          return committed(reply);
         }
-      }
-      tx.update(sessionRef, {
-        [`shipUnrest.${change.shipId}`]: result.amount,
-        unrestAlerts: nextAlerts,
-        ...shipMutinyTransitionPatch(session, change.shipId,
-          current, result.amount, new Date().toISOString()),
-        ...vesselActionRevisionPatch(change.shipId, revision),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
-        revision, identity.requestId, 'counter-batch') };
-      writeVesselActionAudit(
-        tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-        'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
-      );
-      tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
 
-    const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
-    const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
-    const population = populationForShip(change.shipId, session.get('shipSurvivors'));
-    if (population === undefined) throw new HttpsError('invalid-argument', 'Unknown survivor track.');
-    let result: ReturnType<typeof applyPopulationSteps>;
-    try {
-      result = applyPopulationSteps(
-        change.shipId,
-        population,
-        change.steps,
-        Boolean(alerts[change.shipId]),
-      );
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Invalid population change.',
-        'conflict',
-      );
-    }
-    if (result.amount !== population) recordedAt ??= new Date().toISOString();
-    const nextAlerts = { ...alerts };
-    const nextUnrestAlerts = { ...unrestAlerts };
-    const unrest = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
-    const nextUnrest = population > 0 && result.amount === 0
-      ? Math.min(10, unrest + 2)
-      : unrest;
-    if (result.alertRaised) {
-      const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
-      const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
-      if (targetGmInstanceIds.length > 0) {
-        const alert = {
-          shipId: change.shipId,
-          shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
-            ?? change.shipId,
-          targetGmInstanceIds,
-          createdAt: recordedAt ?? new Date().toISOString(),
-        };
-        nextAlerts[change.shipId] = { ...alert, population: result.amount };
-        if (unrest < 8 && nextUnrest >= 8) nextUnrestAlerts[change.shipId] = alert;
-      }
-    }
-    tx.update(sessionRef, {
-      [`shipSurvivors.${change.shipId}`]: result.amount,
-      [`shipUnrest.${change.shipId}`]: nextUnrest,
-      populationAlerts: nextAlerts,
-      unrestAlerts: nextUnrestAlerts,
-      ...shipMutinyTransitionPatch(session, change.shipId,
-        unrest, nextUnrest, recordedAt ?? new Date().toISOString()),
-      ...vesselActionRevisionPatch(change.shipId, revision),
-      updatedAt: FieldValue.serverTimestamp(),
+        if (change.counter === 'unrest') {
+          const alerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+          const current = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
+          let result: ReturnType<typeof applyUnrestSteps>;
+          try {
+            result = applyUnrestSteps(current, change.steps, Boolean(alerts[change.shipId]));
+          } catch (cause) {
+            throw commandError(
+              'failed-precondition',
+              cause instanceof Error ? cause.message : 'Invalid unrest change.',
+              'conflict',
+            );
+          }
+          const nextAlerts = { ...alerts };
+          if (result.alertRaised) {
+            const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
+            const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
+            if (targetGmInstanceIds.length > 0) {
+              nextAlerts[change.shipId] = {
+                shipId: change.shipId,
+                shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
+                  ?? change.shipId,
+                targetGmInstanceIds,
+                createdAt: new Date().toISOString(),
+              };
+            }
+          }
+          tx.update(sessionRef, {
+            [`shipUnrest.${change.shipId}`]: result.amount,
+            unrestAlerts: nextAlerts,
+            ...shipMutinyTransitionPatch(session, change.shipId,
+              current, result.amount, new Date().toISOString()),
+            ...vesselActionRevisionPatch(change.shipId, revision),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
+            revision, identity.requestId, 'counter-batch') };
+          return committed(reply);
+        }
+
+        const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
+        const unrestAlerts = (session.get('unrestAlerts') ?? {}) as Record<string, StoredUnrestAlert>;
+        const population = populationForShip(change.shipId, session.get('shipSurvivors'));
+        if (population === undefined) throw new HttpsError('invalid-argument', 'Unknown survivor track.');
+        let result: ReturnType<typeof applyPopulationSteps>;
+        try {
+          result = applyPopulationSteps(
+            change.shipId,
+            population,
+            change.steps,
+            Boolean(alerts[change.shipId]),
+          );
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'Invalid population change.',
+            'conflict',
+          );
+        }
+        if (result.amount !== population) recordedAt ??= new Date().toISOString();
+        const nextAlerts = { ...alerts };
+        const nextUnrestAlerts = { ...unrestAlerts };
+        const unrest = shipUnrest(session.get('shipUnrest'))[change.shipId] ?? 0;
+        const nextUnrest = population > 0 && result.amount === 0
+          ? Math.min(10, unrest + 2)
+          : unrest;
+        if (result.alertRaised) {
+          const instances = await tx.get(db.collection(`sessions/${change.sessionId}/gmInstances`));
+          const targetGmInstanceIds = instances.docs.map((instance) => instance.id);
+          if (targetGmInstanceIds.length > 0) {
+            const alert = {
+              shipId: change.shipId,
+              shipName: (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[change.shipId]
+                ?? change.shipId,
+              targetGmInstanceIds,
+              createdAt: recordedAt ?? new Date().toISOString(),
+            };
+            nextAlerts[change.shipId] = { ...alert, population: result.amount };
+            if (unrest < 8 && nextUnrest >= 8) nextUnrestAlerts[change.shipId] = alert;
+          }
+        }
+        tx.update(sessionRef, {
+          [`shipSurvivors.${change.shipId}`]: result.amount,
+          [`shipUnrest.${change.shipId}`]: nextUnrest,
+          populationAlerts: nextAlerts,
+          unrestAlerts: nextUnrestAlerts,
+          ...shipMutinyTransitionPatch(session, change.shipId,
+            unrest, nextUnrest, recordedAt ?? new Date().toISOString()),
+          ...vesselActionRevisionPatch(change.shipId, revision),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (result.amount !== population) {
+          writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
+            sourceId: `population-adjustment:${identity.requestId}`,
+            cause: 'population-adjustment',
+            vesselId: change.shipId,
+            cycle: sessionTurn(session.get('currentTurn')),
+            recordedAt: recordedAt!,
+            fromPopulation: population,
+            toPopulation: result.amount,
+          }));
+        }
+        const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
+          revision, identity.requestId, 'counter-batch') };
+        return committed(reply);
+      },
     });
-    if (result.amount !== population) {
-      writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
-        sourceId: `population-adjustment:${identity.requestId}`,
-        cause: 'population-adjustment',
-        vesselId: change.shipId,
-        cycle: sessionTurn(session.get('currentTurn')),
-        recordedAt: recordedAt!,
-        fromPopulation: population,
-        toPopulation: result.amount,
-      }));
-    }
-    const reply = { ...result, ...batchContext, ...vesselActionEnvelope(session, player, uid, change.shipId,
-      revision, identity.requestId, 'counter-batch') };
-    writeVesselActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      'ship-counter-batch', vesselActionPhase(session), identity.requestId, revision,
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
@@ -42816,7 +43217,6 @@ export const publishAdmiralDirectiveCommand = onCall<{
     instanceId: raw.instanceId as string | undefined,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(
     `sessions/${data.sessionId}/events/admiral-directive-${data.expectedRevision + 1}`,
   );
@@ -42828,83 +43228,104 @@ export const publishAdmiralDirectiveCommand = onCall<{
   };
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const player = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-      throw new HttpsError('permission-denied', 'Only the active AEGIS Admiral may publish fleet directives.');
-    }
-    await requireConsoleAuthority(tx, data.sessionId, player, 'admiral', data.instanceId);
-    const [session, receipt, event] = await Promise.all([
+    const [player, facilitatorInstance, session, event] = await Promise.all([
+      tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
+      readPresentedGmInstance(tx, data.sessionId, data.instanceId),
       tx.get(sessionRef),
-      tx.get(receiptRef),
       tx.get(eventRef),
     ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = replayBoundCommand(
-      receipt, fingerprint, isAdmiralDirectiveStateResult, 'Admiral directive',
-    );
-    if (replay) return replay;
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    requireActiveGameplayPhase(session);
-    if (session.get('phase') !== 'active') {
-      throw commandError(
-        'failed-precondition',
-        'Fleet directives are available after gameplay begins.',
-        'invalid-phase',
-      );
-    }
-    requireTurnOneForGameplay(session);
-    let current: ReturnType<typeof admiralDirectiveState>;
+    let stored: ReturnType<typeof admiralDirectiveState> | undefined;
     try {
-      current = admiralDirectiveState(session.get('admiralDirectives'));
+      stored = admiralDirectiveState(session.get('admiralDirectives'));
     } catch {
-      throw commandError(
-        'failed-precondition',
-        'Stored Admiral directive state is invalid. Ask the facilitator to recover the session.',
-        'conflict',
-      );
+      stored = undefined;
     }
-    if (current.revision !== data.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Admiral directives changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    if (event.exists) rejectLegacyEventReplay('Admiral directive');
-    const next = publishAdmiralDirective({
-      current,
-      expectedRevision: data.expectedRevision,
-      id: `admiral-directive:${data.requestId}`,
-      kind: data.kind,
-      text: data.text,
-      cycle: sessionTurn(session.get('currentTurn')),
-      publishedAt: serverTime,
-    });
-    tx.update(sessionRef, {
-      admiralDirectives: next,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(
-      eventRef,
-      buildPrivacySafeEventRecord({
-        type: 'admiral-directive',
-        payload: {
-          kind: data.kind,
-          revision: next.revision,
-          cycle: sessionTurn(session.get('currentTurn')),
-          serverTime,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'publishAdmiralDirectiveCommand',
+        actor: {
+          uid, player, facilitatorInstance, now: new Date(),
+          consoleHolderUid: shipConsoleHolderUid(player, uid, 'admiral'),
         },
-        createdAt: FieldValue.serverTimestamp(),
-      }),
-    );
-    tx.set(receiptRef, {
+        authorize: async () => {
+          await requireConsoleSpecificAuthority(tx, data.sessionId, player, 'admiral', data.instanceId);
+          if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+        },
+        denialWording: {
+          ...politicsActorWording('Only the active AEGIS Admiral may publish fleet directives.',
+            ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role']),
+          'not-console-holder': 'A role aboard this ship is required.',
+        },
+        preconditions: () => {
+          if (session.get('phase') === 'closed') {
+            throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+          }
+          requireActiveGameplayPhase(session);
+          if (session.get('phase') !== 'active') {
+            throw commandError(
+              'failed-precondition',
+              'Fleet directives are available after gameplay begins.',
+              'invalid-phase',
+            );
+          }
+          requireTurnOneForGameplay(session);
+          if (!stored) {
+            throw commandError(
+              'failed-precondition',
+              'Stored Admiral directive state is invalid. Ask the facilitator to recover the session.',
+              'conflict',
+            );
+          }
+        },
+        revision: {
+          current: stored?.revision ?? -1,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'Admiral directives changed. Wait for the live update and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
       fingerprint,
-      result: next,
+      label: 'Admiral directive',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: isAdmiralDirectiveStateResult,
+      step: (): CommandStepResult<ReturnType<typeof admiralDirectiveState>> => {
+        if (event.exists) rejectLegacyEventReplay('Admiral directive');
+        if (!stored) throw new Error('Admiral directive state passed its precondition without a value.');
+        const current = stored;
+        const next = publishAdmiralDirective({
+          current,
+          expectedRevision: data.expectedRevision,
+          id: `admiral-directive:${data.requestId}`,
+          kind: data.kind,
+          text: data.text,
+          cycle: sessionTurn(session.get('currentTurn')),
+          publishedAt: serverTime,
+        });
+        tx.update(sessionRef, {
+          admiralDirectives: next,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(
+          eventRef,
+          buildPrivacySafeEventRecord({
+            type: 'admiral-directive',
+            payload: {
+              kind: data.kind,
+              revision: next.revision,
+              cycle: sessionTurn(session.get('currentTurn')),
+              serverTime,
+            },
+            createdAt: FieldValue.serverTimestamp(),
+          }),
+        );
+        return { kind: 'commit', reply: next, writes: [] };
+      },
     });
-    return next;
+    return reply;
   });
 });
 
@@ -43317,21 +43738,6 @@ function electionRoster(players: readonly DocumentSnapshot[], session: DocumentS
   });
 }
 
-async function requireElectionFacilitator(
-  tx: Transaction, sessionId: string, uid: string, instanceId: string,
-): Promise<{ player: DocumentSnapshot; session: DocumentSnapshot }> {
-  const [player, instance, session] = await Promise.all([
-    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-    tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
-    tx.get(db.doc(`sessions/${sessionId}`)),
-  ]);
-  if (!isActivePlayer(player) || player.get('role') !== 'gm' || !isLiveGmInstance(instance, player, uid)) {
-    throw new HttpsError('permission-denied', 'An active facilitator instance is required for this election decision.');
-  }
-  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  return { player, session };
-}
-
 function electionRequestBase(raw: unknown, action: string): {
   sessionId: string; requestId: string; expectedRevision: number;
 } {
@@ -43363,7 +43769,6 @@ export const configurePresidentialElection = onCall<{
   const data = { ...base, instanceId: raw.instanceId, policy: raw.policy };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const electionRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current/audit/${data.requestId}`);
   const fingerprint: CommandFingerprint = { action: 'configure-presidential-election', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId, expectedRevision: data.expectedRevision,
@@ -43381,40 +43786,60 @@ export const configurePresidentialElection = onCall<{
       tieRule: typeof data.policy.tieRule === 'string' ? data.policy.tieRule : '',
     } };
   return db.runTransaction(async tx => {
-    const { session } = await requireElectionFacilitator(tx, data.sessionId, uid, data.instanceId);
-    const [election, receipt, audit, players] = await Promise.all([
-      tx.get(electionRef), tx.get(receiptRef), tx.get(auditRef), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
+    const authority = await readFacilitatorActor(tx, data.sessionId, uid, data.instanceId);
+    const { session } = authority;
+    const [election, audit, players] = await Promise.all([
+      tx.get(electionRef), tx.get(auditRef), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint, isElectionCommandReply, 'election policy');
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('election policy');
-    if (session.get('phase') !== 'active') throw commandError('failed-precondition', 'Configure elections during active gameplay.', 'invalid-phase');
-    if (election.exists || data.expectedRevision !== 0) throw commandError('failed-precondition', 'Election procedure is already fixed; refresh the current revision.', 'stale-revision');
-    const voters = electionRoster(players.docs, session);
-    const policy = normalizeElectionPolicy(data.policy, voters, sessionTurn(session.get('currentTurn')));
-    if (!policy) throw new HttpsError('invalid-argument', 'Choose eligible active players and a complete bounded election procedure.');
-    if (policy.vicePresidentEnabled && policy.eligibleVoterUids.length < 3) {
-      throw new HttpsError('invalid-argument', 'A President and distinct Vice President election require at least three eligible candidates.');
-    }
-    const profileByUid = new Map(players.docs.map(player => [player.id, player]));
-    const candidateIdsByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => [candidateUid, `candidate-${randomUUID()}`]));
-    const candidateNamesByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => {
-      const name = profileByUid.get(candidateUid)?.get('displayName');
-      return [candidateUid, typeof name === 'string' && name.trim() ? cleanName(name, 'Fleet member', 40) : 'Fleet member'];
-    }));
-    const stored: StoredPresidentialElection = { type: 'presidential-election', sessionId: data.sessionId,
-      revision: 1, state: 'scheduled', policy, candidateIdsByUid, candidateNamesByUid };
-    const projection = publicElectionProjection(stored);
-    // The facilitator sees the voter list they selected; the member session projection deliberately omits it.
-    const result = { status: 'committed', ...projection, policy: {
-      ...(projection.policy as Record<string, unknown>), eligibleVoterUids: [...policy.eligibleVoterUids],
-    } };
-    tx.set(electionRef, { ...stored, createdBy: uid, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
-    tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { type: 'presidential-election-audit', action: 'configure', sessionId: data.sessionId,
-      requestId: data.requestId, actorUid: uid, revision: 1, policy, createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'configurePresidentialElection',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('election policy');
+          if (session.get('phase') !== 'active') throw commandError('failed-precondition', 'Configure elections during active gameplay.', 'invalid-phase');
+        },
+        revision: {
+          // The procedure is fixed once: only revision 0, before any election exists, is current.
+          current: election.exists ? -1 : 0,
+          stale: () => {
+            throw commandError('failed-precondition', 'Election procedure is already fixed; refresh the current revision.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'election policy',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isElectionCommandReply,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const voters = electionRoster(players.docs, session);
+        const policy = normalizeElectionPolicy(data.policy, voters, sessionTurn(session.get('currentTurn')));
+        if (!policy) throw new HttpsError('invalid-argument', 'Choose eligible active players and a complete bounded election procedure.');
+        if (policy.vicePresidentEnabled && policy.eligibleVoterUids.length < 3) {
+          throw new HttpsError('invalid-argument', 'A President and distinct Vice President election require at least three eligible candidates.');
+        }
+        const profileByUid = new Map(players.docs.map(player => [player.id, player]));
+        const candidateIdsByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => [candidateUid, `candidate-${randomUUID()}`]));
+        const candidateNamesByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => {
+          const name = profileByUid.get(candidateUid)?.get('displayName');
+          return [candidateUid, typeof name === 'string' && name.trim() ? cleanName(name, 'Fleet member', 40) : 'Fleet member'];
+        }));
+        const stored: StoredPresidentialElection = { type: 'presidential-election', sessionId: data.sessionId,
+          revision: 1, state: 'scheduled', policy, candidateIdsByUid, candidateNamesByUid };
+        const projection = publicElectionProjection(stored);
+        // The facilitator sees the voter list they selected; the member session projection deliberately omits it.
+        const result = { status: 'committed', ...projection, policy: {
+          ...(projection.policy as Record<string, unknown>), eligibleVoterUids: [...policy.eligibleVoterUids],
+        } };
+        tx.set(electionRef, { ...stored, createdBy: uid, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+        tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { type: 'presidential-election-audit', action: 'configure', sessionId: data.sessionId,
+          requestId: data.requestId, actorUid: uid, revision: 1, policy, createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -43438,61 +43863,79 @@ export const castPresidentialBallot = onCall<{
   }
   const sessionRef = db.doc(`sessions/${base.sessionId}`), electionRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current`);
   const ballotRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current/ballots/${uid}`);
-  const receiptRef = commandReceiptRef(base.sessionId, base.requestId), auditRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current/audit/${base.requestId}`);
+  const auditRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current/audit/${base.requestId}`);
   const fingerprint: CommandFingerprint = { action: 'cast-presidential-ballot', sessionId: base.sessionId,
     requestId: base.requestId, actorUid: uid, instanceId: null, expectedRevision: base.expectedRevision,
     payload: { presidentChoice, vicePresidentChoice: vicePresidentChoice ?? null } };
   const result = { status: 'committed', electionRevision: base.expectedRevision, requestId: base.requestId };
   return db.runTransaction(async tx => {
-    const [player, session, electionSnap, ballot, receipt, audit] = await Promise.all([
+    const [player, session, electionSnap, ballot, audit] = await Promise.all([
       tx.get(db.doc(`sessions/${base.sessionId}/players/${uid}`)), tx.get(sessionRef), tx.get(electionRef),
-      tx.get(ballotRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(ballotRef), tx.get(auditRef),
     ]);
-    if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');
-    requireActiveGameplayPhase(session);
-    const election = storedElection(electionSnap.data(), base.sessionId);
-    if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'malformed-input');
-    if (!isActivePlayer(player) || player.get('role') !== 'player' || player.get('replacementStatus') != null || player.get('escapeState') != null) {
-      throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
-    }
-    const cycle = sessionTurn(session.get('currentTurn'));
-    const phase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
-      session.get('currentTurn'), sessionTurnLimit(session));
-    if (!phase || phase.phase !== 'team' || cycle < election.policy.openCycle || cycle > election.policy.closeCycle ||
-        !['scheduled', 'open'].includes(election.state)) {
-      throw commandError('failed-precondition', 'Ballots are available only during the configured Team cycles.', 'invalid-phase');
-    }
-    if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
-    // A receipt proves the prior write, not current authority. Check the live
-    // membership, role, game phase, election window and electorate first, while
-    // still allowing an authorized retry after another transaction advances
-    // the election revision.
-    const replay = replayBoundCommand(receipt, fingerprint, (value): value is typeof result => isRecord(value) &&
-      value.status === 'committed' && value.electionRevision === base.expectedRevision && value.requestId === base.requestId, 'secret ballot');
-    if (replay) return replay;
-    if (election.revision !== base.expectedRevision) throw commandError('failed-precondition', 'Election procedure changed; refresh before voting.', 'stale-revision');
-    const candidateIds = election.candidateIdsByUid;
-    const uidForChoice = (choice: string): string | undefined =>
-      Object.entries(candidateIds).find(([candidateUid, candidateId]) => candidateId === choice || candidateUid === choice)?.[0];
-    const presidentUid = uidForChoice(presidentChoice);
-    const vicePresidentUid = vicePresidentChoice === undefined ? undefined : uidForChoice(vicePresidentChoice);
-    if (!presidentUid || (election.policy.vicePresidentEnabled && !vicePresidentUid) ||
-        (!election.policy.vicePresidentEnabled && vicePresidentChoice !== undefined) ||
-        (vicePresidentUid && vicePresidentUid === presidentUid)) {
-      throw new HttpsError('invalid-argument', 'Ballot choices do not match the configured candidates and offices.');
-    }
-    if (base.expectedRevision !== election.revision) throw commandError('failed-precondition', 'Election procedure changed; refresh before voting.', 'stale-revision');
-    if (ballot.exists || audit.exists) throw commandError('failed-precondition', 'A secret ballot can be submitted only once.', 'conflict');
-    const nextElection: StoredPresidentialElection = { ...election, state: 'open' };
-    tx.set(ballotRef, { type: 'presidential-election-ballot', sessionId: base.sessionId, electionRevision: election.revision,
-      voterUid: uid, ballot: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) }, createdAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { type: 'presidential-election-audit', action: 'ballot', sessionId: base.sessionId,
-      requestId: base.requestId, actorUid: uid, candidateChoices: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) },
-      createdAt: FieldValue.serverTimestamp() });
-    tx.update(electionRef, { state: 'open', updatedAt: FieldValue.serverTimestamp() });
-    tx.update(sessionRef, { presidentialElection: publicElectionProjection(nextElection), updatedAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    const election = electionSnap.exists ? storedElection(electionSnap.data(), base.sessionId) : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'castPresidentialBallot',
+        actor: { uid, player, now: new Date() },
+        // A receipt proves the prior write, not current authority. Check the live
+        // game phase, election window and electorate before the receipt, while
+        // still allowing an authorized retry after another transaction advances
+        // the election revision.
+        authorize: () => {
+          if (player.get('replacementStatus') != null || player.get('escapeState') != null) {
+            throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
+          }
+          if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');
+          requireActiveGameplayPhase(session);
+          if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'malformed-input');
+          const cycle = sessionTurn(session.get('currentTurn'));
+          const phase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
+            session.get('currentTurn'), sessionTurnLimit(session));
+          if (!phase || phase.phase !== 'team' || cycle < election.policy.openCycle || cycle > election.policy.closeCycle ||
+              !['scheduled', 'open'].includes(election.state)) {
+            throw commandError('failed-precondition', 'Ballots are available only during the configured Team cycles.', 'invalid-phase');
+          }
+          if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
+        },
+        denialWording: politicsActorWording('Only a current connected player may submit a ballot.'),
+        revision: {
+          current: election?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Election procedure changed; refresh before voting.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'secret ballot',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is typeof result => isRecord(value) &&
+        value.status === 'committed' && value.electionRevision === result.electionRevision && value.requestId === result.requestId,
+      step: (): CommandStepResult<typeof result> => {
+    if (!election) throw new Error('A secret ballot passed authorization without its election.');
+        const candidateIds = election.candidateIdsByUid;
+        const uidForChoice = (choice: string): string | undefined =>
+          Object.entries(candidateIds).find(([candidateUid, candidateId]) => candidateId === choice || candidateUid === choice)?.[0];
+        const presidentUid = uidForChoice(presidentChoice);
+        const vicePresidentUid = vicePresidentChoice === undefined ? undefined : uidForChoice(vicePresidentChoice);
+        if (!presidentUid || (election.policy.vicePresidentEnabled && !vicePresidentUid) ||
+            (!election.policy.vicePresidentEnabled && vicePresidentChoice !== undefined) ||
+            (vicePresidentUid && vicePresidentUid === presidentUid)) {
+          throw new HttpsError('invalid-argument', 'Ballot choices do not match the configured candidates and offices.');
+        }
+        if (ballot.exists || audit.exists) throw commandError('failed-precondition', 'A secret ballot can be submitted only once.', 'conflict');
+        const nextElection: StoredPresidentialElection = { ...election, state: 'open' };
+        tx.set(ballotRef, { type: 'presidential-election-ballot', sessionId: base.sessionId, electionRevision: election.revision,
+          voterUid: uid, ballot: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) }, createdAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { type: 'presidential-election-audit', action: 'ballot', sessionId: base.sessionId,
+          requestId: base.requestId, actorUid: uid, candidateChoices: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) },
+          createdAt: FieldValue.serverTimestamp() });
+        tx.update(electionRef, { state: 'open', updatedAt: FieldValue.serverTimestamp() });
+        tx.update(sessionRef, { presidentialElection: publicElectionProjection(nextElection), updatedAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -43518,185 +43961,207 @@ export const resolvePresidentialElection = onCall<{
     confirmVicePresidentVacancy: raw.confirmVicePresidentVacancy === true };
   const sessionRef = db.doc(`sessions/${data.sessionId}`), electionRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current`);
   const ballotsRef = db.collection(`sessions/${data.sessionId}/presidentialElections/current/ballots`);
-  const playersRef = db.collection(`sessions/${data.sessionId}/players`), receiptRef = commandReceiptRef(data.sessionId, data.requestId);
+  const playersRef = db.collection(`sessions/${data.sessionId}/players`);
   const auditRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current/audit/${data.requestId}`);
   const fingerprint: CommandFingerprint = { action: 'resolve-presidential-election', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId, expectedRevision: data.expectedRevision,
     payload: { presidentCandidateId: data.presidentCandidateId ?? null, vicePresidentCandidateId: data.vicePresidentCandidateId ?? null,
       ...(data.confirmVicePresidentVacancy ? { confirmVicePresidentVacancy: true } : {}) } };
   return db.runTransaction(async tx => {
-    const { session } = await requireElectionFacilitator(tx, data.sessionId, uid, data.instanceId);
-    const [electionSnap, receipt, audit, ballots, players] = await Promise.all([
-      tx.get(electionRef), tx.get(receiptRef), tx.get(auditRef), tx.get(ballotsRef), tx.get(playersRef),
+    const authority = await readFacilitatorActor(tx, data.sessionId, uid, data.instanceId);
+    const { session } = authority;
+    const [electionSnap, audit, ballots, players] = await Promise.all([
+      tx.get(electionRef), tx.get(auditRef), tx.get(ballotsRef), tx.get(playersRef),
     ]);
-    requireActiveGameplayPhase(session);
-    if (!electionSnap.exists) throw new HttpsError('not-found', 'No configured presidential election.');
-    const election = storedElection(electionSnap.data(), data.sessionId);
-    if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'conflict');
-    const currentCycle = sessionTurn(session.get('currentTurn'));
-    if (currentCycle < election.policy.closeCycle) throw commandError('failed-precondition', 'The configured close cycle has not finished.', 'invalid-phase');
-    if (currentCycle === election.policy.closeCycle) {
-      const closePhase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
-        session.get('currentTurn'), sessionTurnLimit(session));
-      if (!closePhase || (closePhase.phase === 'team' && Date.now() < Date.parse(closePhase.endsAt))) {
-        throw commandError('failed-precondition', 'The configured close-cycle Team window is still open.', 'invalid-phase');
-      }
-    }
-    const replay = replayBoundCommand(receipt, fingerprint, isElectionCommandReply, 'election resolution');
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('election resolution');
-    if (!['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
-    if (election.revision !== data.expectedRevision) throw commandError('failed-precondition', 'Election changed; refresh before resolving.', 'stale-revision');
-    const storedBallots: ElectionBallot[] = ballots.docs.map(document => {
-      const value = document.data(), rawBallot = value?.ballot;
-      if (!isRecord(value) || value.type !== 'presidential-election-ballot' || value.sessionId !== data.sessionId ||
-          typeof value.voterUid !== 'string' || !isRecord(rawBallot) || typeof rawBallot.presidentUid !== 'string' ||
-          Object.keys(rawBallot).some(key => key !== 'presidentUid' && key !== 'vicePresidentUid') ||
-          (rawBallot.vicePresidentUid !== undefined && typeof rawBallot.vicePresidentUid !== 'string')) {
-        throw commandError('failed-precondition', 'A private ballot record is malformed; ask the facilitator to recover the election.', 'malformed-input');
-      }
-      return { voterUid: value.voterUid, presidentUid: rawBallot.presidentUid,
-        ...(rawBallot.vicePresidentUid ? { vicePresidentUid: rawBallot.vicePresidentUid } : {}) };
+    const election = electionSnap.exists ? storedElection(electionSnap.data(), data.sessionId) : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolvePresidentialElection',
+        actor: facilitatorAdmissionActor(uid, authority),
+        // Before the receipt, as before: the election must exist and its close window must have ended.
+        authorize: () => {
+          requireActiveGameplayPhase(session);
+          if (!electionSnap.exists) throw new HttpsError('not-found', 'No configured presidential election.');
+          if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'conflict');
+          const currentCycle = sessionTurn(session.get('currentTurn'));
+          if (currentCycle < election.policy.closeCycle) throw commandError('failed-precondition', 'The configured close cycle has not finished.', 'invalid-phase');
+          if (currentCycle === election.policy.closeCycle) {
+            const closePhase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
+              session.get('currentTurn'), sessionTurnLimit(session));
+            if (!closePhase || (closePhase.phase === 'team' && Date.now() < Date.parse(closePhase.endsAt))) {
+              throw commandError('failed-precondition', 'The configured close-cycle Team window is still open.', 'invalid-phase');
+            }
+          }
+        },
+        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('election resolution');
+          if (!election || !['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
+        },
+        revision: {
+          current: election?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Election changed; refresh before resolving.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'election resolution',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isElectionCommandReply,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+    if (!election) throw new Error('An election resolution passed authorization without its election.');
+        const storedBallots: ElectionBallot[] = ballots.docs.map(document => {
+          const value = document.data(), rawBallot = value?.ballot;
+          if (!isRecord(value) || value.type !== 'presidential-election-ballot' || value.sessionId !== data.sessionId ||
+              typeof value.voterUid !== 'string' || !isRecord(rawBallot) || typeof rawBallot.presidentUid !== 'string' ||
+              Object.keys(rawBallot).some(key => key !== 'presidentUid' && key !== 'vicePresidentUid') ||
+              (rawBallot.vicePresidentUid !== undefined && typeof rawBallot.vicePresidentUid !== 'string')) {
+            throw commandError('failed-precondition', 'A private ballot record is malformed; ask the facilitator to recover the election.', 'malformed-input');
+          }
+          return { voterUid: value.voterUid, presidentUid: rawBallot.presidentUid,
+            ...(rawBallot.vicePresidentUid ? { vicePresidentUid: rawBallot.vicePresidentUid } : {}) };
+        });
+        const shipPopulations = isRecord(session.get('shipSurvivors'))
+          ? session.get('shipSurvivors') as Record<string, number> : {};
+        let tally: ElectionTally;
+        try { tally = calculateElectionTally({ policy: election.policy, ballots: storedBallots, shipPopulations }); }
+        catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Election ballots are invalid.', 'malformed-input'); }
+        const currentOfficeRaw = session.get('presidentialOffices');
+        const currentPresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.presidentUid === 'string'
+          ? currentOfficeRaw.presidentUid
+          : players.docs.find(player => player.get('role') === 'player' &&
+            boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === 'dione-president')?.id;
+        const uidForAlias = (alias: string | undefined) => alias
+          ? Object.entries(election.candidateIdsByUid).find(([, candidateId]) => candidateId === alias)?.[0]
+          : undefined;
+        const presidentChoiceUid = uidForAlias(data.presidentCandidateId) ?? data.presidentCandidateId;
+        const viceChoiceUid = uidForAlias(data.vicePresidentCandidateId) ?? data.vicePresidentCandidateId;
+        const presidentDecision = resolveElectionWinner(tally.president, currentPresident, election.policy.tieRule, presidentChoiceUid);
+        const presidentIsUniqueVoteWinner = presidentDecision.status === 'winner' && presidentDecision.source === 'vote' &&
+          tally.president.winnerUid === presidentDecision.winnerUid;
+        const currentVicePresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.vicePresidentUid === 'string'
+          ? currentOfficeRaw.vicePresidentUid : undefined;
+        if (!tally.president.winnerUid && presidentDecision.status === 'winner' &&
+            tally.vicePresident?.winnerUid === presidentDecision.winnerUid) {
+          throw commandError('failed-precondition',
+            'The configured President tie outcome matches the unique Vice President leader. The automatic Vice President runner-up applies only when one candidate uniquely wins both office ballots. No offices have changed; choose a distinct President candidate under the configured tie rule.',
+            'conflict');
+        }
+        const viceDecision: ElectionVicePresidentDecision | undefined = election.policy.vicePresidentEnabled && tally.vicePresident
+          ? resolveVicePresidentElection(tally.vicePresident,
+            presidentIsUniqueVoteWinner ? presidentDecision.winnerUid : undefined,
+            currentVicePresident, election.policy.tieRule, viceChoiceUid, election.policy.eligibleVoterUids)
+          : undefined;
+        if (data.confirmVicePresidentVacancy && viceDecision?.status !== 'vacancy-required') {
+          throw commandError('failed-precondition',
+            'The current tally does not authorize a vacant Vice President decision; resolve the configured ballot outcome.', 'conflict');
+        }
+        if (viceDecision?.status === 'vacancy-required' && !data.confirmVicePresidentVacancy) {
+          const explanation = 'The same candidate uniquely leads both office ballots, but no other eligible candidate received a Vice President vote. No offices have changed. A current facilitator must explicitly record the Vice President office as vacant.';
+          throw new HttpsError('failed-precondition', explanation, {
+            commandError: 'conflict', resolutionRequired: 'vice-president-vacancy', explanation,
+          });
+        }
+        if (viceDecision?.status === 'conflict-pending') {
+          const explanation = viceDecision.reason === 'incumbent-would-hold-both-offices'
+            ? 'The configured tie rule retains the current Vice President, who also uniquely won President. No office changes have been written because this election procedure cannot assign that tied outcome to distinct offices.'
+            : 'The configured tie rule would retain a Vice President who is not eligible in this election. No office changes have been written.';
+          throw commandError('failed-precondition', explanation, 'conflict');
+        }
+        const recordVicePresidentVacancy = data.confirmVicePresidentVacancy && viceDecision?.status === 'vacancy-required';
+        const unresolvedPresidentTie = presidentDecision.status === 'tie-pending' ? presidentDecision.candidateUids : undefined;
+        const unresolvedVicePresidentTie = viceDecision?.status === 'tie-pending' ? viceDecision.candidateUids : undefined;
+        const nextRevision = election.revision + 1;
+        const electionWithoutPendingTies = { ...election };
+        delete electionWithoutPendingTies.pendingPresidentTie;
+        delete electionWithoutPendingTies.pendingVicePresidentTie;
+        delete electionWithoutPendingTies.vicePresidentOutcome;
+        if (unresolvedPresidentTie || unresolvedVicePresidentTie) {
+          const next: StoredPresidentialElection = { ...electionWithoutPendingTies, state: 'tie-pending', revision: nextRevision, tally,
+            ...(unresolvedPresidentTie ? { pendingPresidentTie: unresolvedPresidentTie } : {}),
+            ...(unresolvedVicePresidentTie ? { pendingVicePresidentTie: unresolvedVicePresidentTie } : {}),
+            ...(unresolvedVicePresidentTie && viceDecision?.status === 'tie-pending' && viceDecision.source === 'vp-ballot-runner-up'
+              ? { vicePresidentOutcome: 'runner-up-pending' as const } : {}) };
+          const projection = publicElectionProjection(next);
+          const result = { status: 'committed', ...projection, tally };
+          tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
+          tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
+          tx.set(auditRef, { type: 'presidential-election-audit', action: 'tally-tie-pending', sessionId: data.sessionId,
+            requestId: data.requestId, actorUid: uid, revision: nextRevision, tally, createdAt: FieldValue.serverTimestamp() });
+          return { kind: 'commit', reply: result, writes: [] };
+        }
+        if (presidentDecision.status === 'tie-pending' || viceDecision?.status === 'tie-pending') {
+          throw commandError('failed-precondition', 'A valid facilitator tie choice is required for each tied office.', 'conflict');
+        }
+        const presidentUid = presidentDecision.status === 'winner' ? presidentDecision.winnerUid : undefined;
+        const vicePresidentUid = viceDecision?.status === 'winner' ? viceDecision.winnerUid : undefined;
+        const hasPresidentWinner = Boolean(presidentUid);
+        const state = hasPresidentWinner ? 'resolved' as const : 'no-winner' as const;
+        const vicePresidentOutcome = recordVicePresidentVacancy ? 'vacant' as const
+          : presidentIsUniqueVoteWinner && presidentUid && tally.vicePresident?.winnerUid === presidentUid && vicePresidentUid
+            ? 'runner-up' as const : undefined;
+        const next: StoredPresidentialElection = { ...electionWithoutPendingTies, revision: nextRevision, state, tally,
+          ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}),
+          ...(vicePresidentOutcome ? { vicePresidentOutcome } : {}),
+          decidedCycle: sessionTurn(session.get('currentTurn')) };
+        const projection = publicElectionProjection(next);
+        const result = { status: 'committed', ...projection, tally,
+          ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}) };
+        const oldOffices = isRecord(currentOfficeRaw) ? currentOfficeRaw : {};
+        const effectivePresidentUid = presidentUid ??
+          (typeof oldOffices.presidentUid === 'string' ? oldOffices.presidentUid : undefined);
+        const effectiveVicePresidentUid = recordVicePresidentVacancy ? undefined : vicePresidentUid ??
+          (typeof oldOffices.vicePresidentUid === 'string' ? oldOffices.vicePresidentUid : undefined);
+        if ((presidentUid || vicePresidentUid) && effectivePresidentUid &&
+            effectivePresidentUid === effectiveVicePresidentUid) {
+          throw commandError('failed-precondition',
+            'Election resolution is pending because one candidate would hold both offices; the distinct-office outcome needs an explicit policy-backed resolution.',
+            'conflict');
+        }
+        const officeProjection = {
+          electionId: 'current', revision: Number.isSafeInteger(oldOffices.revision) ? Number(oldOffices.revision) + 1 : 1,
+          ...(presidentUid ? { presidentUid, presidentCandidateId: election.candidateIdsByUid[presidentUid] } :
+            typeof oldOffices.presidentUid === 'string' ? { presidentUid: oldOffices.presidentUid, presidentCandidateId: oldOffices.presidentCandidateId } : {}),
+          ...(presidentUid ? { presidentDisplayName: election.candidateNamesByUid[presidentUid] ?? 'Fleet member' } :
+            typeof oldOffices.presidentDisplayName === 'string' ? { presidentDisplayName: oldOffices.presidentDisplayName } : {}),
+          ...(recordVicePresidentVacancy ? { vicePresidentVacant: true } : vicePresidentUid
+            ? { vicePresidentUid, vicePresidentCandidateId: election.candidateIdsByUid[vicePresidentUid], vicePresidentDisplayName: election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member' }
+            : typeof oldOffices.vicePresidentUid === 'string'
+              ? { vicePresidentUid: oldOffices.vicePresidentUid, vicePresidentCandidateId: oldOffices.vicePresidentCandidateId,
+                ...(typeof oldOffices.vicePresidentDisplayName === 'string' ? { vicePresidentDisplayName: oldOffices.vicePresidentDisplayName } : {}) }
+              : oldOffices.vicePresidentVacant === true ? { vicePresidentVacant: true } : {}),
+          decidedCycle: sessionTurn(session.get('currentTurn')),
+        };
+        const details = presidentUid
+          ? `President: ${election.candidateNamesByUid[presidentUid] ?? 'Fleet member'}${vicePresidentUid ? ` // Vice President: ${election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member'}` : ''}.` +
+            (vicePresidentOutcome === 'runner-up'
+              ? ' The President led both office ballots; the Vice President is the next eligible distinct candidate on the independent Vice President ballot.' : '') +
+            (vicePresidentOutcome === 'vacant'
+              ? ' No other eligible candidate received a Vice President vote. The current facilitator explicitly recorded the Vice President office vacant; no replacement was selected.' : '')
+          : 'The configured election concluded without selecting a President.';
+        const pendingTeamAnnouncements = appendPendingTeamAnnouncement(session.get('pendingTeamAnnouncements'), {
+          id: `presidential-election-${nextRevision}`, kind: 'presidential-election',
+          title: presidentUid ? 'Presidential election result' : 'Presidential election concluded', details,
+          decidedCycle: sessionTurn(session.get('currentTurn')),
+        });
+        if (!pendingTeamAnnouncements) throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept the election outcome.', 'conflict');
+        tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
+        tx.update(sessionRef, { presidentialElection: projection,
+          ...(hasPresidentWinner ? { presidentialOffices: officeProjection } : {}),
+          pendingTeamAnnouncements, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { type: 'presidential-election-audit', action: 'resolve', sessionId: data.sessionId,
+          requestId: data.requestId, actorUid: uid, revision: nextRevision, tally,
+          presidentDecision, vicePresidentDecision: recordVicePresidentVacancy
+            ? { status: 'vacant', reason: 'no-distinct-eligible-vp-ballot-candidate', acknowledgedBy: uid }
+            : viceDecision ?? null,
+          offices: { presidentUid: presidentUid ?? null, vicePresidentUid: vicePresidentUid ?? null,
+            vicePresidentVacant: recordVicePresidentVacancy },
+          createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    const shipPopulations = isRecord(session.get('shipSurvivors'))
-      ? session.get('shipSurvivors') as Record<string, number> : {};
-    let tally: ElectionTally;
-    try { tally = calculateElectionTally({ policy: election.policy, ballots: storedBallots, shipPopulations }); }
-    catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Election ballots are invalid.', 'malformed-input'); }
-    const currentOfficeRaw = session.get('presidentialOffices');
-    const currentPresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.presidentUid === 'string'
-      ? currentOfficeRaw.presidentUid
-      : players.docs.find(player => player.get('role') === 'player' &&
-        boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === 'dione-president')?.id;
-    const uidForAlias = (alias: string | undefined) => alias
-      ? Object.entries(election.candidateIdsByUid).find(([, candidateId]) => candidateId === alias)?.[0]
-      : undefined;
-    const presidentChoiceUid = uidForAlias(data.presidentCandidateId) ?? data.presidentCandidateId;
-    const viceChoiceUid = uidForAlias(data.vicePresidentCandidateId) ?? data.vicePresidentCandidateId;
-    const presidentDecision = resolveElectionWinner(tally.president, currentPresident, election.policy.tieRule, presidentChoiceUid);
-    const presidentIsUniqueVoteWinner = presidentDecision.status === 'winner' && presidentDecision.source === 'vote' &&
-      tally.president.winnerUid === presidentDecision.winnerUid;
-    const currentVicePresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.vicePresidentUid === 'string'
-      ? currentOfficeRaw.vicePresidentUid : undefined;
-    if (!tally.president.winnerUid && presidentDecision.status === 'winner' &&
-        tally.vicePresident?.winnerUid === presidentDecision.winnerUid) {
-      throw commandError('failed-precondition',
-        'The configured President tie outcome matches the unique Vice President leader. The automatic Vice President runner-up applies only when one candidate uniquely wins both office ballots. No offices have changed; choose a distinct President candidate under the configured tie rule.',
-        'conflict');
-    }
-    const viceDecision: ElectionVicePresidentDecision | undefined = election.policy.vicePresidentEnabled && tally.vicePresident
-      ? resolveVicePresidentElection(tally.vicePresident,
-        presidentIsUniqueVoteWinner ? presidentDecision.winnerUid : undefined,
-        currentVicePresident, election.policy.tieRule, viceChoiceUid, election.policy.eligibleVoterUids)
-      : undefined;
-    if (data.confirmVicePresidentVacancy && viceDecision?.status !== 'vacancy-required') {
-      throw commandError('failed-precondition',
-        'The current tally does not authorize a vacant Vice President decision; resolve the configured ballot outcome.', 'conflict');
-    }
-    if (viceDecision?.status === 'vacancy-required' && !data.confirmVicePresidentVacancy) {
-      const explanation = 'The same candidate uniquely leads both office ballots, but no other eligible candidate received a Vice President vote. No offices have changed. A current facilitator must explicitly record the Vice President office as vacant.';
-      throw new HttpsError('failed-precondition', explanation, {
-        commandError: 'conflict', resolutionRequired: 'vice-president-vacancy', explanation,
-      });
-    }
-    if (viceDecision?.status === 'conflict-pending') {
-      const explanation = viceDecision.reason === 'incumbent-would-hold-both-offices'
-        ? 'The configured tie rule retains the current Vice President, who also uniquely won President. No office changes have been written because this election procedure cannot assign that tied outcome to distinct offices.'
-        : 'The configured tie rule would retain a Vice President who is not eligible in this election. No office changes have been written.';
-      throw commandError('failed-precondition', explanation, 'conflict');
-    }
-    const recordVicePresidentVacancy = data.confirmVicePresidentVacancy && viceDecision?.status === 'vacancy-required';
-    const unresolvedPresidentTie = presidentDecision.status === 'tie-pending' ? presidentDecision.candidateUids : undefined;
-    const unresolvedVicePresidentTie = viceDecision?.status === 'tie-pending' ? viceDecision.candidateUids : undefined;
-    const nextRevision = election.revision + 1;
-    const electionWithoutPendingTies = { ...election };
-    delete electionWithoutPendingTies.pendingPresidentTie;
-    delete electionWithoutPendingTies.pendingVicePresidentTie;
-    delete electionWithoutPendingTies.vicePresidentOutcome;
-    if (unresolvedPresidentTie || unresolvedVicePresidentTie) {
-      const next: StoredPresidentialElection = { ...electionWithoutPendingTies, state: 'tie-pending', revision: nextRevision, tally,
-        ...(unresolvedPresidentTie ? { pendingPresidentTie: unresolvedPresidentTie } : {}),
-        ...(unresolvedVicePresidentTie ? { pendingVicePresidentTie: unresolvedVicePresidentTie } : {}),
-        ...(unresolvedVicePresidentTie && viceDecision?.status === 'tie-pending' && viceDecision.source === 'vp-ballot-runner-up'
-          ? { vicePresidentOutcome: 'runner-up-pending' as const } : {}) };
-      const projection = publicElectionProjection(next);
-      const result = { status: 'committed', ...projection, tally };
-      tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-      tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
-      tx.set(auditRef, { type: 'presidential-election-audit', action: 'tally-tie-pending', sessionId: data.sessionId,
-        requestId: data.requestId, actorUid: uid, revision: nextRevision, tally, createdAt: FieldValue.serverTimestamp() });
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    }
-    if (presidentDecision.status === 'tie-pending' || viceDecision?.status === 'tie-pending') {
-      throw commandError('failed-precondition', 'A valid facilitator tie choice is required for each tied office.', 'conflict');
-    }
-    const presidentUid = presidentDecision.status === 'winner' ? presidentDecision.winnerUid : undefined;
-    const vicePresidentUid = viceDecision?.status === 'winner' ? viceDecision.winnerUid : undefined;
-    const hasPresidentWinner = Boolean(presidentUid);
-    const state = hasPresidentWinner ? 'resolved' as const : 'no-winner' as const;
-    const vicePresidentOutcome = recordVicePresidentVacancy ? 'vacant' as const
-      : presidentIsUniqueVoteWinner && presidentUid && tally.vicePresident?.winnerUid === presidentUid && vicePresidentUid
-        ? 'runner-up' as const : undefined;
-    const next: StoredPresidentialElection = { ...electionWithoutPendingTies, revision: nextRevision, state, tally,
-      ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}),
-      ...(vicePresidentOutcome ? { vicePresidentOutcome } : {}),
-      decidedCycle: sessionTurn(session.get('currentTurn')) };
-    const projection = publicElectionProjection(next);
-    const result = { status: 'committed', ...projection, tally,
-      ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}) };
-    const oldOffices = isRecord(currentOfficeRaw) ? currentOfficeRaw : {};
-    const effectivePresidentUid = presidentUid ??
-      (typeof oldOffices.presidentUid === 'string' ? oldOffices.presidentUid : undefined);
-    const effectiveVicePresidentUid = recordVicePresidentVacancy ? undefined : vicePresidentUid ??
-      (typeof oldOffices.vicePresidentUid === 'string' ? oldOffices.vicePresidentUid : undefined);
-    if ((presidentUid || vicePresidentUid) && effectivePresidentUid &&
-        effectivePresidentUid === effectiveVicePresidentUid) {
-      throw commandError('failed-precondition',
-        'Election resolution is pending because one candidate would hold both offices; the distinct-office outcome needs an explicit policy-backed resolution.',
-        'conflict');
-    }
-    const officeProjection = {
-      electionId: 'current', revision: Number.isSafeInteger(oldOffices.revision) ? Number(oldOffices.revision) + 1 : 1,
-      ...(presidentUid ? { presidentUid, presidentCandidateId: election.candidateIdsByUid[presidentUid] } :
-        typeof oldOffices.presidentUid === 'string' ? { presidentUid: oldOffices.presidentUid, presidentCandidateId: oldOffices.presidentCandidateId } : {}),
-      ...(presidentUid ? { presidentDisplayName: election.candidateNamesByUid[presidentUid] ?? 'Fleet member' } :
-        typeof oldOffices.presidentDisplayName === 'string' ? { presidentDisplayName: oldOffices.presidentDisplayName } : {}),
-      ...(recordVicePresidentVacancy ? { vicePresidentVacant: true } : vicePresidentUid
-        ? { vicePresidentUid, vicePresidentCandidateId: election.candidateIdsByUid[vicePresidentUid], vicePresidentDisplayName: election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member' }
-        : typeof oldOffices.vicePresidentUid === 'string'
-          ? { vicePresidentUid: oldOffices.vicePresidentUid, vicePresidentCandidateId: oldOffices.vicePresidentCandidateId,
-            ...(typeof oldOffices.vicePresidentDisplayName === 'string' ? { vicePresidentDisplayName: oldOffices.vicePresidentDisplayName } : {}) }
-          : oldOffices.vicePresidentVacant === true ? { vicePresidentVacant: true } : {}),
-      decidedCycle: sessionTurn(session.get('currentTurn')),
-    };
-    const details = presidentUid
-      ? `President: ${election.candidateNamesByUid[presidentUid] ?? 'Fleet member'}${vicePresidentUid ? ` // Vice President: ${election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member'}` : ''}.` +
-        (vicePresidentOutcome === 'runner-up'
-          ? ' The President led both office ballots; the Vice President is the next eligible distinct candidate on the independent Vice President ballot.' : '') +
-        (vicePresidentOutcome === 'vacant'
-          ? ' No other eligible candidate received a Vice President vote. The current facilitator explicitly recorded the Vice President office vacant; no replacement was selected.' : '')
-      : 'The configured election concluded without selecting a President.';
-    const pendingTeamAnnouncements = appendPendingTeamAnnouncement(session.get('pendingTeamAnnouncements'), {
-      id: `presidential-election-${nextRevision}`, kind: 'presidential-election',
-      title: presidentUid ? 'Presidential election result' : 'Presidential election concluded', details,
-      decidedCycle: sessionTurn(session.get('currentTurn')),
-    });
-    if (!pendingTeamAnnouncements) throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept the election outcome.', 'conflict');
-    tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-    tx.update(sessionRef, { presidentialElection: projection,
-      ...(hasPresidentWinner ? { presidentialOffices: officeProjection } : {}),
-      pendingTeamAnnouncements, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { type: 'presidential-election-audit', action: 'resolve', sessionId: data.sessionId,
-      requestId: data.requestId, actorUid: uid, revision: nextRevision, tally,
-      presidentDecision, vicePresidentDecision: recordVicePresidentVacancy
-        ? { status: 'vacant', reason: 'no-distinct-eligible-vp-ballot-candidate', acknowledgedBy: uid }
-        : viceDecision ?? null,
-      offices: { presidentUid: presidentUid ?? null, vicePresidentUid: vicePresidentUid ?? null,
-        vicePresidentVacant: recordVicePresidentVacancy },
-      createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -43942,7 +44407,6 @@ export const publishPressDispatch = onCall<{
   const dispatchId = randomUUID();
   const ref = db.doc(`sessions/${data.sessionId}`);
   const requestId = data.requestId;
-  const receiptRef = requestId ? commandReceiptRef(data.sessionId, requestId) : undefined;
   const fingerprint: CommandFingerprint | undefined = requestId ? {
     action: 'publish-press-dispatch', sessionId: data.sessionId, requestId, actorUid: uid,
     instanceId: null, expectedRevision: data.expectedRevision,
@@ -43954,43 +44418,19 @@ export const publishPressDispatch = onCall<{
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(ref),
     ]);
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role'))) ||
-        player.get('activeConsoleRoleId') !== 'press-officer' || hasCoreStation(player) ||
-        (typeof session.get('pressHolderUid') === 'string' &&
-          session.get('pressHolderUid') !== uid)) {
-      throw new HttpsError(
-        'permission-denied',
-        'Only the active Press Officer may publish a fleet dispatch.',
-      );
-    }
-    requirePlayerShipActionAuthority(player);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (session.get('pressEnabled') === false) {
-      throw new HttpsError('permission-denied', 'Press is disabled.');
-    }
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    requireActiveGameplayPhase(session);
-    const receipt = receiptRef ? await tx.get(receiptRef) : undefined;
-    if (receipt && fingerprint) {
-      const replay = replayBoundCommand(receipt, fingerprint, isPressDispatchResult, 'Press dispatch');
-      if (replay) return replay;
-    }
     const current = pressDispatchState(session.get('pressDispatch'));
-    if (current.revision !== data.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Press dispatch changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    const pressDispatch = {
-      dispatches: [
-        ...current.dispatches,
-        { id: dispatchId, text: `SNN // ${data.text}` },
-      ],
-      revision: data.expectedRevision + 1,
+    const admission = pressDispatchAdmission(
+      'publishPressDispatch', uid, player, session, 'Only the active Press Officer may publish a fleet dispatch.',
+      current.revision, 'Press dispatch changed. Wait for the live update and try again.',
+      () => requireActiveGameplayPhase(session),
+    );
+    const step = (): CommandStepResult<PressDispatchReply> => {
+      const pressDispatch = {
+        dispatches: [
+          ...current.dispatches,
+          { id: dispatchId, text: `SNN // ${data.text}` },
+        ],
+        revision: data.expectedRevision + 1,
     };
     const phase = turnPhaseState(session.get('turnPhase'));
     const turnPhase = phase?.turn === sessionTurn(session.get('currentTurn')) &&
@@ -44001,17 +44441,24 @@ export const publishPressDispatch = onCall<{
       source: 'press', priority: FLEET_TICKER_PRIORITIES.press,
       text: `SNN // ${data.text}`, tone: 'normal', gap: 'long', sourceId: dispatchId,
     }, serverTime);
-    tx.update(ref, {
+    writeFleetTickerAudit(tx, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
+    return { kind: 'commit', reply: pressDispatch, writes: [{ kind: 'update', reference: ref, fields: {
       pressDispatch,
       fleetTicker,
       ...(turnPhase ? { turnPhase } : {}),
       updatedAt: FieldValue.serverTimestamp(),
-    });
-    writeFleetTickerAudit(tx, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
-    if (receiptRef && fingerprint) {
-      tx.set(receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
-    }
-    return pressDispatch;
+    } }] };
+    };
+    const { reply } = fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'Press dispatch', createdAt: FieldValue.serverTimestamp(),
+        isReply: isPressDispatchResult, step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission, label: 'Press dispatch', step,
+        command: { sessionId: data.sessionId, actorUid: uid, expectedRevision: data.expectedRevision },
+      });
+    return reply;
   });
 });
 
@@ -44023,7 +44470,6 @@ export const dismissPressDispatch = onCall<{
   const data = requirePressDispatchDismissalRequest(request.data ?? {});
   const ref = db.doc(`sessions/${data.sessionId}`);
   const requestId = data.requestId;
-  const receiptRef = requestId ? commandReceiptRef(data.sessionId, requestId) : undefined;
   const fingerprint: CommandFingerprint | undefined = requestId ? {
     action: 'dismiss-press-dispatch', sessionId: data.sessionId, requestId, actorUid: uid,
     instanceId: null, expectedRevision: data.expectedRevision,
@@ -44035,43 +44481,19 @@ export const dismissPressDispatch = onCall<{
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(ref),
     ]);
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role'))) ||
-        player.get('activeConsoleRoleId') !== 'press-officer' || hasCoreStation(player) ||
-        (typeof session.get('pressHolderUid') === 'string' &&
-          session.get('pressHolderUid') !== uid)) {
-      throw new HttpsError(
-        'permission-denied',
-        'Only the active Press Officer may dismiss a fleet dispatch.',
-      );
-    }
-    requirePlayerShipActionAuthority(player);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (session.get('pressEnabled') === false) {
-      throw new HttpsError('permission-denied', 'Press is disabled.');
-    }
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    requireActiveGameplayPhase(session);
-    const receipt = receiptRef ? await tx.get(receiptRef) : undefined;
-    if (receipt && fingerprint) {
-      const replay = replayBoundCommand(receipt, fingerprint, isPressDispatchResult, 'Press dismissal');
-      if (replay) return replay;
-    }
     const current = pressDispatchState(session.get('pressDispatch'));
-    if (current.revision !== data.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Press dispatches changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    if (!current.dispatches.some(dispatch => dispatch.id === data.dispatchId)) {
-      throw commandError('failed-precondition', 'That press dispatch is no longer active.', 'stale-revision');
-    }
-    const pressDispatch = {
-      dispatches: current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
-      revision: data.expectedRevision + 1,
+    const admission = pressDispatchAdmission(
+      'dismissPressDispatch', uid, player, session, 'Only the active Press Officer may dismiss a fleet dispatch.',
+      current.revision, 'Press dispatches changed. Wait for the live update and try again.',
+      () => requireActiveGameplayPhase(session),
+    );
+    const step = (): CommandStepResult<PressDispatchReply> => {
+      if (!current.dispatches.some(dispatch => dispatch.id === data.dispatchId)) {
+        throw commandError('failed-precondition', 'That press dispatch is no longer active.', 'stale-revision');
+      }
+      const pressDispatch = {
+        dispatches: current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
+        revision: data.expectedRevision + 1,
     };
     const dismissedTicker = dismissFleetTickerSource(
       data.sessionId,
@@ -44090,12 +44512,20 @@ export const dismissPressDispatch = onCall<{
       ),
       serverTime,
     );
-    tx.update(ref, { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() });
     writeFleetTickerAudit(tx, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
-    if (receiptRef && fingerprint) {
-      tx.set(receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
-    }
-    return pressDispatch;
+    return { kind: 'commit', reply: pressDispatch, writes: [{ kind: 'update', reference: ref,
+      fields: { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() } }] };
+    };
+    const { reply } = fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'Press dismissal', createdAt: FieldValue.serverTimestamp(),
+        isReply: isPressDispatchResult, step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission, label: 'Press dismissal', step,
+        command: { sessionId: data.sessionId, actorUid: uid, expectedRevision: data.expectedRevision },
+      });
+    return reply;
   });
 });
 
@@ -44110,69 +44540,74 @@ export const repairAllShipDamage = onCall<{
   const identity = requireVesselActionRequest(request.data ?? {});
   const eventId = `repair-${identity.requestId}`;
   const ref = db.doc(`sessions/${change.sessionId}`);
-  const receiptRef = commandReceiptRef(change.sessionId, identity.requestId);
-  const actionAuditRef = vesselActionAuditRef(change.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'repair-damage', change.sessionId, identity.requestId, uid, change.instanceId,
     identity.expectedRevision ?? null, { shipId: change.shipId },
   );
   return db.runTransaction(async tx => {
-    await requireShipCounterAuthority(
-      tx, change.sessionId, uid, change.shipId, change.instanceId, true, true,
-    );
-    const [session, player, prior, actionAudit] = await Promise.all([
-      tx.get(ref),
-      tx.get(db.doc(`sessions/${change.sessionId}/players/${uid}`)),
-      tx.get(receiptRef),
-      tx.get(actionAuditRef),
-    ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'ship repair');
-    if (replay) {
-      ensureRepairAllShipDamageActionAuditForReplay(
-        tx, actionAudit, actionAuditRef, change.sessionId, uid,
-        change.shipId, identity.requestId, identity.expectedRevision, replay,
-      );
-      return replay;
-    }
-    if (actionAudit.exists) {
-      throw commandError(
-        'failed-precondition',
-        'This ship repair request has a standardized audit without its bound receipt.',
-        'conflict',
-      );
-    }
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, change.sessionId, uid, change.shipId, change.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, change.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
-        identity.requestId, 'repair-damage');
-      const stale = { status: 'stale' as const, shipId: change.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const revision = currentRevision + 1;
-    tx.update(ref, {
-      [`shipDamage.${change.shipId}`]: { damagedSystemIds: [], destroyed: false },
-      ...vesselActionRevisionPatch(change.shipId, revision),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(db.doc(`sessions/${change.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
-      type: 'ship-repaired',
-      payload: { shipId: change.shipId, actorUid: uid },
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'repairAllShipDamage',
+        actor: shipCounterActor(uid, command),
+        authorize: () => requireGmShipConsoleWriteGrant(tx, change.sessionId, change.instanceId, uid, change.shipId),
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => ({
+            status: 'stale' as const, shipId: change.shipId, currentRevision,
+            ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision,
+              identity.requestId, 'repair-damage'),
+          }),
+        },
+      },
+      fingerprint,
+      label: 'ship repair',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    const result = {
-      repaired: true,
-      ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
-        identity.requestId, 'repair-damage'),
-    };
-    writeVesselActionAudit(
-      tx, actionAuditRef, change.sessionId, uid, vesselActorRoleId(player),
-      'repair-damage', vesselActionPhase(session), identity.requestId, revision,
-    );
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: isVesselActionResult,
+      audit: {
+        action: 'repair-damage',
+        classifyReplay: (result) => repairAllShipDamageReplayAudit(
+          result, uid, change.shipId, identity.requestId, identity.expectedRevision,
+        ),
+      },
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const revision = currentRevision + 1;
+        const result = {
+          repaired: true,
+          ...vesselActionEnvelope(session, player, uid, change.shipId, revision,
+            identity.requestId, 'repair-damage'),
+        };
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            {
+              kind: 'update',
+              reference: ref,
+              fields: {
+                [`shipDamage.${change.shipId}`]: { damagedSystemIds: [], destroyed: false },
+                ...vesselActionRevisionPatch(change.shipId, revision),
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+            {
+              kind: 'set',
+              reference: db.doc(`sessions/${change.sessionId}/events/${eventId}`),
+              fields: buildPrivacySafeEventRecord({
+                type: 'ship-repaired',
+                payload: { shipId: change.shipId, actorUid: uid },
+                createdAt: FieldValue.serverTimestamp(),
+              }),
+            },
+          ],
+          audit: { revision, actorRoleId: vesselActorRoleId(player), phase: vesselActionPhase(session) },
+        };
+      },
+    });
+    return reply;
   });
 });
 

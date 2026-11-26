@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { firestoreEvent } from './testing/requests';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { EXPANDED_WOLF_TARGET_RING, resolveWolfTargeting, wolfCombatRoster } from './wolfCombatMath';
@@ -167,7 +168,7 @@ it('auto-records zero-team defence only when no current target-crew actor remain
     requestId: 'commander-no-lead', turn: 1, revision: 9,
   } });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   expect(testState.documents.get('sessions/s1/wolfAttackState/current'))
     .toMatchObject({ revision: 11, boardingDefenceChoices: { aegis: {
@@ -177,7 +178,7 @@ it('auto-records zero-team defence only when no current target-crew actor remain
   expect(testState.documents.get('sessions/s1/wolfAttackState/current/audit/wolf-no-boarding-defence-aegis-1'))
     .toMatchObject({ type: 'wolf-boarding-defence-unavailable', reason: 'no-current-crew-actor',
       targetShipId: 'aegis', securityTeams: 0 });
-  expect((testState.documents.get('sessions/s1').shipResources as Fields).aegis)
+  expect((testState.documents.get('sessions/s1')!.shipResources as Fields).aegis)
     .toMatchObject({ securityTeams: 4 });
 });
 
@@ -266,14 +267,14 @@ async function commitSpecialFixture(kind: typeof specialCases[number]) {
     if (kind === 'militia') return special('militia-1', { kind: 'militia', targetShipId: 'aegis',
       militiaDoubleTeams: true, militiaFrontLineDice: 1 }, 'review-militia');
   }
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const eoChoice = { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: kind === 'aegis-reroll' ? [0] : [] };
   const eo = await special('xo-1', eoChoice, 'review-eo-reroll');
   if (kind === 'aegis-reroll') return eo;
   const pallas = await special('xo-1', { kind: 'reroll', source: 'pallas', targetShipId: 'aegis',
     dieIndexes: kind === 'pallas-reroll' ? [0] : [] }, 'review-pallas-reroll');
   if (kind === 'pallas-reroll') return pallas;
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   put(`${sessionPath}/players/gm-1`, { uid: 'gm-1', role: 'gm', connected: true });
   put(`${sessionPath}/gmInstances/gm-instance`, { uid: 'gm-1', connected: true, lastSeenAt: new Date() });
   return special('gm-1', { kind: 'commander-ruling', targetShipId: 'aegis', rulingText: 'Explicit current ruling.' },
@@ -389,7 +390,7 @@ it('offers the Chepu boarding relocation only to the Colonel holder and commits 
 
   const committed = await special('colonel-1', choice, 'colonel-chepu-relocation');
   expect(committed.result).toMatchObject({ status: 'committed', type: 'wolf-boarding-special-choice',
-    requestId: 'colonel-chepu-relocation', choiceKind: 'relocation', revision: committed.payload.expectedRevision + 1 });
+    requestId: 'colonel-chepu-relocation', choiceKind: 'relocation', revision: (committed.payload.expectedRevision as number) + 1 });
   expect((fields(sessionPath).shuttleDockings as Fields[]).find(({ shuttleId }) => shuttleId === 'chepu'))
     .toMatchObject({ shipId: 'dione' });
   expect(chepuVisits()).toEqual([...visitsBefore, ['departed', 'refinery-124'], ['docked', 'dione']]);
@@ -478,7 +479,7 @@ async function pendingEoFixture() {
   completeBoardingFixture();
   await skipCommanderAndRelocation();
   await crewDefence(2);
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   patch(attackPath, { boardingRerollChoices: { pallas: { source: 'pallas', targetShipId: 'aegis', dieIndexes: [],
     rolls: [], actorUid: 'xo-1', requestId: 'review-pallas-pass', turn: 1, revision: fields(attackPath).revision } } });
 }
@@ -487,7 +488,7 @@ it.each([{ activeConsoleRoleId: null }, { activeConsoleRoleId: 'admiral' }, { co
     await pendingEoFixture();
     patch(`${sessionPath}/players/xo-1`, delta);
     const before = structuredClone(fields(attackPath));
-    await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
     expect(fields(attackPath)).toMatchObject({ status: 'declared', currentStep: 'boarding', revision: before.revision });
     expect(fields(attackPath)).not.toHaveProperty('calculationReceipt.boarding');
     await expect(commitWolfBoardingSpecialChoice.run(request({ sessionId: 's1', requestId: 'review-away-eo',
@@ -506,14 +507,14 @@ it.each(['removed', 'kicked', 'replaced', 'wrong-berth'].flatMap(change => [fals
   if (change === 'wrong-berth') patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'], memberShipIds: { 'xo-1': 'dione' } });
   else patch(`${sessionPath}/players/xo-1`, change === 'removed' ? { assignedRoleId: null }
     : change === 'kicked' ? { kickedAt: '2026-10-03T12:00:00.000Z' } : { replacementRoleId: 'doctor' });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
   expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({
     boardingRerollAvailability: { aegis: { status: 'unavailable', reason: 'no-current-executive-officer' } } });
   expect((fields(attackPath).boardingRerollChoices as Fields).pallas).toEqual(committedPallas);
   const before = structuredClone([...testState.documents.values()]);
   const draws = entropy.randomInt.mock.calls.length;
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   noAdditionalWrites(before, draws);
 });
 
@@ -553,7 +554,7 @@ async function militiaDeathFixture(frontLineDice = 1, rerollToSurvive = false, s
   put(`${sessionPath}/secrets/loyalty-militia-1`, { ownerUid: 'militia-1', unchangedHistoricalLoyalty: true });
   entropy.randomInt.mockReturnValue(0);
   if (stopBeforeLock) return militia;
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(fields(attackPath).resolutionBlocker).toBeUndefined();
   if (frontLineDice > 0) {
     if (rerollToSurvive) entropy.randomInt.mockReturnValue(5);
@@ -566,7 +567,7 @@ async function militiaDeathFixture(frontLineDice = 1, rerollToSurvive = false, s
 it('R4 atomically consumes the committed front-line death through the existing re-role state and private audit once', async () => {
   const militia = await militiaDeathFixture();
   const historicalLoyalty = structuredClone(fields(`${sessionPath}/secrets/loyalty-militia-1`));
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(fields(attackPath)).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ militiaLeaderKilled: true }] } });
   expect(fields(`${sessionPath}/players/militia-1`)).toMatchObject({ assignedRoleId: 'shepherd-scientist',
     replacementRoleId: null, replacementStatus: 'awaiting-re-role', activeConsoleRoleId: null, seatId: null });
@@ -580,7 +581,7 @@ it('R4 atomically consumes the committed front-line death through the existing r
   expect(fields(`${sessionPath}/secrets/loyalty-militia-1`)).toEqual(historicalLoyalty);
   const before = structuredClone([...testState.documents.values()]);
   const draws = entropy.randomInt.mock.calls.length;
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   noAdditionalWrites(before, draws);
   await expect(commitWolfBoardingSpecialChoice.run(request(militia.payload, militia.uid)))
     .rejects.toMatchObject({ code: 'permission-denied' });
@@ -597,11 +598,11 @@ it.each([
   const eligibility = structuredClone(fields(`${sessionPath}/replacementEligibility/militia-1`));
   const setup = fields(sessionPath).setupRevision;
   if (stage === 'before-lock') {
-    await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
     await special('xo-1', { kind: 'reroll', source: 'aegis', targetShipId: 'aegis', dieIndexes: [] }, 'review-death-eo-pass');
     await special('xo-1', { kind: 'reroll', source: 'pallas', targetShipId: 'aegis', dieIndexes: [] }, 'review-death-pallas-pass');
   }
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(fields(attackPath)).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ militiaLeaderKilled: true }] } });
   expect(fields(`${sessionPath}/players/militia-1`)).toEqual(player);
   expect(fields(`${sessionPath}/replacementEligibility/militia-1`)).toEqual(eligibility);
@@ -611,7 +612,7 @@ it.each([
   }] });
   const before = structuredClone([...testState.documents.values()]);
   const draws = entropy.randomInt.mock.calls.length;
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   noAdditionalWrites(before, draws);
 });
 
@@ -632,7 +633,7 @@ it.each([
   const player = structuredClone(fields(`${sessionPath}/players/militia-1`));
   const eligibility = structuredClone(fields(`${sessionPath}/replacementEligibility/militia-1`));
   const draws = entropy.randomInt.mock.calls.length;
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(fields(attackPath).status).toBe('declared');
   expect(mechanics()).toEqual(before);
   expect(fields(`${sessionPath}/players/militia-1`)).toEqual(player);
@@ -643,7 +644,7 @@ it.each([
 it.each([{ frontLineDice: 0, rerollToSurvive: false }, { frontLineDice: 1, rerollToSurvive: true }])(
   'R4 leaves a living Militia character assigned for %j', async options => {
     await militiaDeathFixture(options.frontLineDice, options.rerollToSurvive);
-    await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+    await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
     expect(fields(attackPath)).toMatchObject({ status: 'resolved', calculationReceipt: { boarding: [{ militiaLeaderKilled: false }] } });
     expect(fields(`${sessionPath}/players/militia-1`)).toMatchObject({ replacementRoleId: 'rosal-militia-leader', replacementStatus: null });
     expect(fields(`${sessionPath}/replacementEligibility/militia-1`)).toMatchObject({ eligible: false, revision: 3 });
@@ -656,7 +657,7 @@ it('R1 preserves current Commander and private GM exact receipts after actual au
   const commanderPayload = { sessionId: 's1', requestId: 'review-commander', expectedTurn: 1, expectedRevision: 10,
     choice: { kind: 'commander', targetShipId: 'aegis' } };
   const commanderResult = await commitWolfBoardingSpecialChoice.run(request(commanderPayload));
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(fields(attackPath)).toMatchObject({ status: 'resolved' });
   const before = structuredClone([...testState.documents.values()]);
   const draws = entropy.randomInt.mock.calls.length;
@@ -689,7 +690,7 @@ it('persists the validated P Station sequence marker with the immutable survivor
     targetGroupId: 'fleet-1', threatSiteCode: 'P', threatSourceId: 'arrival-transition-p-1' });
   put('sessions/s1/wolfAttackPreparation/current', preparation);
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   expect(fields(`${attackPath}/audit/wolf-finalized-1`)).toMatchObject({
     pStationSequence: marker,
@@ -706,7 +707,7 @@ it('holds finalization when its P Station sequence marker names another attack n
     groupId: 'fleet-1', chart: 'New Eden', coordinate: 'P-1', stationId: 'P',
     sourceTransitionId: 'transition-p-1', sourceCycle: 1, attackNumber: 2 } });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   expect(fields(attackPath)).toMatchObject({ status: 'declared', currentStep: 'boarding' });
   expect(testState.documents.has(`${attackPath}/audit/wolf-finalized-1`)).toBe(false);
@@ -733,7 +734,7 @@ function admitCommittedMediumAceForProgression() {
     sourceStateBefore: source, sourceStateAfter: { ...source },
     outcome: { damage: 1, targetDestroyed: false, fighterDestroyed: false, aceDied: false, escaped: false },
     rolls: [], committedAt: '2026-10-04T12:00:00.000Z' };
-  const after = initial.map((ship, index) => index === 10 ? { ...ship, target: 'dione', damageTaken: 1 } : ship);
+  const after = initial.map((ship, index) => index === 10 ? { ...ship, target: 'dione' as const, damageTaken: 1 } : ship);
   const emptyRange = (range: string, roster = initial) => ({ range,
     targetSnapshot: roster.map(({ instanceId, target }) => ({ instanceId, target })),
     targetShifts: [], dice: [], assignments: [], unusedHitsByAction: [], damageByInstance: {}, destroyedInstanceIds: [],

@@ -886,3 +886,35 @@ it('offers no exact device purchase retry after a rate-limited refusal (C5)', as
   expect(await within(devices).findByRole('alert')).toHaveTextContent(/too many requests/i);
   expect(within(devices).queryByRole('button', { name: 'Retry same science device purchase' })).not.toBeInTheDocument();
 });
+
+// #523: the command module mints the request id before it sends; on a browser
+// without crypto.randomUUID (an insecure origin) that is an engine TypeError
+// with no transport code, and the panel must show its fallback, not that text.
+const mintFailure = () => { throw new TypeError('crypto.randomUUID is not a function'); };
+
+it('shows the research fallback copy, not the engine text, when an unexpected error without a code fails a choice (#523)', async () => {
+  const user = userEvent.setup();
+  client = createCommandClient(transport, mintFailure);
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  await screen.findByRole('region', { name: 'Endeavour research controls' });
+
+  await user.click(screen.getByRole('button', { name: 'Advance standard research' }));
+
+  expect(await screen.findByText('The research choice could not be confirmed. Refresh and try again.')).toBeVisible();
+  expect(screen.queryByText(/randomUUID/)).not.toBeInTheDocument();
+});
+
+it('shows the science device fallback copy, not the engine text, when an unexpected error without a code fails a build (#523)', async () => {
+  const user = userEvent.setup();
+  client = createCommandClient(transport, mintFailure);
+  mocks.read.mockResolvedValue({ ...workspace, scienceDevices: {
+    ...workspace.scienceDevices, buildCosts: { 'ecm-device': 18, 'wolf-agent-detector': null },
+  } });
+  render(wrap(<EndeavourResearchPanel control={control} />));
+  const devices = await screen.findByRole('region', { name: 'Science device construction controls' });
+
+  await user.click(within(devices).getByRole('button', { name: 'Build ECM Device for 18 materials' }));
+
+  expect(await within(devices).findByRole('alert')).toHaveTextContent('The science device purchase could not be confirmed.');
+  expect(screen.queryByText(/randomUUID/)).not.toBeInTheDocument();
+});

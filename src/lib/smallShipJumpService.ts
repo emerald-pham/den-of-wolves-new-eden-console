@@ -1,6 +1,6 @@
 import { useSessionStore } from '@/store/useSessionStore';
 import type { SmallShipId } from '@/types/game';
-import { callableCommandTransport, type ActionSpec, type CommandTransport, type ReadSpec } from './commandClient';
+import { callableCommandTransport, ClientGuardError, type ActionSpec, type CommandTransport, type ReadSpec } from './commandClient';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -64,7 +64,7 @@ const CAPTAIN_ROLE: Readonly<Record<SmallCraftJumpId, string>> = {
 function requireBaseMode(session: { readonly expansion?: string; readonly capybaraEnabled?: boolean }, id: SmallCraftJumpId): void {
   if (id === 'capybara-small' &&
       (session.expansion === 'capybara' || session.expansion === 'none' || session.capybaraEnabled === false)) {
-    throw new Error('Base small-ship Capybara controls are unavailable in this Capybara mode.');
+    throw new ClientGuardError('This session’s Capybara mode has no small-craft Capybara controls. Ask a facilitator to check the session setup.');
   }
 }
 
@@ -72,7 +72,7 @@ function requireCaptain(id: SmallCraftJumpId) {
   const { session, me } = useSessionStore.getState();
   if (!session || !me || me.role !== 'player' || me.replacementRoleId !== CAPTAIN_ROLE[id] ||
       me.replacementStatus != null || me.activeConsoleRoleId != null) {
-    throw new Error('The current small-craft Captain replacement role is required.');
+    throw new ClientGuardError('Only the current small-craft Captain can use this Jump Drive. Return to Roles to check your station, or ask a facilitator to assign it.');
   }
   requireBaseMode(session, id);
   requireFreshSessionAuthority();
@@ -99,7 +99,7 @@ function requireCraftState(
   const state = session.smallShipStates?.[id];
   if (!state || (requireDocked && !state.hostShipId) || !Number.isSafeInteger(state.dockingRevision) ||
       !Number.isSafeInteger(state.cycle.revision)) {
-    throw new Error('Dock this craft with an active host and refresh its server projection before using the Jump Drive.');
+    throw new ClientGuardError('Dock this craft with an active host and refresh its server projection before using the Jump Drive.');
   }
   return state;
 }
@@ -113,12 +113,12 @@ export function smallShipJumpWorkspaceRead(
   smallShipId: SmallCraftJumpId,
 ): ReadSpec<SmallShipJumpWorkspaceProjection> {
   const { session, me, gmInstance } = useSessionStore.getState();
-  if (!session || !me) throw new Error('Reconnect before loading the small-craft Jump Drive workspace.');
+  if (!session || !me) throw new ClientGuardError('Reconnect before loading the small-craft Jump Drive workspace.');
   requireFreshSessionAuthority();
   requireBaseMode(session, smallShipId);
   let instanceId: string | undefined;
   if (me.role === 'gm') {
-    if (!gmInstance) throw new Error('An active GM instance is required for small-craft movement diagnostics.');
+    if (!gmInstance) throw new ClientGuardError('An active GM instance is required for small-craft movement diagnostics.');
     instanceId = gmInstance.id;
   } else {
     requireCaptain(smallShipId);
@@ -150,7 +150,7 @@ export function smallShipJumpAction(
       (!retryExactRequest && command.expectedCycleRevision !== state?.cycle.revision) ||
       typeof command.expectedOrigin !== 'string' || !/^\d{4}$/.test(command.expectedOrigin) ||
       typeof command.destination !== 'string' || !/^\d{4}$/.test(command.destination)) {
-    throw new Error('The small-craft Jump Drive projection changed. Refresh before departing.');
+    throw new ClientGuardError('The small-craft Jump Drive projection changed. Refresh before departing.');
   }
   const payload = {
     smallShipId: command.smallShipId,
@@ -195,7 +195,7 @@ export async function chargeSmallShipJumpDrive(
       !Array.isArray(command.consoles) || command.consoles.length < 1 || command.consoles.length > 2 ||
       command.consoles.at(-1) !== 'jump-drive' || new Set(command.consoles).size !== command.consoles.length ||
       command.consoles.some((id) => typeof id !== 'string' || id.length === 0)) {
-    throw new Error('The small-craft Jump Drive charge request is malformed.');
+    throw new ClientGuardError('The small-craft Jump Drive charge selection could not be read. Refresh the console, then charge again.');
   }
   const checkpoint = captureSessionAuthority(session.id, me.uid);
   if (retryExactRequest) {
@@ -204,10 +204,10 @@ export async function chargeSmallShipJumpDrive(
       { consoles: [...command.consoles] }, command.requestId, transport,
     );
     if (!isCurrentSessionAuthority(checkpoint)) {
-      throw new Error('Captain authority changed while the charge result was returning. Reconnect and refresh.');
+      throw new ClientGuardError('Captain authority changed while the charge result was returning. Reconnect and refresh.');
     }
     if (actorContextChanged(me)) {
-      throw new Error('Captain authority changed while the charge result was returning. Reconnect and refresh.');
+      throw new ClientGuardError('Captain authority changed while the charge result was returning. Reconnect and refresh.');
     }
     return result;
   }
@@ -216,22 +216,22 @@ export async function chargeSmallShipJumpDrive(
   if (command.expectedCycleRevision !== state.cycle.revision ||
       state.cycle.step !== 4 || state.cycle.turn !== session.currentTurn ||
       !phase || phase.turn !== session.currentTurn || phase.airspace.state !== 'restricted') {
-    throw new Error('Charge Jump Drive only during this craft’s current Team Phase. Refresh before charging.');
+    throw new ClientGuardError('Charge Jump Drive only during this craft’s current Team Phase. Refresh before charging.');
   }
   const expectedConsoles = [...state.cycle.charges, 'jump-drive'];
   if (command.consoles.length !== expectedConsoles.length ||
       command.consoles.some((id, index) => id !== expectedConsoles[index])) {
-    throw new Error('The small-craft reactor charge selection changed. Refresh before charging.');
+    throw new ClientGuardError('The small-craft reactor charge selection changed. Refresh before charging.');
   }
   const result = await runSmallShipMaintenance(
     smallShipId, 'reactor', command.expectedCycleRevision,
     { consoles: [...command.consoles] }, command.requestId, transport,
   );
   if (!isCurrentSessionAuthority(checkpoint)) {
-    throw new Error('Captain authority changed while the charge result was returning. Reconnect and refresh.');
+    throw new ClientGuardError('Captain authority changed while the charge result was returning. Reconnect and refresh.');
   }
   if (actorContextChanged(me)) {
-    throw new Error('Captain authority changed while the charge result was returning. Reconnect and refresh.');
+    throw new ClientGuardError('Captain authority changed while the charge result was returning. Reconnect and refresh.');
   }
   return result;
 }

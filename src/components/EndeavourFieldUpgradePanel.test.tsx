@@ -448,3 +448,36 @@ it('shows normalised copy instead of the server text when a purchase is refused'
   expect(screen.queryByText(/lacks seat/)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Retry exact request' })).not.toBeInTheDocument();
 });
+
+it('shows the purchase fallback copy, not the engine text, when an unexpected error without a code fails a purchase (#523)', async () => {
+  const user = userEvent.setup();
+  // The command module mints the request id before it sends; without crypto.randomUUID that is an engine TypeError.
+  client = createCommandClient(transport, () => { throw new TypeError('crypto.randomUUID is not a function'); });
+  renderPanel();
+  await user.click(await screen.findByLabelText('Shepherd // Reactor // 7 materials'));
+  await user.click(screen.getByRole('button', { name: 'Purchase selected upgrades' }));
+
+  expect(await screen.findByRole('alert'))
+    .toHaveTextContent('The field-upgrade purchase could not be confirmed. Refresh and try again.');
+  expect(screen.queryByText(/randomUUID/)).not.toBeInTheDocument();
+  expect(purchases()).toEqual([]);
+});
+
+it('shows the purchase fallback copy, not the engine text, when the Scientist workspace refresh fails unexpectedly (#523)', async () => {
+  const user = userEvent.setup();
+  mocks.upgrade.mockRejectedValueOnce(uncertain());
+  mocks.upgrade.mockRejectedValueOnce(rejected());
+  mocks.refresh.mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new TypeError("Cannot read properties of undefined (reading 'fieldUpgradeState')"));
+  renderPanel();
+  await user.click(await screen.findByLabelText('Shepherd // Reactor // 7 materials'));
+  await user.click(screen.getByRole('button', { name: 'Purchase selected upgrades' }));
+  await screen.findByText(/earlier request may have completed/i);
+  await user.click(screen.getByRole('button', { name: 'Retry exact request' }));
+  await screen.findByText(/exact request was rejected/i);
+
+  await user.click(screen.getByRole('button', { name: 'Refresh Scientist workspace' }));
+
+  expect(await screen.findByText('The field-upgrade purchase could not be confirmed. Refresh and try again.')).toBeVisible();
+  expect(screen.queryByText(/fieldUpgradeState/)).not.toBeInTheDocument();
+});

@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { Timestamp } from 'firebase-admin/firestore';
 import type { CallableRequest } from 'firebase-functions/v2/https';
-import { enterShuttleTransit, toPublicShuttleTransit, toShuttleTransitChain } from './shuttleTransit';
+import { enterShuttleTransit, toPublicShuttleTransit, toShuttleTransitChain, type ShuttleTransitState } from './shuttleTransit';
 
 type Fields = Record<string, unknown>;
 
@@ -41,6 +41,7 @@ vi.mock('firebase-admin/firestore', () => ({
   FieldValue: { serverTimestamp: () => 'server-time' },
   Timestamp: class MockTimestamp {
     constructor(private readonly value: Date) {}
+    static fromDate(value: Date) { return new MockTimestamp(value); }
     toDate() { return this.value; }
   },
 }));
@@ -66,11 +67,11 @@ function request(data: Fields = command, uid = 'holder') {
   return { data, auth: { uid } } as CallableRequest<Fields>;
 }
 
-function put(path: string, fields: Fields): void {
+function put(path: string, fields: object): void {
   mock.documents.set(path, { ...fields });
 }
 
-function seedTransit(overdueByMs = 10_000): Fields {
+function seedTransit(overdueByMs = 10_000): ShuttleTransitState {
   const departedAt = Date.now() - 60_000 - overdueByMs;
   return enterShuttleTransit({
     transitRequestId: 'transit-1',
@@ -104,14 +105,14 @@ function seedTransit(overdueByMs = 10_000): Fields {
   }).transit;
 }
 
-function seedStoredTransit(overdueByMs = 10_000): Fields {
+function seedStoredTransit(overdueByMs = 10_000): ShuttleTransitState {
   const transit = seedTransit(overdueByMs);
   put('sessions/s1/shuttleDepartures/starlight', toPublicShuttleTransit(transit));
   put('sessions/s1/shuttleTransitChains/starlight', toShuttleTransitChain(transit));
   return transit;
 }
 
-function seedPressStoredTransit(): Fields {
+function seedPressStoredTransit(): ShuttleTransitState {
   const now = Date.now();
   const departure = {
     status: 'requested' as const,
@@ -485,7 +486,7 @@ it.each([
   ['an escaping shuttle holder', { escapeState: { status: 'fled', shipId: 'dione', destructionEventId: 'destroyed-1', revision: 2, fleeRequestId: 'flee-1' } }],
   ['a kicked shuttle holder', { kickedAt: 'kicked' }],
   ['a disconnected shuttle holder', { connected: false }],
-  ['a shuttle holder with stale presence', { lastSeenAt: new Timestamp(new Date(Date.now() - 60_000)) }],
+  ['a shuttle holder with stale presence', { lastSeenAt: Timestamp.fromDate(new Date(Date.now() - 60_000)) }],
 ] as const)('refuses %s before writing', async (_label, change) => {
   Object.assign(mock.documents.get('sessions/s1/players/holder')!, change);
   const writes = mock.set.mock.calls.length + mock.update.mock.calls.length;

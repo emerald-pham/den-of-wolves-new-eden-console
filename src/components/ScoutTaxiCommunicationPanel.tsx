@@ -58,7 +58,7 @@ export default function ScoutTaxiCommunicationPanel({ shuttleId, control }: Prop
     <p className="scout-request__help">{label === 'Starlight' ? 'Within two jumps of AEGIS.' : 'Within three jumps of Quellon.'} Your shuttle must be at its home ship while airspace is open.</p>
     <form className="scout-request__form" onSubmit={event => void submit(event)}>
       <label className="scout-request__field">Courier destination ship<select value={target} disabled={busy} onChange={event => setTarget(event.target.value)}>
-        <option value="">Choose a ship</option>{SHIPS.filter(ship => session?.activeVesselIds?.includes(ship.id) &&
+        <option value="">Choose ship</option>{SHIPS.filter(ship => session?.activeVesselIds?.includes(ship.id) &&
           ship.id !== (shuttleId === 'starlight' ? 'aegis' : 'quellon')).map(ship => <option key={ship.id} value={ship.id}>{ship.name}</option>)}
       </select></label>
       <label className="scout-request__field">Courier note<textarea maxLength={200} value={text} disabled={busy} onChange={event => setText(event.target.value)} /></label>

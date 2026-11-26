@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { mockedTriggerOptions } from './testing/requests';
 import { airspaceClosureEventId } from './airspaceClosureTasks';
 import { AIRSPACE_CLOSURE_RECONCILE_PAGE_SIZE } from './airspaceClosureTaskReconciler';
 
@@ -6,7 +7,7 @@ type Fields = Record<string, unknown>;
 
 const mock = vi.hoisted(() => {
   const documents = new Map<string, Fields>();
-  const queue = { enqueue: vi.fn(async () => undefined) };
+  const queue = { enqueue: vi.fn<(task: unknown, options?: { id?: string }) => Promise<undefined>>(async () => undefined) };
   const ref = (path: string, isCollection = false, query: {
     after?: string;
     limit?: number;
@@ -161,7 +162,7 @@ it('uses deterministic task IDs so repeated scans are idempotent', async () => {
   await expect(reconcileAirspaceClosureTaskPage()).resolves.toMatchObject({ enqueued: 1 });
 
   expect(mock.queue.enqueue).toHaveBeenCalledTimes(2);
-  expect(mock.queue.enqueue.mock.calls.map(([, options]) => (options as { id: string }).id))
+  expect(mock.queue.enqueue.mock.calls.map(([, options]) => options?.id))
     .toEqual([expected.taskId, expected.taskId]);
 });
 
@@ -220,9 +221,7 @@ it('does not advance its page cursor when task enqueue fails', async () => {
 });
 
 it('runs on a bounded serial schedule for pre-deploy and delayed-trigger recovery', () => {
-  expect((reconcileAirspaceClosureTasks as {
-    options: Record<string, unknown>;
-  }).options).toMatchObject({
+  expect(mockedTriggerOptions(reconcileAirspaceClosureTasks)).toMatchObject({
     schedule: 'every 5 minutes',
     maxInstances: 1,
     concurrency: 1,

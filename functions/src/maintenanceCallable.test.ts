@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
+import type { TurnPhase } from './turnZero';
 import { activeVesselIdsForRoles } from './gameSetup';
 
 // Firestore rejects an array directly containing another array. The transaction
@@ -25,6 +26,7 @@ const mock = vi.hoisted(() => ({
   turnStartAnnouncement: undefined as unknown,
   pendingTeamAnnouncements: undefined as unknown,
   turnPhase: undefined as unknown, turnState: undefined as unknown, phase: 'active' as string,
+  singlePlayerDemo: undefined as unknown,
   smallShipStates: {} as Record<string, unknown>,
   turnLimit: 6 as 6 | 7 | 8, pressDispatch: undefined as unknown,
   fleetTicker: undefined as unknown,
@@ -65,10 +67,14 @@ const mock = vi.hoisted(() => ({
   replacementRoleId: undefined as string | undefined,
   escapeState: undefined as unknown,
   activeRoleIds: undefined as readonly string[] | undefined,
-  randomInt: vi.fn(() => 3_100_000_000), randomUUID: vi.fn(() => 'damage-event'),
+  randomInt: vi.fn<(min: number, max?: number) => number>(() => 3_100_000_000), randomUUID: vi.fn(() => 'damage-event'),
 }));
+// The stored documents a race fixture serves to the maintenance transaction.
+type RaceMaintenance = NonNullable<NonNullable<typeof mock.race>['maintenance']>;
+// The stored turn phase a case seeded; the cases that read it back seeded a well-formed one.
+const storedTurnPhase = (): TurnPhase => mock.turnPhase as TurnPhase;
 vi.mock('node:crypto', async (importOriginal) => {
-  const actual = await importOriginal();
+  const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
     randomInt: mock.randomInt,
@@ -532,6 +538,7 @@ beforeEach(() => {
   mock.activeRoleIds = undefined;
   mock.pursuitEmergencyWindow = undefined;
   mock.phase = 'active';
+  mock.singlePlayerDemo = undefined;
   mock.commandReceipts = {};
   mock.retry = false;
   mock.randomInt.mockReset();
@@ -640,6 +647,7 @@ beforeEach(() => {
           }
         : {
           phase: mock.phase,
+          singlePlayerDemo: mock.singlePlayerDemo,
           shipDamage: mock.damage,
           currentTurn: mock.currentTurn,
           turnLimit: mock.turnLimit,
@@ -744,7 +752,7 @@ it('rejects oversized canonical maintenance collections before authority preflig
 });
 
 it('accepts the maintenance form’s explicit do-not-refuel sentinel', async () => {
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
       maintenanceCycles: { aegis: { step: 6, revision: 0, results: {}, charges: [], refuelled: [] } },
@@ -768,7 +776,7 @@ it('accepts the maintenance form’s explicit do-not-refuel sentinel', async () 
 });
 
 it('does not carry Scrap from a shuttle outside the enabled Capybara ledgers', async () => {
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeRoleIds: [...recommendedRoleIds(18)],
       maintenanceCycles: {
@@ -1014,7 +1022,7 @@ it('commits one environmental draw across transaction retry, duplicate request, 
   setEnvironmentalHistoryAuthority();
   mock.navigation = environmentalNavigation('1096');
   mock.randomInt.mockReturnValue(3);
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'], activeRoleIds: ['wing-commander'],
       chartId: 'A', chartSelectionLocked: true, maintenanceCycles: {},
@@ -1062,7 +1070,7 @@ it('creates the stable pod-capacity catastrophe from a riot destruction', async 
     'armoured-hull-ii', 'storage', 'jump-drive', 'reactor',
     'construction-bay', 'shuttle-bay-zeta', 'shuttle-bay-omega',
   ];
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1,
       activeVesselIds: ['aegis'],
@@ -1170,7 +1178,7 @@ it('holds an exhausted Capybara riot draw without maintenance or audit writes', 
     'storage', 'advanced-hydroponics', 'reactor', 'water-production',
     'jump-drive', 'shuttle-bay', 'scrap-refinery',
   ], destroyed: false };
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: ['capybara'],
       maintenanceCycles: { capybara: { step: 4, revision: 4, results: {}, charges: [], refuelled: [] } },
@@ -1204,7 +1212,7 @@ it('holds an exhausted Capybara riot draw without maintenance or audit writes', 
 
 it('resolves Dione production atomically with authoritative resources, charge consumption, replay, and stale CAS', async () => {
   mock.grantShip = 'dione';
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1,
       maintenanceCycles: {
@@ -1312,7 +1320,7 @@ it('binds Fuel Refinery ore to replay identity and rejects non-conserving fuel o
     shipUnrest: { 'refinery-124': 0 }, shipSurvivors: { 'refinery-124': 20_000 },
     shuttleDockings: [], shuttleCargo: {}, shuttleFuelled: {}, unrestAlerts: {}, populationAlerts: {},
   } as Record<string, unknown>);
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: session(Number.MAX_SAFE_INTEGER - 5),
     receipts: {}, undo: {}, events: {}, damageDraws: {},
   };
@@ -1345,7 +1353,7 @@ it('binds Fuel Refinery ore to replay identity and rejects non-conserving fuel o
 
 it('resolves Capybara production with optional Scrap exactly once across replay and stale CAS', async () => {
   mock.grantShip = 'capybara';
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: ['aegis', 'dione', 'capybara'],
       maintenanceCycles: {
@@ -1384,7 +1392,7 @@ it('resolves Capybara production with optional Scrap exactly once across replay 
 
 it('spends the server-selected Capybara replacement rations at the 15,000 threshold', async () => {
   mock.grantShip = 'capybara';
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: ['aegis', 'dione', 'capybara'],
       maintenanceCycles: {
@@ -1413,7 +1421,7 @@ it('spends the server-selected Capybara replacement rations at the 15,000 thresh
 
 it('rejects off-track Capybara population before spending rations or advancing maintenance', async () => {
   mock.grantShip = 'capybara';
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: ['aegis', 'dione', 'capybara'],
       maintenanceCycles: {
@@ -1443,7 +1451,7 @@ it('rejects off-track Capybara population before spending rations or advancing m
 
 it('resolves Capybara Scrap Refinery choices through the callable receipt and CAS boundary', async () => {
   mock.grantShip = 'capybara';
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: ['aegis', 'dione', 'capybara'],
       maintenanceCycles: {
@@ -1497,7 +1505,7 @@ it('resolves Capybara Scrap Refinery choices through the callable receipt and CA
 
 it('resolves the Capybara single-bay shuttle choice through atomic replay and stale CAS', async () => {
   mock.grantShip = 'capybara';
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: ['aegis', 'dione', 'capybara'],
       activeRoleIds: ['capybara-captain', 'capybara-recycler'],
@@ -1555,7 +1563,7 @@ it.each([
   engineerRoleId,
 ) => {
   mock.grantShip = shipId;
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: [shipId],
       activeRoleIds: [engineerRoleId],
@@ -1634,7 +1642,7 @@ it.each([
       water: resource === 'water' ? Number.MAX_SAFE_INTEGER : 4,
       materials: 0, securityTeams: 2, scrap: variant.productionScrap ? 2 : 0,
     };
-    const maintenance = {
+    const maintenance: RaceMaintenance = {
       session: {
         phase: 'active', currentTurn: 1, activeVesselIds: ['aegis', 'dione', 'capybara'],
         maintenanceCycles: {
@@ -1662,7 +1670,7 @@ it.each([
 
 it('denies Capybara production when the console is uncharged or damaged without writing', async () => {
   mock.grantShip = 'capybara';
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: ['aegis', 'dione', 'capybara'],
       maintenanceCycles: { capybara: { step: 6, revision: 0, results: {}, charges: [], refuelled: [] } },
@@ -1755,7 +1763,7 @@ it('commits maintenance resources, charges, fuel, and damage once across duplica
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-09-09T16:10:00.000Z'));
   mock.randomInt.mockImplementation((_min: number, max?: number) => max === 7 ? 1 : 0);
-  const maintenance = {
+  const maintenance: RaceMaintenance = {
     session: {
       phase: 'active', currentTurn: 1, activeVesselIds: ['aegis'],
       activeRoleIds: ['wing-commander'], maintenanceCycles: {},
@@ -3325,6 +3333,44 @@ it('does not reopen normal airspace after the coordination window has ended', as
   expect(mock.set).not.toHaveBeenCalled();
 });
 
+it('settles a single-player demo whose Cycle 1 window lapsed while its device slept', async () => {
+  // A demo never reaches phase 'active', so no airspace-closure task covers its
+  // deadline. Rejecting this call left the demo client retrying it every 5 s.
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:40:00.000Z'));
+  mock.phase = 'lobby';
+  mock.singlePlayerDemo = { status: 'active', finalCycle: 1 };
+  mock.currentTurn = 1;
+  mock.turnPhase = {
+    turn: 1,
+    teamPhaseEndsAt: '2026-09-06T12:10:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:30:00.000Z',
+    airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
+  };
+
+  await expect(beginOpenAirspacePhase.run(request({
+    sessionId: 's1', expectedTurn: 1,
+  }))).resolves.toMatchObject({
+    turnPhase: {
+      turn: 1,
+      teamPhaseEndsAt: '2026-09-06T12:10:00.000Z',
+      openAirspaceEndsAt: '2026-09-06T12:30:00.000Z',
+      airspace: { state: 'lifted' },
+    },
+  });
+  // The lift announces like an ordinary session's. Suppressing AIRSPACE OPEN here
+  // could not hold: the next presence heartbeat's ATC baseline publishes the
+  // entry for the authoritative 'lifted' state anyway.
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    turnPhase: expect.objectContaining({
+      airspace: expect.objectContaining({ state: 'lifted', tickerActive: true }),
+    }),
+    fleetTicker: expect.objectContaining({
+      current: expect.objectContaining({ sourceId: 'airspace:1:lifted', text: 'AIRSPACE CONTROL // AIRSPACE OPEN' }),
+    }),
+  }));
+});
+
 it('keeps an overrunning Wolf attack locked through Team Phase while automatic resolution continues', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-09-06T12:05:00.000Z'));
@@ -3667,8 +3713,8 @@ it('keeps the persisted turn entity aligned with a phase boundary and timer upda
   }));
 
   mock.turnPhase = {
-    ...mock.turnPhase,
-    airspace: { ...mock.turnPhase.airspace, state: 'lifted' as const },
+    ...storedTurnPhase(),
+    airspace: { ...storedTurnPhase().airspace, state: 'lifted' as const },
   };
   mock.turnState = {
     ...mock.turnState as Record<string, unknown>,
@@ -3732,7 +3778,7 @@ it('lets only the active GM pause and resume a live turn clock with an audit eve
     sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, paused: true,
   }))).resolves.toEqual({
     turnPhase: {
-      ...mock.turnPhase,
+      ...storedTurnPhase(),
       timerPause: {
         window: 'restricted', remainingMs: 180_000,
         pausedAt: '2026-09-06T12:02:00.000Z',
@@ -3806,7 +3852,7 @@ it('keeps an unresolved Wolf attack restricted by rejecting unreasoned emergency
     await expect(setEmergencyTimerPaused.run(clockRequest({
       sessionId: 's1', instanceId: 'bridge', expectedTurn: 2, paused,
     }))).rejects.toMatchObject({ code: 'invalid-argument' });
-    expect(mock.turnPhase.airspace.state).toBe('restricted');
+    expect(storedTurnPhase().airspace.state).toBe('restricted');
     expect(mock.update).not.toHaveBeenCalled();
     expect(mock.set).not.toHaveBeenCalled();
   }
@@ -3930,7 +3976,7 @@ it('does not let the Press exception lift an unresolved Wolf attack after the Te
   }));
 
   mock.turnPhase = {
-    ...mock.turnPhase,
+    ...storedTurnPhase(),
     airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
   };
   mock.wolfAttackState = {
@@ -4084,25 +4130,25 @@ it('records and rolls back successive steps while restoring spent supplies', asy
   const preExistingEvent = structuredClone(records['sessions/s1/events/pre-existing']);
   expect(damageAfterRiot).toMatchObject({ damagedSystemIds: ['storage', 'fighter-bay-alpha'], destroyed: false });
   expect(riotEvent).toBeDefined();
-  records['sessions/s1'].turnPhase = { turn: 1, teamPhaseEndsAt: '2026-09-09T16:00:00.000Z', openAirspaceEndsAt: '2026-09-09T16:40:00.000Z', airspace: { state: 'lifted', tickerActive: true, pressAccess: false } };
+  records['sessions/s1']!.turnPhase = { turn: 1, teamPhaseEndsAt: '2026-09-09T16:00:00.000Z', openAirspaceEndsAt: '2026-09-09T16:40:00.000Z', airspace: { state: 'lifted', tickerActive: true, pressAccess: false } };
   mock.update.mockClear();
   mock.set.mockClear();
   await expect(rollbackMaintenance.run(request({ sessionId: 's1', shipId: 'aegis', instanceId: 'bridge', requestId: 'rollback-coordination', expectedRevision: 5 })))
     .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/team phase/i) });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
-  records['sessions/s1'].turnPhase = { turn: 1, teamPhaseEndsAt: '2026-09-09T16:20:00.000Z', openAirspaceEndsAt: '2026-09-09T16:40:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } };
+  records['sessions/s1']!.turnPhase = { turn: 1, teamPhaseEndsAt: '2026-09-09T16:20:00.000Z', openAirspaceEndsAt: '2026-09-09T16:40:00.000Z', airspace: { state: 'restricted', tickerActive: true, pressAccess: false } };
 
   const undoPath = 'sessions/s1/maintenanceUndo/aegis';
-  const rollbackRaceMaintenance = {
-    session: records['sessions/s1'],
+  const rollbackRaceMaintenance: RaceMaintenance = {
+    session: records['sessions/s1']!,
     receipts: {},
     rollbackReceipts: {},
     undo: { [undoPath]: records[undoPath] ?? { turn: 1, entries: [] } },
     events: Object.fromEntries(Object.entries(records).filter(([path]) => path.includes('/events/'))),
     damageDraws: {},
   };
-  const undoBeforeRace = structuredClone(rollbackRaceMaintenance.undo[undoPath]);
+  const undoBeforeRace = structuredClone(rollbackRaceMaintenance.undo[undoPath]!);
   const eventCountBeforeRace = Object.keys(rollbackRaceMaintenance.events).length;
   let rollbackRaceRelease!: () => void;
   const rollbackRaceReady = new Promise<void>((resolve) => { rollbackRaceRelease = resolve; });
@@ -4145,7 +4191,7 @@ it('records and rolls back successive steps while restoring spent supplies', asy
   expect(raceSetPaths.filter(path => path.includes('/events/'))).toHaveLength(1);
   expect(Object.keys(rollbackRaceMaintenance.events)).toHaveLength(eventCountBeforeRace + 1);
   const undoEntriesBeforeRace = Array.isArray(undoBeforeRace.entries) ? undoBeforeRace.entries.length : 0;
-  expect((rollbackRaceMaintenance.undo[undoPath].entries as unknown[])).toHaveLength(undoEntriesBeforeRace - 1);
+  expect((rollbackRaceMaintenance.undo[undoPath]!.entries as unknown[])).toHaveLength(undoEntriesBeforeRace - 1);
   expect(records['sessions/s1']).toMatchObject({
     shipDamage: { aegis: damageAfterRiot },
     shipSurvivors: { aegis: survivorsAfterRiot },
@@ -4165,7 +4211,7 @@ it('records and rolls back successive steps while restoring spent supplies', asy
   const eventCountAfterRollback = Object.keys(records).filter(path => path.includes('/events/')).length;
   const staleRaceRequestId = String(staleRaceRollback.requestId);
   const staleRaceReceiptPath = `sessions/s1/maintenanceRollbackRequests/${staleRaceRequestId}`;
-  expect(rollbackRaceMaintenance.rollbackReceipts[staleRaceReceiptPath]).toMatchObject({ reply: staleRaceRollback });
+  expect(rollbackRaceMaintenance.rollbackReceipts![staleRaceReceiptPath]).toMatchObject({ reply: staleRaceRollback });
   mock.update.mockClear();
   mock.set.mockClear();
   await expect(rollbackMaintenance.run(request({ sessionId: 's1', shipId: 'aegis', instanceId: 'bridge', requestId: staleRaceRequestId, expectedRevision: 5 })))

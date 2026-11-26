@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 import { Timestamp } from 'firebase-admin/firestore';
 
 const mock = vi.hoisted(() => ({
@@ -26,7 +26,7 @@ const mock = vi.hoisted(() => ({
   supportViews: [] as Array<{ id: string; fields: Record<string, unknown> }>,
   shuttleDockings: [] as Array<{ shuttleId: string; shipId: string; dockedAt: string }>,
   shuttleMovements: {} as Record<string, Record<string, unknown>>,
-  pdfEscortWingState: undefined as Record<string, unknown> | undefined,
+  pdfEscortWingState: undefined as object | undefined,
   capybaraAdmitted: false,
   expansionCapybara: false,
   navigationState: {} as Record<string, unknown>,
@@ -138,33 +138,31 @@ const defaultOpportunity = {
   sourceCycle: 2,
 };
 
-function snapshot(fields: Record<string, unknown>, path: string, exists = true) {
+function snapshot(fields: object, path: string, exists = true) {
+  const values: Record<string, unknown> = { ...fields };
   return {
     exists,
     id: path.split('/').at(-1),
     ref: { path },
     data: () => fields,
-    get: (field: string) => fields[field],
+    get: (field: string) => values[field],
   };
 }
 
 function request(data: Record<string, unknown>, uid = 'gm1') {
-  return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+  return callableRequest(data, uid);
 }
 
 describe('away-mission lifecycle callable export', () => {
   it('rejects unauthenticated lifecycle commands at the production endpoint', async () => {
-    await expect(commitAwayMissionLifecycleCommand.run({
-      data: {
+    await expect(commitAwayMissionLifecycleCommand.run(callableRequest({
         sessionId: 's1',
         missionId: 'mission-1',
         requestId: 'unauthenticated-lifecycle',
         expectedRevision: 0,
         type: 'requestExtraCards',
         count: 1,
-      },
-      auth: null,
-    } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({ code: 'unauthenticated' });
+      }))).rejects.toMatchObject({ code: 'unauthenticated' });
   });
 });
 

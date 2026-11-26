@@ -16,14 +16,14 @@ describe('casting-only released callable transport consumer', () => {
     expect(callable.__endpoint.region).toEqual(['us-central1']);
     expect(callable.__endpoint.maxInstances).toBe(10);
     // The SDK consumes enforcement in its HTTP closure, not endpoint metadata.
-    expect(sdk.onCall.mock.calls[0][0].enforceAppCheck).toBe(true);
+    expect(sdk.onCall.mock.calls[0]![0].enforceAppCheck).toBe(true);
   });
   it('records safe denial metadata and retains exact error identity', async () => {
     const error = new HttpsError('permission-denied', 'PRIVATE ERROR', { details: 'PRIVATE DOSSIER' });
     const callable = castingCallableTransport(async () => { throw error; });
     await expect(callable.run({ auth: { uid: 'secret-actor' }, data: { payload: { sessionId: 'secret-session', attempt: 'secret-attempt', answers: 'PRIVATE ANSWERS' } }, rawRequest: { headers: { authorization: 'Bearer SECRET TOKEN' } } } as unknown as CallableRequest)).rejects.toBe(error);
     expect(telemetry.warn).toHaveBeenCalledOnce();
-    const record = telemetry.warn.mock.calls[0][1];
+    const record = telemetry.warn.mock.calls[0]![1];
     expect(record).toMatchObject({ callableName: 'castingCompanionCommand', code: 'permission-denied', category: 'authorization' });
     expect(record.actorHash).toMatch(/^[a-f0-9]{64}$/);
     expect(record.sessionHash).toMatch(/^[a-f0-9]{64}$/);

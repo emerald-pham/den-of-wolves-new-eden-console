@@ -11,6 +11,7 @@ import {
   type EndeavourFieldUpgradeStaleReply,
   type EndeavourFieldUpgradeTarget,
 } from '@/lib/endeavourFieldUpgradeService';
+import { caughtErrorMessage, sendCommand } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import EndeavourFieldUpgradeChoices from './EndeavourFieldUpgradeChoices';
 import { hasFreshSessionAuthority } from '@/lib/sessionMutationAuthority';
@@ -78,10 +79,6 @@ function hasLiveCoordinationWindow(
 
 const FALLBACK_ERROR = 'The field-upgrade purchase could not be confirmed. Refresh and try again.';
 
-/** Client-authored guard copy from a spec builder that refused to send, or a failed parent refresh. */
-function guardMessage(guard: unknown): string {
-  return guard instanceof Error && guard.message ? guard.message : FALLBACK_ERROR;
-}
 
 /** Failures that leave the purchase outcome uncertain; anything else is a definitive rejection. */
 const UNCERTAIN_CODES: ReadonlySet<string> = new Set(['deadline-exceeded', 'internal', 'unknown', 'unavailable']);
@@ -308,9 +305,9 @@ export default function EndeavourFieldUpgradePanel({
       spec = endeavourFieldUpgradeAction(attempt);
     } catch (guard) {
       if (!isCurrentScientistAuthority(authorityScope!)) return;
-      if (mode === 'uncertain-retry') rejectExactRetry(guardMessage(guard));
+      if (mode === 'uncertain-retry') rejectExactRetry(caughtErrorMessage(guard, FALLBACK_ERROR));
       else {
-        setFeedback({ identityKey: currentIdentityKey, notice: '', error: guardMessage(guard) });
+        setFeedback({ identityKey: currentIdentityKey, notice: '', error: caughtErrorMessage(guard, FALLBACK_ERROR) });
         void Promise.resolve(onRefresh?.()).catch(() => undefined);
       }
       return;
@@ -318,7 +315,13 @@ export default function EndeavourFieldUpgradePanel({
     setBusy(true);
     setFeedback({ identityKey: currentIdentityKey, notice: '', error: '' });
     try {
-      const outcome = await commands.send(spec);
+      const outcome = await sendCommand(commands, spec, FALLBACK_ERROR);
+      if (outcome.kind === 'unsent') {
+        if (isCurrentScientistAuthority(authorityScope!)) {
+          setFeedback({ identityKey: currentIdentityKey, notice: '', error: outcome.message });
+        }
+        return;
+      }
       if (outcome.kind === 'dropped' || !isCurrentScientistAuthority(authorityScope!)) return;
       if (outcome.kind === 'error') {
         if (UNCERTAIN_CODES.has(outcome.error.code)) {
@@ -412,7 +415,7 @@ export default function EndeavourFieldUpgradePanel({
             }
           }).catch((cause: unknown) => {
             if (isCurrentScientistAuthority(authorityScope!)) {
-              setFeedback({ identityKey: currentIdentityKey, notice: '', error: guardMessage(cause) });
+              setFeedback({ identityKey: currentIdentityKey, notice: '', error: caughtErrorMessage(cause, FALLBACK_ERROR) });
             }
           }).finally(() => setBusy(false));
         }}>

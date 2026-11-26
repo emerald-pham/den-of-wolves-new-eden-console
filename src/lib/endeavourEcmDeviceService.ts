@@ -1,4 +1,5 @@
 import type { ActionSpec, CommandRequest, ReadSpec } from './commandClient';
+import { ClientGuardError } from './clientGuardError';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -137,7 +138,7 @@ function currentScientistAuthority() {
       !session.activeRoleIds?.includes('shepherd-scientist') ||
       control?.shuttleId !== 'endeavour' || control.ownerRoleId !== 'shepherd-scientist' ||
       control.holderUid !== me.uid || !Number.isSafeInteger(control.revision) || control.revision < 0) {
-    throw new Error('Reconnect as the current Shepherd Scientist holding Endeavour.');
+    throw new ClientGuardError('Reconnect as the current Shepherd Scientist holding Endeavour.');
   }
   return { session, me, control };
 }
@@ -175,7 +176,7 @@ export function createEndeavourEcmDeviceAttempt(
       workspace.controlRevision !== control.revision || !workspace.researchComplete ||
       workspace.device.status !== 'ready' || workspace.pursuit.groupId !== me.fleetGroupId ||
       workspace.device.revision !== 0) {
-    throw new Error('Endeavour ECM Device state changed. Refresh before use.');
+    throw new ClientGuardError('Endeavour ECM Device state changed. Refresh before use.');
   }
   return Object.freeze({
     sessionId: session.id,
@@ -190,7 +191,7 @@ function assertWellFormedAttempt(attempt: EndeavourEcmDeviceAttempt, sessionId: 
       !isCounter(attempt.expectedControlRevision) || !isCounter(attempt.expectedDeviceRevision) ||
       attempt.expectedDeviceRevision !== 0 ||
       !isCounter(attempt.expectedCycle) || attempt.expectedCycle < 1) {
-    throw new Error('Endeavour ECM Device state changed. Refresh before use.');
+    throw new ClientGuardError('Endeavour ECM Device state changed. Refresh before use.');
   }
 }
 
@@ -216,7 +217,7 @@ export function endeavourEcmDeviceAction(attempt: EndeavourEcmDeviceAttempt): Ac
   assertWellFormedAttempt(attempt, session.id);
   if (attempt.expectedCycle !== session.currentTurn ||
       attempt.expectedControlRevision !== control.revision) {
-    throw new Error('Endeavour ECM Device state changed. Refresh before use.');
+    throw new ClientGuardError('Endeavour ECM Device state changed. Refresh before use.');
   }
   return activationSpec(attempt, me.uid);
 }

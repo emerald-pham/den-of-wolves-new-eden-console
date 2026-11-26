@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 type Fields = Record<string, unknown>;
 const mock = vi.hoisted(() => {
@@ -43,6 +43,7 @@ vi.mock('firebase-admin/firestore', () => ({
   FieldValue: { serverTimestamp: () => 'server-time' },
   Timestamp: class MockTimestamp {
     constructor(private readonly value: Date) {}
+    static fromDate(value: Date) { return new MockTimestamp(value); }
     toDate() { return this.value; }
   },
 }));
@@ -63,7 +64,7 @@ const command = {
   expectedRepairRevision: 0, expectedCycle: 3, expectedHostShipId: 'shepherd',
   systemIds: ['reactor', 'storage'],
 };
-const request = (data: Fields, uid = 'holder') => ({ data, auth: { uid } }) as CallableRequest<Fields>;
+const request = (data: Fields, uid = 'holder') => callableRequest(data, uid);
 const put = (path: string, fields: Fields) => mock.documents.set(path, { ...fields });
 const baseSession = () => ({
   phase: 'active', currentTurn: 3,
@@ -344,7 +345,7 @@ it.each([
   ['an escaping holder', { escapeState: fled }],
   ['a kicked holder', { kickedAt: 'kicked' }],
   ['a disconnected holder', { connected: false }],
-  ['a holder with stale presence', { lastSeenAt: new Timestamp(new Date(Date.now() - 60_000)) }],
+  ['a holder with stale presence', { lastSeenAt: Timestamp.fromDate(new Date(Date.now() - 60_000)) }],
   ['an observer holding the Ally', { role: 'observer' }],
 ] as const)('refuses %s before writing', async (_label, change) => {
   Object.assign(mock.documents.get('sessions/s1/players/holder')!, change);
@@ -354,7 +355,7 @@ it.each([
 });
 
 it('refuses an unsigned caller before reading the session', async () => {
-  await expect(repairConsolesFromAlly.run({ data: command } as CallableRequest<Fields>))
+  await expect(repairConsolesFromAlly.run(callableRequest(command)))
     .rejects.toMatchObject({ code: 'unauthenticated', message: 'Sign in before repairing consoles.' });
   expect(mock.db.runTransaction).not.toHaveBeenCalled();
 });

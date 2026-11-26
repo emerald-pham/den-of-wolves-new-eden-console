@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 const cryptoMock = vi.hoisted(() => ({ randomInt: vi.fn() }));
 vi.mock('node:crypto', async (importOriginal) => ({
@@ -41,13 +41,13 @@ const mock = vi.hoisted(() => {
   const update = vi.fn((target: { path: string }, fields: Fields) => {
     documents.set(target.path, { ...(documents.get(target.path) ?? {}), ...fields });
   });
-  const set = vi.fn((target: { path: string }, fields: Fields) => {
+  const set = vi.fn<(target: { path: string }, fields: Fields, ...options: unknown[]) => void>((target, fields) => {
     documents.set(target.path, { ...fields });
   });
   const rateLimitSet = vi.fn();
   const remove = vi.fn((target: { path: string }) => documents.delete(target.path));
   const runTransaction = vi.fn(async (callback: (tx: unknown) => unknown) =>
-    callback({ get, update, set: (target: { path: string }, ...args: unknown[]) =>
+    callback({ get, update, set: (target: { path: string }, ...args: [Fields, ...unknown[]]) =>
       target.path.includes('/serverState/callableRateLimit-')
         ? rateLimitSet(target, ...args) : set(target, ...args), delete: remove }));
   return { documents, get, update, set, rateLimitSet, remove, runTransaction, db: { doc: ref, collection, runTransaction } };
@@ -113,7 +113,7 @@ const activeRoleIds = [
 ] as const;
 
 function request(data: Record<string, unknown> = baseData, uid = 'u1') {
-  return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+  return callableRequest(data, uid);
 }
 
 function put(path: string, fields: Fields): void {
@@ -260,7 +260,7 @@ function finalizedCommanderCycleAttack(cycle: number): { state: Fields; audit: F
     parentAttackId, parentAttackNumber: 3, parentTurn: cycle - 1,
     requestId: `commander-dial-cycle-${cycle}`,
   };
-  const receipt = {
+  const receipt: Fields = {
     ...(prior.calculationReceipt as Fields), requestId,
     phase: { ...(prior.calculationReceipt as Fields).phase as Fields, turn: cycle },
   };
@@ -395,11 +395,11 @@ it('atomically locks airspace, snapshots parked craft, records a hidden stage re
     status: 'committed', type: 'wolf-attack-declaration', turn: 1,
     currentStep: 'targeting', airspaceLocked: true, parkedCraftCount: expect.any(Number),
   }));
-  expect(mock.documents.get('sessions/s1').turnPhase).toMatchObject({ airspace: { state: 'restricted' } });
+  expect(mock.documents.get('sessions/s1')!.turnPhase).toMatchObject({ airspace: { state: 'restricted' } });
   expect(mock.documents.get('sessions/s1/wolfAttackWindow/current')).toMatchObject({
     status: 'resolved', turn: 1, revision: 2,
   });
-  const state = mock.documents.get('sessions/s1/wolfAttackState/current');
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(state).toMatchObject({
     type: 'wolf-attack-state', status: 'declared', currentStep: 'targeting',
     preparationRevision: 1, airspaceLocked: true,
@@ -421,7 +421,7 @@ it('atomically locks airspace, snapshots parked craft, records a hidden stage re
   expect(state.parkedCraftIds).toEqual(expect.arrayContaining([
     'snn-press-shuttle', 'starlight', 'philia', 'hummingbird', 'endeavour', 'chacau',
   ]));
-  expect(state.battleTableCraftActions.map((action: { craftId: string }) => action.craftId))
+  expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
     .not.toEqual(expect.arrayContaining([
       'snn-press-shuttle', 'starlight', 'philia', 'hummingbird', 'endeavour',
     ]));
@@ -487,7 +487,7 @@ it('consumes only the finalized prior attack survivors once and preserves its im
     ...baseData, requestId: 'wolf-declare-second', expectedRevision: 2,
   }))).resolves.toEqual(second);
   expect(mock.set.mock.calls.length + mock.update.mock.calls.length).toBe(writes);
-  expect(mock.documents.get('sessions/s1/wolfAttackState/current').carryover)
+  expect(mock.documents.get('sessions/s1/wolfAttackState/current')!.carryover)
     .toMatchObject({ sourceInstanceIds: ['0:wolf-fighter-wing', '1:wolf-fighter-wing'] });
 });
 
@@ -528,7 +528,7 @@ describe('uncollected attack Scrap pickups', () => {
       attackScrapPickups: { aegis: [{ attackId: 'wolf-attack-older', turn: 1, destroyed: false }] } }))
       .resolves.toMatchObject({ status: 'committed', turn: 2 });
 
-    expect(mock.documents.get('sessions/s1').attackScrapPickups).toEqual({
+    expect(mock.documents.get('sessions/s1')!.attackScrapPickups).toEqual({
       aegis: [{ attackId: 'wolf-attack-older', turn: 1, destroyed: false },
         { attackId: 'wolf-attack-prior', turn: 1, destroyed: false }],
       quellon: [{ attackId: 'wolf-attack-prior', turn: 1, destroyed: true }],
@@ -549,7 +549,7 @@ describe('uncollected attack Scrap pickups', () => {
     await expect(declareSecond({ ...capybaraFleet, attackScrapPickups: { aegis: 'lost' } }))
       .rejects.toMatchObject({ code: 'failed-precondition' });
     expect(mock.documents.has(archive)).toBe(false);
-    expect(mock.documents.get('sessions/s1').attackScrapPickups).toEqual({ aegis: 'lost' });
+    expect(mock.documents.get('sessions/s1')!.attackScrapPickups).toEqual({ aegis: 'lost' });
   });
 });
 
@@ -646,7 +646,7 @@ it('declares a fourth same-cycle P Station attack from the immutable survivor ro
     rangeReceipts: ranges,
     pStationSequence: sequence,
   };
-  const audit = {
+  const audit: Fields = {
     type: 'wolf-attack-finalization', turn: 1, revision: 9, actorUid: 'server',
     attackId: prior.attackId, requestId: receipt.requestId, receipt,
     attackNumber: 3, previousAttackId: prior.previousAttackId, carryover,
@@ -1882,7 +1882,7 @@ it('resets only per-attack Maliades action records across declarations while pre
   await expect(launchDioneMaliades.run(request({
     sessionId: 's1', requestId: 'lifecycle-launch-1', expectedTurn: 1, expectedRevision: 1,
   }))).resolves.toMatchObject({ status: 'committed', maliadesRevision: 2 });
-  const launchedState = parseMaliadesState(mock.documents.get('sessions/s1').maliadesState);
+  const launchedState = parseMaliadesState(mock.documents.get('sessions/s1')!.maliadesState);
   expect(launchedState).not.toBeNull();
   const priorMedium = resolveMaliadesStateMedium(launchedState!, {
     expectedRevision: 2, attackId: 'wolf-attack-wolf-declare-1', attackCycle: 1,
@@ -1894,7 +1894,7 @@ it('resets only per-attack Maliades action records across declarations while pre
   });
   // Seed a valid state-domain result because no production lifecycle currently reaches range actions.
   patchSession({ maliadesState: priorShort.state });
-  const firstState = mock.documents.get('sessions/s1').maliadesState as Fields;
+  const firstState = mock.documents.get('sessions/s1')!.maliadesState as Fields;
   expect(firstState).toMatchObject({
     attackId: 'wolf-attack-wolf-declare-1', launched: true, damage: 1,
     medium: { attack: { targetId: 'wolf-cruiser', die: 1, hit: false, selfDamage: 1 } },
@@ -1921,7 +1921,7 @@ it('resets only per-attack Maliades action records across declarations while pre
   await expect(declareWolfAttack.run(request({
     ...baseData, requestId: 'wolf-declare-2', expectedRevision: 2,
   }))).resolves.toMatchObject({ status: 'committed', turn: 2 });
-  expect(mock.documents.get('sessions/s1').maliadesState).toMatchObject({
+  expect(mock.documents.get('sessions/s1')!.maliadesState).toMatchObject({
     attackId: 'wolf-attack-wolf-declare-2', attackCycle: 2, launched: false,
     damage: firstState.damage, medium: null, short: null,
   });
@@ -1942,7 +1942,7 @@ it('resets only per-attack Maliades action records across declarations while pre
     assignedRoleId: 'dione-engineer', seatId: 'dione-engineer', activeConsoleRoleId: 'dione-engineer',
   });
   const secondWolfState = mock.documents.get('sessions/s1/wolfAttackState/current') as Fields;
-  const secondDeclarationState = mock.documents.get('sessions/s1').maliadesState as Fields;
+  const secondDeclarationState = mock.documents.get('sessions/s1')!.maliadesState as Fields;
   expect(secondDeclarationState).toMatchObject({
     attackId: 'wolf-attack-wolf-declare-2', attackCycle: 2, launched: false,
     damage: firstState.damage, medium: null, short: null,
@@ -1954,7 +1954,7 @@ it('resets only per-attack Maliades action records across declarations while pre
     sessionId: 's1', requestId: 'lifecycle-launch-2', expectedTurn: 2,
     expectedRevision: secondWolfState.revision as number,
   }))).resolves.toMatchObject({ status: 'committed', maliadesRevision: 6 });
-  expect(mock.documents.get('sessions/s1').maliadesState).toMatchObject({
+  expect(mock.documents.get('sessions/s1')!.maliadesState).toMatchObject({
     attackId: 'wolf-attack-wolf-declare-2', launched: true, damage: firstState.damage,
     medium: null, short: null,
   });
@@ -2135,7 +2135,7 @@ it('retains each authoritative shuttle host until normal movement reopens', asyn
 
   await declareWolfAttack.run(request({ ...baseData, requestId: 'retain-live-hosts' }));
 
-  expect(mock.documents.get('sessions/s1').shuttleDockings).toEqual(dockings);
+  expect(mock.documents.get('sessions/s1')!.shuttleDockings).toEqual(dockings);
   expect(mock.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
     parkingReleaseCondition: 'normal-movement-reopened',
     parkedShuttleDockings: expect.arrayContaining([
@@ -2151,10 +2151,10 @@ it('atomically parks an in-flight shuttle at the nearest legal host and clears t
 
   await declareWolfAttack.run(request({ ...baseData, requestId: 'park-transit' }));
 
-  expect(mock.documents.get('sessions/s1').shuttleDockings).toEqual(expect.arrayContaining([
+  expect(mock.documents.get('sessions/s1')!.shuttleDockings).toEqual(expect.arrayContaining([
     expect.objectContaining({ shuttleId: 'starlight', shipId: 'aegis' }),
   ]));
-  expect(mock.documents.get('sessions/s1').shuttleVisitLog).toEqual(expect.arrayContaining([
+  expect(mock.documents.get('sessions/s1')!.shuttleVisitLog).toEqual(expect.arrayContaining([
     expect.objectContaining({
       id: 'wolf-attack-park-transit-starlight-docking',
       shuttleId: 'starlight', shipId: 'aegis', action: 'docked',
@@ -2183,7 +2183,7 @@ it('rejects an orphan private transit chain before parking or locking airspace',
   await expect(declareWolfAttack.run(request({ ...baseData, requestId: 'orphan-chain' })))
     .rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.documents.has('sessions/s1/wolfAttackState/current')).toBe(false);
-  expect(mock.documents.get('sessions/s1').turnPhase).toMatchObject({
+  expect(mock.documents.get('sessions/s1')!.turnPhase).toMatchObject({
     airspace: { state: 'lifted' },
   });
   expect(mock.update).not.toHaveBeenCalled();
@@ -2292,7 +2292,7 @@ it('uses only committed private pursuit authority and rejects malformed or chang
     return callback({
       get: mock.get,
       update: mock.update,
-      set: (target: { path: string }, ...args: unknown[]) => target.path.includes('/serverState/callableRateLimit-')
+      set: (target: { path: string }, ...args: [Fields, ...unknown[]]) => target.path.includes('/serverState/callableRateLimit-')
         ? mock.rateLimitSet(target, ...args) : mock.set(target, ...args),
       delete: mock.remove,
     });
@@ -2337,9 +2337,7 @@ it('lets the assigned Commander commit ten plus the selected group pursuit once 
   expect(mock.documents.get('sessions/s1/wolfAttackWindow/current')).toMatchObject({
     status: 'due', turn: 4, targetGroupId: 'fleet-2', threatSiteCode: 'commander',
   });
-  await expect(commitWolfCommanderAttackDial.run({
-    data: { ...payload, requestId: 'commander-dial-cycle-4-second' }, auth: { uid: 'wolfcmd' },
-  } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(commitWolfCommanderAttackDial.run(callableRequest({ ...payload, requestId: 'commander-dial-cycle-4-second' }, 'wolfcmd'))).rejects.toMatchObject({ code: 'failed-precondition' });
   await expect(commitWolfCommanderAttackDial.run(request({ ...payload, requestId: 'wrong-actor' }, 'u1')))
     .rejects.toMatchObject({ code: 'permission-denied' });
   expect(mock.documents.get('sessions/s1/wolfAttackWindow/current')).toMatchObject({
@@ -2414,7 +2412,7 @@ it('allows the assigned Commander to use cycle four after the ordinary three-att
     sourceAttackId: 'wolf-attack-commander-parent-two', sourceTurn: 2,
     sourceInstanceIds, rosterInstanceIds: sourceInstanceIds,
   };
-  const receipt = {
+  const receipt: Fields = {
     ...(parent.calculationReceipt as Fields), requestId,
     phase: { ...(parent.calculationReceipt as Fields).phase as Fields, turn: 3 },
   };
@@ -2546,7 +2544,7 @@ it('rejects a canonical group partition changed during declaration', async () =>
     return callback({
       get: mock.get,
       update: mock.update,
-      set: (target: { path: string }, ...args: unknown[]) => target.path.includes('/serverState/callableRateLimit-')
+      set: (target: { path: string }, ...args: [Fields, ...unknown[]]) => target.path.includes('/serverState/callableRateLimit-')
         ? mock.rateLimitSet(target, ...args) : mock.set(target, ...args),
       delete: mock.remove,
     });
@@ -2611,7 +2609,7 @@ it('rejects an incomplete parking snapshot without locking airspace or announcin
   expect(mock.documents.has('sessions/s1/wolfAttackState/current')).toBe(false);
   expect(mock.documents.has('sessions/s1/events/wolf-attack-unparked')).toBe(false);
   expect(mock.documents.has('sessions/s1/commandReceipts/unparked')).toBe(false);
-  expect(mock.documents.get('sessions/s1').turnPhase).toMatchObject({
+  expect(mock.documents.get('sessions/s1')!.turnPhase).toMatchObject({
     airspace: { state: 'lifted' },
   });
 });

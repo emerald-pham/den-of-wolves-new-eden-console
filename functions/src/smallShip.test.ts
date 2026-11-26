@@ -6,6 +6,7 @@ import {
   parseSmallShipState,
   SMALL_SHIP_RULES,
   SMALL_SHIP_IDS,
+  type SmallShipState,
 } from './smallShip';
 import type { ShipResourceInventory } from './resources';
 
@@ -68,7 +69,7 @@ describe('small-ship rules', () => {
   });
 
   it('runs only charged base Capybara production against the docked host ledger', () => {
-    let state = {
+    let state: SmallShipState = {
       ...docked('capybara-small'),
       cycle: {
         ...docked('capybara-small').cycle,

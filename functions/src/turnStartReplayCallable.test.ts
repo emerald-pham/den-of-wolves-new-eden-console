@@ -10,7 +10,8 @@ const mock = vi.hoisted(() => ({
   sessionExists: true,
   phase: 'active',
   currentTurn: 2,
-  announcement: { turn: 2, survivorPopulation: 237_000, revision: 3 },
+  announcement: { turn: 2, survivorPopulation: 237_000, revision: 3 } as
+    { turn: number; survivorPopulation: number; revision: number } | undefined,
 }));
 
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));

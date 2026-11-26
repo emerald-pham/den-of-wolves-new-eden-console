@@ -6,12 +6,8 @@ import {
 } from '@/lib/sessionService';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
 import type { AwayMissionHand, AwayMissionHandPointer } from '@/types/game';
-import { normalizeCommandError } from '@/lib/commandErrors';
+import { caughtErrorMessage } from '@/lib/commandClient';
 
-function failureMessage(error: unknown): string {
-  if (error instanceof Error && !('code' in error)) return error.message;
-  return normalizeCommandError(error).message;
-}
 
 interface AwayMissionParticipantPanelProps {
   readonly pointers?: readonly AwayMissionHandPointer[];
@@ -50,7 +46,7 @@ export function AwayMissionParticipantPanel({
       if (discardCard) await discardCard(pointer, hand);
       else await discardPrivateMissionCard(pointer.missionId, hand.cardId);
     } catch (error) {
-      setMessage(failureMessage(error));
+      setMessage(caughtErrorMessage(error));
     } finally {
       setBusyHandId(null);
     }
@@ -138,7 +134,7 @@ function FacilitatorPanel() {
     try {
       await openPrivateMissionDiscards(missionId);
     } catch (error) {
-      setMessage(failureMessage(error));
+      setMessage(caughtErrorMessage(error));
     } finally {
       setBusyMission(null);
     }

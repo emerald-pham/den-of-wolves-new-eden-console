@@ -5,6 +5,7 @@ import {
   formatRiskGateOutputs,
   GENERATED_ROADMAP_FILES,
   isVersionMetadataOnlyPackageChange,
+  ROOT_REPOSITORY_METADATA_FILES,
 } from './risk-gates.mjs';
 
 export const ALL_DEPLOYMENT_TARGETS = Object.freeze([
@@ -77,6 +78,7 @@ function isTestFile(file) {
 
 function isToolingOnly(file) {
   return TOOLING_ONLY_FILES.has(file) ||
+    ROOT_REPOSITORY_METADATA_FILES.includes(file) ||
     file.startsWith('.githooks/') ||
     file.startsWith('.github/') ||
     (file.startsWith('scripts/') && file !== 'scripts/build-casting-companion-core.mjs') ||

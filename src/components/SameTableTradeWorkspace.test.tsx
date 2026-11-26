@@ -1,20 +1,37 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 
 const mocks = vi.hoisted(() => ({
-  subscribeInventory: vi.fn(),
-  subscribeOffers: vi.fn(),
-  createOffer: vi.fn(),
-  acceptOffer: vi.fn(),
+  collection: vi.fn((...args: unknown[]) => ({ kind: 'collection', args })),
+  doc: vi.fn((...args: unknown[]) => ({ kind: 'document', args })),
+  onSnapshot: vi.fn(),
+  query: vi.fn((source: unknown, ...constraints: unknown[]) => ({ kind: 'query', source, constraints })),
+  where: vi.fn((...args: unknown[]) => ({ kind: 'where', args })),
+  listeners: [] as Array<{
+    target: unknown;
+    next: (snapshot: unknown) => void;
+    error: (error: unknown) => void;
+  }>,
 }));
 
-vi.mock('@/lib/sameTableTradeService', () => ({
-  subscribeSameTableTradeInventory: mocks.subscribeInventory,
-  subscribeSameTableTradeOffers: mocks.subscribeOffers,
-  createSameTableTradeOffer: mocks.createOffer,
-  acceptSameTableTradeOffer: mocks.acceptOffer,
+// #544: the real trade listeners run against a controllable Firestore
+// listener fake, so each test holds the workspace in a chosen live-data state
+// exactly as the subscription reports it. The offer commands are the real
+// service, sent on the workspace's command client to the in-memory transport.
+vi.mock('firebase/firestore', () => ({
+  collection: mocks.collection,
+  doc: mocks.doc,
+  onSnapshot: mocks.onSnapshot,
+  query: mocks.query,
+  where: mocks.where,
 }));
+vi.mock('@/lib/firebase', () => ({ db: () => 'db', functions: () => 'functions' }));
+vi.mock('@/lib/firestore', () => ({ db: () => 'db' }));
 
 import SameTableTradeWorkspace from './SameTableTradeWorkspace';
 
@@ -27,66 +44,164 @@ const offer = {
   fromUid: 'bob', toUid: 'alice', tableId: 'aegis', revision: 1,
   quantities: { ore: 1 }, status: 'pending' as const,
 };
-let emitInventory: ((inventory: { revision: number; balances: typeof balances } | null) => void) | undefined;
-let failInventory: (() => void) | undefined;
-let emitOffers: ((offers: { incoming: typeof offer[]; outgoing: typeof offer[] }) => void) | undefined;
+
+function listenerTo(isTarget: (target: Record<string, unknown>) => boolean) {
+  return mocks.listeners.find(({ target }) =>
+    typeof target === 'object' && target !== null && isTarget(target as Record<string, unknown>));
+}
+
+const inventoryListener = () => listenerTo((target) => target.kind === 'document');
+const offerListener = (field: 'toUid' | 'fromUid') => listenerTo((target) =>
+  Array.isArray(target.constraints) &&
+  (target.constraints as Array<{ args?: unknown[] }>).some((constraint) => constraint.args?.[0] === field));
+
+function inventoryDocument(inventory: { revision: number; balances: typeof balances }) {
+  return {
+    type: 'player-held-resource-inventory',
+    sessionId: 's1',
+    playerUid: 'alice',
+    revision: inventory.revision,
+    balances: inventory.balances,
+    baseline: {
+      attestationId: '1f23b456-789a-4abc-8def-0123456789ab',
+      attestedByUid: 'gm',
+      revision: 0,
+      balances,
+      attestedAt: 'server-time',
+    },
+  };
+}
+
+/** A live server snapshot of this player's inventory; `null` means no baseline document exists. */
+function emitInventory(inventory: { revision: number; balances: typeof balances } | null, fromCache = false) {
+  inventoryListener()?.next({
+    metadata: { fromCache },
+    exists: () => inventory !== null,
+    data: () => (inventory ? inventoryDocument(inventory) : undefined),
+  });
+}
+
+function failInventory() {
+  inventoryListener()?.error(new Error('permission-denied'));
+}
+
+function offerSnapshot(offers: readonly typeof offer[]) {
+  return {
+    metadata: { fromCache: false },
+    docs: offers.map((row) => ({
+      id: row.id,
+      data: () => ({ type: 'same-table-trade-offer', sessionId: 's1', fleetGroupId: 'fleet-1', ...row }),
+    })),
+  };
+}
+
+function emitOffers(offers: { incoming: typeof offer[]; outgoing: typeof offer[] }) {
+  offerListener('fromUid')?.next(offerSnapshot(offers.outgoing));
+  offerListener('toUid')?.next(offerSnapshot(offers.incoming));
+}
+
+let transport: InMemoryCommandTransport;
+const sentCommands = (callable: string) =>
+  transport.calls.filter((call) => call.callable === callable).map(({ payload }) => payload);
+
+function createdReply(payload: Readonly<Record<string, unknown>>) {
+  return {
+    status: 'created', sessionId: 's1',
+    offer: { id: payload.offerId, fromUid: 'alice', toUid: payload.recipientUid },
+  };
+}
+
+function committedReply(payload: Readonly<Record<string, unknown>>) {
+  return {
+    status: 'committed', sessionId: 's1', offerId: payload.offerId, revision: 2,
+    inventory: { playerUid: 'alice', revision: 2, balances: nextBalances },
+    receipt: {
+      receiptId: payload.offerId, offerId: payload.offerId, fromUid: 'bob', toUid: 'alice',
+      tableId: 'aegis', revision: 1,
+      quantities: { ore: 1, fuel: 0, food: 0, water: 0, materials: 0, securityTeams: 0 },
+    },
+  };
+}
+
+function tradeServer(callable: string, payload: Readonly<Record<string, unknown>>) {
+  if (callable === 'createSameTableTradeOffer') return createdReply(payload);
+  if (callable === 'acceptSameTableTradeOffer') return committedReply(payload);
+  throw new Error(`No in-memory reply for ${callable}.`);
+}
 
 function renderWorkspace() {
-  return render(<SameTableTradeWorkspace
-    sessionId="s1"
-    currentPlayerUid="alice"
-    currentPlayerName="Alice"
-    fleetGroupId="fleet-1"
-    counterparties={[{ id: 'bob', name: 'Bob' }]}
-  />);
+  return render(
+    <CommandClientContext.Provider value={createCommandClient(transport)}>
+      <SameTableTradeWorkspace
+        sessionId="s1"
+        currentPlayerUid="alice"
+        currentPlayerName="Alice"
+        fleetGroupId="fleet-1"
+        counterparties={[{ id: 'bob', name: 'Bob' }]}
+      />
+    </CommandClientContext.Provider>,
+  );
 }
 
 function publishLiveData() {
-  emitInventory?.({ revision: 1, balances });
-  emitOffers?.({ incoming: [offer], outgoing: [] });
+  emitInventory({ revision: 1, balances });
+  emitOffers({ incoming: [offer], outgoing: [] });
 }
 
 beforeEach(() => {
-  mocks.subscribeInventory.mockReset();
-  mocks.subscribeOffers.mockReset();
-  mocks.createOffer.mockReset();
-  mocks.acceptOffer.mockReset();
-  emitInventory = undefined;
-  failInventory = undefined;
-  emitOffers = undefined;
-  mocks.subscribeInventory.mockImplementation((_sessionId, _uid, onInventory, onError) => {
-    emitInventory = onInventory;
-    failInventory = onError;
+  mocks.collection.mockClear();
+  mocks.doc.mockClear();
+  mocks.query.mockClear();
+  mocks.where.mockClear();
+  mocks.listeners = [];
+  mocks.onSnapshot.mockReset();
+  mocks.onSnapshot.mockImplementation((
+    target: unknown,
+    _options: unknown,
+    next: (snapshot: unknown) => void,
+    error: (error: unknown) => void,
+  ) => {
+    mocks.listeners.push({ target, next, error });
     return vi.fn();
   });
-  mocks.subscribeOffers.mockImplementation((...args) => {
-    emitOffers = args[3] as typeof emitOffers;
-    return vi.fn();
+  transport = createInMemoryCommandTransport(tradeServer);
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({
+    id: 's1', name: 'Aegis', joinCode: '1234', phase: 'active', ownerUid: 'gm',
+    createdAt: '', updatedAt: '',
+  }, {
+    uid: 'alice', sessionId: 's1', displayName: 'Alice', role: 'player', seatId: null,
+    assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1', joinedAt: '',
   });
-  mocks.createOffer.mockResolvedValue({ status: 'created', sessionId: 's1' });
-  mocks.acceptOffer.mockResolvedValue({
-    status: 'committed', sessionId: 's1', offerId: offer.id, revision: 2,
-    inventory: { revision: 2, balances: nextBalances },
-  });
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
 });
 
 it('waits for its own live inventory and explains when no physical baseline has been attested', () => {
   renderWorkspace();
   expect(screen.getByRole('status')).toHaveTextContent(/checking your private held-token counts/i);
+  expect(screen.queryByText(/baseline is not recorded/i)).not.toBeInTheDocument();
 
-  act(() => emitInventory?.(null));
+  act(() => emitInventory(null, true));
+  expect(screen.getByRole('status')).toHaveTextContent(/checking your private held-token counts/i);
+  expect(screen.queryByText(/baseline is not recorded/i)).not.toBeInTheDocument();
+
+  act(() => emitInventory(null));
+  expect(screen.getByText(/your personal held-token baseline is not recorded/i)).toBeVisible();
   expect(screen.getByText(/ask your facilitator to record the exact tokens already in your possession/i)).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Send exact offer' })).not.toBeInTheDocument();
 });
 
 it('reuses one offer ID after a retry and submits only the exact player-entered quantity', async () => {
   const user = userEvent.setup();
-  mocks.createOffer.mockRejectedValueOnce(new Error('temporary network failure'))
-    .mockResolvedValueOnce({ status: 'created', sessionId: 's1' });
+  transport.handle(() => {
+    transport.handle(tradeServer);
+    throw new Error('temporary network failure');
+  });
   renderWorkspace();
   act(() => {
-    emitInventory?.({ revision: 1, balances });
-    emitOffers?.({ incoming: [], outgoing: [] });
+    emitInventory({ revision: 1, balances });
+    emitOffers({ incoming: [], outgoing: [] });
   });
 
   await user.selectOptions(screen.getByRole('combobox', { name: 'Recipient' }), 'bob');
@@ -96,12 +211,11 @@ it('reuses one offer ID after a retry and submits only the exact player-entered 
   await user.type(screen.getByRole('spinbutton', { name: 'Ore amount' }), '1');
   await user.click(screen.getByRole('button', { name: 'Send exact offer' }));
 
-  await waitFor(() => expect(mocks.createOffer).toHaveBeenCalledTimes(2));
-  const firstRequest = mocks.createOffer.mock.calls[0] as [string, string, { ore: number }];
-  const secondRequest = mocks.createOffer.mock.calls[1] as [string, string, { ore: number }];
-  expect(firstRequest[0]).toMatch(/^[0-9a-f-]{36}$/i);
+  await waitFor(() => expect(sentCommands('createSameTableTradeOffer')).toHaveLength(2));
+  const [firstRequest, secondRequest] = sentCommands('createSameTableTradeOffer') as [Record<string, unknown>, Record<string, unknown>];
+  expect(firstRequest.offerId).toMatch(/^[0-9a-f-]{36}$/i);
   expect(secondRequest).toEqual(firstRequest);
-  expect(firstRequest.slice(1)).toEqual(['bob', { ore: 1 }]);
+  expect(firstRequest).toEqual({ sessionId: 's1', offerId: firstRequest.offerId, recipientUid: 'bob', quantities: { ore: 1 } });
   expect(await screen.findByRole('status')).toHaveTextContent(/offer sent to bob/i);
 });
 
@@ -111,7 +225,7 @@ it('accepts the exact incoming offer and refreshes only this player’s returned
   act(() => publishLiveData());
 
   await user.click(screen.getByRole('button', { name: 'Accept exact offer from Bob' }));
-  await waitFor(() => expect(mocks.acceptOffer).toHaveBeenCalledWith(offer.id));
+  await waitFor(() => expect(sentCommands('acceptSameTableTradeOffer')).toEqual([{ sessionId: 's1', offerId: offer.id }]));
   expect(await screen.findByRole('status')).toHaveTextContent(/trade confirmed/i);
   const holdings = screen.getByLabelText('Your held tokens');
   expect(holdings).toHaveTextContent(/Ore\s+3/);
@@ -121,10 +235,19 @@ it('accepts the exact incoming offer and refreshes only this player’s returned
 
 it('clears private inventory when a listener loses live authority', () => {
   renderWorkspace();
-  act(() => emitInventory?.({ revision: 1, balances }));
+  act(() => emitInventory({ revision: 1, balances }));
   expect(screen.getByRole('heading', { name: 'Same-table trade' })).toBeVisible();
 
-  act(() => failInventory?.());
+  act(() => failInventory());
   expect(screen.getByRole('alert')).toHaveTextContent(/private counts are unavailable/i);
   expect(screen.queryByRole('heading', { name: 'Same-table trade' })).not.toBeInTheDocument();
+});
+
+it('shows the unavailable alert, not the checking copy, when the listener fails before its first snapshot', () => {
+  renderWorkspace();
+  act(() => failInventory());
+
+  expect(screen.getByRole('alert')).toHaveTextContent(/private counts are unavailable/i);
+  expect(screen.queryByText(/checking your private held-token counts/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/baseline is not recorded/i)).not.toBeInTheDocument();
 });

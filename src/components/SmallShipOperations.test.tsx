@@ -1,18 +1,34 @@
-import { act, render, screen, within } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
+import { act, render as renderUi, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { ClientGuardError, createCommandClient, type CommandClient } from '@/lib/commandClient';
+import { commandErrorGuidance } from '@/lib/commandErrors';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 import SmallShipOperations from './SmallShipOperations';
 
-const { runSmallShipMaintenance, setSmallShipDocking } = vi.hoisted(() => ({
-  runSmallShipMaintenance: vi.fn().mockResolvedValue(undefined),
-  setSmallShipDocking: vi.fn().mockResolvedValue(undefined),
-}));
-
-vi.mock('@/lib/smallShipService', () => ({ runSmallShipMaintenance, setSmallShipDocking }));
+// #523: the panel sends on its command client's transport, so these tests read
+// the in-memory server's calls instead of mocking the small-ship service.
+let transport: InMemoryCommandTransport;
+let client: CommandClient;
+function Commands({ children }: Readonly<{ children: ReactNode }>) {
+  return <CommandClientContext.Provider value={client}>{children}</CommandClientContext.Provider>;
+}
+const render = (ui: ReactElement) => renderUi(ui, { wrapper: Commands });
+const maintenance = () => transport.calls.filter((call) => call.callable === 'runSmallShipMaintenance')
+  .map((call) => call.payload);
+const sentCharge = (smallShipId: string, expectedRevision: number, consoles: readonly string[]) => ({
+  sessionId: 's1', smallShipId, action: 'reactor', expectedRevision, requestId: expect.any(String), consoles,
+});
 
 beforeEach(() => {
+  transport = createInMemoryCommandTransport(() => ({ status: 'committed' }));
+  client = createCommandClient(transport);
   useSessionStore.getState().reset();
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
   useSessionStore.getState().setSession({
     id: 's1', phase: 'active', currentTurn: 2, activeVesselIds: ['aegis'],
     smallShipStates: {
@@ -99,9 +115,7 @@ it('charges the canonical Missile Array id and renders only authoritative charge
   expect(missileArray).toHaveTextContent('not charged');
   await user.click(within(gorgoneion).getByRole('checkbox', { name: 'Missile Array' }));
   await user.click(within(gorgoneion).getByRole('button', { name: 'Charge selected consoles' }));
-  expect(runSmallShipMaintenance).toHaveBeenCalledWith(
-    'gorgoneion', 'reactor', 7, { consoles: ['missile-array'] },
-  );
+  await waitFor(() => expect(maintenance()).toEqual([sentCharge('gorgoneion', 7, ['missile-array'])]));
 
   act(() => useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
@@ -138,9 +152,7 @@ it('charges the canonical Force Field Projector id and renders only authoritativ
   });
   await user.click(within(gorgoneion).getByRole('checkbox', { name: 'Force Field Projector' }));
   await user.click(within(gorgoneion).getByRole('button', { name: 'Charge selected consoles' }));
-  expect(runSmallShipMaintenance).toHaveBeenCalledWith(
-    'gorgoneion', 'reactor', 9, { consoles: ['force-field-projector'] },
-  );
+  await waitFor(() => expect(maintenance()).toEqual([sentCharge('gorgoneion', 9, ['force-field-projector'])]));
 
   act(() => useSessionStore.getState().setSession({
     ...useSessionStore.getState().session!,
@@ -182,9 +194,7 @@ it('registers and charges the Vulcan Laser Cannon without exposing a firing cont
 
   await user.click(within(vulcan).getByRole('checkbox', { name: 'Laser Cannon' }));
   await user.click(within(vulcan).getByRole('button', { name: 'Charge selected consoles' }));
-  expect(runSmallShipMaintenance).toHaveBeenCalledWith(
-    'vulcan', 'reactor', 11, { consoles: ['laser-cannon'] },
-  );
+  await waitFor(() => expect(maintenance()).toEqual([sentCharge('vulcan', 11, ['laser-cannon'])]));
 });
 
 it.each([
@@ -214,9 +224,9 @@ it.each([
     expect(within(craft).getByRole('checkbox', { name: 'Force Field Projector' })).toBeDisabled();
   }
   await user.click(within(craft).getByRole('button', { name: 'Charge selected consoles' }));
-  expect(runSmallShipMaintenance).toHaveBeenCalledWith(id, 'reactor', 12, {
-    consoles: capacity === 1 ? ['repair-drones'] : ['repair-drones', 'missile-array'],
-  });
+  await waitFor(() => expect(maintenance()).toEqual([
+    sentCharge(id, 12, capacity === 1 ? ['repair-drones'] : ['repair-drones', 'missile-array']),
+  ]));
 });
 
 it.each([
@@ -249,9 +259,7 @@ it.each([
   }
 
   await user.click(within(craft).getByRole('button', { name: 'Charge selected consoles' }));
-  expect(runSmallShipMaintenance).toHaveBeenCalledWith(id, 'reactor', 12, {
-    consoles: ['jump-drive', secondId],
-  });
+  await waitFor(() => expect(maintenance()).toEqual([sentCharge(id, 12, ['jump-drive', secondId])]));
 });
 
 it('keeps the base Capybara Jump Drive selector unavailable when the expansion ship is active', () => {
@@ -272,4 +280,45 @@ it('keeps the base Capybara Jump Drive selector unavailable when the expansion s
   const capybara = screen.getByRole('region', { name: 'Capybara small-ship operations' });
   expect(within(capybara).getByText(/unavailable.*expansion Capybara uses the full-ship rules/i)).toBeVisible();
   expect(within(capybara).queryByRole('checkbox', { name: 'Jump Drive' })).not.toBeInTheDocument();
+});
+
+it('sends an undock on the panel command transport for the active GM instance (#523)', async () => {
+  const user = userEvent.setup();
+  useSessionStore.setState({
+    me: { uid: 'gm1', sessionId: 's1', role: 'gm' } as never,
+    gmInstance: { id: 'bridge', sessionId: 's1', uid: 'gm1' } as never,
+  });
+  render(<SmallShipOperations />);
+
+  const gorgoneion = screen.getByRole('region', { name: 'Gorgoneion small-ship operations' });
+  await user.click(within(gorgoneion).getByRole('button', { name: 'Undock after cycle' }));
+
+  await waitFor(() => expect(transport.calls).toEqual([{ callable: 'setSmallShipDocking', payload: {
+    sessionId: 's1', smallShipId: 'gorgoneion', hostShipId: null, docked: false,
+    expectedRevision: 1, requestId: expect.any(String), instanceId: 'bridge',
+  } }]));
+});
+
+it('shows a client guard error\'s own instruction when a small-ship command is refused (#540)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => { throw new ClientGuardError('Reconnect before operating a small ship.'); });
+  render(<SmallShipOperations />);
+
+  const gorgoneion = screen.getByRole('region', { name: 'Gorgoneion small-ship operations' });
+  await user.click(within(gorgoneion).getByRole('button', { name: /Begin small-ship cycle/i }));
+
+  expect(await within(gorgoneion).findByRole('alert')).toHaveTextContent('Reconnect before operating a small ship.');
+});
+
+it('shows safe fallback copy, never the raw text, for an unexpected engine error (#540)', async () => {
+  const user = userEvent.setup();
+  transport.handle(() => { throw new TypeError("Cannot read properties of undefined (reading 'cycle')"); });
+  render(<SmallShipOperations />);
+
+  const gorgoneion = screen.getByRole('region', { name: 'Gorgoneion small-ship operations' });
+  await user.click(within(gorgoneion).getByRole('button', { name: /Begin small-ship cycle/i }));
+
+  const alert = await within(gorgoneion).findByRole('alert');
+  expect(alert).toHaveTextContent(commandErrorGuidance('unknown'));
+  expect(alert).not.toHaveTextContent(/Cannot read properties/);
 });

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import CicNotice from '@/components/CicNotice';
 import { useSessionStore } from '@/store/useSessionStore';
 import { normalizeCommandError, QUEUED_COMMAND_NOT_COMPLETED } from '@/lib/commandErrors';
 
@@ -24,17 +25,19 @@ export default function CommunicationError() {
   const timeout = display.code === 'Wolf Intercepted Request Timeout';
 
   return (
-    <aside className="communication-error cic-frame" role="alert">
-      <strong>
-        Error — {timeout ? display.code : `Wolf Communications Interception Code: ${display.code}`}
-      </strong>
+    <CicNotice
+      role="alert"
+      tone="alert"
+      heading={<>Error — {timeout ? display.code : `Wolf Communications Interception Code: ${display.code}`}</>}
+      dismissLabel="Dismiss error"
+      onDismiss={() => clear(null)}
+    >
       <span>{display.message}</span>
       {error.queuedCommandNotCompleted && <span>{QUEUED_COMMAND_NOT_COMPLETED}</span>}
       {display.retryAfterSeconds !== undefined && (
         <span>Try again in about {display.retryAfterSeconds} seconds.</span>
       )}
-      <span className="communication-error__reference">Reference: {reference(display.code)}</span>
-      <button type="button" aria-label="Dismiss error" onClick={() => clear(null)}>×</button>
-    </aside>
+      <span className="cic-notice__reference">Reference: {reference(display.code)}</span>
+    </CicNotice>
   );
 }

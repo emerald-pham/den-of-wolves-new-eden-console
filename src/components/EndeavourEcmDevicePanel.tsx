@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
-import { commandOutcomeUnknown } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown, sendCommand } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
   createEndeavourEcmDeviceAttempt,
@@ -44,11 +44,6 @@ function currentResult(value: EndeavourEcmDeviceWorkspace): EndeavourEcmDevicePr
   return { status: 'ready', groupId: value.pursuit.groupId, pursuit: value.pursuit.current };
 }
 
-/** Rejections that prove the server did not commit; any other failure leaves the outcome uncertain. */
-/** Client-authored guard copy from a spec builder that refused to send. */
-function guardMessage(guard: unknown, fallback: string): string {
-  return guard instanceof Error && guard.message ? guard.message : fallback;
-}
 
 export default function EndeavourEcmDevicePanel({ control }: { readonly control: ShuttleControlEntry }) {
   const session = useSessionStore((state) => state.session);
@@ -100,7 +95,7 @@ export default function EndeavourEcmDevicePanel({ control }: { readonly control:
       try {
         spec = endeavourEcmDeviceWorkspaceRead();
       } catch (guard) {
-        setError(guardMessage(guard, 'ECM Device status could not be loaded.'));
+        setError(caughtErrorMessage(guard, 'ECM Device status could not be loaded.'));
         return null;
       }
       const outcome = await commands.read(spec);
@@ -134,14 +129,19 @@ export default function EndeavourEcmDevicePanel({ control }: { readonly control:
       }
       spec = retry ? endeavourEcmDeviceRetryAction(attempt) : endeavourEcmDeviceAction(attempt);
     } catch (guard) {
-      setError(guardMessage(guard, 'Endeavour ECM Device state changed. Refresh before use.'));
+      setError(caughtErrorMessage(guard, 'Endeavour ECM Device state changed. Refresh before use.'));
       return;
     }
     if (!retry) setPendingAttempt({ identityKey, attempt });
     setBusy(true);
     setError('');
     try {
-      const outcome = await commands.send(spec);
+      const outcome = await sendCommand(commands, spec);
+      if (outcome.kind === 'unsent') {
+        if (!retry) setPendingAttempt(null);
+        if (isCurrentScientistHolder(sessionId, uid)) setError(outcome.message);
+        return;
+      }
       if (outcome.kind === 'dropped' || !isCurrentScientistHolder(sessionId, uid)) return;
       if (outcome.kind === 'reply') {
         setLastSuccess({ identityKey, value: outcome.reply });

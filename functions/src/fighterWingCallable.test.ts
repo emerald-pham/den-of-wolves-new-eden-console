@@ -109,7 +109,7 @@ it('commits a GM correction with a new per-wing revision and private receipt', a
     outcome: 'committed', resolutionSource: 'facilitator',
     redactionPolicy: 'action-audit-metadata-only-v1', createdAt: 'server-time',
   });
-  expect(Object.keys(mock.audits[auditPath]).sort()).toEqual([
+  expect(Object.keys(mock.audits[auditPath]!).sort()).toEqual([
     'action', 'actorRoleId', 'actorUid', 'createdAt', 'outcome', 'phase',
     'redactionPolicy', 'requestId', 'resolutionSource', 'revision',
     'schemaVersion', 'sessionId',
@@ -260,7 +260,7 @@ it.each([
 
 it('fails closed when a committed receipt has a mismatched standardized audit', async () => {
   await setFighterWingCount.run(request(base));
-  mock.audits['sessions/s1/actionAudits/wing-1'].revision = 4;
+  mock.audits['sessions/s1/actionAudits/wing-1']!.revision = 4;
   mock.update.mockReset();
   mock.set.mockReset();
 
@@ -273,7 +273,7 @@ it('fails closed when a committed receipt has a mismatched standardized audit', 
 
 it('fails closed when a bound receipt has an envelope for a different vessel', async () => {
   await setFighterWingCount.run(request(base));
-  const receipt = mock.receipts['sessions/s1/fighterWingCountRequests/wing-1'];
+  const receipt = mock.receipts['sessions/s1/fighterWingCountRequests/wing-1']!;
   receipt.reply = { ...(receipt.reply as Record<string, unknown>), vesselId: 'warrior' };
   mock.update.mockReset();
   mock.set.mockReset();
@@ -293,7 +293,7 @@ it.each([
   await setFighterWingCount.run(request(base));
   const auditPath = 'sessions/s1/actionAudits/wing-1';
   delete mock.audits[auditPath];
-  const receipt = mock.receipts['sessions/s1/fighterWingCountRequests/wing-1'];
+  const receipt = mock.receipts['sessions/s1/fighterWingCountRequests/wing-1']!;
   receipt.reply = { ...(receipt.reply as Record<string, unknown>), ...change };
   mock.update.mockReset();
   mock.set.mockClear();

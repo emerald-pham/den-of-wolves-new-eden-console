@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { requireNonterminalSessionPhase } from './requestGuards';
 import { createSameTableTradeCallables } from './sameTableTradeCallable';
+import { injectedFirestore } from './testing/requests';
 
 const SESSION_ID = 'session-1';
 const OFFER_ID = '6be84b81-8765-4a7c-b341-61b96ff31907';
@@ -224,7 +225,7 @@ function seededStore(options: { revision?: number; sameTable?: boolean; accepted
 
 function dependencies(store: FakeStore) {
   return {
-    db: store,
+    db: injectedFirestore(store),
     requireUid: (auth: { uid?: string } | undefined) => {
       if (!auth?.uid) throw Object.assign(new Error('Sign in first.'), { code: 'unauthenticated' });
       return auth.uid;

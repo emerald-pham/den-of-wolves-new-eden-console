@@ -17,7 +17,7 @@ import {
   type Unsubscribe,
   type Firestore,
 } from 'firebase/firestore';
-import { transportCallable } from './callableCommandTransport';
+import { callableCommandTransport } from './callableCommandTransport';
 import { app } from './firebase';
 import { emulatorPorts, useEmulators } from './firebaseConfig';
 import { parsePdfEscortWingMemberView } from './pdfEscortWingProjection';
@@ -4004,7 +4004,8 @@ export function subscribeSessionState(
     actor.fleetGroupId, actor.connectionGeneration ?? 1, actor.assignedRoleId ?? null, actor.activeConsoleRoleId ?? null,
   ]);
   const startMemberSessionFeed = (): Unsubscribe => {
-    const read = transportCallable<{ readonly sessionId: string }, unknown>('getCurrentMemberSession');
+    const read = (payload: { readonly sessionId: string }) =>
+      callableCommandTransport.call('getCurrentMemberSession', payload);
     let stopped = false;
     let pending = false;
     let wanted = false;
@@ -4023,7 +4024,7 @@ export function subscribeSessionState(
           const actorEpoch = memberActorEpoch;
           const startingVersion = sessionSnapshotAuthorityVersion(sessionSnapshotAuthority);
           try {
-            const response = recordValue((await read({ sessionId })).data);
+            const response = recordValue(await read({ sessionId }));
             if (!current()) break;
             if (actorEpoch !== memberActorEpoch || startingVersion !== sessionSnapshotAuthorityVersion(sessionSnapshotAuthority)) {
               wanted = true;
@@ -5444,10 +5445,9 @@ export function subscribeGmInstances(
       refreshQueued = true;
       return refreshInFlight;
     }
-    refreshInFlight = transportCallable<{ sessionId: string }, { instances: GmInstance[] }>('listGmInstances',
-    )({ sessionId }).then((response) => {
+    refreshInFlight = callableCommandTransport.call('listGmInstances', { sessionId }).then((data) => {
       if (!alive()) return;
-      onInstances(response.data.instances);
+      onInstances((data as { instances: GmInstance[] }).instances);
       if (!listenerFailed) {
         clearRetry();
         retryDelay = 1_000;

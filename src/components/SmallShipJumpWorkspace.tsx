@@ -10,9 +10,8 @@ import {
   smallShipJumpAction,
   smallShipJumpWorkspaceRead,
 } from '@/lib/smallShipJumpService';
-import { commandOutcomeUnknown } from '@/lib/commandClient';
+import { caughtErrorMessage, commandOutcomeUnknown } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
-import { normalizeCommandError } from '@/lib/commandErrors';
 import SmallShipJumpPanel from './SmallShipJumpPanel';
 
 interface SmallShipJumpWorkspaceProps {
@@ -21,11 +20,6 @@ interface SmallShipJumpWorkspaceProps {
 
 type PendingCharge = SmallShipJumpChargeCommand;
 
-/** Client guard copy from a builder or the charge service; server errors show only normalised guidance. */
-function guardMessage(error: unknown): string {
-  if (error instanceof Error && !('code' in error)) return error.message;
-  return normalizeCommandError(error).message;
-}
 
 function requestId(): string {
   return window.crypto.randomUUID();
@@ -46,7 +40,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
     try {
       return await commands.read(smallShipJumpWorkspaceRead(smallShipId));
     } catch (cause) {
-      return { kind: 'error' as const, error: { message: guardMessage(cause) } };
+      return { kind: 'error' as const, error: { message: caughtErrorMessage(cause) } };
     }
   }, [commands, smallShipId]);
 
@@ -111,7 +105,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
         spec = smallShipJumpAction(next, command !== undefined);
       } catch (cause) {
         // Nothing was sent. Only an earlier attempt whose outcome is still unknown keeps its exact retry.
-        setError(guardMessage(cause));
+        setError(caughtErrorMessage(cause));
         setPendingJump(command);
         setResultMessage(command
           ? 'The earlier result is uncertain. Retry this exact request to safely resolve its receipt.'
@@ -173,7 +167,7 @@ function SmallShipJumpWorkspace({ smallShipId }: SmallShipJumpWorkspaceProps) {
       }
       await reload();
     } catch (cause) {
-      setError(guardMessage(cause));
+      setError(caughtErrorMessage(cause));
       setResultMessage('The charge result is uncertain. Retry the same request to safely resolve it.');
     } finally {
       setBusy(false);

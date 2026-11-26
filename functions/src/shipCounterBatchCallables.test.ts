@@ -1,8 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 const mock = vi.hoisted(() => ({
   get: vi.fn(), update: vi.fn(), role: 'gm', owner: 'u1', connected: true,
+  escapeState: undefined as unknown,
   fuel: 6, unrest: 7, population: 16_000,
   phase: 'active',
   revision: 0,
@@ -50,13 +51,13 @@ function request(data: Record<string, unknown>, uid = 'u1') {
   const withRevision = data.counter === undefined || data.expectedRevision !== undefined
     ? data
     : { ...data, expectedRevision: 0 };
-  return { data: withRevision.requestId === undefined
+  return callableRequest(withRevision.requestId === undefined
     ? { ...withRevision, requestId: 'test-counter' }
-    : withRevision, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+    : withRevision, uid);
 }
 
 beforeEach(() => {
-  mock.role = 'gm'; mock.owner = 'u1'; mock.connected = true;
+  mock.role = 'gm'; mock.owner = 'u1'; mock.connected = true; mock.escapeState = undefined;
   mock.fuel = 6; mock.unrest = 7; mock.population = 16_000;
   mock.phase = 'active'; mock.revision = 0;
   mock.retry = false; mock.retryFuel = undefined;
@@ -76,7 +77,7 @@ beforeEach(() => {
     }
     if (path.endsWith('/gmInstances')) return { docs: [{ id: 'gm1' }, { id: 'gm2' }] };
     const fields: Record<string, unknown> = path.includes('/players/')
-      ? { role: mock.role, connected: mock.connected }
+      ? { role: mock.role, connected: mock.connected, escapeState: mock.escapeState }
       : path.includes('/gmInstances/') ? { uid: mock.owner, connected: mock.connected, lastSeenAt: new Date() }
       : {
         activeVesselIds: ['aegis', 'dione', 'icebreaker', 'shepherd', 'quellon', 'refinery-124', 'capybara'],
@@ -247,25 +248,19 @@ it('fails closed when a stale population reply cannot project a value on the pri
   mock.revision = 3;
   mock.population = 100_001;
 
-  await expect(applyShipCounterSteps.run({
-    data: {
+  await expect(applyShipCounterSteps.run(callableRequest({
       sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'population',
       steps: [1], expectedRevision: 1, requestId: 'malformed-stale-population',
-    },
-    auth: { uid: 'u1' },
-  } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({ code: 'failed-precondition' });
+    }, 'u1'))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
 
 it('requires an explicit expected revision for ordered counter batches', async () => {
-  await expect(applyShipCounterSteps.run({
-    data: {
+  await expect(applyShipCounterSteps.run(callableRequest({
       sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'unrest',
       steps: [1], requestId: 'missing-counter-revision',
-    },
-    auth: { uid: 'u1' },
-  } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({ code: 'invalid-argument' });
+    }, 'u1'))).rejects.toMatchObject({ code: 'invalid-argument' });
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
@@ -425,5 +420,39 @@ it('rejects single and batched counter mutations after pursuit failure without w
     sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'resource',
     resourceId: 'fuel', steps: [1], requestId: 'terminal-batch',
   }))).rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/endgame evaluation/i) });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+// A former player who escaped a destroyed ship and later became a facilitator
+// keeps the escape state on their record; only a player is escape-checked.
+const RECORDED_ESCAPE = {
+  status: 'fled', shipId: 'aegis', destructionEventId: 'damage-destroyed-aegis', revision: 8,
+};
+const COUNTER_ACTIONS = [
+  ['adjustShipResource', () => adjustShipResource.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', resourceId: 'fuel', delta: 1,
+    requestId: 'escape-resource',
+  }))],
+  ['adjustShipUnrest', () => adjustShipUnrest.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', delta: -1, requestId: 'escape-unrest',
+  }))],
+  ['applyShipCounterSteps', () => applyShipCounterSteps.run(request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'resource',
+    resourceId: 'fuel', steps: [1], requestId: 'escape-steps',
+  }))],
+] as const;
+
+it.each(COUNTER_ACTIONS)('lets a verified GM whose player record still carries an escape state run %s', async (_name, run) => {
+  mock.escapeState = RECORDED_ESCAPE;
+  await expect(run()).resolves.toMatchObject({ actorUid: 'u1', vesselId: 'dione' });
+  expect(mock.update).toHaveBeenCalled();
+});
+
+it.each(COUNTER_ACTIONS)('still refuses %s to an escaping player with the escape refusal', async (_name, run) => {
+  mock.role = 'player';
+  mock.escapeState = RECORDED_ESCAPE;
+  await expect(run()).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
+  });
   expect(mock.update).not.toHaveBeenCalled();
 });

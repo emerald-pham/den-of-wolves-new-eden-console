@@ -27,6 +27,24 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },
     changes: [
+      'Consoles now keep titles, readouts and controls on screen when your phone uses very large text.',
+      'At very large text sizes, console headings, jump-drive labels and choice menus show whole words, and the jump-drive coordinate dials fit on the narrowest phones.',
+      'A single-player demo left asleep through its Cycle 1 airspace window now settles when it wakes instead of getting stuck.',
+      'A console that wakes after its airspace window closed now says so and waits for the next cycle instead of retrying in the background.',
+      'If a console cannot hand off to the next phase after several tries, it now stops and says to reload or wait for the next cycle, instead of retrying silently. Connection and airspace notices now stack instead of covering each other.',
+      'Same-table trade keeps showing that it is checking your held-token counts until they arrive, instead of briefly saying your baseline is not recorded.',
+      'Small-craft operations now show the specific instruction when an action is blocked, such as reconnecting first, instead of a generic error.',
+      'The grievance, away-mission, small-craft Jump Drive and Endeavour research panels show plain-language guidance instead of raw error text when something unexpected fails.',
+      '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    ],
+  },
+  {
+    version: '0.5.85',
+    implementationProgress: {
+      completed: 703, total: 751, percentage: '93.61%',
+      done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
+    },
+    changes: [
       'When a Wolf attack aftermath choice cannot be recorded (Doctor Medical Aid, Warrior Salvage Drones, or Macaw or Boa Scrap collection), the panel now says what to do next in plain language instead of showing an internal server message.',
       'Most ship and shuttle console actions now do the same when they cannot be completed: shuttle handoffs, departures, cargo, evacuation and recharges; shuttle repairs, recycling, mining, harvests and couriers; Endeavour research and devices; ship maintenance; and escort and Fighter Ace choices. A tap that timed out is retried as the same request, so it happens only once.',
       'The same plain-language guidance now replaces internal server messages when a fleet alert, Admiral directive, fleet group note, P.D.F. news relay, loyalty card action, Wolf action, escort range choice, President or election action, Press dispatch, scouting request, away mission step, or facilitator VIP Host, arrest posse or Approaching Vessel ruling cannot be recorded.',
