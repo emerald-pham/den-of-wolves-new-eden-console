@@ -8,6 +8,7 @@ import {
   type SameTableTradeOfferView,
   type SameTableTradeOffersView,
 } from '@/lib/sameTableTradeService';
+import { useCommandClient } from '@/lib/commandClientContext';
 import { SameTableTradePanel, type SameTableTradeParticipant } from './SameTableTradePanel';
 
 interface SameTableTradeWorkspaceProps {
@@ -56,6 +57,7 @@ export default function SameTableTradeWorkspace({
   fleetGroupId,
   counterparties,
 }: SameTableTradeWorkspaceProps) {
+  const { transport } = useCommandClient();
   const [inventory, setInventory] = useState<SameTableTradeInventoryView | null>(null);
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
   const [offers, setOffers] = useState<SameTableTradeOffersView>({ incoming: [], outgoing: [] });
@@ -137,6 +139,7 @@ export default function SameTableTradeWorkspace({
         attempt.offerId,
         request.recipientId,
         request.amounts,
+        transport,
       );
       offerAttempt.current = null;
       const name = currentCounterparties.find((player) => player.id === request.recipientId)?.name ?? 'your table participant';
@@ -159,7 +162,7 @@ export default function SameTableTradeWorkspace({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const reply = await acceptSameTableTradeOffer(offerId);
+      const reply = await acceptSameTableTradeOffer(offerId, transport);
       if (reply.inventory) setInventory(reply.inventory);
       setStatusMessage(reply.status === 'replayed'
         ? 'This exact trade was already confirmed. Your current held-token counts are shown above.'

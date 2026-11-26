@@ -1,19 +1,23 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useSessionStore } from '@/store/useSessionStore';
+import { createCommandClient } from '@/lib/commandClient';
+import { CommandClientContext } from '@/lib/commandClientContext';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
 
 const mocks = vi.hoisted(() => ({
   subscribeInventory: vi.fn(),
   subscribeOffers: vi.fn(),
-  createOffer: vi.fn(),
-  acceptOffer: vi.fn(),
 }));
 
-vi.mock('@/lib/sameTableTradeService', () => ({
+// #541: only the two Firestore listeners are replaced, so each test can hold
+// the workspace in a chosen live-data state. The offer commands are the real
+// service, sent on the workspace's command client to the in-memory transport.
+vi.mock('@/lib/sameTableTradeService', async (importOriginal) => ({
+  ...await importOriginal<Record<string, unknown>>(),
   subscribeSameTableTradeInventory: mocks.subscribeInventory,
   subscribeSameTableTradeOffers: mocks.subscribeOffers,
-  createSameTableTradeOffer: mocks.createOffer,
-  acceptSameTableTradeOffer: mocks.acceptOffer,
 }));
 
 import SameTableTradeWorkspace from './SameTableTradeWorkspace';
@@ -31,14 +35,47 @@ let emitInventory: ((inventory: { revision: number; balances: typeof balances } 
 let failInventory: (() => void) | undefined;
 let emitOffers: ((offers: { incoming: typeof offer[]; outgoing: typeof offer[] }) => void) | undefined;
 
+let transport: InMemoryCommandTransport;
+const sentCommands = (callable: string) =>
+  transport.calls.filter((call) => call.callable === callable).map(({ payload }) => payload);
+
+function createdReply(payload: Readonly<Record<string, unknown>>) {
+  return {
+    status: 'created', sessionId: 's1',
+    offer: { id: payload.offerId, fromUid: 'alice', toUid: payload.recipientUid },
+  };
+}
+
+function committedReply(payload: Readonly<Record<string, unknown>>) {
+  return {
+    status: 'committed', sessionId: 's1', offerId: payload.offerId, revision: 2,
+    inventory: { playerUid: 'alice', revision: 2, balances: nextBalances },
+    receipt: {
+      receiptId: payload.offerId, offerId: payload.offerId, fromUid: 'bob', toUid: 'alice',
+      tableId: 'aegis', revision: 1,
+      quantities: { ore: 1, fuel: 0, food: 0, water: 0, materials: 0, securityTeams: 0 },
+    },
+  };
+}
+
+function tradeServer(callable: string, payload: Readonly<Record<string, unknown>>) {
+  if (callable === 'createSameTableTradeOffer') return createdReply(payload);
+  if (callable === 'acceptSameTableTradeOffer') return committedReply(payload);
+  throw new Error(`No in-memory reply for ${callable}.`);
+}
+
 function renderWorkspace() {
-  return render(<SameTableTradeWorkspace
-    sessionId="s1"
-    currentPlayerUid="alice"
-    currentPlayerName="Alice"
-    fleetGroupId="fleet-1"
-    counterparties={[{ id: 'bob', name: 'Bob' }]}
-  />);
+  return render(
+    <CommandClientContext.Provider value={createCommandClient(transport)}>
+      <SameTableTradeWorkspace
+        sessionId="s1"
+        currentPlayerUid="alice"
+        currentPlayerName="Alice"
+        fleetGroupId="fleet-1"
+        counterparties={[{ id: 'bob', name: 'Bob' }]}
+      />
+    </CommandClientContext.Provider>,
+  );
 }
 
 function publishLiveData() {
@@ -49,8 +86,17 @@ function publishLiveData() {
 beforeEach(() => {
   mocks.subscribeInventory.mockReset();
   mocks.subscribeOffers.mockReset();
-  mocks.createOffer.mockReset();
-  mocks.acceptOffer.mockReset();
+  transport = createInMemoryCommandTransport(tradeServer);
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity({
+    id: 's1', name: 'Aegis', joinCode: '1234', phase: 'active', ownerUid: 'gm',
+    createdAt: '', updatedAt: '',
+  }, {
+    uid: 'alice', sessionId: 's1', displayName: 'Alice', role: 'player', seatId: null,
+    assignedRoleId: 'admiral', activeConsoleRoleId: 'admiral', fleetGroupId: 'fleet-1', joinedAt: '',
+  });
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
   emitInventory = undefined;
   failInventory = undefined;
   emitOffers = undefined;
@@ -62,11 +108,6 @@ beforeEach(() => {
   mocks.subscribeOffers.mockImplementation((...args) => {
     emitOffers = args[3] as typeof emitOffers;
     return vi.fn();
-  });
-  mocks.createOffer.mockResolvedValue({ status: 'created', sessionId: 's1' });
-  mocks.acceptOffer.mockResolvedValue({
-    status: 'committed', sessionId: 's1', offerId: offer.id, revision: 2,
-    inventory: { revision: 2, balances: nextBalances },
   });
 });
 
@@ -81,8 +122,10 @@ it('waits for its own live inventory and explains when no physical baseline has 
 
 it('reuses one offer ID after a retry and submits only the exact player-entered quantity', async () => {
   const user = userEvent.setup();
-  mocks.createOffer.mockRejectedValueOnce(new Error('temporary network failure'))
-    .mockResolvedValueOnce({ status: 'created', sessionId: 's1' });
+  transport.handle(() => {
+    transport.handle(tradeServer);
+    throw new Error('temporary network failure');
+  });
   renderWorkspace();
   act(() => {
     emitInventory?.({ revision: 1, balances });
@@ -96,12 +139,11 @@ it('reuses one offer ID after a retry and submits only the exact player-entered 
   await user.type(screen.getByRole('spinbutton', { name: 'Ore amount' }), '1');
   await user.click(screen.getByRole('button', { name: 'Send exact offer' }));
 
-  await waitFor(() => expect(mocks.createOffer).toHaveBeenCalledTimes(2));
-  const firstRequest = mocks.createOffer.mock.calls[0] as [string, string, { ore: number }];
-  const secondRequest = mocks.createOffer.mock.calls[1] as [string, string, { ore: number }];
-  expect(firstRequest[0]).toMatch(/^[0-9a-f-]{36}$/i);
+  await waitFor(() => expect(sentCommands('createSameTableTradeOffer')).toHaveLength(2));
+  const [firstRequest, secondRequest] = sentCommands('createSameTableTradeOffer') as [Record<string, unknown>, Record<string, unknown>];
+  expect(firstRequest.offerId).toMatch(/^[0-9a-f-]{36}$/i);
   expect(secondRequest).toEqual(firstRequest);
-  expect(firstRequest.slice(1)).toEqual(['bob', { ore: 1 }]);
+  expect(firstRequest).toEqual({ sessionId: 's1', offerId: firstRequest.offerId, recipientUid: 'bob', quantities: { ore: 1 } });
   expect(await screen.findByRole('status')).toHaveTextContent(/offer sent to bob/i);
 });
 
@@ -111,7 +153,7 @@ it('accepts the exact incoming offer and refreshes only this player’s returned
   act(() => publishLiveData());
 
   await user.click(screen.getByRole('button', { name: 'Accept exact offer from Bob' }));
-  await waitFor(() => expect(mocks.acceptOffer).toHaveBeenCalledWith(offer.id));
+  await waitFor(() => expect(sentCommands('acceptSameTableTradeOffer')).toEqual([{ sessionId: 's1', offerId: offer.id }]));
   expect(await screen.findByRole('status')).toHaveTextContent(/trade confirmed/i);
   const holdings = screen.getByLabelText('Your held tokens');
   expect(holdings).toHaveTextContent(/Ore\s+3/);

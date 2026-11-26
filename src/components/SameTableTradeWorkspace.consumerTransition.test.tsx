@@ -29,7 +29,12 @@ vi.mock('firebase/firestore', () => ({
 vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
 vi.mock('@/lib/firebase', () => ({ db: () => 'db', functions: () => 'functions' }));
 vi.mock('@/lib/firestore', () => ({ db: () => 'db' }));
-vi.mock('@/lib/sessionMutationAuthority', () => ({ requireFreshSessionAuthority: mocks.requireFresh }));
+// The workspace now reads the command client, which imports this module's
+// other exports; replace only the freshness guard.
+vi.mock('@/lib/sessionMutationAuthority', async (importOriginal) => ({
+  ...await importOriginal<Record<string, unknown>>(),
+  requireFreshSessionAuthority: mocks.requireFresh,
+}));
 
 import SameTableTradeWorkspace from './SameTableTradeWorkspace';
 
