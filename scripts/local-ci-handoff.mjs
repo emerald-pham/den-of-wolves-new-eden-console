@@ -397,6 +397,10 @@ function buildCohort(profile, platform = process.platform) {
       CYCLE_RENDER_EVIDENCE: '/tmp/pc04-typography/cycle-briefing',
     }));
     steps.push(step('Site access browser gate', 'npm', ['run', 'test:site-access:browser']));
+    // The dist built above; npm run test:console-text:browser would rebuild it without Casting.
+    steps.push(step('Console large-text rendered check', process.execPath, ['--test', 'scripts/console-large-text.browser.test.mjs'], {
+      CONSOLE_TEXT_EVIDENCE_DIR: '/tmp/pc04-typography/console-large-text',
+    }));
   }
   if ((profile.ticker || profile.render) && !profile.typography) {
     steps.push(step('Install ticker smoke browser', 'npx', chromiumInstallArgs(platform)));
