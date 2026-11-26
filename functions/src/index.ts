@@ -26165,7 +26165,7 @@ function applyLockedWolfRangeChoiceBundles(
 }
 
 function persistWolfEscortState(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionRef: DocumentReference,
   pdfWingRef: DocumentReference,
   state: ReturnType<NonNullable<WolfEscortRangeBundle['applyLocked']>> | undefined,
@@ -27817,6 +27817,7 @@ export const advanceWolfAttackToLongRange = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WolfAttackStageAdvanceResult => isWolfAttackLongRangeAdvanceReply(value, change),
       step: async (): Promise<CommandStepResult<WolfAttackStageAdvanceResult>> => {
+        const writes = recordCommandWrites();
         const inputs = targeting();
         // The turn is this action's second revision field.
         if (change.expectedTurn !== inputs.turn) throw staleStage();
@@ -27893,13 +27894,13 @@ export const advanceWolfAttackToLongRange = onCall<{
           },
           rollback: { allowed: false },
         };
-        tx.update(stateRef, {
+        writes.update(stateRef, {
           revision: nextRevision,
           currentStep: nextStep,
           deadlineAt,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           type: 'wolf-attack-stage-advance',
           action: 'recovery',
           fromStep: WOLF_ATTACK_DECLARATION_STEP,
@@ -27916,7 +27917,7 @@ export const advanceWolfAttackToLongRange = onCall<{
           requestId: change.requestId,
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -28959,6 +28960,7 @@ export const applyWolfCommanderTargetRerolls = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isWolfCommanderTargetingResult,
       step: (): CommandStepResult<WolfCommanderTargetingResult> => {
+        const writes = recordCommandWrites();
         const inputs = targetingInputs();
         // The turn is this action's second revision field.
         if (change.expectedTurn !== inputs.turn) throw staleView();
@@ -29004,13 +29006,13 @@ export const applyWolfCommanderTargetRerolls = onCall<{
           rerolledIndexes: canonicalIndexes,
           view: nextView,
         };
-        tx.update(stateRef, {
+        writes.update(stateRef, {
           revision: nextRevision,
           calculationReceipt: nextCalculationReceipt,
           commanderRerollIndexes: rerolledIndexes,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           type: 'wolf-commander-target-reroll',
           turn: inputs.turn,
           revision: nextRevision,
@@ -29019,7 +29021,7 @@ export const applyWolfCommanderTargetRerolls = onCall<{
           requestId: change.requestId,
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -29083,6 +29085,7 @@ export const finishWolfCommanderTargetingRerolls = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isWolfCommanderTargetingFinishResult,
       step: (): CommandStepResult<WolfCommanderTargetingFinishResult> => {
+        const writes = recordCommandWrites();
         const inputs = targetingInputs();
         // The turn is this action's second revision field.
         if (change.expectedTurn !== inputs.turn) throw staleView();
@@ -29114,12 +29117,12 @@ export const finishWolfCommanderTargetingRerolls = onCall<{
           currentStep: 'targeting',
           view,
         };
-        tx.update(stateRef, {
+        writes.update(stateRef, {
           revision: nextRevision,
           commanderRerollCompletion: completion,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           type: 'wolf-commander-targeting-finish',
           turn: inputs.turn,
           revision: nextRevision,
@@ -29127,7 +29130,7 @@ export const finishWolfCommanderTargetingRerolls = onCall<{
           requestId: change.requestId,
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -29211,6 +29214,7 @@ export const applyWolfCommanderRangeTargetAdjustment = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isWolfCommanderRangeTargetAdjustmentResult,
       step: (): CommandStepResult<WolfCommanderRangeTargetAdjustmentResult> => {
+        const writes = recordCommandWrites();
         let inputs: ReturnType<typeof requireWolfRangeState>;
         try { inputs = requireWolfRangeState(session, attack, range); } catch (error) {
           throw commandError(
@@ -29313,19 +29317,19 @@ export const applyWolfCommanderRangeTargetAdjustment = onCall<{
           toTargetNumber: resolved.toTargetNumber,
           delta,
         };
-        tx.update(stateRef, {
+        writes.update(stateRef, {
           revision: nextRevision,
           commanderRangeAdjustments: { ...adjustments, [range]: adjustment },
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           ...adjustment,
           actorUid: uid,
           actorRoleId: 'wolf-commander',
           requestId,
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -30910,6 +30914,7 @@ export const commitWolfRangeActionChoice = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isWolfRangeActionChoiceResult,
       step: (): CommandStepResult<WolfRangeActionChoiceResult> => {
+        const writes = recordCommandWrites();
         const inputs = rangeInputs();
         // The turn is this action's second revision field.
         if (raw.expectedTurn !== inputs.turn) throw staleChoice();
@@ -31012,7 +31017,7 @@ export const commitWolfRangeActionChoice = onCall<{
           range, currentStep: nextStep ?? range,
           choiceStatus: resolvesImmediately ? 'passed' : 'targets-required', hitSlots,
         };
-        tx.update(stateRef, {
+        writes.update(stateRef, {
           revision: nextRevision,
           rangeDecisions: { ...rangeDecisions, [range]: decision },
           ...(resolvesImmediately ? {
@@ -31024,8 +31029,8 @@ export const commitWolfRangeActionChoice = onCall<{
           } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        if (resolvesImmediately) persistWolfEscortState(tx, sessionRef, pdfWingRef, appliedStates?.escortState, appliedStates?.fighterState, session, state);
-        tx.set(auditRef, {
+        if (resolvesImmediately) persistWolfEscortState(writes, sessionRef, pdfWingRef, appliedStates?.escortState, appliedStates?.fighterState, session, state);
+        writes.set(auditRef, {
           type: 'wolf-range-action-choice', range, turn: inputs.turn, revision: nextRevision,
           actorUid: uid, actorRoleId: 'executive-officer', requestId,
           actionIds: [...committedActionIds], weaponActionIds: [...actionIds],
@@ -31034,7 +31039,7 @@ export const commitWolfRangeActionChoice = onCall<{
           ...(resolvesImmediately ? { receipt: committedReceipt, automaticSourceIds: rangeBundles.automaticSourceIds } : {}),
           deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     // A replay still answers only for the current attack.
@@ -31104,6 +31109,7 @@ export const assignWolfRangeTargets = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isWolfRangeTargetAssignmentResult,
       step: (): CommandStepResult<WolfRangeTargetAssignmentResult> => {
+        const writes = recordCommandWrites();
         const inputs = rangeInputs();
         // The turn is this action's second revision field.
         if (raw.expectedTurn !== inputs.turn) throw staleView();
@@ -31244,7 +31250,7 @@ export const assignWolfRangeTargets = onCall<{
           fromStep: range, currentStep: nextStep,
           committedContacts: assignments.reduce((total, assignment) => total + assignment.targetInstanceIds.length, 0),
         };
-        tx.update(stateRef, {
+        writes.update(stateRef, {
           revision: nextRevision,
           currentStep: nextStep,
           combatRoster: applied.roster,
@@ -31254,15 +31260,15 @@ export const assignWolfRangeTargets = onCall<{
           ...(appliedStates.fighterState ? { aegisFighterWingState: appliedStates.fighterState } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        persistWolfEscortState(tx, sessionRef, pdfWingRef, appliedStates.escortState, appliedStates.fighterState, session, state);
-        tx.set(auditRef, {
+        persistWolfEscortState(writes, sessionRef, pdfWingRef, appliedStates.escortState, appliedStates.fighterState, session, state);
+        writes.set(auditRef, {
           type: 'wolf-range-target-assignment', range, turn: inputs.turn, revision: nextRevision,
           fromStep: range, toStep: nextStep, actorUid: uid, actorRoleId: 'executive-officer', requestId,
           assignments: assignments.map(({ actionId, targetInstanceIds }) => ({ actionId, targetInstanceIds })),
           receipt: applied.receipt, automaticSourceIds: rangeBundles.automaticSourceIds,
           deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     // A replay still answers only for the current attack.
@@ -31451,6 +31457,7 @@ export const commitWolfFighterRangeActionChoice = onCall<{
       // A legacy audit without its receipt is an unbound command.
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<WolfFighterRangeActionResult> => {
+        const writes = recordCommandWrites();
         const inputs = rangeInputs();
         // The turn is this action's second revision field.
         if (raw.expectedTurn !== inputs.turn) throw staleView();
@@ -31517,16 +31524,16 @@ export const commitWolfFighterRangeActionChoice = onCall<{
           turn: inputs.turn, revision: nextRevision, range, wingId, choiceStatus: 'pending-resolution',
           selectedFighterIndexes, actionCount: selectedFighterIndexes.length,
         };
-        tx.update(attackRef, {
+        writes.update(attackRef, {
           revision: nextRevision,
           fighterRangeChoices: { ...fighterRangeChoices, [range]: { ...currentRange, [wingId]: choice } },
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, { type: 'wolf-fighter-range-action-choice', range, sourceId: wingId,
+        writes.set(auditRef, { type: 'wolf-fighter-range-action-choice', range, sourceId: wingId,
           turn: inputs.turn, revision: nextRevision, actorUid: uid, actorRoleId: 'wing-commander', requestId,
           selectedFighterIndexes, actionCount: selectedFighterIndexes.length, deadlineAt: inputs.deadlineAt,
           createdAt: FieldValue.serverTimestamp() });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     if (outcome === 'replayed') {
@@ -31754,6 +31761,7 @@ export const commitWolfEscortRangeActionChoice = onCall<{
       // A legacy audit without its receipt is an unbound command.
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<WolfEscortRangeActionResult> => {
+        const writes = recordCommandWrites();
         const inputs = rangeInputs();
         // The turn is this action's second revision field.
         if (raw.expectedTurn !== inputs.turn) throw staleChoice();
@@ -31789,9 +31797,9 @@ export const commitWolfEscortRangeActionChoice = onCall<{
           actorRoleId: sourceId === 'maliades' ? 'dione-engineer' : 'refinery-124-pdf-colonel', requestId, ...persisted };
         const result: WolfEscortRangeActionResult = { type: 'wolf-escort-range-action-choice', status: 'committed', sessionId, requestId,
           attackId: state.attackId, turn: inputs.turn, revision: nextRevision, range, sourceId, choiceStatus: 'pending-resolution', actionCount: choices.length };
-        tx.update(attackRef, { revision: nextRevision, escortRangeChoices: { ...all, [range]: { ...(byRange as WolfEscortFields), [sourceId]: choice } }, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(auditRef, { ...choice, deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp() });
-        return { kind: 'commit', reply: result, writes: [] };
+        writes.update(attackRef, { revision: nextRevision, escortRangeChoices: { ...all, [range]: { ...(byRange as WolfEscortFields), [sourceId]: choice } }, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(auditRef, { ...choice, deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -32056,6 +32064,7 @@ export const commitWolfRangeSupportActionChoice = onCall<{
       // A legacy audit without its receipt is an unbound command.
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<WolfRangeSupportChoiceResult> => {
+        const writes = recordCommandWrites();
         const inputs = rangeInputs();
         // The turn is this action's second revision field.
         if (raw.expectedTurn !== inputs.turn) throw staleChoice();
@@ -32103,7 +32112,7 @@ export const commitWolfRangeSupportActionChoice = onCall<{
           attackId: choice.attackId, turn: inputs.turn, revision: nextRevision, range, sourceId,
           choiceStatus: choice.choice, actionCount: choice.choice === 'used' ? 1 : 0,
         };
-        tx.update(attackRef, { revision: nextRevision,
+        writes.update(attackRef, { revision: nextRevision,
           rangeSupportChoices: { ...allChoices, [range]: { ...rangeChoices, [sourceId]: choice } },
           updatedAt: FieldValue.serverTimestamp() });
         if (sourceId === 'boa' && targetInstanceId) {
@@ -32114,12 +32123,12 @@ export const commitWolfRangeSupportActionChoice = onCall<{
           if (!boaCargo || (boaCargo.scrap ?? 0) < 1) {
             throw commandError('failed-precondition', 'Boa needs one Scrap for this range action.', 'conflict');
           }
-          tx.update(db.doc(`sessions/${sessionId}`), { 'shuttleCargo.boa.scrap': (boaCargo.scrap ?? 0) - 1,
+          writes.update(db.doc(`sessions/${sessionId}`), { 'shuttleCargo.boa.scrap': (boaCargo.scrap ?? 0) - 1,
             updatedAt: FieldValue.serverTimestamp() });
         }
-        tx.set(auditRef, { ...choice, targetContactId: targetContactId ?? null,
+        writes.set(auditRef, { ...choice, targetContactId: targetContactId ?? null,
           deadlineAt: inputs.deadlineAt, createdAt: FieldValue.serverTimestamp() });
-        return { kind: 'commit', reply: committed, writes: [] };
+        return { kind: 'commit', reply: committed, writes: writes.writes };
       },
     });
     if (outcome === 'replayed') {
@@ -32521,6 +32530,7 @@ export const commitWolfForceFieldChoice = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isWolfForceFieldChoiceResult,
       step: (): CommandStepResult<WolfForceFieldChoiceResult> => {
+        const writes = recordCommandWrites();
         const view = currentView();
         // The turn is this action's second revision field.
         if (raw.expectedTurn !== view.turn) throw staleChoice();
@@ -32537,7 +32547,7 @@ export const commitWolfForceFieldChoice = onCall<{
           turn: view.turn, revision: nextRevision, targetShipId: requestedTarget,
           choiceStatus, currentStep: 'targeting',
         };
-        tx.update(stateRef, {
+        writes.update(stateRef, {
           revision: nextRevision,
           forceFieldChoice: {
             ...(state.get('forceFieldChoice') as Record<string, unknown>),
@@ -32546,14 +32556,14 @@ export const commitWolfForceFieldChoice = onCall<{
           },
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           type: 'wolf-force-field-choice', turn: view.turn, revision: nextRevision,
           actorUid: uid, actorRoleId: 'gorgoneion-captain', requestId,
           hostShipId: view.hostShipId, dockingRevision: view.dockingRevision,
           fleetGroupId: view.fleetGroupId, targetShipId: requestedTarget,
           choiceStatus, deadlineAt: view.deadlineAt, createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     if (outcome === 'replayed') {
@@ -33175,6 +33185,7 @@ export const commitWolfBoardingDefenceChoice = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isWolfBoardingDefenceChoiceResult,
       step: (): CommandStepResult<WolfBoardingDefenceChoiceResult> => {
+        const writes = recordCommandWrites();
         const inputs = boardingSnapshot().inputs;
         // The turn is this action's second revision field.
         if (raw.expectedTurn !== inputs.turn) throw staleChoice();
@@ -33196,9 +33207,9 @@ export const commitWolfBoardingDefenceChoice = onCall<{
           attackId: inputs.attackId, turn: inputs.turn, revision: nextRevision,
           targetShipId, securityTeams, currentStep: 'boarding',
         };
-        tx.update(sessionRef, { [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
+        writes.update(sessionRef, { [`shipResources.${targetShipId}.securityTeams`]: availableSecurityTeams - securityTeams,
           updatedAt: FieldValue.serverTimestamp() });
-        tx.update(stateRef, {
+        writes.update(stateRef, {
           revision: nextRevision,
           boardingDefenceChoices: {
             ...inputs.choices,
@@ -33210,13 +33221,13 @@ export const commitWolfBoardingDefenceChoice = onCall<{
           },
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           type: 'wolf-boarding-defence-choice', targetShipId, turn: inputs.turn, revision: nextRevision,
           actorUid: uid, requestId, securityTeams, availableBefore: availableSecurityTeams,
           availableAfter: availableSecurityTeams - securityTeams, deadlineAt: inputs.deadlineAt,
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     // A replay still answers only for the current attack.
@@ -33597,6 +33608,7 @@ export const commitWolfBoardingSpecialChoice = onCall<{
         },
       },
       step: (): CommandStepResult<WolfBoardingSpecialChoiceResult> => {
+        const writes = recordCommandWrites();
         const snapshot = boardingSnapshot();
         // The turn is this action's second revision field.
         if (raw.expectedTurn !== snapshot.inputs.turn) throw staleChoice();
@@ -33759,13 +33771,13 @@ export const commitWolfBoardingSpecialChoice = onCall<{
           turn: snapshot.inputs.turn, revision: nextRevision, currentStep: 'boarding', choiceKind: resultKind,
           ...(rerolledValues ? { rerolledValues: [...rerolledValues] } : {}),
         };
-        tx.update(stateRef, { ...statePatch, revision: nextRevision, updatedAt: FieldValue.serverTimestamp() });
-        if (sessionPatch) tx.update(sessionRef, { ...sessionPatch, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(auditRef, { type: 'wolf-boarding-special-choice', choiceKind: resultKind, turn: snapshot.inputs.turn,
+        writes.update(stateRef, { ...statePatch, revision: nextRevision, updatedAt: FieldValue.serverTimestamp() });
+        if (sessionPatch) writes.update(sessionRef, { ...sessionPatch, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(auditRef, { type: 'wolf-boarding-special-choice', choiceKind: resultKind, turn: snapshot.inputs.turn,
           revision: nextRevision, actorUid: uid, requestId, choice: requestPayload,
           ...(rerolledValues ? { rerolledValues: [...rerolledValues] } : {}),
           deadlineAt: snapshot.inputs.deadlineAt, createdAt: FieldValue.serverTimestamp() });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -34643,6 +34655,7 @@ export const passWolfFighterLaunchChoice = onCall<{
       // A legacy audit without its receipt is an unbound command.
       unboundRecords: [auditRef.path],
       step: (): CommandStepResult<WolfFighterLaunchChoiceResult> => {
+        const writes = recordCommandWrites();
         const view = launchView!;
         if (view.turn !== expectedTurn) throw staleChoice();
         if (!view.eligible || choices[sourceId]) {
@@ -34653,7 +34666,7 @@ export const passWolfFighterLaunchChoice = onCall<{
           status: 'committed', type: 'wolf-fighter-launch-choice', sessionId, requestId,
           attackId, sourceId, turn: view.turn, revision, choiceStatus: 'passed',
         };
-        tx.update(attackRef, {
+        writes.update(attackRef, {
           revision,
           fighterLaunchChoices: { ...choices, [sourceId]: {
             sourceId, status: 'passed', turn: view.turn, attackId, revision,
@@ -34661,12 +34674,12 @@ export const passWolfFighterLaunchChoice = onCall<{
           } },
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           type: 'wolf-fighter-launch-choice', sourceId, status: 'passed', turn: view.turn,
           attackId, revision, actorUid: uid, actorRoleId, requestId,
           createdAt: FieldValue.serverTimestamp(),
         });
-        return { kind: 'commit', reply: committed, writes: [] };
+        return { kind: 'commit', reply: committed, writes: writes.writes };
       },
     });
     if (outcome === 'replayed') {
