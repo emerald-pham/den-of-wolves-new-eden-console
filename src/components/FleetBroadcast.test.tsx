@@ -284,3 +284,16 @@ it('says AIRSPACE CLOSED once a lifted window has passed its deadline and the se
   });
   expect(lastTickerText()).toBe(AIRSPACE_CLOSED_TEXT);
 });
+
+it('switches an on-screen ticker to AIRSPACE CLOSED when its own clock reaches the deadline', () => {
+  showCycleOneAirspace({
+    now: '2026-09-13T16:24:30.000Z',
+    sourceId: 'airspace:1:restricted',
+    text: AIRSPACE_CLOSED_TEXT,
+  });
+  expect(lastTickerText()).not.toBe(AIRSPACE_CLOSED_TEXT);
+
+  act(() => { vi.advanceTimersByTime(30_000); });
+
+  expect(lastTickerText()).toBe(AIRSPACE_CLOSED_TEXT);
+});
