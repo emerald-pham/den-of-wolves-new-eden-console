@@ -194,6 +194,22 @@ sourceFixtures['stale-airspace'] = persistedFixture({
       sourceId: 'airspace:2:restricted', text: 'AIRSPACE CONTROL // AIRSPACE CLOSED // OLD LOCKDOWN COPY' }],
   },
 }, '/console');
+// The server closes a lifted window at its deadline without rewriting the
+// stored lifted phase; the ticker must paint that CLOSED, not AWAITING DISPATCH.
+sourceFixtures['lapsed-airspace'] = persistedFixture({
+  ...session,
+  currentTurn: 1,
+  turnPhase: {
+    turn: 1, teamPhaseEndsAt: '2026-09-13T16:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-13T16:25:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+  },
+  fleetTicker: {
+    ...session.fleetTicker,
+    current: { ...turnOneSession.fleetTicker.current, id: 'ticker-browser-smoke:fleet-ticker:4',
+      sequence: 4, passCount: 1 },
+  },
+}, '/console');
 sourceFixtures['pending-stream'] = persistedFixture({
   ...session,
   fleetTicker: undefined,
@@ -1279,6 +1295,7 @@ async function runCase(fontMode, reducedMotion, viewport, scenario = 'press') {
         ['stand-down', STAND_DOWN_TEXT],
         ['press-return', PRESS_TEXT],
         ['stale-airspace', TURN_ONE_AIRSPACE_TEXT],
+        ['lapsed-airspace', TURN_ONE_AIRSPACE_TEXT],
         ['pending-stream', AWAITING_DISPATCH_TEXT],
         ['empty-stream', AWAITING_DISPATCH_TEXT],
         ['expired-stand-down', AWAITING_DISPATCH_TEXT],

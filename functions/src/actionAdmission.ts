@@ -84,8 +84,8 @@ const HANDLER_AUTHORIZATION = {
     'an escaping player (failed-precondition), is refused.',
   WOLF_COMMANDER_ROLE: 'Before the receipt: a pending replacement is refused, and the caller must hold the Wolf ' +
     'Commander replacement role.',
-  AEGIS_BERTH: 'Before the receipt: a pending replacement is refused, and the caller must hold a current ' +
-    'berth aboard AEGIS.',
+  AEGIS_BERTH: 'After the console check and before the receipt, as before: a pending replacement, then an ' +
+    'escaping player (failed-precondition), is refused, and the caller must hold a current berth aboard AEGIS.',
   PRESS_SHUTTLE_WHILE_DISABLED: 'Before the receipt: a pending replacement is refused, and the SNN Press shuttle while ' +
     'Press is disabled.',
   SINGLE_WOLF_COMMANDER: 'Before the receipt: a pending replacement is refused, and the caller must hold the Wolf ' +
@@ -371,7 +371,7 @@ export const ACTION_ADMISSION = {
       'active non-observer without Press state.',
   },
   assignWolfRangeTargets: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires the declared attack at the requested range step with ' +
       'restricted, unpaused airspace.' },
     revision: 'required',
@@ -653,7 +653,7 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: HANDLER_AUTHORIZATION.SINGLE_WOLF_COMMANDER,
   },
   commitWolfEscortRangeActionChoice: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires the declared attack at the requested medium or short range ' +
       'step with restricted, unpaused airspace, and the escort launched for this attack.' },
     revision: 'required',
@@ -661,12 +661,12 @@ export const ACTION_ADMISSION = {
     callSite: 'Active Dione Engineer or P.D.F. Colonel console, role active, berth aboard the ' +
       'host ship, and for Maliades current shuttle custody; host not in mutiny; expectedTurn must ' +
       'also match; no GM path.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, the escort role ' +
-      'must be active, and the owner must be aboard the usable host ship, holding Maliades when it ' +
-      'is the source.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused; the escort role must be ' +
+      'active, and the owner must be aboard the usable host ship, holding Maliades when it is the source.',
   },
   commitWolfFighterRangeActionChoice: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires the declared attack at the requested medium or short range ' +
       'step with restricted, unpaused airspace, and the wing launched for this attack.' },
     revision: 'required',
@@ -688,7 +688,7 @@ export const ACTION_ADMISSION = {
       'Captain with a current fleet group.',
   },
   commitWolfRangeActionChoice: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires the declared attack at the requested range step (long, ' +
       'medium or short) with restricted, unpaused airspace.' },
     revision: 'required',
@@ -1516,7 +1516,7 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   passWolfFighterLaunchChoice: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: { exception: 'Requires the source\'s launch view to be eligible, which needs the ' +
       'declared attack at its targeting step with restricted airspace.' },
     revision: 'required',
@@ -1528,9 +1528,9 @@ export const ACTION_ADMISSION = {
     openQuestion: 'This pass requires a berth for the PDF wing and Maliades, while ' +
       'launchPdfEscortWing and launchDioneMaliades do not; it also checks no Maliades custody, ' +
       'while the escort range choices do.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused; the source owner ' +
-      'must be aboard its host ship; the gameplay phase, host and launch view are checked before a ' +
-      'replay too.',
+    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
+      'replacement, then an escaping player (failed-precondition), is refused; the source owner must be ' +
+      'aboard its host ship; the gameplay phase, host and launch view are checked before a replay too.',
   },
   popShipConfetti: {
     // The firing console is the named role or a short crew's crewmate role
