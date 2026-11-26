@@ -8144,6 +8144,12 @@ export const repairConsolesFromBlacksmith = onCall<{
         actor: { uid, player: actor, now: new Date() },
         denialWording: playerDenials('Only a connected Blacksmith holder may repair consoles.'),
         authorize: () => requirePlayerReplacementSettled(actor),
+        // The declared holder rule, with the refusal the repair procedure always gave.
+        authorizeAfterReceipt: () => {
+          if (read().control.holderUid !== uid) {
+            throw commandError('failed-precondition', 'Only the current Blacksmith holder may repair consoles.', 'conflict');
+          }
+        },
         // The repair revision, then the control revision and cycle: any moved on
         // gives the unstored stale reply.
         revision: {

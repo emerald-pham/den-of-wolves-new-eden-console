@@ -1868,8 +1868,6 @@ export const ACTION_ADMISSION = {
       '(replacementStatus).',
   },
   repairConsolesFromBlacksmith: {
-    // The Blacksmith holder is a precondition of a new repair only: a former
-    // holder still reads back a repair they committed.
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
@@ -1877,6 +1875,8 @@ export const ACTION_ADMISSION = {
     callSite: 'Current Blacksmith control holder (no named role checked), fleet group containing ' +
       'the docked host, live Coordination window (airspace lifted, no timer pause, before ' +
       'deadline); expectedCycle and expectedHostShipId also compared.',
+    actorAfterReceipt: 'The current Blacksmith holder, refused with the failed-precondition conflict its repair ' +
+      'procedure always gave; a former holder still reads back a repair they committed.',
   },
   repairConsolesFromChacau: {
     // The Engineer console and the Chacau holder are preconditions of a new
