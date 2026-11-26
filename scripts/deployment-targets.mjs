@@ -1383,6 +1383,12 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   const read = functionsSourceReader(cwd, sourceAtRevision);
   const previous = analyzeFunctionsAt(before, read);
   const current = analyzeFunctionsAt(after, read);
+  // A missing, renamed or emptied entrypoint would otherwise read as removing
+  // every Function, and Deploy deletes removed Functions.
+  if (previous.functions.size && !current.functions.size) {
+    throw unattributable(FUNCTIONS_ENTRYPOINT, `it exports no Function at ${after}, while ${before} exported ` +
+      `${previous.functions.size}`);
+  }
   const analyses = [previous, current];
   const normalized = [...new Set(files.map(normalizeFile).filter(Boolean))].sort();
   const changedFiles = normalized.filter(file => analyses.some(analysis => analysis.graph.modules.has(file)));
