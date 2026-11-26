@@ -59,6 +59,26 @@ function standingAirspaceFallback(
   };
 }
 
+// Browsers fire longer setTimeout delays at once; re-arm until the deadline.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/** Re-render once the device clock reaches a running lifted window's deadline. */
+function useOpenWindowDeadline(phase: ReturnType<typeof phaseForSession>): void {
+  const [checks, setChecks] = useState(0);
+  const endsAt = phase?.airspace.state === 'lifted' && !phase.timerPause
+    ? Date.parse(phase.openAirspaceEndsAt)
+    : Number.NaN;
+  useEffect(() => {
+    const remaining = endsAt - Date.now();
+    if (!(remaining > 0)) return undefined;
+    const timeout = window.setTimeout(
+      () => setChecks((count) => count + 1),
+      Math.min(remaining, MAX_TIMER_DELAY_MS),
+    );
+    return () => window.clearTimeout(timeout);
+  }, [endsAt, checks]);
+}
+
 const NARROW_TICKER_QUERY = '(max-width: 48rem)';
 
 function readNarrowViewport(): boolean {
@@ -144,6 +164,7 @@ export default function FleetBroadcast() {
   const alert = session?.fleetRedAlert;
   const debriefMode = session?.debriefMode ?? { active: false, revision: 0 };
   const phase = phaseForSession(session);
+  useOpenWindowDeadline(phase);
   const emergencyPauseBulletin = session && phase?.timerPause
     ? {
         id: `${session.id}:emergency-timer:${phase.turn}:${phase.timerPause.pausedAt}`,
