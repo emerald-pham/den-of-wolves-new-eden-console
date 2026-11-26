@@ -93,9 +93,17 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
 
 /**
  * #482: the actions that keep their own receipt path instead of the module.
- * Each is a declared exception, with its reason, in its admission row.
+ * Each is a declared exception, with its reason, in its admission row. #481:
+ * Voyage 33-0 movement and the away-mission lifecycle keep their domain
+ * receipts too; each is read with its split-out module.
  */
-const OWN_RECEIPT_EXCEPTIONS = ['createSession', 'releaseGmInstance'];
+const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
+  commitAwayMissionLifecycleCommand: 'awayMissionLifecycleCallable.ts',
+  createSession: undefined,
+  dockVoyage33: 'voyage33MovementCallable.ts',
+  jumpVoyage33: 'voyage33MovementCallable.ts',
+  releaseGmInstance: undefined,
+};
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
   ['receipt reference', /\bcommandReceiptRef\(/],
@@ -184,12 +192,15 @@ describe('command-receipt module adoption', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('declares, with its reason, each session action that keeps its own receipt path', () => {
+  it('declares, with its reason, each action that keeps its own receipt path', () => {
     const declared = Object.entries(ACTION_ADMISSION)
       .filter(([, row]) => typeof (row as { ownReceipt?: unknown }).ownReceipt === 'string')
       .map(([name]) => name).sort();
-    expect(declared).toEqual(OWN_RECEIPT_EXCEPTIONS);
-    expect(OWN_RECEIPT_EXCEPTIONS.filter((name) => /\brunCommandReceipt\(/.test(callableBlock(name) ?? ''))).toEqual([]);
+    expect(declared).toEqual(Object.keys(OWN_RECEIPT_EXCEPTIONS).sort());
+    const runsModule = Object.entries(OWN_RECEIPT_EXCEPTIONS).filter(([name, file]) =>
+      /\brunCommandReceipt\(/.test(callableBlock(name) ?? '') ||
+      (file !== undefined && /\brunCommandReceipt\(/.test(readFileSync(join(__dirname, file), 'utf8'))));
+    expect(runsModule.map(([name]) => name)).toEqual([]);
   });
 
   it.each(Object.entries(SHIP_FAMILIES))('runs every %s action through the command-receipt module', (_family, actions) => {
