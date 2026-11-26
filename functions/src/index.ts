@@ -17709,7 +17709,7 @@ export const relayPdfColonelNews = onCall(async request => {
             sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
           }));
         }
-        tx.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
+        writes.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
           actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
           handedToPress: data.handToPress, createdAt: FieldValue.serverTimestamp() });
         const result: PdfNewsRelayReply = { status: 'committed', groupId: group.id, messageId: data.requestId,

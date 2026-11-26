@@ -96,6 +96,9 @@ export type CommandWrite =
   /** Refuses, at commit, a document another writer stored after this transaction read it. */
   | Readonly<{ kind: 'create'; reference: unknown; fields: Fields }>;
 
+/** A commit that changes nothing beside its receipt and audit. */
+export const NO_DOMAIN_WRITES: readonly CommandWrite[] = [];
+
 /** The committed attribution an audit records: the original revision, role and phase. */
 export type CommandAuditBinding = Readonly<{
   revision: number;
