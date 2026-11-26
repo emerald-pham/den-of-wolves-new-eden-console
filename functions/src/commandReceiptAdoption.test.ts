@@ -37,14 +37,12 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
  *   one of its paths;
  * - resolveShipMutiny compares the eligibility of a Captain the step chooses;
  * - submitCivilUnrestGrievance compares its crisis revision before the receipt,
- *   so a retry is refused too, which no declared revision does;
- * - commitWolfBoardingSpecialChoice compares a relocated shuttle's control
- *   revision for one choice kind only.
+ *   so a retry is refused too, which no declared revision does.
  * The list may only shrink: a listed action that no longer compares inline
  * must leave it.
  */
 const REVISIONS_STILL_INLINE: readonly string[] = [
-  'advanceTurn', 'commitWolfBoardingSpecialChoice', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
+  'advanceTurn', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
   'repairConsolesFromBlacksmith', 'repairConsolesFromChacau', 'repairConsolesFromPhilia', 'rerollHostedShipMaintenance',
   'resolveShipMutiny', 'submitCivilUnrestGrievance', 'upgradeEndeavourFieldTargets',
 ];
