@@ -530,3 +530,56 @@ it('replays a ballot receipt as the previous release stored it', async () => {
   expect(mock.update).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
 });
+
+it('replays a ballot receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const release0586 = {
+    reply: { status: 'committed', electionRevision: 1, requestId: 'ballot-0586' },
+    replay: { status: 'committed', electionRevision: 1, requestId: 'ballot-0586' },
+    documents: {
+      'sessions/s1/presidentialElections/current/ballots/u2': {
+        type: 'presidential-election-ballot', sessionId: 's1', electionRevision: 1, voterUid: 'u2',
+        ballot: { presidentUid: 'u3' }, createdAt: 'server-time',
+      },
+      'sessions/s1/presidentialElections/current/audit/ballot-0586': {
+        type: 'presidential-election-audit', action: 'ballot', sessionId: 's1', requestId: 'ballot-0586',
+        actorUid: 'u2', candidateChoices: { presidentUid: 'u3' }, createdAt: 'server-time',
+      },
+      'sessions/s1/commandReceipts/ballot-0586': {
+        fingerprint: {
+          action: 'cast-presidential-ballot', sessionId: 's1', requestId: 'ballot-0586', actorUid: 'u2',
+          instanceId: null, expectedRevision: 1, payload: { presidentChoice: 'u3', vicePresidentChoice: null },
+        },
+        result: { status: 'committed', electionRevision: 1, requestId: 'ballot-0586' },
+        createdAt: 'server-time',
+      },
+    } as Record<string, Fields>,
+  };
+  const receiptFamily = /\/(commandReceipts|actionAudits|actionAuditDetails|events|audit|ballots)\//;
+  await configurePresidentialElection.run(request({
+    sessionId: 's1', instanceId: 'gm-instance', requestId: 'configure-ballot-0586', expectedRevision: 0,
+    policy: { ...policy, vicePresidentEnabled: false },
+  }));
+  // The configuration committed first is not part of the ballot's receipt family.
+  const beforeBallot = new Set(mock.documents.keys());
+  const inFamily = (path: string) => receiptFamily.test(path) && !beforeBallot.has(path);
+  const ballot = { sessionId: 's1', requestId: 'ballot-0586', expectedRevision: 1, presidentUid: 'u3' };
+
+  // A ballot committed now stores the same receipt, ballot and election audit.
+  await expect(castPresidentialBallot.run(request(ballot, 'u2'))).resolves.toEqual(release0586.reply);
+  expect(Object.fromEntries([...mock.documents].filter(([path]) => inFamily(path)))).toEqual(release0586.documents);
+
+  // The election state the commit opened stays; its receipt family is replaced by 0.5.86's literal.
+  const afterCommit = [...mock.documents].filter(([path]) => !inFamily(path));
+  mock.documents.clear();
+  for (const [path, fields] of afterCommit) put(path, fields);
+  for (const [path, fields] of Object.entries(release0586.documents)) put(path, fields);
+  const stored = JSON.stringify([...mock.documents]);
+  mock.set.mockClear();
+  mock.update.mockClear();
+
+  await expect(castPresidentialBallot.run(request(ballot, 'u2'))).resolves.toEqual(release0586.replay);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+});

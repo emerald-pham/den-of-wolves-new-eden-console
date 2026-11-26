@@ -230,3 +230,164 @@ it('filters the amnesty view to the Commander, target ship authority, and curren
   await expect(getWolfAmnestyView.run(request({ sessionId: 's1' }, 'gm')))
     .resolves.toMatchObject({ offer: { targetShipId: 'dione' } });
 });
+
+it('replays a Wolf Commander address receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const release0586 = {
+    reply: {
+      type: 'wolf-commander-address-result', status: 'committed', sessionId: 's1', requestId: 'address-0586',
+      cycle: 3, actorRoleId: 'wolf-commander', eventId: 'wolf-commander-address-3',
+      expiresAt: '2026-11-26T12:00:30.000Z',
+    },
+    replay: {
+      type: 'wolf-commander-address-result', status: 'committed', sessionId: 's1', requestId: 'address-0586',
+      cycle: 3, actorRoleId: 'wolf-commander', eventId: 'wolf-commander-address-3',
+      expiresAt: '2026-11-26T12:00:30.000Z',
+    },
+    documents: {
+      'sessions/s1/wolfCommanderAddresses/cycle-3': {
+        type: 'wolf-commander-address', status: 'committed', sessionId: 's1', cycle: 3, actorUid: 'commander',
+        actorRoleId: 'wolf-commander', requestId: 'address-0586', message: 'The fleet has one chance to yield.',
+        expiresAt: '2026-11-26T12:00:30.000Z', createdAt: 'server-time',
+      },
+      'sessions/s1/wolfCommanderAddresses/cycle-3/audit/address-0586': {
+        type: 'wolf-commander-address', action: 'published', sessionId: 's1', cycle: 3, actorUid: 'commander',
+        actorRoleId: 'wolf-commander', requestId: 'address-0586', eventId: 'wolf-commander-address-3',
+        expiresAt: '2026-11-26T12:00:30.000Z', createdAt: 'server-time',
+      },
+      'sessions/s1/events/wolf-commander-address-3': {
+        sessionId: 's1', actorUid: 'commander', actorRoleId: 'wolf-commander', turn: 3, phase: 'active',
+        type: 'wolf-commander-address', requestId: 'address-0586', revision: 1,
+        serverTime: '2026-11-26T12:00:00.000Z', visibility: 'member', createdAt: 'server-time', cycle: 3,
+        message: 'The fleet has one chance to yield.', expiresAt: '2026-11-26T12:00:30.000Z',
+      },
+      'sessions/s1/commandReceipts/address-0586': {
+        fingerprint: {
+          action: 'publish-wolf-commander-address', sessionId: 's1', requestId: 'address-0586',
+          actorUid: 'commander', instanceId: null, expectedRevision: 3,
+          payload: { expectedCycle: 3, message: 'The fleet has one chance to yield.' },
+        },
+        result: {
+          type: 'wolf-commander-address-result', status: 'committed', sessionId: 's1',
+          requestId: 'address-0586', cycle: 3, actorRoleId: 'wolf-commander',
+          eventId: 'wolf-commander-address-3', expiresAt: '2026-11-26T12:00:30.000Z',
+        },
+        createdAt: 'server-time',
+      },
+    } as Record<string, Fields>,
+  };
+  const receiptFamily = /\/(commandReceipts|actionAudits|actionAuditDetails|events|audit)\//;
+  const family = (entries: Iterable<[string, Fields]>) =>
+    Object.fromEntries([...entries].filter(([path]) => receiptFamily.test(path)));
+  const address = {
+    sessionId: 's1', requestId: 'address-0586', expectedCycle: 3, message: 'The fleet has one chance to yield.',
+  };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-26T12:00:00.000Z'));
+  try {
+    mock.documents.clear();
+    seedSession();
+    const beforeCommit = new Map([...mock.documents].map(([path, fields]) => [path, structuredClone(fields)]));
+
+    // An address committed now stores the same receipt, audit and event.
+    await expect(publishWolfCommanderAddress.run(request(address))).resolves.toEqual(release0586.reply);
+    expect(family(mock.documents)).toEqual(family(Object.entries(release0586.documents)));
+
+    mock.documents.clear();
+    for (const [path, fields] of beforeCommit) put(path, fields);
+    for (const [path, fields] of Object.entries(release0586.documents)) put(path, fields);
+    const stored = JSON.stringify([...mock.documents]);
+    mock.set.mockClear();
+    mock.update.mockClear();
+
+    await expect(publishWolfCommanderAddress.run(request(address))).resolves.toEqual(release0586.replay);
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(JSON.stringify([...mock.documents])).toBe(stored);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('replays a Wolf amnesty offer receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const release0586 = {
+    reply: {
+      type: 'wolf-amnesty-offer', sessionId: 's1', offerId: 'amnesty-3-amnesty-0586', cycle: 3, revision: 1,
+      commanderUid: 'commander', targetShipId: 'dione', targetUid: 'dione-captain',
+      condition: 'surrender-by-medium-jump-to-0101', responseDeadline: '2026-11-26T12:10:00.000Z',
+      status: 'offered',
+    },
+    replay: {
+      type: 'wolf-amnesty-offer', sessionId: 's1', offerId: 'amnesty-3-amnesty-0586', cycle: 3, revision: 1,
+      commanderUid: 'commander', targetShipId: 'dione', targetUid: 'dione-captain',
+      condition: 'surrender-by-medium-jump-to-0101', responseDeadline: '2026-11-26T12:10:00.000Z',
+      status: 'offered',
+    },
+    documents: {
+      'sessions/s1/wolfCommanderAmnesty/current': {
+        type: 'wolf-amnesty-offer', sessionId: 's1', offerId: 'amnesty-3-amnesty-0586', cycle: 3, revision: 1,
+        commanderUid: 'commander', targetShipId: 'dione', targetUid: 'dione-captain',
+        condition: 'surrender-by-medium-jump-to-0101', responseDeadline: '2026-11-26T12:10:00.000Z',
+        status: 'offered', createdAt: 'server-time', updatedAt: 'server-time',
+      },
+      'sessions/s1/wolfCommanderAmnesty/current/audit/amnesty-0586': {
+        type: 'wolf-amnesty-audit', action: 'offered', sessionId: 's1', offerId: 'amnesty-3-amnesty-0586',
+        cycle: 3, revision: 1, commanderUid: 'commander', targetShipId: 'dione', targetUid: 'dione-captain',
+        condition: 'surrender-by-medium-jump-to-0101', responseDeadline: '2026-11-26T12:10:00.000Z',
+        actorUid: 'commander', actorRoleId: 'wolf-commander', requestId: 'amnesty-0586',
+        createdAt: 'server-time',
+      },
+      'sessions/s1/commandReceipts/amnesty-0586': {
+        fingerprint: {
+          action: 'create-wolf-amnesty-offer', sessionId: 's1', requestId: 'amnesty-0586',
+          actorUid: 'commander', instanceId: null, expectedRevision: 3,
+          payload: { expectedCycle: 3, targetShipId: 'dione', responseDeadlineMinutes: 10 },
+        },
+        result: {
+          type: 'wolf-amnesty-offer', sessionId: 's1', offerId: 'amnesty-3-amnesty-0586', cycle: 3, revision: 1,
+          commanderUid: 'commander', targetShipId: 'dione', targetUid: 'dione-captain',
+          condition: 'surrender-by-medium-jump-to-0101', responseDeadline: '2026-11-26T12:10:00.000Z',
+          status: 'offered',
+        },
+        createdAt: 'server-time',
+      },
+    } as Record<string, Fields>,
+  };
+  const receiptFamily = /\/(commandReceipts|actionAudits|actionAuditDetails|events|audit)\//;
+  // The address committed first is not part of the offer's receipt family.
+  const family = (entries: Iterable<[string, Fields]>, before: Map<string, Fields>) =>
+    Object.fromEntries([...entries].filter(([path]) => receiptFamily.test(path) && !before.has(path)));
+  const offer = {
+    sessionId: 's1', requestId: 'amnesty-0586', expectedCycle: 3, targetShipId: 'dione', responseDeadlineMinutes: 10,
+  };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-26T12:00:00.000Z'));
+  try {
+    mock.documents.clear();
+    seedSession();
+    await publishWolfCommanderAddress.run(request({
+      sessionId: 's1', requestId: 'address-0586', expectedCycle: 3, message: 'The fleet has one chance to yield.',
+    }));
+    const beforeCommit = new Map([...mock.documents].map(([path, fields]) => [path, structuredClone(fields)]));
+
+    // An offer committed now stores the same receipt and audit.
+    await expect(createWolfAmnestyOffer.run(request(offer))).resolves.toEqual(release0586.reply);
+    expect(family(mock.documents, beforeCommit))
+      .toEqual(family(Object.entries(release0586.documents), beforeCommit));
+
+    mock.documents.clear();
+    for (const [path, fields] of beforeCommit) put(path, fields);
+    for (const [path, fields] of Object.entries(release0586.documents)) put(path, fields);
+    const stored = JSON.stringify([...mock.documents]);
+    mock.set.mockClear();
+    mock.update.mockClear();
+
+    await expect(createWolfAmnestyOffer.run(request(offer))).resolves.toEqual(release0586.replay);
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(JSON.stringify([...mock.documents])).toBe(stored);
+  } finally {
+    vi.useRealTimers();
+  }
+});
