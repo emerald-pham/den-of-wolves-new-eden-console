@@ -5523,14 +5523,6 @@ function vesselActionFingerprint(
   return { action, sessionId, requestId, actorUid, instanceId, expectedRevision, payload };
 }
 
-function vesselActionReceiptReply(
-  receipt: DocumentSnapshot,
-  fingerprint: CommandFingerprint,
-  label: string,
-): Record<string, unknown> | undefined {
-  return replayBoundCommand(receipt, fingerprint, isVesselActionResult, label) ?? undefined;
-}
-
 function rejectLegacyEventReplay(label: string): never {
   throw commandError(
     'failed-precondition',
@@ -41498,44 +41490,54 @@ export const dismissPopulationAlert = onCall<{
   const dismissal = requireUnrestDismissalRequest(request.data ?? {});
   const identity = requireVesselActionRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${dismissal.sessionId}`);
-  const receiptRef = commandReceiptRef(dismissal.sessionId, identity.requestId);
   const fingerprint = vesselActionFingerprint(
     'dismiss-population', dismissal.sessionId, identity.requestId, uid, dismissal.instanceId,
     identity.expectedRevision ?? null, { shipId: dismissal.shipId },
   );
   return db.runTransaction(async (tx) => {
-    await requireShipCounterAuthority(tx, dismissal.sessionId, uid, dismissal.shipId, dismissal.instanceId, true);
-    const session = await tx.get(sessionRef);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const player = await tx.get(db.doc(`sessions/${dismissal.sessionId}/players/${uid}`));
-    const prior = await tx.get(receiptRef);
-    const replay = vesselActionReceiptReply(prior, fingerprint, 'population dismissal');
-    if (replay) return replay;
-    requireActiveGameplayPhase(session);
+    const command = await readShipCounterCommand(tx, dismissal.sessionId, uid, dismissal.shipId, dismissal.instanceId);
+    const { session, player } = command;
     const currentRevision = vesselActionRevision(session, dismissal.shipId);
-    if (identity.expectedRevision !== undefined && identity.expectedRevision !== currentRevision) {
-      const envelope = vesselActionEnvelope(session, player, uid, dismissal.shipId, currentRevision,
-        identity.requestId, 'dismiss-population');
-      const stale = { status: 'stale' as const, shipId: dismissal.shipId, currentRevision, ...envelope };
-      tx.set(receiptRef, { fingerprint, result: stale, createdAt: FieldValue.serverTimestamp() });
-      return stale;
-    }
-    const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
-    const alert = alerts[dismissal.shipId];
-    if (!alert) {
-      const result = { dismissed: true, ...vesselActionEnvelope(session, player, uid,
-        dismissal.shipId, currentRevision, identity.requestId, 'dismiss-population') };
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    }
-    const nextAlerts = { ...alerts };
-    delete nextAlerts[dismissal.shipId];
-    const revision = currentRevision + 1;
-    tx.update(sessionRef, { populationAlerts: nextAlerts, ...vesselActionRevisionPatch(dismissal.shipId, revision), updatedAt: FieldValue.serverTimestamp() });
-    const result = { dismissed: true, ...vesselActionEnvelope(session, player, uid,
-      dismissal.shipId, revision, identity.requestId, 'dismiss-population') };
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    const envelope = (revision: number) => vesselActionEnvelope(session, player, uid, dismissal.shipId, revision,
+      identity.requestId, 'dismiss-population');
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'dismissPopulationAlert',
+        actor: facilitatorAdmissionActor(uid, command),
+        denialWording: SHIP_CREW_DENIAL_WORDING,
+        preconditions: () => requireActiveGameplayPhase(session),
+        revision: {
+          current: currentRevision,
+          stale: () => ({ status: 'stale' as const, shipId: dismissal.shipId, currentRevision, ...envelope(currentRevision) }),
+        },
+      },
+      fingerprint,
+      label: 'population dismissal',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isVesselActionResult,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const alerts = (session.get('populationAlerts') ?? {}) as Record<string, StoredPopulationAlert>;
+        if (!alerts[dismissal.shipId]) {
+          return { kind: 'no-op', reply: { dismissed: true, ...envelope(currentRevision) } };
+        }
+        const nextAlerts = { ...alerts };
+        delete nextAlerts[dismissal.shipId];
+        const revision = currentRevision + 1;
+        return {
+          kind: 'commit',
+          reply: { dismissed: true, ...envelope(revision) },
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              populationAlerts: nextAlerts, ...vesselActionRevisionPatch(dismissal.shipId, revision),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+        };
+      },
+    });
+    return reply;
   });
 });
 
