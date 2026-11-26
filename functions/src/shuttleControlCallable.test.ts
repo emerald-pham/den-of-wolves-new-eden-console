@@ -431,3 +431,62 @@ it('lets a live facilitator hand off for a disconnected owner and reclaim after 
     status: 'committed', ownerUid: 'wing', holderUid: 'wing', revision: 2,
   });
 });
+
+it('replays a shuttle control handoff from its own receipt document as the previous release (0.5.87) stored it', async () => {
+  // Release 0.5.87 stored these for this exact handoff: its own receipt document with the reply
+  // under `reply`, and the shuttle control audit.
+  const storedReply = {
+    status: 'committed', sessionId: 's1', requestId: 'handoff-1', action: 'handoff', shuttleId: 'starlight',
+    previousHolderUid: 'wing', holderUid: 'crew', ownerUid: 'wing', revision: 1,
+  };
+  const receiptPath = 'sessions/s1/shuttleControlRequests/handoff-1';
+  const auditPath = 'sessions/s1/shuttleControlAudit/handoff-1';
+  const storedReceipt = {
+    fingerprint: {
+      action: 'transfer-shuttle-control', sessionId: 's1', requestId: 'handoff-1', actorUid: 'wing',
+      instanceId: null, expectedRevision: 0,
+      payload: { shuttleId: 'starlight', command: 'handoff', targetUid: 'crew' },
+    },
+    reply: storedReply,
+    createdAt: 'server-time',
+  };
+  const storedAudit = {
+    type: 'shuttle-control-audit', sessionId: 's1', requestId: 'handoff-1', shuttleId: 'starlight',
+    action: 'handoff', actorUid: 'wing', actorRole: 'printed-owner', ownerUid: 'wing',
+    previousHolderUid: 'wing', holderUid: 'crew', previousHostShipId: 'aegis', hostShipId: 'icebreaker',
+    previousRevision: 0, revision: 1, createdAt: 'server-time',
+  };
+  put('sessions/s1/shuttleDepartures/starlight', {
+    status: 'requested', shuttleId: 'starlight', requestId: 'departure-1',
+  });
+
+  // A fresh handoff on this branch stores the same receipt and audit, and no shared receipt.
+  await expect(transferShuttleControlCommand.run(request(command))).resolves.toEqual(storedReply);
+  expect(mock.documents.get(receiptPath)).toEqual(storedReceipt);
+  expect(mock.documents.get(auditPath)).toEqual(storedAudit);
+  expect(mock.documents.has('sessions/s1/commandReceipts/handoff-1')).toBe(false);
+
+  // The state 0.5.87's handoff left, with its receipt and audit.
+  const session = mock.documents.get('sessions/s1')!;
+  session.shuttleDockings = [
+    { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: 'SESSION START' },
+    { shuttleId: 'starlight', shipId: 'icebreaker', dockedAt: '2026-11-26T16:27:46.086Z' },
+    { shuttleId: 'highwall', shipId: 'icebreaker', dockedAt: 'SESSION START' },
+  ];
+  session.shuttleControl = {
+    starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'crew', revision: 1 },
+  };
+  put(receiptPath, structuredClone(storedReceipt));
+  put(auditPath, structuredClone(storedAudit));
+  expect(mock.documents.has('sessions/s1/shuttleDepartures/starlight')).toBe(false);
+  const stored = JSON.stringify([...mock.documents]);
+  mock.set.mockClear(); mock.update.mockClear(); mock.remove.mockClear();
+
+  // 0.5.87 answered its own retry with the stored reply marked replayed, and wrote nothing.
+  await expect(transferShuttleControlCommand.run(request(command)))
+    .resolves.toEqual({ ...storedReply, status: 'replayed' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.remove).not.toHaveBeenCalled();
+  expect(JSON.stringify([...mock.documents])).toBe(stored);
+});
