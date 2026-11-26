@@ -57,6 +57,17 @@ function callableBlock(name: string): string | undefined {
     .find((block) => block.startsWith(`export const ${name} `));
 }
 
+/**
+ * #481: the ship, combat, shuttle and mission actions move onto the
+ * command-receipt module one family at a time.
+ */
+const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
+  'facilitator ship counters': [
+    'adjustShipResource', 'adjustShipUnrest', 'adjustShipPopulation', 'applyShipCounterSteps',
+  ],
+  'ship damage and stores': ['addShipDamage', 'repairAllShipDamage', 'scavengeDestroyedShipStores'],
+};
+
 describe('command-receipt module adoption', () => {
   it('finds the actions that run through the command-receipt module', () => {
     // Guards the scan itself: an empty list would make the next test vacuous.
@@ -83,5 +94,10 @@ describe('command-receipt module adoption', () => {
       ];
     });
     expect(offenders).toEqual([]);
+  });
+
+  it.each(Object.entries(SHIP_FAMILIES))('runs every %s action through the command-receipt module', (_family, actions) => {
+    const adopted = new Set(moduleCallables().map(([name]) => name));
+    expect(actions.filter((action) => !adopted.has(action))).toEqual([]);
   });
 });

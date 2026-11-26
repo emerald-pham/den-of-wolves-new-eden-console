@@ -268,6 +268,40 @@ describe('Functions inputs outside the import graph', () => {
   });
 });
 
+describe('root repository metadata', () => {
+  // A range the PR check dry-runs: it reads only what the arguments give it.
+  const classifyRange = (files: readonly string[]) => classifyDeploymentRange({
+    before: 'base',
+    after: 'candidate',
+    currentMainTip: 'candidate',
+    changedFiles: [...files],
+    verificationChangedFiles: [...files],
+    versionMetadataOnly: false,
+    verificationVersionMetadataOnly: false,
+    isAncestor: (ancestor: string, descendant: string) => ancestor === 'base' && descendant === 'candidate',
+    sourceAtRevision: (_revision: string, file: string) => BASE_TREE[file] ?? '',
+  });
+
+  it('selects no deploy for a range that changes only the root .gitignore or .editorconfig', () => {
+    for (const file of ['.gitignore', '.editorconfig']) {
+      const result = classifyRange([file]);
+      expect(result.targets, file).toEqual([]);
+      expect(result.deployOnly, file).toBe('');
+      expect(result.unknownFiles, file).toEqual([]);
+    }
+  });
+
+  it('still fails closed for a root file whose role it does not know, including .gitattributes', () => {
+    // .gitattributes can rewrite the bytes a checkout builds from (eol, filters),
+    // and a root .npmrc changes what npm ci installs for the web build.
+    for (const file of ['.gitattributes', '.npmrc', 'mystery.cfg']) {
+      const result = classifyChangedFiles([file]);
+      expect(result.targets, file).toEqual(['hosting', 'firestore', 'functions']);
+      expect(result.unknownFiles, file).toEqual([file]);
+    }
+  });
+});
+
 // Each recorded range must still select at least the callables its verified
 // deployment needed. These are the only cases tied to repository history.
 const HISTORY = JSON.parse(readFileSync('scripts/deployment-selection-history.json', 'utf8')) as {

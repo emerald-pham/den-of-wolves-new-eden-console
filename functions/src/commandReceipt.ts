@@ -97,7 +97,7 @@ export type CommandStepResult<R> =
     kind: 'commit';
     reply: R;
     writes: readonly CommandWrite[];
-    /** Required unless the action is `not-audited`, which ignores it. */
+    /** Required for an audited action; an action with no standardized audit omits it. */
     audit?: CommandAuditBinding & Readonly<{ detail?: ActionAuditDetail }>;
   }>
   /** The session moved on: store the stale reply, write no audit. */
@@ -108,11 +108,15 @@ export type CommandStepResult<R> =
 /**
  * How a stored reply relates to its audit, decided by the action:
  * - `committed`: an exact bound replay; the audit must match or is backfilled;
+ * - `committed-if-audited`: a committed reply whose missing audit is never
+ *   backfilled, because the receipt cannot prove its original attribution or
+ *   a legacy receipt is ambiguous; an audit present must match, and an absent
+ *   one stays absent;
  * - `unaudited`: a stale or terminal no-op reply; an audit beside it is a conflict;
  * - `mismatch`: the stored reply does not belong to this request.
  */
 export type CommandReplayAudit =
-  | Readonly<{ kind: 'committed' } & CommandAuditBinding>
+  | Readonly<{ kind: 'committed' | 'committed-if-audited' } & CommandAuditBinding>
   | Readonly<{ kind: 'unaudited' }>
   | Readonly<{ kind: 'mismatch' }>;
 
@@ -162,10 +166,11 @@ export type CommandReceiptInput<R> = Readonly<{
   createdAt: unknown;
   isReply(value: unknown): value is R;
   /**
-   * The action's standardized audit, or `not-audited` for an action outside
-   * the audit contract: the module then neither reads nor writes an audit.
+   * The action's standardized audit. An action that has none omits it: the
+   * module then neither reads nor writes an audit, since adding audit coverage
+   * to such an action is not the envelope's decision.
    */
-  audit: CommandAudit<R> | 'not-audited';
+  audit?: CommandAudit<R>;
   /**
    * Refuse a request id already bound to a command from before
    * commandReceipts existed, except the action's own legacy paths.
@@ -369,7 +374,7 @@ export async function runCommandReceipt<R>(
   const bound = { ...fingerprint, sessionId };
   const receiptRef = db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
-  const audited = input.audit === 'not-audited' ? undefined : input.audit;
+  const audited = input.audit;
   const unboundPaths = input.unboundRecords ?? [];
   const legacyPaths = input.legacyRequestIds ? legacyCommandPaths(sessionId, requestId) : [];
   const [[receipt, audit, unbound, legacy], attack] = await Promise.all([
@@ -410,7 +415,9 @@ export async function runCommandReceipt<R>(
   enforceDeclaredHold(row, input.admission, attack, label);
   const result = enforceDeclaredRevision(row, input.admission, fingerprint.expectedRevision) ?? await input.step();
   if (result.kind === 'commit') {
-    if (audited && !result.audit) throw new Error(`${input.admission.action} committed without its audit binding.`);
+    if ((audited === undefined) !== (result.audit === undefined)) {
+      throw new Error(`${input.admission.action} must commit an audit exactly when it declares one.`);
+    }
     for (const write of result.writes) {
       if (write.kind === 'set') {
         if (write.merge) tx.set(write.reference, write.fields, { merge: true });
@@ -458,6 +465,8 @@ function replayAudit<R>(
     if (audit.exists) throw conflict(`This ${label} receipt conflicts with an existing standardized audit.`);
     return;
   }
+  // Nothing to confirm, and this receipt may not invent an audit.
+  if (classification.kind === 'committed-if-audited' && !audit.exists) return;
   let expected: ActionAuditRecord;
   try {
     expected = auditRecord(fingerprint, audited.action, classification, createdAt);
