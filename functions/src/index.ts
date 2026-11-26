@@ -32059,10 +32059,8 @@ export const commitWolfRangeSupportActionChoice = onCall<{
             actor: {
               uid,
               player,
-              // The Gorgoneion path declares no escape refusal, so an escaping
-              // shuttle holder never holds the console through it.
               consoleHolderUid: player.get('activeConsoleRoleId') === actorRoleId &&
-                sessionActiveRoleIds(session).includes(actorRoleId) && player.get('escapeState') == null ? uid : undefined,
+                sessionActiveRoleIds(session).includes(actorRoleId) ? uid : undefined,
               now: new Date(),
             },
             denialWording: {
@@ -32072,7 +32070,8 @@ export const commitWolfRangeSupportActionChoice = onCall<{
           }),
         authorize: async () => {
           if (sourceId === 'gorgoneion-missile-array') requireCurrentWolfForceFieldCaptain(player, uid, players);
-          else requirePlayerReplacementSettled(player);
+          // A shuttle source refuses a pending replacement, then an escape.
+          else requirePlayerShipActionAuthority(player);
           actorHostShipId = wolfRangeSupportActorHost(session, uid, sourceId);
           const actorGroupId = currentPlayerFleetGroupId(player);
           const actorGroupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${actorGroupId}`));
