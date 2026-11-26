@@ -309,13 +309,13 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
 const STEP_WRITES_STILL_DIRECT: readonly string[] = [
   'adjudicateFailedJump', 'advanceTurn', 'advanceWolfAttackToLongRange',
   'applyWolfCommanderRangeTargetAdjustment', 'applyWolfCommanderTargetRerolls', 'assignWolfRangeTargets',
-  'chooseBoaMissionReclamationOpportunity', 'clearTurnAdvanceInterstitial', 'commitPdfFighterAceCombat',
+  'chooseBoaMissionReclamationOpportunity', 'clearTurnAdvanceInterstitial',
   'commitWolfBoardingDefenceChoice', 'commitWolfBoardingSpecialChoice', 'commitWolfCommanderAttackDial',
   'commitWolfEscortRangeActionChoice', 'commitWolfFighterRangeActionChoice', 'commitWolfForceFieldChoice',
   'commitWolfRangeActionChoice', 'commitWolfRangeSupportActionChoice', 'completeShuttleArrival',
   'declareWolfAttack', 'deliverWolfCultIntelligence',
-  'evacuateShuttleSurvivorsCommand', 'finishWolfCommanderTargetingRerolls', 'fleeDestroyedShip', 'jumpShip',
-  'moveShipToLocation', 'passWolfFighterLaunchChoice', 'resolveShipMutiny',
+  'finishWolfCommanderTargetingRerolls', 'jumpShip',
+  'passWolfFighterLaunchChoice', 'resolveShipMutiny',
   'resolveWolfAttackAftermath', 'resolveWolfConsoleSabotage', 'rollHummingbirdHarvest',
   'runMaintenance', 'setEmergencyTimerPaused', 'setWolfAttackWindow',
   'stageWolfAttackPreparation', 'submitCivilUnrestGrievance',
@@ -343,8 +343,8 @@ function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
  * hand must leave it.
  */
 const LEGACY_EVENT_STILL_INLINE: readonly string[] = [
-  'attestVipHostVisit', 'commitPdfFighterAceCombat', 'configurePresidentialElection', 'createWolfAmnestyOffer',
-  'deliverWolfCultIntelligence', 'evacuateShuttleSurvivorsCommand', 'grantPdfFighterAcePermission',
+  'attestVipHostVisit', 'configurePresidentialElection', 'createWolfAmnestyOffer',
+  'deliverWolfCultIntelligence', 'grantPdfFighterAcePermission',
   'launchAegisFighterWing', 'launchDioneMaliades', 'launchPdfEscortWing', 'publishAdmiralDirectiveCommand',
   'publishWolfCommanderAddress', 'rechargeHostConsoleFromShuttle', 'recordCivilUnrestResolution',
   'recordPresidentActionCommand', 'recordPresidentialVisit', 'recordWolfAmnestyConsequence', 'repairConsolesFromBlacksmith',
