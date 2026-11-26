@@ -1088,3 +1088,73 @@ it.each(DAMAGE_ACTIONS)('still refuses %s to an escaping player with the escape 
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+it('replays an add-damage receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const requestId = 'damage-0586';
+  const reply = {
+    card: { card: '10♥', systemId: 'reactor', systemName: 'Reactor' }, recycled: false, destroyed: false,
+    actorUid: 'u1', actorRoleId: null, vesselId: 'aegis', turn: 1, phase: 'active', revision: 0,
+    idempotencyKey: requestId, auditId: `add-damage-${requestId}`,
+  };
+  const receiptPath = `sessions/s1/commandReceipts/${requestId}`;
+  const auditPath = `sessions/s1/actionAudits/${requestId}`;
+  const detailPath = `sessions/s1/actionAuditDetails/${requestId}`;
+  const drawPath = `sessions/s1/damageDraws/damage-${requestId}`;
+  const release0586 = {
+    reply,
+    replayReply: reply,
+    documents: {
+      [drawPath]: {
+        type: 'ship-damage', shipId: 'aegis', card: '10♥', systemId: 'reactor', systemName: 'Reactor',
+        recycled: false, createdAt: 'server-time',
+      },
+      [auditPath]: {
+        schemaVersion: 1, sessionId: 's1', actorUid: 'u1', actorRoleId: null, action: 'ship-damage',
+        phase: 'active', requestId, revision: 1, outcome: 'committed', resolutionSource: 'server-random',
+        redactionPolicy: 'action-audit-metadata-only-v1', createdAt: 'server-time',
+      },
+      [detailPath]: {
+        schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'ship-damage', requestId, revision: 1,
+        resolutionSource: 'server-random', audience: 'facilitator', choice: { shipId: 'aegis' }, result: reply,
+        redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+      },
+      [receiptPath]: {
+        fingerprint: {
+          action: 'add-damage', sessionId: 's1', requestId, actorUid: 'u1', instanceId: 'bridge',
+          expectedRevision: 0, payload: { shipId: 'aegis' },
+        },
+        result: reply,
+        createdAt: 'server-time',
+      },
+    } as Record<string, Record<string, unknown>>,
+  };
+  const stored = new Map<string, Record<string, unknown>>();
+  mock.set.mockImplementation((path: string, fields: Record<string, unknown>) => { stored.set(path, fields); });
+  const baseGet = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (path: string) => {
+    const fields = stored.get(path);
+    return fields ? snapshot(fields) : baseGet(path);
+  });
+  const command = damageRequest({ ...data, requestId, expectedRevision: 0 });
+
+  // Committed now, the draw writes exactly the draw, audit, facilitator detail and receipt 0.5.86 wrote.
+  await expect(addShipDamage.run(command)).resolves.toEqual(release0586.reply);
+  const receiptFamily = [...stored].filter(([path]) => path in release0586.documents);
+  expect(Object.fromEntries(receiptFamily)).toEqual(release0586.documents);
+
+  // The session as 0.5.86's commit left it, holding 0.5.86's own documents.
+  mock.vesselActionRevisions = { aegis: 1 };
+  mock.damage = { aegis: { damagedSystemIds: ['reactor'], destroyed: false } };
+  mock.survivors = { aegis: 2000 };
+  stored.clear();
+  for (const [path, fields] of Object.entries(release0586.documents)) stored.set(path, structuredClone(fields));
+  const seeded = structuredClone([...stored]);
+  mock.set.mockClear(); mock.update.mockClear(); mock.delete.mockClear(); mock.randomInt.mockClear();
+  await expect(addShipDamage.run(command)).resolves.toEqual(release0586.replayReply);
+  expect(mock.randomInt).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.delete).not.toHaveBeenCalled();
+  expect([...stored]).toEqual(seeded);
+});

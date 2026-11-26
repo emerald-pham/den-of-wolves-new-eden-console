@@ -467,3 +467,59 @@ it('refuses a GM record holding the Wing Commander console whose GM instance has
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+it('replays a fighter build receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const reply = {
+    status: 'committed', sessionId: 's1', requestId: 'build-0586', wingId: 'fighter-wing-alpha', count: 4,
+    fighterWingRevision: 1, materials: 1, capacity: 4, actorUid: 'u1', actorRoleId: 'wing-commander',
+    vesselId: 'aegis', turn: 1, phase: 'active', revision: 1, idempotencyKey: 'build-0586',
+    auditId: 'fighter-build-build-0586',
+  };
+  const path0586 = (collection: string) => `sessions/s1/${collection}/build-0586`;
+  const release0586 = {
+    reply,
+    replayReply: reply,
+    documents: {
+      [path0586('actionAudits')]: {
+        schemaVersion: 1, sessionId: 's1', actorUid: 'u1', actorRoleId: 'wing-commander',
+        action: 'fighter-construction', phase: 'active', requestId: 'build-0586', revision: 1,
+        outcome: 'committed', resolutionSource: 'server-rules',
+        redactionPolicy: 'action-audit-metadata-only-v1', createdAt: 'server-time',
+      },
+      [path0586('actionAuditDetails')]: {
+        schemaVersion: 1, sessionId: 's1', actorUid: 'u1', action: 'fighter-construction', requestId: 'build-0586',
+        revision: 1, resolutionSource: 'server-rules', audience: 'facilitator',
+        choice: { shipId: 'aegis', wingId: 'fighter-wing-alpha' }, result: reply,
+        redactionPolicy: 'action-audit-gm-detail-v1', createdAt: 'server-time',
+      },
+      [path0586('commandReceipts')]: {
+        fingerprint: {
+          action: 'fighter-build', sessionId: 's1', requestId: 'build-0586', actorUid: 'u1', instanceId: null,
+          expectedRevision: 0, payload: { shipId: 'aegis', wingId: 'fighter-wing-alpha' },
+        },
+        result: reply,
+        createdAt: 'server-time',
+      },
+    } as Record<string, Record<string, unknown>>,
+  };
+  const command = request({ ...base, requestId: 'build-0586' });
+
+  // Built now, the commit writes exactly the audit, facilitator detail and receipt 0.5.86 wrote.
+  await expect(buildFighter.run(command)).resolves.toEqual(release0586.reply);
+  expect(Object.fromEntries(mock.set.mock.calls)).toEqual(release0586.documents);
+
+  // The session as 0.5.86's build left it, holding 0.5.86's own receipt and audit.
+  mock.session = {
+    ...mock.session,
+    fighterWingCounts: { 'fighter-wing-alpha': { count: 4, revision: 1 }, 'fighter-wing-bravo': { count: 4, revision: 0 } },
+    shipResources: { aegis: { ore: 0, fuel: 4, food: 8, water: 6, materials: 1, securityTeams: 9 } },
+    vesselActionRevisions: { aegis: 1 },
+  };
+  mock.receipts = { [path0586('commandReceipts')]: structuredClone(release0586.documents[path0586('commandReceipts')]!) };
+  mock.audits = { [path0586('actionAudits')]: structuredClone(release0586.documents[path0586('actionAudits')]!) };
+  mock.set.mockClear(); mock.update.mockClear();
+  await expect(buildFighter.run(command)).resolves.toEqual(release0586.replayReply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
