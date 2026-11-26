@@ -33872,7 +33872,6 @@ export const passWolfFighterLaunchChoice = onCall<{
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
   const attackRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
   const pdfWingRef = db.doc(`sessions/${sessionId}/serverState/pdfEscortWing`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/${requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'pass-wolf-fighter-launch-choice', sessionId, requestId, actorUid: uid,
@@ -33880,78 +33879,104 @@ export const passWolfFighterLaunchChoice = onCall<{
     payload: { sourceId, expectedTurn, expectedWingRevision: expectedWingRevision ?? null },
   };
   const result = await db.runTransaction(async (tx: Transaction): Promise<WolfFighterLaunchChoiceResult> => {
-    const [session, player, attack, pdfWing, receipt, audit] = await Promise.all([
+    const [session, player, attack, pdfWing] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(attackRef), tx.get(pdfWingRef),
-      tx.get(receiptRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    let view: AegisFighterWingLaunchView | PdfEscortWingLaunchView | DioneMaliadesLaunchView;
-    if (sourceId === 'fighter-wing-alpha' || sourceId === 'fighter-wing-bravo') {
-      requireAegisWingCommanderPlayer(player, uid);
-      const groupId = currentPlayerFleetGroupId(player);
-      const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
-      requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
-      requireActiveGameplayPhase(session);
-      requireUsableShip(session, 'aegis');
-      view = aegisFighterWingLaunchView(sessionId, session, attack, sourceId);
-    } else if (sourceId === 'pdf-escort-fighter-wing') {
-      requirePdfColonel(player);
-      const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
-      requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId);
-      await rejectForeignLegacyM1Command(tx, sessionId, requestId, 'P.D.F. Escort Wing launch pass', []);
-      requireActiveGameplayPhase(session);
-      requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
-      requireUsableShip(session, 'refinery-124');
-      view = pdfEscortWingLaunchView(sessionId, session, attack, pdfWing);
-    } else {
-      requireDioneEngineer(player);
-      const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
-      requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId);
-      await rejectForeignLegacyM1Command(tx, sessionId, requestId, 'Maliades launch pass', []);
-      requireActiveGameplayPhase(session);
-      requireUsableShip(session, 'dione');
-      view = dioneMaliadesLaunchView(sessionId, session, attack);
-    }
-    const replay = replayBoundCommand(receipt, fingerprint, isWolfFighterLaunchChoiceResult,
-      'Wolf fighter launch pass');
-    if (replay) {
-      requireCurrentWolfAttackReceipt(session, attack, replay.turn, replay.attackId);
-      return { ...replay, status: 'replayed' };
-    }
-    if (audit.exists) rejectLegacyEventReplay('Wolf fighter launch pass');
-    const attackId = attack.get('attackId');
-    if (!attack.exists || typeof attackId !== 'string' || !attackId) {
-      throw commandError('failed-precondition', 'The active Wolf attack identity is malformed.', 'conflict');
-    }
-    const choices = wolfFighterLaunchChoiceMap(attack, expectedTurn, attackId);
-    if (view.turn !== expectedTurn || view.revision !== expectedRevision ||
-        (expectedWingRevision !== undefined &&
-          (!('wingRevision' in view) || view.wingRevision !== expectedWingRevision))) {
-      throw commandError('failed-precondition', 'The fighter launch choice is stale. Refresh the current Wolf attack.', 'stale-revision');
-    }
-    if (!view.eligible || choices[sourceId]) {
-      throw commandError('failed-precondition', 'This fighter launch choice cannot be passed in its current state.', 'invalid-phase');
-    }
-    const revision = view.revision + 1;
-    const committed: WolfFighterLaunchChoiceResult = {
-      status: 'committed', type: 'wolf-fighter-launch-choice', sessionId, requestId,
-      attackId, sourceId, turn: view.turn, revision, choiceStatus: 'passed',
-    };
-    tx.update(attackRef, {
-      revision,
-      fighterLaunchChoices: { ...choices, [sourceId]: {
-        sourceId, status: 'passed', turn: view.turn, attackId, revision,
-        actorUid: uid, actorRoleId, requestId,
-      } },
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'wolf-fighter-launch-choice', sourceId, status: 'passed', turn: view.turn,
-      attackId, revision, actorUid: uid, actorRoleId, requestId,
+    let launchView: AegisFighterWingLaunchView | PdfEscortWingLaunchView | DioneMaliadesLaunchView | undefined;
+    let attackId = '';
+    let choices: ReturnType<typeof wolfFighterLaunchChoiceMap> = {};
+    const aegisWing = sourceId === 'fighter-wing-alpha' || sourceId === 'fighter-wing-bravo';
+    const staleChoice = () => commandError('failed-precondition', 'The fighter launch choice is stale. Refresh the current Wolf attack.', 'stale-revision');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'passWolfFighterLaunchChoice',
+        ...boundConsoleAdmission(uid, player, actorRoleId, aegisWing
+          ? 'The active AEGIS Wing Commander console is required.'
+          : sourceId === 'pdf-escort-fighter-wing'
+            ? 'The active P.D.F. Colonel console is required.'
+            : 'The active Dione Engineer console is required.'),
+        // The berth, phase, host and launch view stay before the receipt, so a replay is refused as before.
+        authorize: async () => {
+          requirePlayerReplacementSettled(player);
+          const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
+          if (aegisWing) {
+            requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
+            requireActiveGameplayPhase(session);
+            requireUsableShip(session, 'aegis');
+            launchView = aegisFighterWingLaunchView(sessionId, session, attack, sourceId);
+          } else if (sourceId === 'pdf-escort-fighter-wing') {
+            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId);
+            requireActiveGameplayPhase(session);
+            requireMissionMovementAvailable(session, ['pdf-escort-fighter-wing']);
+            requireUsableShip(session, 'refinery-124');
+            launchView = pdfEscortWingLaunchView(sessionId, session, attack, pdfWing);
+          } else {
+            requireWolfFighterLaunchCurrentBerth(player, uid, group, sourceId);
+            requireActiveGameplayPhase(session);
+            requireUsableShip(session, 'dione');
+            launchView = dioneMaliadesLaunchView(sessionId, session, attack);
+          }
+        },
+        // The declared attack identity; the step checks the launch view is eligible.
+        wolfAttackException: () => {
+          const currentAttackId = attack.get('attackId');
+          if (!attack.exists || typeof currentAttackId !== 'string' || !currentAttackId) {
+            throw commandError('failed-precondition', 'The active Wolf attack identity is malformed.', 'conflict');
+          }
+          attackId = currentAttackId;
+          choices = wolfFighterLaunchChoiceMap(attack, expectedTurn, attackId);
+        },
+        revision: {
+          get current() { return launchView!.revision; },
+          stale: (): never => { throw staleChoice(); },
+        },
+      },
+      fingerprint,
+      label: 'Wolf fighter launch pass',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: isWolfFighterLaunchChoiceResult,
+      // The PDF Escort Wing and Maliades share the older M1 request-id namespace.
+      ...(aegisWing ? {} : { legacyRequestIds: { allowedPaths: [] } }),
+      // A legacy audit without its receipt is an unbound command.
+      unboundRecords: [auditRef.path],
+      step: (): CommandStepResult<WolfFighterLaunchChoiceResult> => {
+        const view = launchView!;
+        // The turn and wing revision are this action's further revision fields.
+        if (view.turn !== expectedTurn || (expectedWingRevision !== undefined &&
+            (!('wingRevision' in view) || view.wingRevision !== expectedWingRevision))) {
+          throw staleChoice();
+        }
+        if (!view.eligible || choices[sourceId]) {
+          throw commandError('failed-precondition', 'This fighter launch choice cannot be passed in its current state.', 'invalid-phase');
+        }
+        const revision = view.revision + 1;
+        const committed: WolfFighterLaunchChoiceResult = {
+          status: 'committed', type: 'wolf-fighter-launch-choice', sessionId, requestId,
+          attackId, sourceId, turn: view.turn, revision, choiceStatus: 'passed',
+        };
+        tx.update(attackRef, {
+          revision,
+          fighterLaunchChoices: { ...choices, [sourceId]: {
+            sourceId, status: 'passed', turn: view.turn, attackId, revision,
+            actorUid: uid, actorRoleId, requestId,
+          } },
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          type: 'wolf-fighter-launch-choice', sourceId, status: 'passed', turn: view.turn,
+          attackId, revision, actorUid: uid, actorRoleId, requestId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: committed, writes: [] };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result: committed, createdAt: FieldValue.serverTimestamp() });
-    return committed;
+    if (outcome === 'replayed') {
+      // A replay still answers only for the current attack.
+      requireCurrentWolfAttackReceipt(session, attack, reply.turn, reply.attackId);
+      return { ...reply, status: 'replayed' } as WolfFighterLaunchChoiceResult;
+    }
+    return reply;
   });
   await reconcileWolfAttackProgress(sessionId);
   return result;

@@ -1381,6 +1381,9 @@ export const ACTION_ADMISSION = {
     openQuestion: 'This pass requires a berth for the PDF wing and Maliades, while ' +
       'launchPdfEscortWing and launchDioneMaliades do not; it also checks no Maliades custody, ' +
       'while the escort range choices do.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused; the source owner ' +
+      'must be aboard its host ship; the gameplay phase, host and launch view are checked before a ' +
+      'replay too.',
   },
   popShipConfetti: {
     actor: [
