@@ -510,6 +510,10 @@ export const ACTION_ADMISSION = {
     openQuestion: 'Disagrees with discardPrivateMissionCard: the legacy discard requires role ' +
       'player, while this command\'s discardCard accepts any active member who is a recorded ' +
       'participant; neither refuses an escaping player.',
+    ownReceipt: 'Its domain receipt is an entry in the mission document\'s lifecycle record (plus an ' +
+      'event), not a per-request document; its replay loads and validates the whole mission and ' +
+      're-applies the command, and a stored stale marker replays only while it still conflicts. The ' +
+      'module\'s older-receipt option reads a per-request document and would overwrite the mission.',
   },
   commitPdfFighterAceCombat: {
     // An escaping Ace still reads back an earlier action; a new one is refused
@@ -841,6 +845,11 @@ export const ACTION_ADMISSION = {
       'writes a stale receipt.',
     openQuestion: 'Dock has no Wolf attack check while jumpVoyage33 holds; dock runs only in Team ' +
       'phase.',
+    ownReceipt: 'Its domain receipt in voyage33MovementRequests answers every retry and must agree with its ' +
+      'shared command marker: a domain receipt without its marker is refused, and the marker\'s stored ' +
+      'reply must equal the domain reply. A stored stale reply also stages the movement header. The ' +
+      'module replays a domain receipt alone, sees only the domain record on replay and writes no ' +
+      'domain writes for a stale reply.',
   },
   drawVipCard: {
     actor: [
@@ -1279,6 +1288,11 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedMovementRevision', 'expectedDockingRevision'],
     callSite: 'Same host-ship console authority as dock (role not checked on the non-GM path); ' +
       'Coordination phase; Voyage must still be docked with the selected host.',
+    ownReceipt: 'Its domain receipt in voyage33MovementRequests answers every retry and must agree with its ' +
+      'shared command marker: a domain receipt without its marker is refused, and the marker\'s stored ' +
+      'reply must equal the domain reply. A stored stale reply also stages the movement header. The ' +
+      'module replays a domain receipt alone, sees only the domain record on replay and writes no ' +
+      'domain writes for a stale reply.',
   },
   kickGmInstance: {
     actor: [['active-player', 'verified-facilitator']],
