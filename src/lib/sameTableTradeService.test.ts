@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
+import { createInMemoryCommandTransport, type InMemoryCommandTransport } from './inMemoryCommandTransport';
 
 const mocks = vi.hoisted(() => ({
   collection: vi.fn((...args: unknown[]) => ({ kind: 'collection', args })),
@@ -7,8 +8,6 @@ const mocks = vi.hoisted(() => ({
   onSnapshot: vi.fn(),
   query: vi.fn((source: unknown, ...constraints: unknown[]) => ({ source, constraints })),
   where: vi.fn((...args: unknown[]) => ({ kind: 'where', args })),
-  callable: vi.fn(),
-  call: vi.fn(),
   requireFresh: vi.fn(),
   listeners: [] as Array<{ target: unknown; next: (snapshot: unknown) => void; error: (error: unknown) => void }>,
 }));
@@ -20,7 +19,6 @@ vi.mock('firebase/firestore', () => ({
   query: mocks.query,
   where: mocks.where,
 }));
-vi.mock('firebase/functions', () => ({ httpsCallable: mocks.callable }));
 vi.mock('./firebase', () => ({ db: () => 'db', functions: () => 'functions' }));
 vi.mock('./firestore', () => ({ db: () => 'db' }));
 vi.mock('./sessionMutationAuthority', () => ({ requireFreshSessionAuthority: mocks.requireFresh }));
@@ -63,15 +61,19 @@ function playerSession() {
   useSessionStore.getState().setSessionSnapshotFreshness('server');
 }
 
+// #523: each command is sent on an injected command transport; the in-memory
+// server answers every call with `reply`.
+let transport: InMemoryCommandTransport;
+let reply: unknown;
+
 beforeEach(() => {
   mocks.onSnapshot.mockReset();
   mocks.collection.mockClear();
   mocks.doc.mockClear();
   mocks.query.mockClear();
   mocks.where.mockClear();
-  mocks.callable.mockReset();
-  mocks.call.mockReset();
-  mocks.callable.mockReturnValue(mocks.call);
+  reply = undefined;
+  transport = createInMemoryCommandTransport(() => reply);
   mocks.requireFresh.mockReset();
   mocks.listeners = [];
   mocks.onSnapshot.mockImplementation((target: unknown, _options: unknown, next: (snapshot: unknown) => void, error: (error: unknown) => void) => {
@@ -124,11 +126,11 @@ it('accepts the first facilitator attestation result at revision zero', async ()
   useSessionStore.getState().setGmInstance({
     id: 'bridge', sessionId: 's1', uid: 'gm', name: 'Bridge', connected: true, joinedAt: '',
   } as never);
-  mocks.call.mockResolvedValue({ data: {
+  reply = {
     status: 'attested', sessionId: 's1', targetUid: 'alice', attestationId, revision: 0,
-  } });
+  };
 
-  await expect(attestPlayerHeldTokenBaseline('alice', balances, attestationId)).resolves.toMatchObject({
+  await expect(attestPlayerHeldTokenBaseline('alice', balances, attestationId, transport)).resolves.toMatchObject({
     status: 'attested', revision: 0,
   });
 });
@@ -176,70 +178,69 @@ it('sends baseline, offer, and acceptance commands using their stable request id
   });
   gm.setGmInstance({ id: 'bridge', sessionId: 's1', uid: 'gm', name: 'Bridge', connected: true, joinedAt: '' } as never);
 
-  mocks.call.mockResolvedValue({ data: {
+  reply = {
     status: 'attested', sessionId: 's1', targetUid: 'bob', attestationId: baselineId, revision: 1,
-  } });
-  await attestPlayerHeldTokenBaseline('bob', balances, baselineId);
-  expect(mocks.callable).toHaveBeenLastCalledWith('functions', 'attestPlayerHeldTokenBaseline');
-  expect(mocks.call).toHaveBeenLastCalledWith({
+  };
+  await attestPlayerHeldTokenBaseline('bob', balances, baselineId, transport);
+  expect(transport.calls.at(-1)).toEqual({ callable: 'attestPlayerHeldTokenBaseline', payload: {
     sessionId: 's1', instanceId: 'bridge', targetUid: 'bob', balances, attestationId: baselineId,
-  });
+  } });
 
   playerSession();
-  mocks.call.mockResolvedValue({ data: {
+  reply = {
     status: 'created', sessionId: 's1', offer: {
       id: offerId, fromUid: 'alice', toUid: 'bob', tableId: 'aegis', revision: 1,
       quantities: { ore: 1 }, status: 'pending',
     },
-  } });
-  await createSameTableTradeOffer(offerId, 'bob', { ore: 1 });
-  expect(mocks.callable).toHaveBeenLastCalledWith('functions', 'createSameTableTradeOffer');
-  expect(mocks.call).toHaveBeenLastCalledWith({
+  };
+  await createSameTableTradeOffer(offerId, 'bob', { ore: 1 }, transport);
+  expect(transport.calls.at(-1)).toEqual({ callable: 'createSameTableTradeOffer', payload: {
     sessionId: 's1', offerId, recipientUid: 'bob', quantities: { ore: 1 },
-  });
+  } });
 
   const receipt = {
     receiptId: incomingOfferId, offerId: incomingOfferId, fromUid: 'bob', toUid: 'alice',
     tableId: 'aegis', revision: 2, quantities: { ore: 1, fuel: 0, food: 0, water: 0, materials: 0, securityTeams: 0 },
   };
-  mocks.call.mockResolvedValue({ data: {
+  reply = {
     status: 'committed', sessionId: 's1', offerId: incomingOfferId, revision: 2,
     inventory: { playerUid: 'alice', revision: 2, balances }, receipt,
-  } });
-  const accepted = await acceptSameTableTradeOffer(incomingOfferId);
+  };
+  const accepted = await acceptSameTableTradeOffer(incomingOfferId, transport);
   expect(accepted.inventory).toEqual({ revision: 2, balances });
   expect(accepted.receipt).toEqual(receipt);
-  expect(mocks.callable).toHaveBeenLastCalledWith('functions', 'acceptSameTableTradeOffer');
-  expect(mocks.call).toHaveBeenLastCalledWith({ sessionId: 's1', offerId: incomingOfferId });
+  expect(transport.calls.at(-1)).toEqual({ callable: 'acceptSameTableTradeOffer', payload: {
+    sessionId: 's1', offerId: incomingOfferId,
+  } });
   expect(mocks.requireFresh).toHaveBeenCalledTimes(3);
 });
 
 it('rejects a malformed or bilateral balance reply from trade acceptance', async () => {
   const incomingOfferId = '3f23b456-789a-4abc-8def-0123456789ab';
-  mocks.call.mockResolvedValue({ data: {
+  reply = {
     status: 'committed', sessionId: 's1', offerId: incomingOfferId, revision: 2,
     sourceInventory: balances, recipientInventory: balances,
-  } });
+  };
 
-  await expect(acceptSameTableTradeOffer(incomingOfferId)).rejects.toThrow(/private balances/i);
+  await expect(acceptSameTableTradeOffer(incomingOfferId, transport)).rejects.toThrow(/private balances/i);
 });
 
 it('accepts the immutable initial offer receipt at revision zero after inventory advances', async () => {
   const offerId = '3f23b456-789a-4abc-8def-0123456789ab';
   const receipt = { receiptId: offerId, offerId, fromUid: 'bob', toUid: 'alice', tableId: 'aegis', revision: 0,
     quantities: { ore: 1, fuel: 0, food: 0, water: 0, materials: 0, securityTeams: 0 } };
-  mocks.call.mockResolvedValue({ data: { status: 'committed', sessionId: 's1', offerId, revision: 1,
-    inventory: { playerUid: 'alice', revision: 1, balances }, receipt } });
-  const result = await acceptSameTableTradeOffer(offerId);
+  reply = { status: 'committed', sessionId: 's1', offerId, revision: 1,
+    inventory: { playerUid: 'alice', revision: 1, balances }, receipt };
+  const result = await acceptSameTableTradeOffer(offerId, transport);
   expect(result.receipt).toEqual(receipt);
   expect(result.inventory).toEqual({ revision: 1, balances });
 });
 
 it.each([-1, 0.5])('rejects invalid immutable offer receipt revision %s', async (revision) => {
   const offerId = '3f23b456-789a-4abc-8def-0123456789ab';
-  mocks.call.mockResolvedValue({ data: { status: 'committed', sessionId: 's1', offerId, revision: 1,
+  reply = { status: 'committed', sessionId: 's1', offerId, revision: 1,
     inventory: { playerUid: 'alice', revision: 1, balances },
     receipt: { receiptId: offerId, offerId, fromUid: 'bob', toUid: 'alice', tableId: 'aegis', revision,
-      quantities: { ore: 1, fuel: 0, food: 0, water: 0, materials: 0, securityTeams: 0 } } } });
-  await expect(acceptSameTableTradeOffer(offerId)).rejects.toThrow();
+      quantities: { ore: 1, fuel: 0, food: 0, water: 0, materials: 0, securityTeams: 0 } } };
+  await expect(acceptSameTableTradeOffer(offerId, transport)).rejects.toThrow();
 });

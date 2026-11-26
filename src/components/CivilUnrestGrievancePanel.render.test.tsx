@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import CivilUnrestGrievancePanel from './CivilUnrestGrievancePanel';
 import { useSessionStore } from '@/store/useSessionStore';
+import { ClientGuardError } from '@/lib/clientGuardError';
 
 const mocks = vi.hoisted(() => ({
   publicCallbacks: [] as Array<(value: unknown) => void>,
@@ -77,7 +78,7 @@ it('renders the audience contract and shows pending, success, and error states w
   expect(await screen.findByRole('status')).toHaveTextContent('Grievance submitted.');
 
   fireEvent.change(textarea, { target: { value: 'Another revision.' } });
-  mocks.submit.mockRejectedValueOnce(new Error('The grievance changed. Refresh before revising it.'));
+  mocks.submit.mockRejectedValueOnce(new ClientGuardError('The grievance changed. Refresh before revising it.'));
   fireEvent.click(screen.getByRole('button', { name: 'Revise grievance' }));
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('The grievance changed. Refresh before revising it.'));
 });

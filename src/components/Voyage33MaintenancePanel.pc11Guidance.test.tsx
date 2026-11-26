@@ -1,10 +1,9 @@
 import { render, screen } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { emptyVoyage33MaintenanceState } from '../../functions/src/voyage33Maintenance';
 import { shipRationSchedule } from '@/data/shipPopulation';
 import type { GameSession } from '@/types/game';
 import Voyage33MaintenancePanel from './Voyage33MaintenancePanel';
-vi.mock('@/lib/smallShipService', () => ({ runVoyage33Maintenance: vi.fn() }));
 
 it('shows the population-based food and water costs before host-funded rations', () => {
   const state = emptyVoyage33MaintenanceState('dione');
