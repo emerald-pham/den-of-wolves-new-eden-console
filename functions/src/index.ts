@@ -16606,7 +16606,6 @@ export const authorFacilitatorRuleCall = onCall<{
   const historyRef = db.doc(`sessions/${call.sessionId}/facilitatorRuleCalls/history-${call.requestId}`);
   const auditRef = db.doc(`sessions/${call.sessionId}/facilitatorRuleCalls/audit-${call.requestId}`);
   const actionAuditRef = db.doc(`sessions/${call.sessionId}/actionAudits/${call.requestId}`);
-  const receiptRef = commandReceiptRef(call.sessionId, call.requestId);
   const supersededRef = call.supersedesCallId
     ? db.doc(`sessions/${call.sessionId}/facilitatorRuleCalls/history-${call.supersedesCallId}`)
     : null;
@@ -16632,140 +16631,153 @@ export const authorFacilitatorRuleCall = onCall<{
   const committedAt = new Date().toISOString();
 
   return db.runTransaction(async tx => {
-    const [authority, current, receipt, superseded, audit, actionAudit] = await Promise.all([
-      requireFacilitatorInstance(tx, call.sessionId, uid, call.instanceId),
+    const [authority, current, superseded] = await Promise.all([
+      readFacilitatorActor(tx, call.sessionId, uid, call.instanceId),
       tx.get(currentRef),
-      tx.get(receiptRef),
       supersededRef ? tx.get(supersededRef) : Promise.resolve(null),
-      tx.get(auditRef),
-      tx.get(actionAuditRef),
     ]);
-    await rejectForeignLegacyM1Command(tx, call.sessionId, call.requestId, 'facilitator rule call', []);
-    if (current.exists && !isStoredFacilitatorRuleCall(current.data(), call.sessionId)) {
-      throw commandError('failed-precondition', 'The facilitator rule-call projection is malformed.', 'malformed-input');
-    }
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is FacilitatorRuleCallResult => isFacilitatorRuleCallResult(value, call.sessionId),
-      'facilitator rule call',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('facilitator rule call');
-    if (actionAudit.exists) rejectLegacyEventReplay('facilitator rule-call action audit');
-    requireActiveGameplayPhase(authority.session);
     const currentRevision = current.exists ? current.get('revision') as number : 0;
-    if (currentRevision !== call.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Facilitator rule calls changed. Refresh the live call record and try again.',
-        'stale-revision',
-      );
-    }
-    if (call.supersedesCallId) {
-      if (!superseded?.exists || superseded.get('type') !== 'facilitator-rule-call') {
-        throw commandError('failed-precondition', 'The superseded rule call is not available.', 'conflict');
-      }
-      if (superseded.get('supersededByCallId') !== undefined) {
-        throw commandError('failed-precondition', 'That rule call has already been superseded.', 'conflict');
-      }
-      if (call.supersedesCallId === call.requestId) {
-        throw commandError('failed-precondition', 'A rule call cannot supersede itself.', 'conflict');
-      }
-    }
-    if (call.audience === 'selected-player') {
-      const target = await tx.get(db.doc(`sessions/${call.sessionId}/players/${call.recipientUid}`));
-      if (!target.exists || !isActivePlayer(target) || target.get('role') !== 'player') {
-        throw commandError('failed-precondition', 'The selected recipient is not an active player.', 'conflict');
-      }
-    }
-    const revision = currentRevision + 1;
-    const result: FacilitatorRuleCallResult = {
-      status: 'committed',
-      sessionId: call.sessionId,
-      callId: call.requestId,
-      revision,
-      ambiguity: call.ambiguity,
-      source: call.source,
-      decision: call.decision,
-      audience: call.audience,
-      ...(call.recipientUid ? { recipientUid: call.recipientUid } : {}),
-      actorUid: uid,
-      createdAt: committedAt,
-      ...(call.supersedesCallId ? { supersedesCallId: call.supersedesCallId } : {}),
-      label: 'FACILITATOR RULE CALL',
-    };
-    const storedCall = {
-      type: 'facilitator-rule-call',
-      sessionId: call.sessionId,
-      callId: call.requestId,
-      revision,
-      ambiguity: call.ambiguity,
-      source: call.source,
-      decision: call.decision,
-      audience: call.audience,
-      ...(call.recipientUid ? { recipientUid: call.recipientUid } : {}),
-      actorUid: uid,
-      label: 'FACILITATOR RULE CALL',
-      ...(call.supersedesCallId ? { supersedesCallId: call.supersedesCallId } : {}),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'authorFacilitatorRuleCall',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        // The projection is checked before the receipt, as it always was, so a
+        // malformed projection refuses a replay too.
+        authorize: () => {
+          if (current.exists && !isStoredFacilitatorRuleCall(current.data(), call.sessionId)) {
+            throw commandError('failed-precondition', 'The facilitator rule-call projection is malformed.', 'malformed-input');
+          }
+        },
+        preconditions: () => requireActiveGameplayPhase(authority.session),
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'Facilitator rule calls changed. Refresh the live call record and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
+      fingerprint,
+      label: 'facilitator rule call',
       createdAt: FieldValue.serverTimestamp(),
-    };
-    const recipientCall = call.recipientUid
-      ? {
-        type: storedCall.type,
-        sessionId: storedCall.sessionId,
-        callId: storedCall.callId,
-        revision: storedCall.revision,
-        ambiguity: storedCall.ambiguity,
-        source: storedCall.source,
-        decision: storedCall.decision,
-        audience: storedCall.audience,
-        recipientUid: call.recipientUid,
-        label: storedCall.label,
-        visibleToUids: [call.recipientUid],
-      }
-      : null;
-    tx.set(currentRef, storedCall);
-    tx.set(historyRef, storedCall);
-    tx.set(auditRef, {
-      type: 'facilitator-rule-call-audit',
-      callId: call.requestId,
-      sessionId: call.sessionId,
-      revision,
-      ambiguity: call.ambiguity,
-      source: call.source,
-      decision: call.decision,
-      audience: call.audience,
-      ...(call.recipientUid ? { recipientUid: call.recipientUid } : {}),
-      actorUid: uid,
-      createdAt: FieldValue.serverTimestamp(),
-      ...(call.supersedesCallId ? { supersedesCallId: call.supersedesCallId } : {}),
+      isReply: (value): value is FacilitatorRuleCallResult => isFacilitatorRuleCallResult(value, call.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      // The action writes its own standardized audit, which a replay never
+      // re-validates; either audit found without the receipt is unbound.
+      unboundRecords: [auditRef.path, actionAuditRef.path],
+      step: async (): Promise<CommandStepResult<FacilitatorRuleCallResult>> => {
+        if (call.supersedesCallId) {
+          if (!superseded?.exists || superseded.get('type') !== 'facilitator-rule-call') {
+            throw commandError('failed-precondition', 'The superseded rule call is not available.', 'conflict');
+          }
+          if (superseded.get('supersededByCallId') !== undefined) {
+            throw commandError('failed-precondition', 'That rule call has already been superseded.', 'conflict');
+          }
+          if (call.supersedesCallId === call.requestId) {
+            throw commandError('failed-precondition', 'A rule call cannot supersede itself.', 'conflict');
+          }
+        }
+        if (call.audience === 'selected-player') {
+          const target = await tx.get(db.doc(`sessions/${call.sessionId}/players/${call.recipientUid}`));
+          if (!target.exists || !playerRecordMeets(['active-player'], target, new Date()) ||
+              target.get('role') !== 'player') {
+            throw commandError('failed-precondition', 'The selected recipient is not an active player.', 'conflict');
+          }
+        }
+        const writes = recordCommandWrites();
+        const revision = currentRevision + 1;
+        const result: FacilitatorRuleCallResult = {
+          status: 'committed',
+          sessionId: call.sessionId,
+          callId: call.requestId,
+          revision,
+          ambiguity: call.ambiguity,
+          source: call.source,
+          decision: call.decision,
+          audience: call.audience,
+          ...(call.recipientUid ? { recipientUid: call.recipientUid } : {}),
+          actorUid: uid,
+          createdAt: committedAt,
+          ...(call.supersedesCallId ? { supersedesCallId: call.supersedesCallId } : {}),
+          label: 'FACILITATOR RULE CALL',
+        };
+        const storedCall = {
+          type: 'facilitator-rule-call',
+          sessionId: call.sessionId,
+          callId: call.requestId,
+          revision,
+          ambiguity: call.ambiguity,
+          source: call.source,
+          decision: call.decision,
+          audience: call.audience,
+          ...(call.recipientUid ? { recipientUid: call.recipientUid } : {}),
+          actorUid: uid,
+          label: 'FACILITATOR RULE CALL',
+          ...(call.supersedesCallId ? { supersedesCallId: call.supersedesCallId } : {}),
+          createdAt: FieldValue.serverTimestamp(),
+        };
+        const recipientCall = call.recipientUid
+          ? {
+            type: storedCall.type,
+            sessionId: storedCall.sessionId,
+            callId: storedCall.callId,
+            revision: storedCall.revision,
+            ambiguity: storedCall.ambiguity,
+            source: storedCall.source,
+            decision: storedCall.decision,
+            audience: storedCall.audience,
+            recipientUid: call.recipientUid,
+            label: storedCall.label,
+            visibleToUids: [call.recipientUid],
+          }
+          : null;
+        writes.set(currentRef, storedCall);
+        writes.set(historyRef, storedCall);
+        writes.set(auditRef, {
+          type: 'facilitator-rule-call-audit',
+          callId: call.requestId,
+          sessionId: call.sessionId,
+          revision,
+          ambiguity: call.ambiguity,
+          source: call.source,
+          decision: call.decision,
+          audience: call.audience,
+          ...(call.recipientUid ? { recipientUid: call.recipientUid } : {}),
+          actorUid: uid,
+          createdAt: FieldValue.serverTimestamp(),
+          ...(call.supersedesCallId ? { supersedesCallId: call.supersedesCallId } : {}),
+        });
+        writes.set(actionAuditRef, buildActionAuditRecord({
+          sessionId: call.sessionId,
+          actorUid: uid,
+          actorRoleId: typeof authority.player.get('activeConsoleRoleId') === 'string'
+            ? authority.player.get('activeConsoleRoleId')
+            : null,
+          action: 'facilitator-rule-call',
+          phase: authority.session.get('phase'),
+          requestId: call.requestId,
+          revision,
+          outcome: 'committed',
+          resolutionSource: 'facilitator',
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        if (supersededRef) writes.update(supersededRef, { supersededByCallId: call.requestId });
+        if (recipientRef && recipientCall) writes.set(recipientRef, recipientCall);
+        if (call.supersedesCallId && superseded?.get('audience') === 'selected-player' &&
+            superseded.get('recipientUid') !== call.recipientUid) {
+          const previousRecipientUid = superseded.get('recipientUid');
+          if (typeof previousRecipientUid === 'string') {
+            writes.delete(db.doc(`sessions/${call.sessionId}/facilitatorRuleCalls/recipient-${previousRecipientUid}`));
+          }
+        }
+        return { kind: 'commit', reply: result, writes: writes.writes };
+      },
     });
-    tx.set(actionAuditRef, buildActionAuditRecord({
-      sessionId: call.sessionId,
-      actorUid: uid,
-      actorRoleId: typeof authority.player.get('activeConsoleRoleId') === 'string'
-        ? authority.player.get('activeConsoleRoleId')
-        : null,
-      action: 'facilitator-rule-call',
-      phase: authority.session.get('phase'),
-      requestId: call.requestId,
-      revision,
-      outcome: 'committed',
-      resolutionSource: 'facilitator',
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    if (supersededRef) tx.update(supersededRef, { supersededByCallId: call.requestId });
-    if (recipientRef && recipientCall) tx.set(recipientRef, recipientCall);
-    if (call.supersedesCallId && superseded?.get('audience') === 'selected-player' &&
-        superseded.get('recipientUid') !== call.recipientUid) {
-      const previousRecipientUid = superseded.get('recipientUid');
-      if (typeof previousRecipientUid === 'string') {
-        tx.delete(db.doc(`sessions/${call.sessionId}/facilitatorRuleCalls/recipient-${previousRecipientUid}`));
-      }
-    }
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
