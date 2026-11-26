@@ -1180,7 +1180,7 @@ function resolveVoyageMovementForSession(
 }
 
 function writeVoyageMovementAuthority(
-  tx: Transaction,
+  tx: DomainWriter,
   sessionId: string,
   movementSnapshot: DocumentSnapshot,
   movementState: Voyage33MovementState | undefined,
@@ -2518,7 +2518,7 @@ async function readWolfArrivalPressureForMovement(
 }
 
 function writeWolfArrivalPressureForMovement(
-  tx: Transaction,
+  tx: DomainWriter,
   stored: WolfArrivalPressureMovementRead,
   sessionId: string,
   groups: readonly FleetGroupRecord[],
@@ -9441,9 +9441,7 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
   const eventRef = db.doc(`sessions/${data.sessionId}/events/shuttle-evacuation-${data.requestId}`);
   let recordedAt: string | undefined;
   return db.runTransaction(async tx => {
-    const [session, actor, event] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef),
-    ]);
+    const [session, actor] = await Promise.all([tx.get(sessionRef), tx.get(actorRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const groupId = actor.get('fleetGroupId');
     const groupSnapshot = typeof groupId === 'string' && groupId.length > 0
@@ -9468,7 +9466,6 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
           'Only the current shuttle holder may evacuate survivors.',
         ),
         preconditions: () => {
-          if (event.exists) rejectLegacyEventReplay('shuttle survivor evacuation');
           requireActionPhase(session, 'transfer', 'player');
           if (!phase || session.get('phase') !== 'active' ||
               !Number.isSafeInteger(currentCycle) || currentCycle !== data.expectedCycle ||
@@ -9511,7 +9508,10 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
       label: 'shuttle survivor evacuation',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ShuttleEvacuationReply => isShuttleEvacuationReply(value, data.sessionId),
+      // The public event is written with the receipt; one without it is a legacy unbound command.
+      unboundRecords: [eventRef.path],
       step: (): CommandStepResult<ShuttleEvacuationReply> => {
+        const writes = recordCommandWrites();
         const cycle = currentCycle as number;
         let result: ReturnType<typeof evacuateShuttleSurvivors>;
         try {
@@ -9540,13 +9540,13 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
           cycle, movedThisCycle: result.ledger.moved, evacuationRevision: result.ledger.revision,
         };
         recordedAt ??= new Date().toISOString();
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           [`shipSurvivors.${result.sourceShipId}`]: result.sourcePopulation,
           [`shipSurvivors.${result.destinationShipId}`]: result.destinationPopulation,
           [`shuttleEvacuations.${data.shuttleId}`]: result.ledger,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        writePressLogEvent(tx, data.sessionId, buildShuttleSurvivorTransferPressLogEntry({
+        writePressLogEvent(writes, data.sessionId, buildShuttleSurvivorTransferPressLogEntry({
           sourceId: `shuttle-evacuation:${data.requestId}`,
           shuttleId: data.shuttleId,
           sourceShipId: result.sourceShipId,
@@ -9559,7 +9559,7 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
           destinationPopulationBefore: result.destinationPopulation - result.amount,
           destinationPopulationAfter: result.destinationPopulation,
         }));
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'shuttle-survivor-evacuation',
           envelope: buildAuthoritativeEventEnvelope({
             sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
@@ -9575,7 +9575,7 @@ export const evacuateShuttleSurvivorsCommand = onCall<{
           },
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply, writes: [] };
+        return { kind: 'commit', reply, writes: writes.writes };
       },
     });
     return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
@@ -14449,9 +14449,9 @@ export const commitPdfFighterAceCombat = onCall<{
    */
   const attempt = (draw?: Readonly<{ rolls: readonly number[] | undefined; serverTime: string }>) =>
     db.runTransaction(async (tx: Transaction): Promise<PdfFighterAceCommitResult> => {
-      const [session, player, state, pdfWing, players, fleetGroups, audit, deathEligibility] = await Promise.all([
+      const [session, player, state, pdfWing, players, fleetGroups, deathEligibility] = await Promise.all([
         tx.get(sessionRef), tx.get(playerRef), tx.get(stateRef), tx.get(pdfWingRef), tx.get(playersRef),
-        tx.get(fleetGroupsRef), tx.get(auditRef), tx.get(eligibilityRef),
+        tx.get(fleetGroupsRef), tx.get(eligibilityRef),
       ]);
       const seatId = player.get('seatId');
       const seat = typeof seatId === 'string' ? await tx.get(db.doc(`sessions/${sessionId}/seats/${seatId}`)) : undefined;
@@ -14480,7 +14480,6 @@ export const commitPdfFighterAceCombat = onCall<{
           },
           denialWording: consoleHolderDenials('Only the current P.D.F. Fighter Ace can use this action.'),
           preconditions: () => {
-            if (audit.exists) rejectLegacyEventReplay('P.D.F. Fighter Ace combat');
             // Today's replay never rechecked the berth, so it stays a new-command check.
             requirePdfFighterAceCurrentBerth(player, uid, fleetGroups.docs);
             requireActiveGameplayPhase(session);
@@ -14494,7 +14493,10 @@ export const commitPdfFighterAceCombat = onCall<{
         createdAt: FieldValue.serverTimestamp(),
         isReply: (value): value is PdfFighterAceCommitResult => isPdfFighterAceCommitResult(value, sessionId),
         legacyRequestIds: { allowedPaths: [] },
+        // The private combat audit is written with the receipt; one without it is a legacy unbound command.
+        unboundRecords: [auditRef.path],
         step: (): CommandStepResult<PdfFighterAceCommitResult> => {
+          const writes = recordCommandWrites();
           const current = openRange();
           if (state.get('status') !== 'declared' || !state.exists || state.get('airspaceLocked') !== true || current.actionUsed) {
             throw commandError('failed-precondition', 'The Fighter Ace has already acted or this Wolf range is closed.', 'invalid-phase');
@@ -14624,7 +14626,7 @@ export const commitPdfFighterAceCombat = onCall<{
             ...(state.data() ?? {}), revision, combatRoster, pdfFighterAceAction: privateAction,
             memberResults: nextMemberResults, updatedAt: FieldValue.serverTimestamp(),
           };
-          tx.update(stateRef, {
+          writes.update(stateRef, {
             revision, combatRoster, pdfFighterAceAction: privateAction, memberResults: nextMemberResults,
             ...(aegisStateAfter ? { aegisFighterWingState: aegisStateAfter } : {}),
             updatedAt: FieldValue.serverTimestamp(),
@@ -14633,38 +14635,36 @@ export const commitPdfFighterAceCombat = onCall<{
           if (aegisCountAfter) sessionPatch[`fighterWingCounts.${sourceId}`] = aegisCountAfter;
           if (pdfStateAfter) {
             sessionPatch.pdfEscortWing = projectPdfEscortWingMemberView(pdfStateAfter);
-            tx.set(db.doc(`sessions/${sessionId}/serverState/pdfEscortWing`), pdfStateAfter);
+            writes.set(db.doc(`sessions/${sessionId}/serverState/pdfEscortWing`), pdfStateAfter);
           }
           if (combat.aceDied) {
             const eligibilityRevision = replacementRevision(deathEligibility) + 1;
             sessionPatch.setupRevision = setupRevision(session) + 1;
-            tx.update(playerRef, { replacementRoleId: null, replacementStatus: 'awaiting-re-role',
+            writes.update(playerRef, { replacementRoleId: null, replacementStatus: 'awaiting-re-role',
               activeConsoleRoleId: null, seatId: null, updatedAt: FieldValue.serverTimestamp() });
             if (seat?.exists && seat.get('status') === 'claimed' && seat.get('holderUid') === uid) {
-              tx.update(seat.ref, { status: 'open', holderUid: null, claimedAt: null });
+              writes.update(seat.ref, { status: 'open', holderUid: null, claimedAt: null });
             }
-            tx.delete(db.doc(`sessions/${sessionId}/roleBriefs/${uid}`));
-            tx.delete(playerDiscoveryProjectionRef(sessionId, uid));
+            writes.delete(db.doc(`sessions/${sessionId}/roleBriefs/${uid}`));
+            writes.delete(playerDiscoveryProjectionRef(sessionId, uid));
             const eligibility = {
               sessionId, targetUid: uid, reason: 'dead', eligible: true, revision: eligibilityRevision,
               actorUid: 'server', requestId: `fighter-ace-death-${attackId}-${uid}`,
               source: 'pdf-fighter-ace-combat', attackId, sourceId, createdAt: serverTime,
             };
-            tx.set(eligibilityRef, { ...eligibility, updatedAt: FieldValue.serverTimestamp() });
-            tx.set(db.doc(`sessions/${sessionId}/replacementEligibility/${uid}/audit/${eligibility.requestId}`), {
+            writes.set(eligibilityRef, { ...eligibility, updatedAt: FieldValue.serverTimestamp() });
+            writes.set(db.doc(`sessions/${sessionId}/replacementEligibility/${uid}/audit/${eligibility.requestId}`), {
               ...eligibility, createdAt: FieldValue.serverTimestamp(),
             });
           } else if (combat.escaped) {
-            tx.update(playerRef, { pdfFighterAceEscape: { attackId, sourceId, fighterIndex, requestId,
+            writes.update(playerRef, { pdfFighterAceEscape: { attackId, sourceId, fighterIndex, requestId,
               status: 'escaped', revision, recordedAt: serverTime }, updatedAt: FieldValue.serverTimestamp() });
           }
-          tx.update(sessionRef, sessionPatch);
-          tx.set(auditRef, { ...privateAction, type: 'pdf-fighter-ace-combat-audit', createdAt: FieldValue.serverTimestamp() });
-          tx.set(db.doc(`sessions/${sessionId}/wolfAttackAudience/current`),
+          writes.update(sessionRef, sessionPatch);
+          writes.set(auditRef, { ...privateAction, type: 'pdf-fighter-ace-combat-audit', createdAt: FieldValue.serverTimestamp() });
+          writes.set(db.doc(`sessions/${sessionId}/wolfAttackAudience/current`),
             projectWolfAttackMemberView({ sessionId, state: nextState, serverTime }));
-          // The domain writes include deletes and a seat release, so they stay
-          // direct writes in this transaction; the module writes only the receipt.
-          return { kind: 'commit', reply: result, writes: [] };
+          return { kind: 'commit', reply: result, writes: writes.writes };
         },
       });
       if (outcome.outcome !== 'replayed') return outcome.reply;
@@ -20234,6 +20234,7 @@ export const moveShipToLocation = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isVesselActionResult,
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
         // The request ID is the durable audit identity. It also makes navigation
         // log IDs stable when Firestore retries this transaction callback.
         const eventIdPrefix = `navigation-${identity.requestId}`;
@@ -20303,7 +20304,7 @@ export const moveShipToLocation = onCall<{
           tx, change.sessionId, pursuitFleetGroups, change.shipId,
         );
         writeWolfArrivalPressureForMovement(
-          tx,
+          writes,
           arrivalPressureRead,
           change.sessionId,
           pursuitFleetGroups,
@@ -20314,13 +20315,13 @@ export const moveShipToLocation = onCall<{
           cycle,
           eventIdPrefix,
         );
-        writeMissionOpportunity(tx, change.sessionId, missionOpportunity);
-        tx.set(navigationStateRef(change.sessionId), {
+        writeMissionOpportunity(writes, change.sessionId, missionOpportunity);
+        writes.set(navigationStateRef(change.sessionId), {
           ...navigationProjectionFields(nextNavigation), revision: navigationRevision,
           updatedAt: FieldValue.serverTimestamp(),
         });
         publishDiscoveryProjections(
-          tx,
+          writes,
           change.sessionId,
           Array.isArray(players?.docs) ? players.docs : [player],
           nextNavigation,
@@ -20332,8 +20333,8 @@ export const moveShipToLocation = onCall<{
           { sessionId: change.sessionId, movementState: voyageMovementState },
           { window: undefined },
         );
-        writeVoyageMovementAuthority(tx, change.sessionId, voyageMovementSnapshot, voyageMovementState);
-        tx.update(sessionRef, {
+        writeVoyageMovementAuthority(writes, change.sessionId, voyageMovementSnapshot, voyageMovementState);
+        writes.update(sessionRef, {
           shipGalacticCoordinates: removeLegacyNavigationField(),
           shipNavigationLogs: removeLegacyNavigationField(),
           pursuitGroups: removeLegacyNavigationField(),
@@ -20350,7 +20351,7 @@ export const moveShipToLocation = onCall<{
           ...vesselActionEnvelope(session, player, uid, change.shipId, currentRevision + 1,
             identity.requestId, 'move-ship'),
         };
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -37218,6 +37219,7 @@ export const fleeDestroyedShip = onCall<{
       isReply: (value): value is EscapeMutationResult => isEscapeMutationResult(value, decision.sessionId),
       legacyRequestIds: { allowedPaths: [] },
       step: async (): Promise<CommandStepResult<EscapeMutationResult>> => {
+        const writes = recordCommandWrites();
         if (!currentState) throw new Error('The escape state is checked before the step.');
         const storedSeatId = player.get('seatId');
         const seatRef = typeof storedSeatId === 'string' && storedSeatId.length > 0
@@ -37237,19 +37239,19 @@ export const fleeDestroyedShip = onCall<{
           targetUid: uid, shipId: currentState.shipId, setupRevision: nextSetupRevision,
           escapeState: nextState,
         };
-        if (seatRef) tx.update(seatRef, { status: 'open', holderUid: null, claimedAt: null });
-        tx.update(playerRef, {
+        if (seatRef) writes.update(seatRef, { status: 'open', holderUid: null, claimedAt: null });
+        writes.update(playerRef, {
           escapeState: nextState,
           activeConsoleRoleId: null,
           seatId: null,
         });
-        tx.update(sessionRef, { setupRevision: nextSetupRevision, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(eventRef, buildPrivacySafeEventRecord({
+        writes.update(sessionRef, { setupRevision: nextSetupRevision, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(eventRef, buildPrivacySafeEventRecord({
           type: 'player-fled-destroyed-ship',
           payload: { actorUid: uid, shipId: currentState.shipId, requestId: decision.requestId },
           createdAt: FieldValue.serverTimestamp(),
         }));
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
