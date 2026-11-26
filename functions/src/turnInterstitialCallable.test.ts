@@ -46,3 +46,26 @@ it('rejects stale, malformed and unrelated holds with no writes',async()=>{
   await expect(handler(request())).rejects.toMatchObject({code:'failed-precondition'});
   expect(writes).toHaveLength(0);
 });
+it('replays a cycle briefing clear receipt as the previous release (0.5.87) stored it', async () => {
+  // Literals captured from release 0.5.87 running this file's harness (requestId clear1, member u1).
+  const resumedPhase = {turn:2,teamPhaseEndsAt:'2026-10-03T01:15:00.000Z',openAirspaceEndsAt:'2026-10-03T01:30:00.000Z',
+    airspace:{state:'restricted',tickerActive:true,pressAccess:false}};
+  const cleared = {status:'cleared',cycle:2,pausedAt,turnPhase:resumedPhase};
+  const storedByPrevious: Record<string,Record<string,unknown>> = {
+    'sessions/s1':{phase:'active',currentTurn:2,turnPhase:resumedPhase,updatedAt:'server-time'},
+    'sessions/s1/players/u1':{connected:true},'sessions/s1/players/u2':{connected:true},
+    'sessions/s1/turnInterstitials/2':{cycle:2,pausedAt,status:'cleared',result:cleared,clearedAt:'2026-10-03T01:10:00.000Z'},
+    'sessions/s1/commandReceipts/clear1':{fingerprint:{action:'clear-turn-interstitial',sessionId:'s1',requestId:'clear1',
+      actorUid:'u1',instanceId:null,expectedRevision:2,payload:{pausedAt}},result:cleared,createdAt:'server-time'},
+    'sessions/s1/events/turn-interstitial-cleared-2':{type:'timer-pause',createdAt:'server-time',action:'resumed',turn:2,
+      window:'restricted',reason:'turn-interstitial'},
+  };
+  // A fresh clear on this branch stores the receipt, the hold's result and the event as 0.5.87 did.
+  expect(await handler(request())).toEqual(cleared);
+  expect(docs).toEqual(storedByPrevious);
+  // 0.5.87's stored documents replay with 0.5.87's own replay reply and no write.
+  docs = structuredClone(storedByPrevious); writes = [];
+  expect(await handler(request())).toEqual(cleared);
+  expect(writes).toEqual([]);
+  expect(JSON.stringify(docs)).toBe(JSON.stringify(storedByPrevious));
+});
