@@ -1117,7 +1117,11 @@ take one column and its title takes its own line. When a narrow phone cannot
 hold four 44px digit steppers in a row, they wrap two by two. The ration table
 keeps whole header words and scrolls inside its own frame. Select placeholders
 stay short (`Choose ship`, `Choose player`) so a closed select shows the whole
-choice. `npm run test:console-text:browser` checks two shuttle consoles and a
+choice. Where a value still cannot fit at enlarged text, its existing readout
+carries it: the ration table for ration levels, and for refuelling a
+`maintenance-refuel` inline-size container (the fieldset, measured in rem) that
+repeats the chosen ship's full name below its select, wrapping at spaces, only
+once enlarged text leaves it too narrow. `npm run test:console-text:browser` checks two shuttle consoles and a
 ship console at 390x844 with a 32px root font, and select choices, whole words
 and the digit bank at default text on 390px and 320px phones.
 
