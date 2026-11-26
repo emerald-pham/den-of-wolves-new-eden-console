@@ -8,8 +8,9 @@
  *   resolves, so a thrown refusal commits nothing;
  * - `update` merges dotted field paths into an existing document and refuses a
  *   missing one;
- * - `set` with `{ merge: true }` deep-merges maps into the document, creating it
- *   when absent.
+ * - `set` with `{ merge: true }` deep-merges maps into the document, and with
+ *   `{ mergeFields }` replaces only those top-level fields; both create a
+ *   missing document.
  *
  * It is test-only: `functions/tsconfig.json` keeps `src/testing` out of the
  * deployed build.
@@ -29,7 +30,11 @@ export type MemorySnapshot = Readonly<{
 
 export interface MemoryTransaction {
   get(reference: MemoryReference): Promise<MemorySnapshot>;
-  set(reference: MemoryReference, fields: MemoryFields, options?: Readonly<{ merge?: boolean }>): MemoryTransaction;
+  set(
+    reference: MemoryReference,
+    fields: MemoryFields,
+    options?: Readonly<{ merge?: boolean; mergeFields?: readonly string[] }>,
+  ): MemoryTransaction;
   update(reference: MemoryReference, fields: MemoryFields): MemoryTransaction;
   delete(reference: MemoryReference): MemoryTransaction;
 }
@@ -112,7 +117,12 @@ export function createMemoryFirestore(): MemoryFirestore {
         return snapshot(target.path);
       },
       set(target, fields, options) {
-        const value = options?.merge ? deepMerged(current(target.path) ?? {}, fields) : structuredClone(fields);
+        const value = options?.merge
+          ? deepMerged(current(target.path) ?? {}, fields)
+          : options?.mergeFields
+            ? { ...structuredClone(current(target.path) ?? {}),
+              ...Object.fromEntries(options.mergeFields.map((field) => [field, structuredClone(fields[field])])) }
+            : structuredClone(fields);
         pending.set(target.path, value);
         writes.push(() => documents.set(target.path, value));
         return tx;

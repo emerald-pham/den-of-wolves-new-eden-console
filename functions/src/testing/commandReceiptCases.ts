@@ -190,6 +190,8 @@ type Advance = Readonly<{
   clearMarker?: boolean;
   /** #482: the step also merges a note into the marker document. */
   mergeMarker?: boolean;
+  /** #482: the step also replaces only the named fields of the marker document. */
+  mergeMarkerFields?: boolean;
   /** #482: records the action writes beside its receipt. */
   unboundRecords?: readonly string[];
   /** #482: the action refuses a mismatched revision instead of storing a stale reply. */
@@ -270,6 +272,12 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
               ...(options.clearMarker ? [{ kind: 'delete' as const, reference: h.db.doc(paths().marker) }] : []),
               ...(options.mergeMarker
                 ? [{ kind: 'set' as const, reference: h.db.doc(paths().marker), fields: { note: { text: 'x' } }, merge: true as const }]
+                : []),
+              ...(options.mergeMarkerFields
+                ? [{
+                  kind: 'set' as const, reference: h.db.doc(paths().marker),
+                  fields: { note: { text: 'x' }, ignored: 1 }, mergeFields: ['note'],
+                }]
                 : []),
             ],
             audit: {
@@ -469,6 +477,13 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await h.remove(paths().detail);
       await expect(advance({ mergeMarker: true, expectedRevision: 1 })).resolves.toMatchObject({ outcome: 'committed' });
       expect(await h.read(paths().marker)).toEqual({ note: { text: 'x' } });
+    });
+
+    it('a domain step may replace only named fields of a document, keeping the rest', async () => {
+      await h.seed(paths().marker, { held: true, note: { by: 'u1' } });
+
+      await expect(advance({ mergeMarkerFields: true })).resolves.toMatchObject({ outcome: 'committed' });
+      expect(await h.read(paths().marker)).toEqual({ held: true, note: { text: 'x' } });
     });
 
     it('a record the action writes beside its receipt, found without that receipt, is an unbound legacy command', async () => {
