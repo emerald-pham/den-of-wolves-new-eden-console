@@ -7581,6 +7581,77 @@ export const transferShuttleControlCommand = onCall<{
   });
 });
 
+/**
+ * A receipt-bound audit's replay rule: the receipt binds the session, actor,
+ * action, request and revision, while the role and phase are the stored
+ * original's, which the reply cannot prove. A missing audit is never
+ * backfilled.
+ */
+function receiptBoundReplayAudit(stored: DocumentSnapshot, revision: number): CommandReplayAudit {
+  return {
+    kind: 'committed-if-audited', revision,
+    actorRoleId: stored.get('actorRoleId'), phase: stored.get('phase'),
+  };
+}
+
+/**
+ * An action's own refusal for every way the caller is not an active player,
+ * which its players already know; the shared escape refusal is unchanged.
+ */
+function playerDenials(message: string): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  return {
+    'missing-player': message, 'kicked': message, 'disconnected': message, 'stale-presence': message,
+    'not-player-role': message,
+  };
+}
+
+/**
+ * What a new command of an action that answers a stale view without a receipt
+ * found: the current value of its declared revision, and either its unstored
+ * stale reply or what it will commit.
+ */
+type UnstoredStaleAssessment<S, F> = Readonly<{ current: number }> &
+  (Readonly<{ stale: S }> | (Readonly<{ stale?: undefined }> & F));
+
+/**
+ * The declared revision of such an action. Its compare-and-set over every
+ * field it binds stays in its own assessment, which also builds the stale
+ * reply; the module returns that reply without storing a receipt.
+ */
+function unstoredStaleRevision<S>(assess: () => Readonly<{ current: number; stale?: S }>) {
+  return {
+    get current() { return assess().current; },
+    stale: (): S => {
+      const { stale } = assess();
+      if (stale === undefined) throw new Error('A stale declared revision needs a stale assessment.');
+      return stale;
+    },
+    unstored: true as const,
+  };
+}
+
+/** The caller's current fleet group, read before admission so a new command can check it without another read. */
+async function readCallerFleetGroup(
+  tx: Transaction, sessionId: string, player: DocumentSnapshot,
+): Promise<Readonly<{ id: string; snapshot: DocumentSnapshot }> | undefined> {
+  const groupId = player.get('fleetGroupId');
+  if (typeof groupId !== 'string' || groupId.length === 0) return undefined;
+  return { id: groupId, snapshot: await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${groupId}`)) };
+}
+
+type ShuttleCargoTransferStaleReply = Readonly<{
+  status: 'stale';
+  sessionId: string;
+  requestId: string;
+  shuttleId: string;
+  hostShipId: string;
+  resourceId: ResourceId;
+  direction: 'load' | 'unload';
+  amount: number;
+  expectedControlRevision: number;
+  currentControlRevision: number;
+}>;
+
 type ShuttleCargoTransferReply = Readonly<{
   status: 'committed' | 'replayed';
   sessionId: string;
@@ -7640,7 +7711,6 @@ export const transferShuttleCargoCommand = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
   // Cargo does not advance the control revision; the audit records the exact
   // control revision under which the committed transfer was accepted.
@@ -7649,121 +7719,141 @@ export const transferShuttleCargoCommand = onCall<{
     requestId: data.requestId, revision: data.expectedControlRevision,
   };
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(actionAuditRef),
+    const [session, actor, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Only a connected shuttle holder may transfer cargo.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is ShuttleCargoTransferReply => isShuttleCargoTransferReply(value, data.sessionId),
-      'shuttle cargo transfer',
-    );
-    if (replay) {
-      verifyReceiptBoundActionAuditForReplay(actionAudit, auditBinding, 'shuttle cargo transfer');
-      return { ...replay, status: 'replayed' as const };
-    }
-    rejectOrphanedActionAudit(actionAudit, 'shuttle cargo transfer');
-    requireActionPhase(session, 'transfer', 'player');
-    const groupId = actor.get('fleetGroupId');
-    if (typeof groupId !== 'string' || groupId.length === 0) {
-      throw new HttpsError('permission-denied', 'The shuttle holder has no fleet-group authority.');
-    }
-    const groupSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    const activeVesselIds = session.get('activeVesselIds');
-    const rawDockings = session.get('shuttleDockings');
-    const activeRoleIds = configuredRoleIds(session);
-    const control = parseShuttleControl(session.get('shuttleControl'));
-    if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-        !Array.isArray(activeVesselIds) ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
-        !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
-        !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) || !control) {
-      throw commandError('failed-precondition', 'The authoritative shuttle cargo state is unavailable.', 'conflict');
-    }
-    const currentControl = control[data.shuttleId];
-    if (!currentControl || currentControl.holderUid !== uid) {
-      throw commandError(
-        'failed-precondition',
-        'Only the current shuttle holder may transfer its cargo.',
-        'conflict',
-      );
-    }
-    if (currentControl.revision !== data.expectedControlRevision) {
-      if (currentControl.revision < data.expectedControlRevision) {
+    const group = await readCallerFleetGroup(tx, data.sessionId, actor);
+    // Everything a new transfer checks before its control-revision compare.
+    const cargoState = readOnce(() => {
+      if (!group) throw new HttpsError('permission-denied', 'The shuttle holder has no fleet-group authority.');
+      const record = group.snapshot.exists ? fleetGroupRecord(group.snapshot.data()) : undefined;
+      const activeVesselIds = session.get('activeVesselIds');
+      const rawDockings = session.get('shuttleDockings');
+      const activeRoleIds = configuredRoleIds(session);
+      const control = parseShuttleControl(session.get('shuttleControl'));
+      if (!record || record.id !== group.id || !record.memberUids.includes(uid) ||
+          !Array.isArray(activeVesselIds) ||
+          activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+          !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
+          !shuttleDockingsMatchActiveRoleOwnedSubset(activeRoleIds, rawDockings) || !control) {
+        throw commandError('failed-precondition', 'The authoritative shuttle cargo state is unavailable.', 'conflict');
+      }
+      const currentControl = control[data.shuttleId];
+      if (!currentControl || currentControl.holderUid !== uid) {
         throw commandError(
           'failed-precondition',
-          'The authoritative shuttle control revision is unavailable.',
+          'Only the current shuttle holder may transfer its cargo.',
           'conflict',
         );
       }
-      const currentDockings = rawDockings.filter((docking) => docking.shuttleId === data.shuttleId);
-      const currentHostShipId = currentDockings.length === 1 ? currentDockings[0]!.shipId : null;
-      if (!currentHostShipId || !group.vesselIds.includes(currentHostShipId)) {
-        throw commandError(
-          'failed-precondition',
-          'The authoritative shuttle cargo state is unavailable.',
-          'conflict',
-        );
-      }
-      return {
-        status: 'stale' as const,
-        sessionId: data.sessionId,
-        requestId: data.requestId,
-        shuttleId: data.shuttleId,
-        hostShipId: currentHostShipId,
-        resourceId: data.resourceId,
-        direction: data.direction,
-        amount: data.amount,
-        expectedControlRevision: data.expectedControlRevision,
-        currentControlRevision: currentControl.revision,
-      };
-    }
-    let result: ReturnType<typeof transferShuttleCargo>;
-    try {
-      result = transferShuttleCargo({
-        actorUid: uid,
-        shuttleId: data.shuttleId,
-        resourceId: data.resourceId,
-        direction: data.direction,
-        amount: data.amount,
-        expectedControlRevision: data.expectedControlRevision,
-        control: control[data.shuttleId]!,
-        dockings: rawDockings,
-        shipResources: session.get('shipResources'),
-        shuttleCargo: session.get('shuttleCargo') ?? {},
-      });
-      if (!group.vesselIds.includes(result.hostShipId)) {
-        throw new Error('The docked host is outside the holder’s current fleet group.');
-      }
-    } catch (cause) {
-      throw commandError(
-        'failed-precondition',
-        cause instanceof Error ? cause.message : 'Shuttle cargo transfer was rejected.',
-        'conflict',
-      );
-    }
-    const reply: ShuttleCargoTransferReply = {
-      status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-      shuttleId: data.shuttleId, hostShipId: result.hostShipId,
-      resourceId: result.resourceId, direction: result.direction, amount: result.amount,
-      shipAmount: result.shipAmount, shuttleAmount: result.shuttleAmount,
-    };
-    tx.update(sessionRef, {
-      [`shipResources.${result.hostShipId}`]: result.shipInventory,
-      [`shuttleCargo.${data.shuttleId}`]: result.shuttleInventory,
-      updatedAt: FieldValue.serverTimestamp(),
+      return { group: record, rawDockings, control, currentControl };
     });
-    writeReceiptBoundActionAudit(
-      tx, actionAuditRef, auditBinding, actionAuditActorRoleId(actor), vesselActionPhase(session),
-      { choice: fingerprint.payload, result: reply },
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    return reply;
+    const outcome = await runCommandReceipt<ShuttleCargoTransferReply | ShuttleCargoTransferStaleReply>(tx, db, {
+      admission: {
+        action: 'transferShuttleCargoCommand',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: playerDenials('Only a connected shuttle holder may transfer cargo.'),
+        authorize: () => requirePlayerReplacementSettled(actor),
+        preconditions: () => requireActionPhase(session, 'transfer', 'player'),
+        revision: {
+          get current() { return cargoState().currentControl.revision; },
+          stale: () => {
+            const { group: record, rawDockings, currentControl } = cargoState();
+            if (currentControl.revision < data.expectedControlRevision) {
+              throw commandError(
+                'failed-precondition',
+                'The authoritative shuttle control revision is unavailable.',
+                'conflict',
+              );
+            }
+            const currentDockings = rawDockings.filter((docking) => docking.shuttleId === data.shuttleId);
+            const currentHostShipId = currentDockings.length === 1 ? currentDockings[0]!.shipId : null;
+            if (!currentHostShipId || !record.vesselIds.includes(currentHostShipId)) {
+              throw commandError(
+                'failed-precondition',
+                'The authoritative shuttle cargo state is unavailable.',
+                'conflict',
+              );
+            }
+            return {
+              status: 'stale' as const,
+              sessionId: data.sessionId,
+              requestId: data.requestId,
+              shuttleId: data.shuttleId,
+              hostShipId: currentHostShipId,
+              resourceId: data.resourceId,
+              direction: data.direction,
+              amount: data.amount,
+              expectedControlRevision: data.expectedControlRevision,
+              currentControlRevision: currentControl.revision,
+            };
+          },
+          unstored: true,
+        },
+      },
+      fingerprint,
+      label: 'shuttle cargo transfer',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ShuttleCargoTransferReply => isShuttleCargoTransferReply(value, data.sessionId),
+      audit: {
+        action: 'shuttle-cargo-transfer',
+        classifyReplay: () => receiptBoundReplayAudit(actionAudit, auditBinding.revision),
+      },
+      step: (): CommandStepResult<ShuttleCargoTransferReply> => {
+        const { group: record, rawDockings, control } = cargoState();
+        let result: ReturnType<typeof transferShuttleCargo>;
+        try {
+          result = transferShuttleCargo({
+            actorUid: uid,
+            shuttleId: data.shuttleId,
+            resourceId: data.resourceId,
+            direction: data.direction,
+            amount: data.amount,
+            expectedControlRevision: data.expectedControlRevision,
+            control: control[data.shuttleId]!,
+            dockings: rawDockings,
+            shipResources: session.get('shipResources'),
+            shuttleCargo: session.get('shuttleCargo') ?? {},
+          });
+          if (!record.vesselIds.includes(result.hostShipId)) {
+            throw new Error('The docked host is outside the holder’s current fleet group.');
+          }
+        } catch (cause) {
+          throw commandError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'Shuttle cargo transfer was rejected.',
+            'conflict',
+          );
+        }
+        const reply: ShuttleCargoTransferReply = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: data.shuttleId, hostShipId: result.hostShipId,
+          resourceId: result.resourceId, direction: result.direction, amount: result.amount,
+          shipAmount: result.shipAmount, shuttleAmount: result.shuttleAmount,
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [{
+            kind: 'update',
+            reference: sessionRef,
+            fields: {
+              [`shipResources.${result.hostShipId}`]: result.shipInventory,
+              [`shuttleCargo.${data.shuttleId}`]: result.shuttleInventory,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+          audit: {
+            revision: auditBinding.revision,
+            actorRoleId: actionAuditActorRoleId(actor),
+            phase: vesselActionPhase(session),
+            detail: { choice: fingerprint.payload, result: reply },
+          },
+        };
+      },
+    });
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
 
@@ -7863,231 +7953,248 @@ export const rechargeHostConsoleFromShuttle = onCall<{
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const actorRef = db.doc(`sessions/${data.sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(`sessions/${data.sessionId}/events/service-recharge-${data.requestId}`);
   const actionAuditRef = vesselActionAuditRef(data.sessionId, data.requestId);
-  const auditBinding = (revision: number): ReceiptBoundActionAudit => ({
-    sessionId: data.sessionId, actorUid: uid, action: 'service-shuttle-recharge',
-    requestId: data.requestId, revision,
-  });
   return db.runTransaction(async tx => {
-    const [session, actor, receipt, event, actionAudit] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(eventRef),
-      tx.get(actionAuditRef),
+    const [session, actor, event, actionAudit] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef), tx.get(actionAuditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Only a connected shuttle holder may recharge a console.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is ServiceShuttleRechargeReply =>
-        isServiceShuttleRechargeReply(value, data.sessionId),
-      'service-shuttle recharge',
-    );
-    if (replay) {
+    const callerGroup = await readCallerFleetGroup(tx, data.sessionId, actor);
+    // Everything a new recharge checks, through its compare-and-set over the
+    // control and maintenance revisions, in the order it always ran.
+    const assessed = readOnce((): UnstoredStaleAssessment<ServiceShuttleRechargeStaleReply, Readonly<{
+      fresh: ReturnType<typeof resolveServiceShuttleRecharge>; currentCycle: number;
+    }>> => {
       if (session.get('phase') !== 'active') {
-        throw commandError('failed-precondition', 'Service-shuttle recharge replay is unavailable outside active gameplay.', 'invalid-phase');
+        throw commandError(
+          'failed-precondition',
+          'Service-shuttle recharge is available only during active gameplay.',
+          'invalid-phase',
+        );
       }
-      const groupId = actor.get('fleetGroupId');
-      if (typeof groupId !== 'string' || groupId.length === 0) {
+      requireActionPhase(session, 'transfer', 'player');
+      const currentCycle = session.get('currentTurn');
+      const phase = turnPhaseState(session.get('turnPhase'));
+      if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
+          !phase || phase.turn !== currentCycle) {
+        throw commandError('failed-precondition', 'The authoritative Coordination cycle is unavailable.', 'conflict');
+      }
+      if (currentCycle !== data.expectedCycle) {
+        throw commandError('failed-precondition', 'The Coordination cycle changed. Start a new recharge request in the current cycle.', 'stale-revision');
+      }
+      if (!callerGroup) {
         throw new HttpsError('permission-denied', 'The shuttle holder has no fleet-group authority.');
       }
-      const groupSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`));
-      const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+      const groupId = callerGroup.id;
+      const group = callerGroup.snapshot.exists ? fleetGroupRecord(callerGroup.snapshot.data()) : undefined;
       const activeVesselIds = session.get('activeVesselIds');
       const rawDockings = session.get('shuttleDockings');
       const control = parseShuttleControl(session.get('shuttleControl'));
-      const replayControl = control?.[data.shuttleId];
-      const replayCycles = session.get('maintenanceCycles');
-      const replayMaintenance = isRecord(replayCycles)
-        ? parseMaintenanceCycle(replayCycles[data.expectedHostShipId]) : null;
-      const currentCycle = session.get('currentTurn');
-      const matchingDockings = Array.isArray(rawDockings)
-        ? rawDockings.filter((docking) => isRecord(docking) && docking.shuttleId === data.shuttleId)
-        : [];
-      if (replay.requestId !== data.requestId || replay.shuttleId !== data.shuttleId ||
-          replay.hostShipId !== data.expectedHostShipId || replay.consoleId !== data.consoleId ||
-          replay.cycle !== data.expectedCycle || !group || group.id !== groupId || !group.memberUids.includes(uid) ||
-          !Array.isArray(activeVesselIds) || !activeVesselIds.includes(data.expectedHostShipId) ||
+      const fuelled = session.get('shuttleFuelled');
+      const cycles = session.get('maintenanceCycles');
+      const rechargeLedger = parseServiceShuttleRecharges(session.get('serviceShuttleRecharges'));
+      if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
+          !Array.isArray(activeVesselIds) ||
+          activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
           !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
           !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-          matchingDockings.length !== 1 || !isRecord(matchingDockings[0]) ||
-          matchingDockings[0].shipId !== data.expectedHostShipId ||
-          !group.vesselIds.includes(data.expectedHostShipId) ||
-          !replayControl || replayControl.holderUid !== uid || !Number.isSafeInteger(replayControl.revision) ||
-          (replayControl.revision as number) < data.expectedControlRevision ||
-          !Number.isSafeInteger(currentCycle) || (currentCycle as number) < data.expectedCycle ||
-          !replayMaintenance || !Number.isSafeInteger(replayMaintenance.turn) ||
-          (replayMaintenance.turn as number) < data.expectedCycle ||
-          replayMaintenance.revision < data.expectedMaintenanceRevision) {
+          !control || !isRecord(fuelled) || !isRecord(cycles) || rechargeLedger === null) {
+        throw commandError('failed-precondition', 'The authoritative service-shuttle state is unavailable.', 'conflict');
+      }
+      const currentControl = control[data.shuttleId];
+      if (!currentControl || currentControl.holderUid !== uid) {
+        throw commandError('failed-precondition', 'Only the current service-shuttle holder may recharge a console.', 'conflict');
+      }
+      try {
+        const matchingDockings = rawDockings.filter((docking) =>
+          isRecord(docking) && docking.shuttleId === data.shuttleId);
+        if (matchingDockings.length !== 1 || !isRecord(matchingDockings[0]) ||
+            matchingDockings[0].shipId !== data.expectedHostShipId) {
+          throw new Error('The service shuttle is no longer docked at the requested host.');
+        }
+        const hostShipId = matchingDockings[0].shipId;
+        if (typeof hostShipId !== 'string' || !group.vesselIds.includes(hostShipId)) {
+          throw new Error('The docked host is outside the holder’s current fleet group.');
+        }
+        const hostDamage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
+        if (!hostDamage) throw new Error('The docked host damage state is unavailable.');
+        const hostResources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
+        if (!hostResources) throw new Error('The docked host resource ledger is unavailable.');
+        const hostUpgrades = serviceRechargeUpgradeState(session.get('shipUpgrades'), hostShipId);
+        if (!hostUpgrades) throw new Error('The docked host upgrade state is unavailable.');
+        const maintenanceCycle = parseMaintenanceCycle(cycles[hostShipId]);
+        if (!maintenanceCycle) throw new Error('The docked host maintenance state is unavailable.');
+        const resolverInput = {
+          actorUid: uid, shuttleId: data.shuttleId, targetConsoleId: data.consoleId,
+          currentCycle: currentCycle as number,
+          expectedControlRevision: currentControl.revision,
+          expectedMaintenanceRevision: maintenanceCycle.revision,
+          control: currentControl, dockings: rawDockings,
+          fuelled: fuelled as Record<string, boolean>,
+          maintenanceCycle,
+          damage: hostDamage,
+          rechargeLedger,
+          resources: hostResources,
+          unrest: shipUnrest(session.get('shipUnrest'))[hostShipId] ?? 0,
+          population: populationForShip(hostShipId, session.get('shipSurvivors')) ?? 0,
+          cargo: isRecord(session.get('shuttleCargo'))
+            ? session.get('shuttleCargo') as Record<string, Record<string, number>> : {},
+          upgrades: hostUpgrades,
+          now: new Date().toISOString(),
+          productionScrap: data.productionScrap,
+          productionOreAmount: data.productionOreAmount,
+        } as const;
+        const stale = currentControl.revision !== data.expectedControlRevision ||
+          maintenanceCycle.revision !== data.expectedMaintenanceRevision;
+        if (stale) {
+          if (currentControl.revision < data.expectedControlRevision ||
+              maintenanceCycle.revision < data.expectedMaintenanceRevision) {
+            throw new Error('The authoritative service-shuttle revision is behind the submitted request.');
+          }
+          // Re-evaluate the unchanged procedure with current CAS values. This confirms
+          // the holder, fuel, host, cycle, selected console, and production choices
+          // remain eligible before any current revision is returned to the client.
+          resolveServiceShuttleRecharge(resolverInput);
+          const staleReply: ServiceShuttleRechargeStaleReply = {
+            status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
+            actorUid: uid, shuttleId: data.shuttleId,
+            expectedHostShipId: data.expectedHostShipId, hostShipId,
+            consoleId: data.consoleId,
+            expectedControlRevision: data.expectedControlRevision,
+            currentControlRevision: currentControl.revision,
+            expectedMaintenanceRevision: data.expectedMaintenanceRevision,
+            currentMaintenanceRevision: maintenanceCycle.revision,
+            expectedCycle: data.expectedCycle, currentCycle: currentCycle as number,
+            productionScrap: data.productionScrap ?? null,
+            productionOreAmount: data.productionOreAmount ?? null,
+          };
+          return { current: maintenanceCycle.revision, stale: staleReply };
+        }
+        return { current: maintenanceCycle.revision, fresh: resolveServiceShuttleRecharge({
+          ...resolverInput,
+          expectedControlRevision: data.expectedControlRevision,
+          expectedMaintenanceRevision: data.expectedMaintenanceRevision,
+        }), currentCycle: currentCycle as number };
+      } catch (cause) {
         throw commandError(
           'failed-precondition',
-          'Current service-shuttle holder, fleet-group, or host authority no longer matches this receipt.',
+          cause instanceof Error ? cause.message : 'Service-shuttle recharge was rejected.',
           'conflict',
         );
       }
-      verifyReceiptBoundActionAuditForReplay(
-        actionAudit, auditBinding(replay.rechargeRevision), 'service-shuttle recharge',
-      );
-      return { ...replay, status: 'replayed' as const };
-    }
-    if (event.exists) rejectLegacyEventReplay('service-shuttle recharge');
-    rejectOrphanedActionAudit(actionAudit, 'service-shuttle recharge');
+    });
+    const outcome = await runCommandReceipt<ServiceShuttleRechargeReply | ServiceShuttleRechargeStaleReply>(tx, db, {
+      admission: {
+        action: 'rechargeHostConsoleFromShuttle',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: playerDenials('Only a connected shuttle holder may recharge a console.'),
+        authorize: () => requirePlayerReplacementSettled(actor),
+        preconditions: () => {
+          if (event.exists) rejectLegacyEventReplay('service-shuttle recharge');
+        },
+        revision: unstoredStaleRevision(assessed),
+      },
+      fingerprint,
+      label: 'service-shuttle recharge',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ServiceShuttleRechargeReply => isServiceShuttleRechargeReply(value, data.sessionId),
+      audit: {
+        action: 'service-shuttle-recharge',
+        classifyReplay: (replay) => receiptBoundReplayAudit(
+          actionAudit, (replay as ServiceShuttleRechargeReply).rechargeRevision,
+        ),
+      },
+      step: (): CommandStepResult<ServiceShuttleRechargeReply | ServiceShuttleRechargeStaleReply> => {
+        const assessment = assessed();
+        if (assessment.stale) return { kind: 'stale-unstored', reply: assessment.stale };
+        const { fresh: result, currentCycle } = assessment;
+        const reply: ServiceShuttleRechargeReply = {
+          status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
+          shuttleId: data.shuttleId, hostShipId: result.hostShipId, consoleId: data.consoleId,
+          cycle: currentCycle, maintenanceRevision: result.maintenanceCycle.revision,
+          rechargeRevision: result.ledger.revision,
+          immediate: result.immediate, message: result.message,
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            { kind: 'update', reference: sessionRef, fields: {
+              [`maintenanceCycles.${result.hostShipId}`]: result.maintenanceCycle,
+              [`serviceShuttleRecharges.${data.shuttleId}`]: result.ledger,
+              [`shipResources.${result.hostShipId}`]: result.resources,
+              updatedAt: FieldValue.serverTimestamp(),
+            } },
+            { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+              type: 'service-shuttle-recharge',
+              envelope: buildAuthoritativeEventEnvelope({
+                sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
+                turn: currentCycle, phase: vesselActionPhase(session),
+                type: 'service-shuttle-recharge', requestId: data.requestId,
+                revision: result.ledger.revision, serverTime: new Date(),
+                visibility: EventVisibility.Member,
+              }),
+              payload: {
+                shuttleId: data.shuttleId, hostShipId: result.hostShipId, consoleId: data.consoleId,
+                immediate: result.immediate, message: result.message,
+              },
+              createdAt: FieldValue.serverTimestamp(),
+            }) },
+          ],
+          audit: {
+            revision: result.ledger.revision,
+            actorRoleId: actionAuditActorRoleId(actor),
+            phase: vesselActionPhase(session),
+            detail: { choice: fingerprint.payload, result: reply },
+          },
+        };
+      },
+    });
+    if (outcome.outcome !== 'replayed') return outcome.reply;
+    // A replay is answered only while its holder, fleet group and host still match.
+    const replay = outcome.reply as ServiceShuttleRechargeReply;
     if (session.get('phase') !== 'active') {
-      throw commandError(
-        'failed-precondition',
-        'Service-shuttle recharge is available only during active gameplay.',
-        'invalid-phase',
-      );
+      throw commandError('failed-precondition', 'Service-shuttle recharge replay is unavailable outside active gameplay.', 'invalid-phase');
     }
-    requireActionPhase(session, 'transfer', 'player');
-    const currentCycle = session.get('currentTurn');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!Number.isSafeInteger(currentCycle) || (currentCycle as number) < 1 ||
-        !phase || phase.turn !== currentCycle) {
-      throw commandError('failed-precondition', 'The authoritative Coordination cycle is unavailable.', 'conflict');
-    }
-    if (currentCycle !== data.expectedCycle) {
-      throw commandError('failed-precondition', 'The Coordination cycle changed. Start a new recharge request in the current cycle.', 'stale-revision');
-    }
-    const groupId = actor.get('fleetGroupId');
-    if (typeof groupId !== 'string' || groupId.length === 0) {
+    if (!callerGroup) {
       throw new HttpsError('permission-denied', 'The shuttle holder has no fleet-group authority.');
     }
-    const groupSnapshot = await tx.get(db.doc(`sessions/${data.sessionId}/fleetGroups/${groupId}`));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+    const groupId = callerGroup.id;
+    const group = callerGroup.snapshot.exists ? fleetGroupRecord(callerGroup.snapshot.data()) : undefined;
     const activeVesselIds = session.get('activeVesselIds');
     const rawDockings = session.get('shuttleDockings');
     const control = parseShuttleControl(session.get('shuttleControl'));
-    const fuelled = session.get('shuttleFuelled');
-    const cycles = session.get('maintenanceCycles');
-    const rechargeLedger = parseServiceShuttleRecharges(session.get('serviceShuttleRecharges'));
-    if (!group || group.id !== groupId || !group.memberUids.includes(uid) ||
-        !Array.isArray(activeVesselIds) ||
-        activeVesselIds.some((shipId) => typeof shipId !== 'string' || !isResourceShipId(shipId)) ||
+    const replayControl = control?.[data.shuttleId];
+    const replayCycles = session.get('maintenanceCycles');
+    const replayMaintenance = isRecord(replayCycles)
+      ? parseMaintenanceCycle(replayCycles[data.expectedHostShipId]) : null;
+    const currentCycle = session.get('currentTurn');
+    const matchingDockings = Array.isArray(rawDockings)
+      ? rawDockings.filter((docking) => isRecord(docking) && docking.shuttleId === data.shuttleId)
+      : [];
+    if (replay.requestId !== data.requestId || replay.shuttleId !== data.shuttleId ||
+        replay.hostShipId !== data.expectedHostShipId || replay.consoleId !== data.consoleId ||
+        replay.cycle !== data.expectedCycle || !group || group.id !== groupId || !group.memberUids.includes(uid) ||
+        !Array.isArray(activeVesselIds) || !activeVesselIds.includes(data.expectedHostShipId) ||
         !Array.isArray(rawDockings) || !shuttleDockingsAreParked(rawDockings, activeVesselIds) ||
         !shuttleDockingsMatchActiveRoleOwnedSubset(configuredRoleIds(session), rawDockings) ||
-        !control || !isRecord(fuelled) || !isRecord(cycles) || rechargeLedger === null) {
-      throw commandError('failed-precondition', 'The authoritative service-shuttle state is unavailable.', 'conflict');
-    }
-    const currentControl = control[data.shuttleId];
-    if (!currentControl || currentControl.holderUid !== uid) {
-      throw commandError('failed-precondition', 'Only the current service-shuttle holder may recharge a console.', 'conflict');
-    }
-    let result: ReturnType<typeof resolveServiceShuttleRecharge>;
-    try {
-      const matchingDockings = rawDockings.filter((docking) =>
-        isRecord(docking) && docking.shuttleId === data.shuttleId);
-      if (matchingDockings.length !== 1 || !isRecord(matchingDockings[0]) ||
-          matchingDockings[0].shipId !== data.expectedHostShipId) {
-        throw new Error('The service shuttle is no longer docked at the requested host.');
-      }
-      const hostShipId = matchingDockings[0].shipId;
-      if (typeof hostShipId !== 'string' || !group.vesselIds.includes(hostShipId)) {
-        throw new Error('The docked host is outside the holder’s current fleet group.');
-      }
-      const hostDamage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
-      if (!hostDamage) throw new Error('The docked host damage state is unavailable.');
-      const hostResources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
-      if (!hostResources) throw new Error('The docked host resource ledger is unavailable.');
-      const hostUpgrades = serviceRechargeUpgradeState(session.get('shipUpgrades'), hostShipId);
-      if (!hostUpgrades) throw new Error('The docked host upgrade state is unavailable.');
-      const maintenanceCycle = parseMaintenanceCycle(cycles[hostShipId]);
-      if (!maintenanceCycle) throw new Error('The docked host maintenance state is unavailable.');
-      const resolverInput = {
-        actorUid: uid, shuttleId: data.shuttleId, targetConsoleId: data.consoleId,
-        currentCycle: currentCycle as number,
-        expectedControlRevision: currentControl.revision,
-        expectedMaintenanceRevision: maintenanceCycle.revision,
-        control: currentControl, dockings: rawDockings,
-        fuelled: fuelled as Record<string, boolean>,
-        maintenanceCycle,
-        damage: hostDamage,
-        rechargeLedger,
-        resources: hostResources,
-        unrest: shipUnrest(session.get('shipUnrest'))[hostShipId] ?? 0,
-        population: populationForShip(hostShipId, session.get('shipSurvivors')) ?? 0,
-        cargo: isRecord(session.get('shuttleCargo'))
-          ? session.get('shuttleCargo') as Record<string, Record<string, number>> : {},
-        upgrades: hostUpgrades,
-        now: new Date().toISOString(),
-        productionScrap: data.productionScrap,
-        productionOreAmount: data.productionOreAmount,
-      } as const;
-      const stale = currentControl.revision !== data.expectedControlRevision ||
-        maintenanceCycle.revision !== data.expectedMaintenanceRevision;
-      if (stale) {
-        if (currentControl.revision < data.expectedControlRevision ||
-            maintenanceCycle.revision < data.expectedMaintenanceRevision) {
-          throw new Error('The authoritative service-shuttle revision is behind the submitted request.');
-        }
-        // Re-evaluate the unchanged procedure with current CAS values. This confirms
-        // the holder, fuel, host, cycle, selected console, and production choices
-        // remain eligible before any current revision is returned to the client.
-        resolveServiceShuttleRecharge(resolverInput);
-        const staleReply: ServiceShuttleRechargeStaleReply = {
-          status: 'stale', sessionId: data.sessionId, requestId: data.requestId,
-          actorUid: uid, shuttleId: data.shuttleId,
-          expectedHostShipId: data.expectedHostShipId, hostShipId,
-          consoleId: data.consoleId,
-          expectedControlRevision: data.expectedControlRevision,
-          currentControlRevision: currentControl.revision,
-          expectedMaintenanceRevision: data.expectedMaintenanceRevision,
-          currentMaintenanceRevision: maintenanceCycle.revision,
-          expectedCycle: data.expectedCycle, currentCycle: currentCycle as number,
-          productionScrap: data.productionScrap ?? null,
-          productionOreAmount: data.productionOreAmount ?? null,
-        };
-        return staleReply;
-      }
-      result = resolveServiceShuttleRecharge({
-        ...resolverInput,
-        expectedControlRevision: data.expectedControlRevision,
-        expectedMaintenanceRevision: data.expectedMaintenanceRevision,
-      });
-    } catch (cause) {
+        matchingDockings.length !== 1 || !isRecord(matchingDockings[0]) ||
+        matchingDockings[0].shipId !== data.expectedHostShipId ||
+        !group.vesselIds.includes(data.expectedHostShipId) ||
+        !replayControl || replayControl.holderUid !== uid || !Number.isSafeInteger(replayControl.revision) ||
+        (replayControl.revision as number) < data.expectedControlRevision ||
+        !Number.isSafeInteger(currentCycle) || (currentCycle as number) < data.expectedCycle ||
+        !replayMaintenance || !Number.isSafeInteger(replayMaintenance.turn) ||
+        (replayMaintenance.turn as number) < data.expectedCycle ||
+        replayMaintenance.revision < data.expectedMaintenanceRevision) {
       throw commandError(
         'failed-precondition',
-        cause instanceof Error ? cause.message : 'Service-shuttle recharge was rejected.',
+        'Current service-shuttle holder, fleet-group, or host authority no longer matches this receipt.',
         'conflict',
       );
     }
-    const reply: ServiceShuttleRechargeReply = {
-      status: 'committed', sessionId: data.sessionId, requestId: data.requestId,
-      shuttleId: data.shuttleId, hostShipId: result.hostShipId, consoleId: data.consoleId,
-      cycle: currentCycle as number, maintenanceRevision: result.maintenanceCycle.revision,
-      rechargeRevision: result.ledger.revision,
-      immediate: result.immediate, message: result.message,
-    };
-    tx.update(sessionRef, {
-      [`maintenanceCycles.${result.hostShipId}`]: result.maintenanceCycle,
-      [`serviceShuttleRecharges.${data.shuttleId}`]: result.ledger,
-      [`shipResources.${result.hostShipId}`]: result.resources,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'service-shuttle-recharge',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: data.sessionId, actorUid: uid, actorRoleId: actor.get('assignedRoleId'),
-        turn: currentCycle as number, phase: vesselActionPhase(session),
-        type: 'service-shuttle-recharge', requestId: data.requestId,
-        revision: result.ledger.revision, serverTime: new Date(),
-        visibility: EventVisibility.Member,
-      }),
-      payload: {
-        shuttleId: data.shuttleId, hostShipId: result.hostShipId, consoleId: data.consoleId,
-        immediate: result.immediate, message: result.message,
-      },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    writeReceiptBoundActionAudit(
-      tx, actionAuditRef, auditBinding(result.ledger.revision), actionAuditActorRoleId(actor),
-      vesselActionPhase(session), { choice: fingerprint.payload, result: reply },
-    );
-    tx.set(receiptRef, { fingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-    return reply;
+    return { ...replay, status: 'replayed' as const };
   });
 });
 

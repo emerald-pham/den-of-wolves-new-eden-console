@@ -1481,7 +1481,9 @@ export const ACTION_ADMISSION = {
     openQuestion: 'The player path does not refuse an escape state.',
   },
   rechargeHostConsoleFromShuttle: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is checked by a new recharge and, with a conflict
+    // reply, by a replay after its receipt is read, as before.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision', 'expectedMaintenanceRevision'],
@@ -2339,7 +2341,9 @@ export const ACTION_ADMISSION = {
       'not in mutiny; live unpaused Coordination window only; no GM path.',
   },
   transferShuttleCargoCommand: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The shuttle holder is a precondition of a new transfer only: a former
+    // holder still reads back a transfer they committed.
+    actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedControlRevision'],
