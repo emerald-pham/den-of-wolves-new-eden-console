@@ -1761,7 +1761,7 @@ export const ACTION_ADMISSION = {
       'Captain refusal (permission-denied), then anyone but the current Gorgoneion Captain replacement.',
   },
   repairMaliades: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedControlRevision', 'expectedCycle'],
@@ -1773,6 +1773,8 @@ export const ACTION_ADMISSION = {
       'throwing (recorded as required). The Team Phase check does not refuse a timerPause, unlike ' +
       'other Team Phase actions here. Like repairConsolesFromAlly but unlike the drone repairs, it ' +
       'does not refuse a pending replacement.',
+    handlerAuthorization: 'Before the receipt, as before: an escaping player hears the Dione Engineer ' +
+      'console refusal (permission-denied).',
   },
   repairWarriorWithDrones: {
     // The Captain is a replacement role with no console, so the handler checks it.
@@ -2434,7 +2436,8 @@ export const ACTION_ADMISSION = {
       'console-holder is not listed.',
   },
   transferBaseCapybaraCargo: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The Captain is a replacement role with no console, so the handler checks it.
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision', 'expectedDockingRevision', 'expectedCycle'],
@@ -2442,6 +2445,8 @@ export const ACTION_ADMISSION = {
       '(replacementRoleId \'capybara-small-captain\', no pending replacementStatus, no seat or active ' +
       'console); base-capybara vessel mode, small ship admitted, docked at the expected host and ' +
       'not in mutiny; live unpaused Coordination window only; no GM path.',
+    handlerAuthorization: 'Before the receipt, as before: an escaping player, or anyone but the sole ' +
+      'current base Capybara Captain replacement, hears the Captain refusal (permission-denied).',
   },
   transferShuttleCargoCommand: {
     // The shuttle holder is a precondition of a new transfer only: a former

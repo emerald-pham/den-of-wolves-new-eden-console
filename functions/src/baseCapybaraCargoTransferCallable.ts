@@ -1,9 +1,11 @@
 import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import type { CommandFingerprint } from './commandIdempotency';
+import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { readOnce, unstoredStaleRevision, type UnstoredStaleAssessment } from './commandReceiptAdapters';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { admitActor, requireSignedInUid } from './actor';
+import { playerRecordMeets, requireSignedInUid } from './actor';
 import {
   BASE_CAPYBARA_CARGO_TYPES,
   parseBaseCapybaraCargoState,
@@ -110,45 +112,40 @@ function isTransferReply(value: unknown, sessionId: string): value is BaseCapyba
   return true;
 }
 
-function replayReply(
-  receipt: DocumentSnapshot,
-  fingerprint: CommandFingerprint,
+/** A stored reply this exact command committed. */
+function isReplayableReply(
+  stored: unknown,
   command: BaseCapybaraCargoTransferCommand,
-): BaseCapybaraCargoTransferReply | null {
-  if (!receipt.exists) return null;
-  const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
-  if (disposition.kind === 'foreign-actor') {
-    throw new HttpsError('permission-denied', 'This Capybara cargo request belongs to a different Captain.');
-  }
-  if (disposition.kind === 'collision') {
-    throw new HttpsError('failed-precondition', 'This Capybara cargo request id is already bound to another command.');
-  }
-  const stored = receipt.get('result');
-  if (!isTransferReply(stored, command.sessionId) ||
-      stored.requestId !== command.requestId ||
-      stored.cycle !== command.expectedCycle ||
-      stored.hostShipId !== command.expectedHostShipId ||
-      stored.resourceId !== command.resourceId ||
-      stored.direction !== command.direction ||
-      stored.amount !== command.amount ||
-      command.expectedRevision >= Number.MAX_SAFE_INTEGER ||
-      stored.cargoRevision !== command.expectedRevision + 1) {
-    throw new HttpsError('failed-precondition', 'This Capybara cargo receipt has no safe replay result.');
-  }
-  return { ...stored, status: 'replayed' };
+): stored is BaseCapybaraCargoTransferReply {
+  return isTransferReply(stored, command.sessionId) &&
+    stored.requestId === command.requestId &&
+    stored.cycle === command.expectedCycle &&
+    stored.hostShipId === command.expectedHostShipId &&
+    stored.resourceId === command.resourceId &&
+    stored.direction === command.direction &&
+    stored.amount === command.amount &&
+    command.expectedRevision < Number.MAX_SAFE_INTEGER &&
+    stored.cargoRevision === command.expectedRevision + 1;
 }
+
+const CAPTAIN_REFUSAL = 'Only the connected current base Capybara Captain may transfer cargo.';
+const CAPTAIN_DENIALS: Readonly<Partial<Record<AdmissionDenial, string>>> = {
+  'missing-player': CAPTAIN_REFUSAL, 'kicked': CAPTAIN_REFUSAL, 'disconnected': CAPTAIN_REFUSAL,
+  'stale-presence': CAPTAIN_REFUSAL, 'not-player-role': CAPTAIN_REFUSAL,
+};
 
 function requireCaptainAuthority(
   player: DocumentSnapshot,
   players: readonly DocumentSnapshot[],
   uid: string,
 ): string {
-  if (!admitActor(['active-player', 'player-role', 'not-escaping'], { uid, player, now: new Date() }).admitted ||
+  // The declared row has admitted an active player; an escape hears the Captain refusal, as before.
+  if (!playerRecordMeets(['not-escaping'], player, new Date()) ||
       player.get('replacementRoleId') !== ROLE_ID ||
       player.get('replacementStatus') != null ||
       player.get('activeConsoleRoleId') !== null ||
       player.get('seatId') !== null) {
-    throw new HttpsError('permission-denied', 'Only the connected current base Capybara Captain may transfer cargo.');
+    throw new HttpsError('permission-denied', CAPTAIN_REFUSAL);
   }
   const role = replacementRoleFor(ROLE_ID);
   if (!role || role.kind !== 'extra-ship' || role.vesselId !== SMALL_SHIP_ID || role.baseVesselOnly !== true) {
@@ -212,148 +209,169 @@ export const transferBaseCapybaraCargo = onCall<{
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
   const actorRef = db.doc(`sessions/${command.sessionId}/players/${uid}`);
   const playersRef = db.collection(`sessions/${command.sessionId}/players`);
-  const receiptRef = db.doc(`sessions/${command.sessionId}/commandReceipts/${command.requestId}`);
 
   return db.runTransaction(async (tx) => {
-    const [session, actor, playersSnapshot, receipt] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(playersRef), tx.get(receiptRef),
+    const [session, actor, playersSnapshot] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(playersRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const activeRoleHolderUid = requireCaptainAuthority(actor, playersSnapshot.docs, uid);
-    const replay = replayReply(receipt, fingerprint, command);
-    if (replay) return replay;
-
-    if (session.get('phase') !== 'active') {
-      failClosed('Cargo Transfer is available only during active gameplay.');
-    }
-    const currentCycle = session.get('currentTurn');
-    const turnPhase = turnPhaseState(session.get('turnPhase'));
-    const currentTime = Date.now();
-    const openAirspaceEndsAt = turnPhase ? Date.parse(turnPhase.openAirspaceEndsAt) : Number.NaN;
-    if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle ||
-        !turnPhase || turnPhase.turn !== currentCycle || turnPhase.airspace.state !== 'lifted' ||
-        turnPhase.timerPause !== undefined || !Number.isFinite(openAirspaceEndsAt) ||
-        currentTime >= openAirspaceEndsAt) {
-      failClosed('Base Capybara Cargo Transfer requires the current live Coordination cycle.');
-    }
-    const vesselMode = requireBaseVesselMode(session);
-    const activeVesselIds = session.get('activeVesselIds');
-    const isSmallShipAdmitted = Array.isArray(activeVesselIds) &&
-      activeVesselIds.every((id) => typeof id === 'string') &&
-      new Set(activeVesselIds).size === activeVesselIds.length &&
-      replacementRoleAvailable(ROLE_ID, {
-          activeVesselIds: activeVesselIds as string[],
-          expansion: session.get('expansion') as string,
-          smallShipStates: session.get('smallShipStates'),
-          capybaraEnabled: session.get('capybaraEnabled'),
-        });
-    if (!isSmallShipAdmitted) {
-      failClosed('The base Capybara has not been admitted by a valid server-owned docking state.');
-    }
-
-    const storedSmallShips = isRecord(session.get('smallShipStates'))
-      ? session.get('smallShipStates') as RecordValue : undefined;
-    const smallShipState = storedSmallShips?.[SMALL_SHIP_ID];
-    const smallShipRecord = parseSmallShipState(smallShipState, SMALL_SHIP_ID);
-    if (!smallShipRecord || smallShipRecord.hostShipId !== command.expectedHostShipId ||
-        smallShipRecord.dockingRevision !== command.expectedDockingRevision) {
-      failClosed('The Capybara dock changed. Refresh before transferring.');
-    }
-    if (isSmallShipInMutiny(smallShipRecord)) {
-      failClosed('Base Capybara is in mutiny and cannot be used until a new captain is installed.');
-    }
-    const storedResources = isRecord(session.get('shipResources'))
-      ? session.get('shipResources') as RecordValue : undefined;
-    const hostResources = storedResources?.[command.expectedHostShipId];
-    const storedDamage = isRecord(session.get('shipDamage'))
-      ? session.get('shipDamage') as RecordValue : undefined;
-    const hostDamage = storedDamage?.[command.expectedHostShipId];
-    if (!storedDamage || !Object.prototype.hasOwnProperty.call(storedDamage, command.expectedHostShipId)) {
-      failClosed('The current docked-host damage authority is unavailable.');
-    }
-    const resolveTransfer = (expectedRevision: number) => {
-      try {
-        return resolveBaseCapybaraCargoTransfer({
-          actorUid: uid,
-          activeRoleHolderUid,
-          actorRoleId: actor.get('replacementRoleId'),
-          actorScope: 'player',
-          currentCycle: currentCycle as number,
-          currentTime,
-          turnPhase,
-          vesselMode,
-          isSmallShipAdmitted,
-          activeVesselIds,
-          smallShipState,
-          resourceId: command.resourceId,
-          direction: command.direction,
-          amount: command.amount,
-          expectedRevision,
-          cargoState: session.get('baseCapybaraCargo'),
-          hostResources,
-          hostDamage,
-        });
-      } catch (cause) {
-        throw new HttpsError(
-          'failed-precondition',
-          cause instanceof Error ? cause.message : 'Base Capybara Cargo Transfer was rejected.',
-        );
+    let activeRoleHolderUid = '';
+    type Fresh = Readonly<{ currentCycle: number; result: ReturnType<typeof resolveBaseCapybaraCargoTransfer> }>;
+    // Every check a new transfer ran before, in the same order; a replay never runs it.
+    const assess = readOnce((): UnstoredStaleAssessment<BaseCapybaraCargoTransferStaleReply, Fresh> => {
+      if (session.get('phase') !== 'active') {
+        failClosed('Cargo Transfer is available only during active gameplay.');
       }
-    };
+      const currentCycle = session.get('currentTurn');
+      const turnPhase = turnPhaseState(session.get('turnPhase'));
+      const currentTime = Date.now();
+      const openAirspaceEndsAt = turnPhase ? Date.parse(turnPhase.openAirspaceEndsAt) : Number.NaN;
+      if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle ||
+          !turnPhase || turnPhase.turn !== currentCycle || turnPhase.airspace.state !== 'lifted' ||
+          turnPhase.timerPause !== undefined || !Number.isFinite(openAirspaceEndsAt) ||
+          currentTime >= openAirspaceEndsAt) {
+        failClosed('Base Capybara Cargo Transfer requires the current live Coordination cycle.');
+      }
+      const vesselMode = requireBaseVesselMode(session);
+      const activeVesselIds = session.get('activeVesselIds');
+      const isSmallShipAdmitted = Array.isArray(activeVesselIds) &&
+        activeVesselIds.every((id) => typeof id === 'string') &&
+        new Set(activeVesselIds).size === activeVesselIds.length &&
+        replacementRoleAvailable(ROLE_ID, {
+            activeVesselIds: activeVesselIds as string[],
+            expansion: session.get('expansion') as string,
+            smallShipStates: session.get('smallShipStates'),
+            capybaraEnabled: session.get('capybaraEnabled'),
+          });
+      if (!isSmallShipAdmitted) {
+        failClosed('The base Capybara has not been admitted by a valid server-owned docking state.');
+      }
 
-    const currentCargo = parseBaseCapybaraCargoState(session.get('baseCapybaraCargo'));
-    if (currentCargo && currentCargo.revision > command.expectedRevision) {
-      // Resolve against the authoritative revision to prove this exact transfer is
-      // still eligible, but return before any session or receipt write.
-      const eligible = resolveTransfer(currentCargo.revision);
-      if (eligible.hostShipId !== command.expectedHostShipId) {
+      const storedSmallShips = isRecord(session.get('smallShipStates'))
+        ? session.get('smallShipStates') as RecordValue : undefined;
+      const smallShipState = storedSmallShips?.[SMALL_SHIP_ID];
+      const smallShipRecord = parseSmallShipState(smallShipState, SMALL_SHIP_ID);
+      if (!smallShipRecord || smallShipRecord.hostShipId !== command.expectedHostShipId ||
+          smallShipRecord.dockingRevision !== command.expectedDockingRevision) {
         failClosed('The Capybara dock changed. Refresh before transferring.');
       }
-      const staleReply: BaseCapybaraCargoTransferStaleReply = {
-        status: 'stale',
-        sessionId: command.sessionId,
-        requestId: command.requestId,
-        expectedCycle: command.expectedCycle,
-        currentCycle: currentCycle as number,
-        expectedHostShipId: command.expectedHostShipId,
-        currentHostShipId: smallShipRecord.hostShipId,
-        expectedDockingRevision: command.expectedDockingRevision,
-        currentDockingRevision: smallShipRecord.dockingRevision as number,
-        resourceId: command.resourceId,
-        direction: command.direction,
-        amount: command.amount,
-        expectedRevision: command.expectedRevision,
-        currentCargoRevision: currentCargo.revision,
+      if (isSmallShipInMutiny(smallShipRecord)) {
+        failClosed('Base Capybara is in mutiny and cannot be used until a new captain is installed.');
+      }
+      const storedResources = isRecord(session.get('shipResources'))
+        ? session.get('shipResources') as RecordValue : undefined;
+      const hostResources = storedResources?.[command.expectedHostShipId];
+      const storedDamage = isRecord(session.get('shipDamage'))
+        ? session.get('shipDamage') as RecordValue : undefined;
+      const hostDamage = storedDamage?.[command.expectedHostShipId];
+      if (!storedDamage || !Object.prototype.hasOwnProperty.call(storedDamage, command.expectedHostShipId)) {
+        failClosed('The current docked-host damage authority is unavailable.');
+      }
+      const resolveTransfer = (expectedRevision: number) => {
+        try {
+          return resolveBaseCapybaraCargoTransfer({
+            actorUid: uid,
+            activeRoleHolderUid,
+            actorRoleId: actor.get('replacementRoleId'),
+            actorScope: 'player',
+            currentCycle: currentCycle as number,
+            currentTime,
+            turnPhase,
+            vesselMode,
+            isSmallShipAdmitted,
+            activeVesselIds,
+            smallShipState,
+            resourceId: command.resourceId,
+            direction: command.direction,
+            amount: command.amount,
+            expectedRevision,
+            cargoState: session.get('baseCapybaraCargo'),
+            hostResources,
+            hostDamage,
+          });
+        } catch (cause) {
+          throw new HttpsError(
+            'failed-precondition',
+            cause instanceof Error ? cause.message : 'Base Capybara Cargo Transfer was rejected.',
+          );
+        }
       };
-      return staleReply;
-    }
 
-    const result = resolveTransfer(command.expectedRevision);
-
-    if (result.hostShipId !== command.expectedHostShipId) {
-      failClosed('The Capybara dock changed. Refresh before transferring.');
-    }
-    const reply: BaseCapybaraCargoTransferReply = {
-      status: 'committed',
-      sessionId: command.sessionId,
-      requestId: command.requestId,
-      cycle: currentCycle as number,
-      hostShipId: result.hostShipId,
-      resourceId: result.resourceId,
-      direction: result.direction,
-      amount: result.amount,
-      cargoRevision: result.cargoState.revision,
-    };
-    tx.update(sessionRef, {
-      baseCapybaraCargo: result.cargoState,
-      [`shipResources.${result.hostShipId}`]: result.hostResources,
-      updatedAt: FieldValue.serverTimestamp(),
+      const currentCargo = parseBaseCapybaraCargoState(session.get('baseCapybaraCargo'));
+      if (currentCargo && currentCargo.revision > command.expectedRevision) {
+        // Resolve against the authoritative revision to prove this exact transfer is
+        // still eligible, but return before any session or receipt write.
+        const eligible = resolveTransfer(currentCargo.revision);
+        if (eligible.hostShipId !== command.expectedHostShipId) {
+          failClosed('The Capybara dock changed. Refresh before transferring.');
+        }
+        return {
+          current: currentCargo.revision,
+          stale: {
+            status: 'stale',
+            sessionId: command.sessionId,
+            requestId: command.requestId,
+            expectedCycle: command.expectedCycle,
+            currentCycle: currentCycle as number,
+            expectedHostShipId: command.expectedHostShipId,
+            currentHostShipId: smallShipRecord.hostShipId,
+            expectedDockingRevision: command.expectedDockingRevision,
+            currentDockingRevision: smallShipRecord.dockingRevision as number,
+            resourceId: command.resourceId,
+            direction: command.direction,
+            amount: command.amount,
+            expectedRevision: command.expectedRevision,
+            currentCargoRevision: currentCargo.revision,
+          },
+        };
+      }
+      // Any other revision is the transfer's own to refuse, as before.
+      const result = resolveTransfer(command.expectedRevision);
+      if (result.hostShipId !== command.expectedHostShipId) {
+        failClosed('The Capybara dock changed. Refresh before transferring.');
+      }
+      return { current: command.expectedRevision, currentCycle: currentCycle as number, result };
     });
-    tx.set(receiptRef, {
+    const outcome = await runCommandReceipt<BaseCapybaraCargoTransferReply | BaseCapybaraCargoTransferStaleReply>(tx, db, {
+      admission: {
+        action: 'transferBaseCapybaraCargo',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: CAPTAIN_DENIALS,
+        authorize: () => { activeRoleHolderUid = requireCaptainAuthority(actor, playersSnapshot.docs, uid); },
+        revision: unstoredStaleRevision(assess),
+      },
       fingerprint,
-      result: reply,
+      label: 'Capybara cargo',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is BaseCapybaraCargoTransferReply => isReplayableReply(value, command),
+      step: (): CommandStepResult<BaseCapybaraCargoTransferReply | BaseCapybaraCargoTransferStaleReply> => {
+        const assessed = assess();
+        if (assessed.stale) return { kind: 'stale-unstored', reply: assessed.stale };
+        const { currentCycle, result } = assessed;
+        const reply: BaseCapybaraCargoTransferReply = {
+          status: 'committed',
+          sessionId: command.sessionId,
+          requestId: command.requestId,
+          cycle: currentCycle,
+          hostShipId: result.hostShipId,
+          resourceId: result.resourceId,
+          direction: result.direction,
+          amount: result.amount,
+          cargoRevision: result.cargoState.revision,
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [{
+            kind: 'update', reference: sessionRef, fields: {
+              baseCapybaraCargo: result.cargoState,
+              [`shipResources.${result.hostShipId}`]: result.hostResources,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+          }],
+        };
+      },
     });
-    return reply;
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });
