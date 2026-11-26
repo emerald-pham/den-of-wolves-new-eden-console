@@ -219,6 +219,8 @@ type Advance = Readonly<{
   unaudited?: boolean;
   /** #482: the action keeps writing, and replays from, its own older receipt store. */
   legacyReceipt?: boolean;
+  /** #480: the older receipt answers only a retry with no shared receipt. */
+  legacyReceiptWithoutSharedOnly?: boolean;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -290,6 +292,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
               return { ...(stored.get('reply') as CounterReply), phase: 'legacy' };
             },
             record: (reply: CounterReply) => ({ step: command.payload.step, reply, createdAt: h.serverTimestamp() }),
+            ...(options.legacyReceiptWithoutSharedOnly ? { answers: 'without-shared-receipt' as const } : {}),
           },
         } : {}),
         step: async (): Promise<CommandStepResult<CounterReply>> => {
@@ -714,6 +717,23 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       });
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+    });
+
+    it('an older receipt store that answers only retries without a shared receipt leaves the shared receipt in charge', async () => {
+      const options = { legacyReceipt: true, legacyReceiptWithoutSharedOnly: true } as const;
+      await expect(advance(options)).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().legacy)).toEqual({ step: 1, reply: committed, createdAt: expect.anything() });
+      stepRuns = 0;
+
+      await expect(advance(options)).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      await h.remove(paths().legacy);
+      await expect(advance(options)).resolves.toEqual({ outcome: 'replayed', reply: committed });
+
+      await h.remove(paths().receipt);
+      await h.seed(paths().legacy, { step: 1, reply: committed });
+      await expect(advance({ ...options, legacyAllowedPaths: [] }))
+        .resolves.toEqual({ outcome: 'replayed', reply: { ...committed, phase: 'legacy' } });
+      expect(stepRuns).toBe(0);
     });
 
     it('a foreign legacy command refusal tells the player how to recover', async () => {
