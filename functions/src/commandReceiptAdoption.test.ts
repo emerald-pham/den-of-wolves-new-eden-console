@@ -421,22 +421,25 @@ function topLevelItems(list: string): readonly string[] {
   return items.map((item) => item.trim());
 }
 
+/** A domain-writer parameter's position, and how a call hands it a writer. */
+type WriterParameter = readonly [index: number, kind: 'writer' | 'defaults-to-tx' | 'object'];
+
 /**
  * The domain-writer helpers of a source: each top-level function that takes a
  * `DomainWriter`, with the positions of those parameters and whether the
  * writer defaults to the transaction.
  */
-function domainWriterHelpers(source: string): ReadonlyMap<string, ReadonlyArray<readonly [number, 'writer' | 'defaults-to-tx' | 'object']>> {
-  const helpers = new Map<string, ReadonlyArray<readonly [number, 'writer' | 'defaults-to-tx' | 'object']>>();
+function domainWriterHelpers(source: string): ReadonlyMap<string, readonly WriterParameter[]> {
+  const helpers = new Map<string, readonly WriterParameter[]>();
   for (const block of topLevelBlocks(source)) {
     const name = /^(?:async )?function (\w+)/.exec(block)?.[1];
     if (!name) continue;
     const params = parenthesized(block, block.indexOf('('));
     if (params === undefined || !/\bDomainWriter\b/.test(params)) continue;
-    helpers.set(name, topLevelItems(params).flatMap((param, index) => {
-      if (/^\w+\??:\s*DomainWriter\s*=\s*(?:tx|transaction)$/.test(param)) return [[index, 'defaults-to-tx'] as const];
-      if (/^\w+\??:\s*DomainWriter$/.test(param)) return [[index, 'writer'] as const];
-      return /\bDomainWriter\b/.test(param) ? [[index, 'object'] as const] : [];
+    helpers.set(name, topLevelItems(params).flatMap((param, index): WriterParameter[] => {
+      if (/^\w+\??:\s*DomainWriter\s*=\s*(?:tx|transaction)$/.test(param)) return [[index, 'defaults-to-tx']];
+      if (/^\w+\??:\s*DomainWriter$/.test(param)) return [[index, 'writer']];
+      return /\bDomainWriter\b/.test(param) ? [[index, 'object']] : [];
     }));
   }
   return helpers;
@@ -450,7 +453,7 @@ const TRANSACTION = /^(?:tx|transaction)$/;
  */
 function helperTransactionWrites(
   block: string,
-  helpers: ReadonlyMap<string, ReadonlyArray<readonly [number, 'writer' | 'defaults-to-tx' | 'object']>>,
+  helpers: ReadonlyMap<string, readonly WriterParameter[]>,
 ): readonly string[] {
   const found = new Set<string>();
   for (const [helper, writers] of helpers) {
