@@ -25,6 +25,8 @@ interface TimedSystem {
   readonly timing?: SystemTiming;
 }
 
+const shuttleName = (shuttleId: string) => SHUTTLECRAFT.find(craft => craft.id === shuttleId)?.name ?? shuttleId;
+
 /** The printed maintenance path owns system placement for every ship workspace. */
 export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId, systems, renderSystem, rations, damageDraws = [], shipState }: {
   readonly name: string;
@@ -316,10 +318,11 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
               </div>)}
             </fieldset>}
             {(step === 6 || (step === 7 && shipId === 'aegis' && cycle?.results['7'] === undefined)) && <fieldset
-              disabled={disabled(step) || (shipId === 'aegis' && step === 7 && damage?.destroyed === true)} className="maintenance-controls"><legend>Refuel {baysForStep.map(bay => bay.name).join(' / ') || 'docked shuttles'} // 1 fuel each</legend>
+              disabled={disabled(step) || (shipId === 'aegis' && step === 7 && damage?.destroyed === true)} className="maintenance-controls maintenance-controls--refuel"><legend>Refuel {baysForStep.map(bay => bay.name).join(' / ') || 'docked shuttles'} // 1 fuel each</legend>
               {baysForStep.map(bay => {
                 const bayDamaged = damage?.damagedSystemIds.includes(bay.id) === true;
                 const damagedBayHelpId = `${shipId}-${bay.id}-damaged-refuelling-help`;
+                const chosenShuttleId = refuels[bay.id];
                 return <Fragment key={bay.id}><label>{bay.name}
                   <select aria-label={`${bay.name} refuelling`}
                     aria-describedby={bayDamaged ? damagedBayHelpId : undefined}
@@ -327,9 +330,12 @@ export default function MaintenanceSystems<T extends TimedSystem>({ name, shipId
                     onChange={event => setRefuels(previous => ({ ...previous, [bay.id]: event.target.value }))}>
                     <option value="">Do not refuel</option>
                     {docked.map(dock => <option key={dock.shuttleId} value={dock.shuttleId}>
-                      {SHUTTLECRAFT.find(craft => craft.id === dock.shuttleId)?.name ?? dock.shuttleId}
+                      {shuttleName(dock.shuttleId)}
                     </option>)}
                   </select>
+                  {chosenShuttleId && <span className="maintenance-controls__choice" aria-hidden="true">
+                    {shuttleName(chosenShuttleId)}
+                  </span>}
                 </label>
                 {bayDamaged && <p id={damagedBayHelpId} role="status">
                   Refuelling unavailable // {bay.name} is damaged. Continue maintenance without refuelling.
