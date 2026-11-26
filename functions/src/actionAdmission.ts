@@ -73,6 +73,28 @@ export type ActionAdmissionDeclaration = Readonly<{
   ownReceipt?: string;
 }>;
 
+/**
+ * Handler authorization several rows share, written once so the rows that
+ * share a rule visibly name the same one.
+ */
+const HANDLER_AUTHORIZATION = {
+  GM_SHIP_WRITE_GRANT: 'A scoped GM ship write grant for the target ship, held by the calling GM console ' +
+    'instance.',
+  SETTLED_CONSOLE_CREW: 'After the console check and before the receipt, as before: a pending replacement, then ' +
+    'an escaping player (failed-precondition), is refused.',
+  WOLF_COMMANDER_ROLE: 'Before the receipt: a pending replacement is refused, and the caller must hold the Wolf ' +
+    'Commander replacement role.',
+  AEGIS_BERTH: 'Before the receipt: a pending replacement is refused, and the caller must hold a current ' +
+    'berth aboard AEGIS.',
+  PRESS_SHUTTLE_WHILE_DISABLED: 'Before the receipt: a pending replacement is refused, and the SNN Press shuttle while ' +
+    'Press is disabled.',
+  SINGLE_WOLF_COMMANDER: 'Before the receipt: a pending replacement is refused, and the caller must hold the Wolf ' +
+    'Commander replacement role as the single assigned Commander.',
+  PRESS_ENABLED: 'Before the receipt: a pending replacement is refused, and Press must be enabled in a ' +
+    'session that is open and in its gameplay phase.',
+  REPLACEMENT_SETTLED: 'Before the receipt: a pending replacement is refused.',
+} as const;
+
 export const ACTION_ADMISSION = {
   acceptSameTableTradeOffer: {
     actor: [['active-player', 'player-role']],
@@ -111,8 +133,7 @@ export const ACTION_ADMISSION = {
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true with a scoped GM ship write ' +
       'grant for the target ship; expectedRevision may be omitted only on an exact receipt replay.',
 
-    handlerAuthorization: 'A scoped GM ship write grant for the target ship, held by the calling ' +
-      'GM console instance.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.GM_SHIP_WRITE_GRANT,
   },
   adjudicateFailedJump: {
     actor: [['active-player', 'verified-facilitator']],
@@ -209,8 +230,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Console: active AEGIS Executive Officer console bound to the caller\'s seat, ' +
       'current fleet-group berth aboard aegis; pending replacement refused; aegis usable; Command ' +
       'and Control charged and undamaged; once per attack.',
-    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
-      'replacement, then an escaping player (failed-precondition), is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   applyCommissarPurge: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -280,8 +300,7 @@ export const ACTION_ADMISSION = {
       'refused; one adjustment per range.',
     openQuestion: 'Does not check that the caller is the single assigned Commander, unlike ' +
       'commitWolfCommanderAttackDial and publishWolfCommanderAddress.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
-      'must hold the Wolf Commander replacement role.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.WOLF_COMMANDER_ROLE,
   },
   applyWolfCommanderTargetRerolls: {
     actor: [['active-player', 'player-role']],
@@ -293,8 +312,7 @@ export const ACTION_ADMISSION = {
       'refused.',
     openQuestion: 'Does not check that the caller is the single assigned Commander, unlike ' +
       'commitWolfCommanderAttackDial and publishWolfCommanderAddress.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
-      'must hold the Wolf Commander replacement role.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.WOLF_COMMANDER_ROLE,
   },
   assignLoyalty: {
     actor: [['active-player', 'verified-facilitator']],
@@ -327,8 +345,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Active AEGIS Executive Officer console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
-      'must hold a current berth aboard AEGIS.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.AEGIS_BERTH,
   },
   attestPlayerHeldTokenBaseline: {
     actor: [['active-player', 'verified-facilitator']],
@@ -379,8 +396,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Holder of both the shuttle control and the pending departure, in its fleet group; ' +
       'craft not committed to a mission; expectedDepartureRequestId and expectedCycle also ' +
       'compared.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the SNN Press ' +
-      'shuttle while Press is disabled.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
   },
   buildEndeavourScienceDevice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -492,8 +508,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Active AEGIS Executive Officer console bound to the caller\'s assigned role or seat ' +
       'and a current fleet-group berth aboard AEGIS; pending replacement refused; AEGIS must not be ' +
       'in mutiny; expectedTurn must also match; no GM path.',
-    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
-      'replacement, then an escaping player (failed-precondition), is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   commitAwayMissionLifecycleCommand: {
     actor: [['active-player'], ['active-player', 'verified-facilitator']],
@@ -580,8 +595,7 @@ export const ACTION_ADMISSION = {
       'per cycle.',
     openQuestion: 'Escape state is not checked for the Wolf Commander (contrast the AEGIS ' +
       'Executive Officer actions, which call requirePlayerShipActionAuthority).',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
-      'must hold the Wolf Commander replacement role as the single assigned Commander.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SINGLE_WOLF_COMMANDER,
   },
   commitWolfEscortRangeActionChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -604,8 +618,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Active AEGIS Wing Commander console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
-      'must hold a current berth aboard AEGIS.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.AEGIS_BERTH,
   },
   commitWolfForceFieldChoice: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -627,8 +640,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Active AEGIS Executive Officer console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
-      'must hold a current berth aboard AEGIS.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.AEGIS_BERTH,
   },
   commitWolfRangeSupportActionChoice: {
     actor: [
@@ -739,8 +751,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Named role: single currently assigned Wolf Commander who already addressed the ' +
       'fleet this cycle; target ship must have exactly one current captain; no unresolved prior ' +
       'offer.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
-      'must hold the Wolf Commander replacement role as the single assigned Commander.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SINGLE_WOLF_COMMANDER,
   },
   dealPrivateInitialCards: {
     actor: [['active-player', 'verified-facilitator']],
@@ -819,8 +830,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Same Press Officer console check as publishPressDispatch; the dispatch must still ' +
       'be active.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and Press must ' +
-      'be enabled in a session that is open and in its gameplay phase.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_ENABLED,
     openQuestion: 'A GM holding the press-officer console passes with no live GM instance check.',
   },
   dismissUnrestAlert: {
@@ -888,7 +898,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Current shuttle holder in a fleet group containing the docked source; Coordination ' +
       'phase and expectedCycle; refused while a survivor alert is open on the source or destination ' +
       'ship.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
   },
   exchangeAegisFighterWings: {
     actor: [
@@ -923,8 +933,7 @@ export const ACTION_ADMISSION = {
       'refused.',
     openQuestion: 'Does not check that the caller is the single assigned Commander, unlike ' +
       'commitWolfCommanderAttackDial and publishWolfCommanderAddress.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
-      'must hold the Wolf Commander replacement role.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.WOLF_COMMANDER_ROLE,
   },
   fleeDestroyedShip: {
     actor: [['active-player', 'player-role']],
@@ -1216,8 +1225,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Console is the P.D.F. Colonel or AEGIS Wing Commander for the chosen source, ' +
       'aboard the source host ship and in the same fleet group as the unique current Fighter Ace; ' +
       'pending replacement refused.',
-    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
-      'replacement, then an escaping player (failed-precondition), is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   investigateAsIntelligenceAgent: {
     actor: [['active-player', 'player-role']],
@@ -1317,8 +1325,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision', 'expectedWingRevision'],
     callSite: 'Active AEGIS Wing Commander console and a current berth aboard AEGIS; pending ' +
       'replacement refused; AEGIS not in mutiny; expectedTurn must also match; no GM path.',
-    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
-      'replacement, then an escaping player (failed-precondition), is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   launchDioneMaliades: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -1331,8 +1338,7 @@ export const ACTION_ADMISSION = {
     openQuestion: 'Berth and custody are not checked here, but passWolfFighterLaunchChoice for ' +
       'Maliades requires a berth aboard Dione (requireWolfFighterLaunchCurrentBerth) and ' +
       'commitWolfEscortRangeActionChoice requires berth plus Maliades custody.',
-    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
-      'replacement, then an escaping player (failed-precondition), is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   launchPdfEscortWing: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -1345,8 +1351,7 @@ export const ACTION_ADMISSION = {
       'check; no GM path.',
     openQuestion: 'launchPdfEscortWing checks no berth, but passWolfFighterLaunchChoice for the ' +
       'same source requires a berth aboard Refinery 124.',
-    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
-      'replacement, then an escaping player (failed-precondition), is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   listGmInstances: {
     actor: [['active-player']],
@@ -1441,8 +1446,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Console: active AEGIS Executive Officer console bound to the caller\'s seat, ' +
       'current fleet-group berth aboard aegis; pending replacement refused; aegis usable; once per ' +
       'attack.',
-    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
-      'replacement, then an escaping player (failed-precondition), is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   passWolfFighterLaunchChoice: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -1517,8 +1521,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Caller must have activeConsoleRoleId press-officer, no core station, and match ' +
       'pressHolderUid when set; Press must be enabled; requestId is optional.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and Press must ' +
-      'be enabled in a session that is open and in its gameplay phase.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_ENABLED,
     openQuestion: 'A GM holding the press-officer console passes with no live GM instance check, ' +
       'unlike other GM paths.',
   },
@@ -1529,8 +1532,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedCycle'],
     callSite: 'Named role: single currently assigned Wolf Commander; pending replacement refused; ' +
       'live Team Phase only; once per cycle.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the caller ' +
-      'must hold the Wolf Commander replacement role as the single assigned Commander.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SINGLE_WOLF_COMMANDER,
   },
   readBoaMissionReclamationWorkspace: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
@@ -1685,7 +1687,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedControlRevision', 'expectedRecyclingRevision'],
     callSite: 'Assigned Capybara Recycler holding Boa control, fleet group membership, Capybara ' +
       'enabled, live Coordination window; expectedCycle also compared.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
   },
   refreshPresence: {
     actor: [['active-player']],
@@ -1744,8 +1746,7 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true with a scoped GM ship write ' +
       'grant.',
-    handlerAuthorization: 'A scoped GM ship write grant for the target ship, held by the calling ' +
-      'GM console instance.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.GM_SHIP_WRITE_GRANT,
     openQuestion: 'addShipDamage requires expectedRevision on new commands, but ' +
       'repairAllShipDamage still accepts a new command without it.',
   },
@@ -1799,8 +1800,7 @@ export const ACTION_ADMISSION = {
       'host, live Coordination window; expectedCycle and expectedHostShipId also compared.',
     openQuestion: 'No explicit pursuit emergency window check, while Macaw permissioned ' +
       'dismantling calls requirePursuitEmergencyWindowAbsent.',
-    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
-      'replacement, then an escaping player (failed-precondition), is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   repairConsolesFromPhilia: {
     actor: [['active-player', 'player-role', 'console-holder']],
@@ -1810,8 +1810,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Active Dione Engineer console (activeConsoleRoleId plus bound assignment) holding ' +
       'Philia control, fleet group containing the docked host, live Coordination window; ' +
       'expectedCycle and expectedHostShipId also compared.',
-    handlerAuthorization: 'After the console check and before the receipt, as before: a pending ' +
-      'replacement, then an escaping player (failed-precondition), is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.SETTLED_CONSOLE_CREW,
   },
   repairGorgoneionWithDrones: {
     // The Captain is a replacement role with no console, so the handler checks it.
@@ -1871,7 +1870,7 @@ export const ACTION_ADMISSION = {
       '(requireScoutEntitlement); craft entitlements also need activeConsoleRoleId equal to the ' +
       'craft owner role; anchor and receiving ships not in mutiny; Scouting action phase; no GM ' +
       'path.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
   },
   requestShuttleDeparture: {
     // The shuttle holder is checked by the domain step of a new command, with
@@ -1884,8 +1883,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Current shuttle holder in its fleet group; craft not committed to an away mission; ' +
       'SNN Press shuttle refused when Press is disabled; open airspace or Press access; ' +
       'expectedCycle also compared.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused, and the SNN Press ' +
-      'shuttle while Press is disabled.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.PRESS_SHUTTLE_WHILE_DISABLED,
   },
   rerollHostedShipMaintenance: {
     actor: [
@@ -2634,7 +2632,7 @@ export const ACTION_ADMISSION = {
     callSite: 'Shepherd Scientist bound assignment with no replacement role, holding Endeavour ' +
       'control, Endeavour docked in the holder\'s fleet group and targets on ships in that group, ' +
       'live Coordination window.',
-    handlerAuthorization: 'Before the receipt: a pending replacement is refused.',
+    handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
   },
 } as const satisfies Readonly<Record<string, ActionAdmissionDeclaration>>;
 

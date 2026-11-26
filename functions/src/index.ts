@@ -6183,9 +6183,10 @@ async function requireFacilitatorInstance(
  * Facilitator-only actions on the command-receipt module keep the one refusal
  * facilitators already see for every way the caller fails admission.
  */
+const FACILITATOR_INSTANCE_REQUIRED = 'An active facilitator instance is required.';
 const FACILITATOR_INSTANCE_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
   (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
-    .map((denial) => [denial, 'An active facilitator instance is required.']),
+    .map((denial) => [denial, FACILITATOR_INSTANCE_REQUIRED]),
 );
 
 /** A mission card discard keeps its one refusal for every caller who is not an active player. */
@@ -12975,7 +12976,7 @@ export const calculateArrestPosse = onCall<{
       admission: {
         action: 'calculateArrestPosse',
         actor: facilitatorAdmissionActor(uid, authority),
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           requireActiveGameplayPhase(authority.session);
           if (currentRevision < 0) {
@@ -13169,7 +13170,7 @@ export const resolveArrestPosse = onCall<{
       admission: {
         action: 'resolveArrestPosse',
         actor: facilitatorAdmissionActor(uid, authority),
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           requireActiveGameplayPhase(authority.session);
           if (turn !== command.expectedCycle) {
@@ -13367,7 +13368,7 @@ export const resolveArrestCaseDisposition = onCall<{
       admission: {
         action: 'resolveArrestCaseDisposition',
         actor: facilitatorAdmissionActor(uid, authority),
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           if (audit.exists) rejectLegacyEventReplay('arrest-case disposition');
           requireActiveGameplayPhase(authority.session);
@@ -13532,7 +13533,7 @@ export const attestVipHostVisit = onCall<{
       admission: {
         action: 'attestVipHostVisit',
         actor: facilitatorAdmissionActor(uid, authority),
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           if (audit.exists) rejectLegacyEventReplay('VIP Host visit');
         },
@@ -14890,7 +14891,7 @@ export const deliverWolfCultIntelligence = onCall<{
       admission: {
         action: 'deliverWolfCultIntelligence',
         actor: facilitatorAdmissionActor(uid, authority),
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           if (audit.exists) rejectLegacyEventReplay(label);
           requireActiveGameplayPhase(authority.session);
@@ -16335,7 +16336,7 @@ export const recordCivilUnrestResolution = onCall<{
       admission: {
         action: 'recordCivilUnrestResolution',
         actor: facilitatorAdmissionActor(uid, authority),
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           if (audit.exists) rejectLegacyEventReplay(label);
           requireActiveGameplayPhase(authority.session);
@@ -20235,7 +20236,7 @@ export const moveShipToLocation = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'moveShipToLocation',
-        actor: shipCounterActor(uid, command),
+        actor: facilitatorAdmissionActor(uid, command),
         denialWording: { 'wolf-attack-hold': WOLF_ATTACK_MOVEMENT_HOLD_WORDING },
         preconditions: () => {
           requireActionPhase(session, 'movement', 'facilitator');
@@ -23020,7 +23021,7 @@ export const setWolfAttackWindow = onCall<{
       admission: {
         action: 'setWolfAttackWindow',
         actor: { uid, player, facilitatorInstance: instance, now: new Date() },
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           if (session.get('phase') === 'closed') {
             throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
@@ -24117,7 +24118,7 @@ export const stageWolfAttackPreparation = onCall<{
       admission: {
         action: 'stageWolfAttackPreparation',
         actor: { uid, player, facilitatorInstance: instance, now: new Date() },
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           if (session.get('phase') === 'closed') {
             throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
@@ -27827,7 +27828,7 @@ export const advanceWolfAttackToLongRange = onCall<{
       admission: {
         action: 'advanceWolfAttackToLongRange',
         actor: { uid, player, facilitatorInstance: instance, now: new Date() },
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           if (audit.exists) {
             throw commandError(
@@ -28145,16 +28146,28 @@ function politicsActorWording(
  * Read the session, caller and presented GM instance for a facilitator action
  * on the command-receipt module, which decides admission from them.
  */
+type FacilitatorActor<I extends DocumentSnapshot | undefined = DocumentSnapshot> =
+  Readonly<{ session: DocumentSnapshot; player: DocumentSnapshot; instance: I }>;
+
+async function readFacilitatorActor(
+  tx: Transaction, sessionId: string, uid: string, instanceId: string,
+): Promise<FacilitatorActor>;
+async function readFacilitatorActor(
+  tx: Transaction, sessionId: string, uid: string, instanceId: string | undefined,
+): Promise<FacilitatorActor<DocumentSnapshot | undefined>>;
 async function readFacilitatorActor(
   tx: Transaction,
   sessionId: string,
   uid: string,
-  instanceId: string,
-): Promise<{ session: DocumentSnapshot; player: DocumentSnapshot; instance: DocumentSnapshot }> {
+  instanceId: string | undefined,
+): Promise<FacilitatorActor<DocumentSnapshot | undefined>> {
   const [session, player, instance] = await Promise.all([
     tx.get(db.doc(`sessions/${sessionId}`)),
     tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-    tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+    // A command sent without an instance presents none.
+    instanceId === undefined
+      ? Promise.resolve(undefined)
+      : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
   ]);
   if (!session.exists) throw new HttpsError('not-found', 'No such session.');
   return { session, player, instance };
@@ -28163,13 +28176,12 @@ async function readFacilitatorActor(
 /** The admission a facilitator action declares, keeping its existing refusal. */
 function facilitatorAdmissionActor(
   uid: string,
-  authority: { player: DocumentSnapshot; instance: DocumentSnapshot },
+  authority: Readonly<{ player: DocumentSnapshot; instance: DocumentSnapshot | undefined }>,
 ) {
   // The same clock the facilitator lease check reads (Date.now), so its freshness is unchanged.
   return { uid, player: authority.player, facilitatorInstance: authority.instance, now: new Date(Date.now()) };
 }
 
-const FACILITATOR_INSTANCE_REQUIRED = 'An active facilitator instance is required.';
 
 /**
  * A ship console's declared holder for the actor module: a player whose active
@@ -28427,16 +28439,7 @@ function requireWolfFighterLaunchCurrentBerth(
  * know; the shared escape refusal is unchanged.
  */
 function boundConsoleAdmission(uid: string, player: DocumentSnapshot, roleId: string, refusal: string) {
-  return {
-    actor: {
-      uid,
-      player,
-      consoleHolderUid: player.get('activeConsoleRoleId') === roleId &&
-        boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === roleId ? uid : undefined,
-      now: new Date(),
-    },
-    denialWording: politicsActorWording(refusal, POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
-  };
+  return { actor: coreConsoleActor(uid, player, roleId), denialWording: consoleHolderDenials(refusal) };
 }
 
 /**
@@ -28455,11 +28458,8 @@ function aegisWolfRangeConsoleAdmission(
     ...boundConsoleAdmission(uid, player, roleId, roleId === 'executive-officer'
       ? 'The active AEGIS Executive Officer console is required.'
       : 'The active AEGIS Wing Commander console is required.'),
-    authorize: async () => {
-      requirePlayerReplacementSettled(player);
-      const group = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${currentPlayerFleetGroupId(player)}`));
-      requireAegisExecutiveOfficerCurrentBerth(player, uid, group);
-    },
+    // Its row refuses an escaping player before this runs.
+    authorize: () => requireAegisAttackBerth(tx, sessionId, player, uid),
   };
 }
 
@@ -34815,7 +34815,7 @@ export const startWolfConsoleVisit = onCall<{
       admission: {
         action: 'startWolfConsoleVisit',
         actor: facilitatorAdmissionActor(uid, authority),
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         // expectedCycle is a cycle guard, not a state revision; a changed cycle keeps today's refusal.
         preconditions: () => {
           requireActiveGameplayPhase(session);
@@ -35005,7 +35005,7 @@ export const resolveWolfConsoleSabotage = onCall<{
       admission: {
         action: 'resolveWolfConsoleSabotage',
         actor: facilitatorAdmissionActor(uid, authority),
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
       },
       fingerprint,
       label: 'Wolf console sabotage',
@@ -35949,7 +35949,7 @@ export const acknowledgeWolfHackingAlert = onCall<{
       admission: {
         action: 'acknowledgeWolfHackingAlert',
         actor: facilitatorAdmissionActor(uid, authority),
-        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           if (!alert.exists || !isPendingWolfHackingAlert(record, submission.sessionId, submission.alertId)) {
             throw commandError(
@@ -38976,11 +38976,7 @@ export const scavengeDestroyedShipStores = onCall<{
   });
 });
 
-type ShipCounterCommand = Readonly<{
-  session: DocumentSnapshot;
-  player: DocumentSnapshot;
-  facilitatorInstance: DocumentSnapshot | undefined;
-}>;
+type ShipCounterCommand = FacilitatorActor<DocumentSnapshot | undefined>;
 
 /**
  * Read what a facilitator ship-counter command needs inside its transaction,
@@ -38996,28 +38992,11 @@ async function readShipCounterCommand(
   instanceId: string | undefined,
 ): Promise<ShipCounterCommand> {
   if (!isResourceShipId(shipId)) throw new HttpsError('invalid-argument', 'Unknown fleet ship.');
-  const [session, player, facilitatorInstance] = await Promise.all([
-    tx.get(db.doc(`sessions/${sessionId}`)),
-    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-    instanceId === undefined
-      ? Promise.resolve(undefined)
-      : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
-  ]);
-  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  if (!activeVesselIdsForSession(session).includes(shipId)) {
+  const command = await readFacilitatorActor(tx, sessionId, uid, instanceId);
+  if (!activeVesselIdsForSession(command.session).includes(shipId)) {
     throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
   }
-  return { session, player, facilitatorInstance };
-}
-
-/** The facilitator actor snapshots a ship-counter command presents to its declared row. */
-function shipCounterActor(uid: string, command: ShipCounterCommand) {
-  return {
-    uid,
-    player: command.player,
-    facilitatorInstance: command.facilitatorInstance,
-    now: new Date(),
-  };
+  return command;
 }
 
 /**
@@ -39029,7 +39008,7 @@ function shipCounterActor(uid: string, command: ShipCounterCommand) {
 function shipCrewActor(uid: string, command: ShipCounterCommand, shipId: string) {
   const ownRole = command.player.get('activeConsoleRoleId');
   const aboard = command.player.get('role') !== 'gm' && roleShipId(ownRole) === shipId;
-  return { ...shipCounterActor(uid, command), consoleHolderUid: aboard ? uid : undefined };
+  return { ...facilitatorAdmissionActor(uid, command), consoleHolderUid: aboard ? uid : undefined };
 }
 
 /** Ship-crew refusals keep the wording these actions already used. */
@@ -39125,7 +39104,7 @@ export const adjustShipResource = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'adjustShipResource',
-        actor: shipCounterActor(uid, command),
+        actor: facilitatorAdmissionActor(uid, command),
         preconditions: () => requireActiveGameplayPhase(session),
         revision: {
           current: currentRevision,
@@ -39196,7 +39175,7 @@ export const adjustShipUnrest = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'adjustShipUnrest',
-        actor: shipCounterActor(uid, command),
+        actor: facilitatorAdmissionActor(uid, command),
         preconditions: () => requireActiveGameplayPhase(session),
         revision: {
           current: currentRevision,
@@ -39564,7 +39543,7 @@ export const dismissUnrestAlert = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'dismissUnrestAlert',
-        actor: shipCounterActor(uid, command),
+        actor: facilitatorAdmissionActor(uid, command),
         denialWording: SHIP_CREW_DENIAL_WORDING,
         preconditions: () => requireActiveGameplayPhase(session),
         revision: {
@@ -40316,7 +40295,7 @@ export const addShipDamage = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'addShipDamage',
-        actor: shipCounterActor(uid, command),
+        actor: facilitatorAdmissionActor(uid, command),
         authorize: () => requireGmShipConsoleWriteGrant(tx, change.sessionId, change.instanceId, uid, change.shipId),
         preconditions: () => requireActiveGameplayPhase(session),
         // Only an exact replay of an already-bound receipt may omit the
@@ -40619,7 +40598,7 @@ export const adjustShipPopulation = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'adjustShipPopulation',
-        actor: shipCounterActor(uid, command),
+        actor: facilitatorAdmissionActor(uid, command),
         preconditions: () => requireActiveGameplayPhase(session),
         revision: {
           current: currentRevision,
@@ -40759,7 +40738,7 @@ export const applyShipCounterSteps = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'applyShipCounterSteps',
-        actor: shipCounterActor(uid, command),
+        actor: facilitatorAdmissionActor(uid, command),
         preconditions: () => requireActiveGameplayPhase(session),
         revision: {
           current: currentRevision,
@@ -43778,7 +43757,7 @@ async function requireMaintenanceRoleAuthority(
         throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
       }
       await requireShipCrewAuthority(tx, sessionId, uid,
-        { session: snapshot, player, facilitatorInstance: undefined }, shipId,
+        { session: snapshot, player, instance: undefined }, shipId,
         { instanceId, scopedGmGrant: player.get('role') === 'gm', allowMutinyResolution });
     } else {
       await requireShipCounterAuthority(
@@ -44617,7 +44596,7 @@ export const transferVipCard = onCall<{
           if (!activeVesselIdsForSession(snapshot).includes('dione')) {
             throw commandError('failed-precondition', 'That ship is not active in this session.', 'conflict');
           }
-          await requireShipCrewAuthority(tx, data.sessionId, uid, { session: snapshot, player, facilitatorInstance },
+          await requireShipCrewAuthority(tx, data.sessionId, uid, { session: snapshot, player, instance: facilitatorInstance },
             'dione', { instanceId: data.instanceId, scopedGmGrant: true });
         },
         denialWording: VIP_TRANSFER_DENIAL_WORDING,
@@ -46354,7 +46333,7 @@ export const repairAllShipDamage = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'repairAllShipDamage',
-        actor: shipCounterActor(uid, command),
+        actor: facilitatorAdmissionActor(uid, command),
         authorize: () => requireGmShipConsoleWriteGrant(tx, change.sessionId, change.instanceId, uid, change.shipId),
         preconditions: () => requireActiveGameplayPhase(session),
         revision: {

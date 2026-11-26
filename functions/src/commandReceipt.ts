@@ -475,6 +475,24 @@ async function admitCommand<R>(admission: CommandAdmission<R>, actorUid: string)
   return row;
 }
 
+/**
+ * A new command's call-site preconditions, then its declared Wolf-attack hold
+ * and revision rule, then its domain step: the order every action shares,
+ * with or without a receipt.
+ */
+async function runDeclaredStep<R>(
+  row: ActionAdmissionDeclaration,
+  admission: CommandAdmission<R>,
+  attack: CommandReceiptSnapshot | undefined,
+  label: string,
+  expectedRevision: unknown,
+  step: () => CommandStepResult<R> | Promise<CommandStepResult<R>>,
+): Promise<CommandStepResult<R>> {
+  admission.preconditions?.();
+  enforceDeclaredHold(row, admission, attack, label);
+  return enforceDeclaredRevision(row, admission, expectedRevision) ?? await step();
+}
+
 function applyWrites(tx: CommandReceiptTransaction, writes: readonly CommandWrite[]): void {
   for (const write of writes) {
     if (write.kind === 'set') {
@@ -511,9 +529,7 @@ export async function runCommandWithoutReceipt<R>(
   const attack = row.wolfAttack === 'allowed'
     ? undefined
     : await tx.get(db.doc(`sessions/${command.sessionId}/wolfAttackState/current`));
-  input.admission.preconditions?.();
-  enforceDeclaredHold(row, input.admission, attack, label);
-  const result = enforceDeclaredRevision(row, input.admission, command.expectedRevision) ?? await input.step();
+  const result = await runDeclaredStep(row, input.admission, attack, label, command.expectedRevision, input.step);
   if (result.kind === 'commit') {
     if (result.audit !== undefined) throw new Error(`A ${label} command with no request id cannot carry an audit.`);
     applyWrites(tx, result.writes);
@@ -625,9 +641,7 @@ async function runEnvelope<R>(
   if (!writer) return undefined;
   const tx = writer;
 
-  input.admission.preconditions?.();
-  enforceDeclaredHold(row, input.admission, attack, label);
-  const result = enforceDeclaredRevision(row, input.admission, fingerprint.expectedRevision) ?? await input.step();
+  const result = await runDeclaredStep(row, input.admission, attack, label, fingerprint.expectedRevision, input.step);
   if (result.kind === 'stale-unstored') return { outcome: 'stale', reply: result.reply };
   if (result.kind === 'commit') {
     if ((input.audit === undefined) !== (result.audit === undefined)) {
