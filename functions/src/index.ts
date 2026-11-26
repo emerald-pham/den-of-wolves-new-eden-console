@@ -2029,7 +2029,7 @@ function playerHoldsDestroyedShip(player: DocumentSnapshot, shipId: string): boo
 }
 
 function markPlayersForShipEscape(
-  tx: Transaction,
+  tx: DomainWriter,
   players: readonly DocumentSnapshot[],
   shipId: string,
   destructionEventId: string,
@@ -38849,6 +38849,7 @@ export const scavengeDestroyedShipStores = onCall<{
         classifyReplay: (result) => vesselActionReplayAudit(result, uid, change.requestId),
       },
       step: (): CommandStepResult<Record<string, unknown>> => {
+        const writes = recordCommandWrites();
         const fleetGroupIds: Record<string, string> = {};
         for (const snapshot of groups.docs) {
           const group = fleetGroupRecord(snapshot.data());
@@ -38926,7 +38927,7 @@ export const scavengeDestroyedShipStores = onCall<{
           Object.assign(updates, vesselActionRevisionPatch(shipId, revision));
           revisions[shipId] = revision;
         }
-        tx.update(sessionRef, updates);
+        writes.update(sessionRef, updates);
         const result = {
           status: 'committed' as const,
           sourceShipId: change.sourceShipId,
@@ -38955,12 +38956,12 @@ export const scavengeDestroyedShipStores = onCall<{
           revisions,
           completedAt: FieldValue.serverTimestamp(),
         };
-        tx.set(stateRef, authorityRecord);
-        tx.set(auditRef, authorityRecord);
+        writes.set(stateRef, authorityRecord);
+        writes.set(auditRef, authorityRecord);
         return {
           kind: 'commit',
           reply: result,
-          writes: [],
+          writes: writes.writes,
           audit: {
             revision: revisions[change.sourceShipId]!,
             actorRoleId: vesselActorRoleId(player),
@@ -40337,13 +40338,14 @@ export const addShipDamage = onCall<{
         ),
       },
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
         const committed = (
           result: Record<string, unknown>,
           revision: number,
         ): CommandStepResult<Record<string, unknown>> => ({
           kind: 'commit',
           reply: result,
-          writes: [],
+          writes: writes.writes,
           audit: {
             revision,
             actorRoleId: vesselActorRoleId(player),
@@ -40420,7 +40422,7 @@ export const addShipDamage = onCall<{
           : undefined;
         if (newlyDestroyed && destruction) {
           markPlayersForShipEscape(
-            tx,
+            writes,
             affectedPlayers?.docs ?? [],
             change.shipId,
             destruction.eventId,
@@ -40431,7 +40433,7 @@ export const addShipDamage = onCall<{
           const terminalPatch = newlyDestroyed
             ? totalFleetLossTerminalPatch(change.sessionId, session, change.shipId, result.state, stableOccurredAt)
             : {};
-          tx.update(sessionRef, {
+          writes.update(sessionRef, {
             [`shipDamage.${change.shipId}`]: result.state,
             [`shipSurvivors.${change.shipId}`]: nextPopulation,
             [`shipUnrest.${change.shipId}`]: nextUnrest,
@@ -40452,10 +40454,10 @@ export const addShipDamage = onCall<{
         if (result.destroyed) {
           if (!destruction) throw new Error('Missing destruction transition.');
           for (const shuttleId of retainedShuttleTransition?.retainedShuttleIds ?? []) {
-            tx.delete(db.doc(`sessions/${change.sessionId}/shuttleDepartures/${shuttleId}`));
-            tx.delete(db.doc(`sessions/${change.sessionId}/shuttleTransitChains/${shuttleId}`));
+            writes.delete(db.doc(`sessions/${change.sessionId}/shuttleDepartures/${shuttleId}`));
+            writes.delete(db.doc(`sessions/${change.sessionId}/shuttleTransitChains/${shuttleId}`));
           }
-          if (destruction.createEvent) tx.set(db.doc(
+          if (destruction.createEvent) writes.set(db.doc(
             `sessions/${change.sessionId}/damageDraws/${destruction.eventId}`,
           ), {
             type: 'ship-destroyed',
@@ -40469,7 +40471,7 @@ export const addShipDamage = onCall<{
           return destruction.createEvent ? committed(reply, revision) : { kind: 'no-op', reply };
         }
         if (nextPopulation !== currentPopulation) {
-          writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
+          writePressLogEvent(writes, change.sessionId, buildSurvivorChangePressLogEntry({
             sourceId: `ship-damage:${identity.requestId}`,
             cause: 'ship-damage',
             vesselId: change.shipId,
@@ -40479,7 +40481,7 @@ export const addShipDamage = onCall<{
             toPopulation: nextPopulation,
           }));
         }
-        tx.set(db.doc(`sessions/${change.sessionId}/damageDraws/${eventId}`), {
+        writes.set(db.doc(`sessions/${change.sessionId}/damageDraws/${eventId}`), {
           type: 'ship-damage',
           shipId: change.shipId,
           card: result.card.card,
@@ -40805,11 +40807,12 @@ export const applyShipCounterSteps = onCall<{
         classifyReplay: (result) => vesselActionReplayAudit(result, uid, identity.requestId),
       },
       step: async (): Promise<CommandStepResult<Record<string, unknown>>> => {
+        const writes = recordCommandWrites();
         const revision = currentRevision + 1;
         const committed = (result: Record<string, unknown>): CommandStepResult<Record<string, unknown>> => ({
           kind: 'commit',
           reply: result,
-          writes: [],
+          writes: writes.writes,
           audit: { revision, actorRoleId: vesselActorRoleId(player), phase: vesselActionPhase(session) },
         });
 
@@ -40821,7 +40824,7 @@ export const applyShipCounterSteps = onCall<{
             throw commandError('failed-precondition', 'That ship does not hold this resource.', 'malformed-input');
           }
           const result = applyResourceSteps(current, change.steps);
-          tx.update(sessionRef, {
+          writes.update(sessionRef, {
             [`shipResources.${change.shipId}.${change.resourceId}`]: result.amount,
             ...vesselActionRevisionPatch(change.shipId, revision),
             updatedAt: FieldValue.serverTimestamp(),
@@ -40858,7 +40861,7 @@ export const applyShipCounterSteps = onCall<{
               };
             }
           }
-          tx.update(sessionRef, {
+          writes.update(sessionRef, {
             [`shipUnrest.${change.shipId}`]: result.amount,
             unrestAlerts: nextAlerts,
             ...shipMutinyTransitionPatch(session, change.shipId,
@@ -40912,7 +40915,7 @@ export const applyShipCounterSteps = onCall<{
             if (unrest < 8 && nextUnrest >= 8) nextUnrestAlerts[change.shipId] = alert;
           }
         }
-        tx.update(sessionRef, {
+        writes.update(sessionRef, {
           [`shipSurvivors.${change.shipId}`]: result.amount,
           [`shipUnrest.${change.shipId}`]: nextUnrest,
           populationAlerts: nextAlerts,
@@ -40923,7 +40926,7 @@ export const applyShipCounterSteps = onCall<{
           updatedAt: FieldValue.serverTimestamp(),
         });
         if (result.amount !== population) {
-          writePressLogEvent(tx, change.sessionId, buildSurvivorChangePressLogEntry({
+          writePressLogEvent(writes, change.sessionId, buildSurvivorChangePressLogEntry({
             sourceId: `population-adjustment:${identity.requestId}`,
             cause: 'population-adjustment',
             vesselId: change.shipId,
