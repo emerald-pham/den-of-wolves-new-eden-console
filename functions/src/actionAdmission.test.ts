@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as functionsIndex from './index';
 import { ACTION_ADMISSION } from './actionAdmission';
@@ -21,13 +23,13 @@ function exportedCallableNames(): string[] {
 /**
  * #470 declares the server task handlers that change game state beside every
  * callable: the airspace-closure handlers park shuttles at the server-owned
- * deadline, the automatic scout resolver resolves a committed scout request
- * and the Wolf attack lifecycle advances a declared attack, so they are game
- * actions run by Firebase instead of a player.
+ * deadline, the automatic scout resolver resolves a committed scout request,
+ * and the Wolf attack lifecycle and its player-change refresh advance a
+ * declared attack, so they are game actions run by Firebase instead of a player.
  */
 const SERVER_TASK_HANDLERS = [
   'advanceWolfAttackLifecycle', 'automaticallyResolveScoutRequest', 'parkShuttlesAtAirspaceClosure',
-  'reconcileAirspaceClosureTasks', 'scheduleAirspaceClosureParking',
+  'reconcileAirspaceClosureTasks', 'refreshWolfAttackDecisionSummaryOnPlayerChange', 'scheduleAirspaceClosureParking',
 ];
 
 /**
@@ -38,14 +40,29 @@ const SERVER_TASK_HANDLERS = [
  */
 const DECLARED_NON_ACTION_EXPORTS: Readonly<Record<string, string>> = {
   syncWolfAttackAudienceProjection: 'Firestore trigger: rebuilds the Wolf attack audience projection after a write.',
-  refreshWolfAttackDecisionSummaryOnPlayerChange: 'Firestore trigger: refreshes a read projection when a player ' +
-    'record changes.',
   deleteInactiveSessions: 'Schedule: housekeeping that deletes abandoned sessions; no caller reaches it.',
   expireStalePlayers: 'Schedule: housekeeping that marks stale presence disconnected; no caller reaches it.',
 };
 
 /** The endpoint key Firebase gives each declared trigger kind. */
 const TRIGGER_ENDPOINT_KEY = { 'document-write': 'eventTrigger', 'task-queue': 'taskQueueTrigger', schedule: 'scheduleTrigger' };
+
+/**
+ * The functions declared in the main file that each exported Function's own
+ * declaration calls. Each block ends at the next top-level declaration, as in
+ * the command-receipt adoption scan.
+ */
+function mainFileCallees(): ReadonlyMap<string, ReadonlySet<string>> {
+  const blocks = readFileSync(join(__dirname, 'index.ts'), 'utf8')
+    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/);
+  const functionNames = new Set(blocks.flatMap((block) => /^(?:export )?(?:async )?function (\w+)/.exec(block)?.[1] ?? []));
+  return new Map(blocks.flatMap((block) => {
+    const name = /^export const (\w+)/.exec(block)?.[1];
+    if (!name) return [];
+    const called = [...block.matchAll(/\b(\w+)\s*\(/g)].map((match) => match[1]!).filter((callee) => functionNames.has(callee));
+    return [[name, new Set(called)] as const];
+  }));
+}
 
 describe('action admission declarations', () => {
   it('finds the exported game callables to compare against', () => {
@@ -78,6 +95,19 @@ describe('action admission declarations', () => {
     expect(deployed.filter((name) => !declared.includes(name)), 'deployed with no row or declared exception').toEqual([]);
     expect(declared.filter((name) => !deployed.includes(name)), 'declared but not deployed').toEqual([]);
     expect(Object.keys(DECLARED_NON_ACTION_EXPORTS).filter((name) => name in ACTION_ADMISSION)).toEqual([]);
+  });
+
+  it('declares no export a non-action when it runs the state change a server task handler runs', () => {
+    // A trigger that only refreshes a projection may skip its row; one that
+    // calls the same state-changing step as a declared task handler is a game
+    // action run by Firebase and needs a row with its hold and revision rule.
+    const callees = mainFileCallees();
+    const handlerSteps = new Set(SERVER_TASK_HANDLERS.flatMap((name) => [...(callees.get(name) ?? [])]));
+    // Guards the scan: the Wolf attack lifecycle's step must be found.
+    expect(handlerSteps.size).toBeGreaterThan(0);
+    const shared = Object.keys(DECLARED_NON_ACTION_EXPORTS).flatMap((name) =>
+      [...(callees.get(name) ?? [])].filter((callee) => handlerSteps.has(callee)).map((callee) => `${name} -> ${callee}`));
+    expect(shared, 'non-action exports that run a task handler\'s state change').toEqual([]);
   });
 
   it('cites no source line numbers, which drift as the files change', () => {
