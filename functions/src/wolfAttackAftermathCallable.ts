@@ -26,6 +26,8 @@ import {
   parseAttackScrapPickups, shipIsDestroyed, takeAttackScrapPickup, withCurrentShipDestruction,
 } from './attackScrapPickups';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
+import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import type { CommandFingerprint, CommandReceiptDisposition } from './commandIdempotency';
 
 type RecordValue = Record<string, unknown>;
 type WolfAttackAftermathAction = 'doctor' | 'warrior-salvage' | 'collect-scrap';
@@ -163,21 +165,53 @@ function boundFingerprint(command: WolfAttackAftermathCommand, actorUid: string)
   };
 }
 
-function replayResult(snapshot: DocumentSnapshot, fingerprint: RecordValue): RecordValue | undefined {
-  if (!snapshot.exists) return undefined;
-  const prior = snapshot.get('fingerprint');
-  if (!record(prior)) throw new HttpsError('failed-precondition', 'This request id is already bound to another action.');
-  if (prior.actorUid !== fingerprint.actorUid) {
-    throw new HttpsError('permission-denied', 'This request id belongs to a different player.');
+/**
+ * How a stored aftermath fingerprint, in the shape these receipts have always
+ * stored, compares with this command: anything but a record is another
+ * action, another actor is a foreign request, and any other difference is a
+ * different choice.
+ */
+function aftermathDisposition(stored: unknown, fingerprint: RecordValue): CommandReceiptDisposition {
+  if (!record(stored)) return { kind: 'collision' };
+  if (stored.actorUid !== fingerprint.actorUid) return { kind: 'foreign-actor' };
+  return fingerprintValuesEqual(stored, fingerprint) ? { kind: 'replay' } : { kind: 'collision' };
+}
+
+/** Only a committed aftermath reply is ever stored, so only one replays. */
+function isAftermathReply(value: unknown): value is RecordValue {
+  return record(value) && value.status === 'committed';
+}
+
+/** The declared console an aftermath action names: the replacement role or shuttle role it acts as. */
+function aftermathHolderUid(actor: DocumentSnapshot, uid: string, command: WolfAttackAftermathCommand): string | undefined {
+  if (command.action !== 'collect-scrap') {
+    const roleId = command.action === 'doctor' ? 'doctor' : 'warrior-captain';
+    return actor.id === uid && actor.get('replacementRoleId') === roleId &&
+      actor.get('activeConsoleRoleId') === null && actor.get('seatId') === null ? uid : undefined;
   }
-  if (!fingerprintValuesEqual(prior, fingerprint)) {
-    throw new HttpsError('failed-precondition', 'This aftermath request id is bound to a different choice.');
+  const roleId = command.shuttleId === 'macaw' ? 'capybara-captain' : 'capybara-recycler';
+  return actor.get('assignedRoleId') === roleId &&
+    (command.shuttleId !== 'macaw' || actor.get('activeConsoleRoleId') === roleId) ? uid : undefined;
+}
+
+/** Each aftermath action keeps the refusals its players already see. */
+function aftermathDenialWording(command: WolfAttackAftermathCommand): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  const roleRefusal = command.action === 'doctor' ? 'Only the current doctor may record this aftermath action.'
+    : command.action === 'warrior-salvage' ? 'Only the current warrior-captain may record this aftermath action.'
+      : `Only the current ${command.shuttleId === 'macaw' ? 'Macaw holder' : 'Boa Recycler'} may collect Scrap.`;
+  const inactiveRefusal = command.action === 'collect-scrap' ? 'A connected shuttle operator is required.' : roleRefusal;
+  return {
+    ...Object.fromEntries((['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role'] as const)
+      .map((denial) => [denial, inactiveRefusal])),
+    'not-console-holder': roleRefusal,
+  };
+}
+
+/** Carried Scrap waits while a later attack holds the fleet, since shuttles do not move then. */
+function requireCarriedScrapReleased(attack: DocumentSnapshot): void {
+  if (attack.exists && wolfAttackBlocksNormalMovement(attack.data())) {
+    throw new HttpsError('failed-precondition', 'Carried Scrap cannot be collected while a Wolf attack is active.');
   }
-  const result = snapshot.get('result');
-  if (!record(result) || result.status !== 'committed') {
-    throw new HttpsError('failed-precondition', 'This aftermath request has no replayable result.');
-  }
-  return { ...result, status: 'replayed' };
 }
 
 function actionState(value: unknown): RecordValue {
@@ -314,243 +348,265 @@ export const resolveWolfAttackAftermath = onCall<{
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
   const actorRef = db.doc(`sessions/${command.sessionId}/players/${uid}`);
   const stateRef = db.doc(`sessions/${command.sessionId}/wolfAttackState/current`);
-  const receiptRef = db.doc(`sessions/${command.sessionId}/commandReceipts/${command.requestId}`);
   const audienceRef = db.doc(`sessions/${command.sessionId}/wolfAttackAudience/current`);
   const fingerprint = boundFingerprint(command, uid);
+  // The command's identity for the module; its receipts keep storing the
+  // older aftermath fingerprint above, so every stored receipt still replays.
+  const identity: CommandFingerprint = {
+    action: `wolf-attack-aftermath:${command.action}`, sessionId: command.sessionId, requestId: command.requestId,
+    actorUid: uid, instanceId: null, expectedRevision: null, payload: { attackId: command.attackId },
+  };
 
   return db.runTransaction(async (tx) => {
-    const [session, actor, attack, receiptDoc] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(stateRef), tx.get(receiptRef),
+    const [session, actor, attack] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(stateRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const sessionData = session.data() ?? {};
-    currentAftermathActor(actor, uid, command, sessionData);
     const collectsScrap = command.action === 'collect-scrap';
-    // A Scrap pickup has no expiry, so its committed receipt stays replayable
-    // for the current holder after its attack stops being the current attack.
-    if (collectsScrap) {
-      const replay = replayResult(receiptDoc, fingerprint);
-      if (replay) return replay;
-    }
     const isCurrentAttack = session.get('phase') === 'active' && attack.exists &&
       attack.get('status') === 'resolved' && attack.get('attackId') === command.attackId &&
       Number.isSafeInteger(attack.get('turn')) && (collectsScrap || attack.get('turn') === session.get('currentTurn'));
-    if (!isCurrentAttack) {
-      if (collectsScrap && session.get('phase') === 'active') {
-        // A later attack replaced this attack's state; its uncollected pickups
-        // were carried into the session's server-owned pickup ledger.
-        requireCandidateVesselsAvailable(session, ['capybara', command.targetShipId!]);
-        const stored = parseAttackScrapPickups(sessionData.attackScrapPickups);
-        if (!stored) throw new HttpsError('failed-precondition', 'The attack Scrap pickup ledger is malformed.');
-        const ledger = withCurrentShipDestruction(stored, sessionData.shipDamage);
-        const taken = takeAttackScrapPickup(ledger, command.targetShipId!, command.attackId);
-        const custody = await requireScrapCustody(tx, db, command, actor, sessionData, uid, taken?.pickup);
-        // Shuttles do not move while a later attack holds the fleet, so the pickup waits for its release.
-        if (attack.exists && wolfAttackBlocksNormalMovement(attack.data())) {
-          throw new HttpsError('failed-precondition', 'Carried Scrap cannot be collected while a Wolf attack is active.');
-        }
-        const reply = { status: 'committed', sessionId: command.sessionId, attackId: command.attackId,
-          requestId: command.requestId, action: command.action, targetShipId: custody.targetShipId,
-          shuttleId: custody.shuttleId, scrapGained: 1 };
-        tx.update(sessionRef, {
-          shuttleCargo: cargoWithOneMoreScrap(sessionData, custody.shuttleId),
-          attackScrapPickups: taken!.ledger,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-        tx.set(receiptRef, { fingerprint, actorRoleId: custody.actorRoleId, result: reply,
-          createdAt: FieldValue.serverTimestamp() });
-        return reply;
-      }
-      throw new HttpsError('failed-precondition', 'This aftermath belongs to a stale or unresolved attack.');
-    }
     const stateData = attack.data() ?? {};
     const revisionBinding = postFinalizationBinding(stateData, attack.get('revision'));
-    if (!revisionBinding) {
-      throw new HttpsError('failed-precondition', 'The resolved attack revision is not bound to its finalization.');
-    }
-    const replay = replayResult(receiptDoc, fingerprint);
-    if (replay) return replay;
-    if (command.action === 'collect-scrap') {
-      requireCandidateVesselsAvailable(session, ['capybara', command.targetShipId!]);
-    }
-    const receipt = attack.get('calculationReceipt');
-    if (!isWolfCalculationReceipt(receipt)) throw new HttpsError('failed-precondition', 'The private combat receipt is unavailable.');
-    const damage = damageResults(receipt as unknown as RecordValue);
-    const turn = attack.get('turn') as number;
-    const now = new Date().toISOString();
-    const privateAftermath = actionState(attack.get('aftermath'));
-    const memberResults = Array.isArray(attack.get('memberResults'))
-      ? [...attack.get('memberResults') as unknown[]] : [];
-    const sessionPatch: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
-    let publicResults: RecordValue[] = [];
-    let privateResult: RecordValue;
+    const requireCurrentResolvedAttack = () => {
+      if (!isCurrentAttack) throw new HttpsError('failed-precondition', 'This aftermath belongs to a stale or unresolved attack.');
+      if (!revisionBinding) {
+        throw new HttpsError('failed-precondition', 'The resolved attack revision is not bound to its finalization.');
+      }
+    };
     let actorRoleId = command.action === 'doctor' ? 'doctor'
       : command.action === 'warrior-salvage' ? 'warrior-captain'
         : command.shuttleId === 'macaw' ? 'capybara-captain' : 'capybara-recycler';
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolveWolfAttackAftermath',
+        actor: { uid, player: actor, consoleHolderUid: aftermathHolderUid(actor, uid, command), now: new Date() },
+        // The current role or shuttle custody, escape included, as before.
+        authorize: () => currentAftermathActor(actor, uid, command, sessionData),
+        denialWording: aftermathDenialWording(command),
+        preconditions: () => {
+          // Carried Scrap from an attack a later attack replaced stays collectable.
+          if (!(collectsScrap && !isCurrentAttack && session.get('phase') === 'active')) requireCurrentResolvedAttack();
+        },
+        // The current resolved attack is checked above; carried Scrap's hold is
+        // checked in the step after its custody, as before.
+        wolfAttackException: () => undefined,
+      },
+      fingerprint: identity,
+      storedFingerprint: { value: fingerprint, disposition: (stored) => aftermathDisposition(stored, fingerprint) },
+      receiptFields: { record: () => ({ actorRoleId }), replay: () => undefined },
+      label: 'aftermath',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isAftermathReply,
+      replayed: (stored) => ({ ...stored, status: 'replayed' }),
+      step: async (): Promise<CommandStepResult<RecordValue>> => {
+        if (!isCurrentAttack) {
+          // A later attack replaced this attack's state; its uncollected pickups
+          // were carried into the session's server-owned pickup ledger.
+          requireCandidateVesselsAvailable(session, ['capybara', command.targetShipId!]);
+          const stored = parseAttackScrapPickups(sessionData.attackScrapPickups);
+          if (!stored) throw new HttpsError('failed-precondition', 'The attack Scrap pickup ledger is malformed.');
+          const ledger = withCurrentShipDestruction(stored, sessionData.shipDamage);
+          const taken = takeAttackScrapPickup(ledger, command.targetShipId!, command.attackId);
+          const custody = await requireScrapCustody(tx, db, command, actor, sessionData, uid, taken?.pickup);
+          requireCarriedScrapReleased(attack);
+          actorRoleId = custody.actorRoleId;
+          const reply = { status: 'committed', sessionId: command.sessionId, attackId: command.attackId,
+            requestId: command.requestId, action: command.action, targetShipId: custody.targetShipId,
+            shuttleId: custody.shuttleId, scrapGained: 1 };
+          tx.update(sessionRef, {
+            shuttleCargo: cargoWithOneMoreScrap(sessionData, custody.shuttleId),
+            attackScrapPickups: taken!.ledger,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          return { kind: 'commit', reply, writes: [] };
+        }
+        if (!revisionBinding) throw new Error('A current resolved attack carries its finalization binding.');
+        if (command.action === 'collect-scrap') {
+          requireCandidateVesselsAvailable(session, ['capybara', command.targetShipId!]);
+        }
+        const receipt = attack.get('calculationReceipt');
+        if (!isWolfCalculationReceipt(receipt)) throw new HttpsError('failed-precondition', 'The private combat receipt is unavailable.');
+        const damage = damageResults(receipt as unknown as RecordValue);
+        const turn = attack.get('turn') as number;
+        const now = new Date().toISOString();
+        const privateAftermath = actionState(attack.get('aftermath'));
+        const memberResults = Array.isArray(attack.get('memberResults'))
+          ? [...attack.get('memberResults') as unknown[]] : [];
+        const sessionPatch: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
+        let publicResults: RecordValue[] = [];
+        let privateResult: RecordValue;
 
-    if (command.action === 'doctor') {
-      if (privateAftermath.doctor !== undefined) {
-        throw new HttpsError('failed-precondition', 'Doctor Medical Aid was already committed for this attack.');
-      }
-      const selected = command.selectedShipIds ?? [];
-      const populations = record(sessionData.shipSurvivors) ? sessionData.shipSurvivors : {};
-      const rawResources = record(sessionData.shipResources) ? sessionData.shipResources : {};
-      const populationBeforeByTarget: Record<string, number> = Object.fromEntries(damage.map(({ target }) => {
-        const item = (receipt as unknown as RecordValue).fleetDamage as RecordValue[];
-        const source = item.find((entry) => entry.target === target)!;
-        return [target, source.populationBefore as number];
-      }));
-      const resourcesByTarget: Record<string, { food: number; water: number }> = {};
-      selected.forEach((shipId) => {
-        const stored = rawResources[shipId];
-        if (!record(stored) || !safeCounter(stored.food) || !safeCounter(stored.water)) {
-          throw new HttpsError('failed-precondition', `The ${shipId} food and water stores are unavailable.`);
-        }
-        resourcesByTarget[shipId] = { food: stored.food, water: stored.water };
-      });
-      for (const target of damage) {
-        if (selected.includes(target.target) && populations[target.target] !== target.population) {
-          throw new HttpsError('failed-precondition', `${target.target} survivors changed after this attack.`);
-        }
-      }
-      let result: ReturnType<typeof resolveDoctorMedicalAid>;
-      try {
-        result = resolveDoctorMedicalAid({ shipResults: damage, populationBeforeByTarget,
-          resourcesByTarget, selectedShipIds: selected });
-      } catch (cause) {
-        throw new HttpsError('failed-precondition', cause instanceof Error ? cause.message : 'Doctor Medical Aid was rejected.');
-      }
-      for (const shipId of selected) {
-        const newPopulation = result.populationByTarget[shipId];
-        sessionPatch[`shipSurvivors.${shipId}`] = newPopulation;
-        const resources = result.resourcesByTarget[shipId];
-        if (resources) {
-          sessionPatch[`shipResources.${shipId}.food`] = resources.food;
-          sessionPatch[`shipResources.${shipId}.water`] = resources.water;
-        }
-      }
-      publicResults = result.mitigated.map((entry) => ({
-        status: 'committed', range: 'boarding', sourceId: 'doctor-medical-aid',
-        targetId: entry.shipId, bearing: null, contactReference: `${entry.shipId} medical-aid result`,
-        effect: `Doctor Medical Aid prevents ${entry.casualtiesPrevented} population casualty${entry.casualtiesPrevented === 1 ? '' : 'ies'}`,
-        outcome: { casualtiesPrevented: entry.casualtiesPrevented,
-          foodSpent: entry.foodSpent, waterSpent: entry.waterSpent }, serverTime: now,
-      }));
-      privateResult = { action: command.action, actorUid: uid, actorRoleId, turn,
-        selectedShipIds: [...selected], mitigated: result.mitigated, committedAt: now };
-      privateAftermath.doctor = privateResult;
-    } else if (command.action === 'warrior-salvage') {
-      if (privateAftermath.warriorSalvage !== undefined) {
-        throw new HttpsError('failed-precondition', 'Warrior Salvage Drones were already resolved for this attack.');
-      }
-      const activeVesselIds = sessionData.activeVesselIds;
-      const smallShipStates = sessionData.smallShipStates;
-      const smallShip = record(smallShipStates) ? parseSmallShipState(smallShipStates.warrior, 'warrior') : undefined;
-      if (!Array.isArray(activeVesselIds) || activeVesselIds.some((id) => typeof id !== 'string' || !isResourceShipId(id)) ||
-          !isExtraShipAdmitted({ smallShipId: 'warrior', activeVesselIds,
-            smallShipStates: smallShipStates ?? {}, expansion: sessionData.expansion ?? 'base',
-            capybaraEnabled: sessionData.capybaraEnabled }) || !smallShip ||
-          smallShip.hostShipId === null || !activeVesselIds.includes(smallShip.hostShipId) ||
-          smallShip.cycle.turn !== turn || !smallShip.cycle.charges.includes('salvage-drones') ||
-          isSmallShipInMutiny(smallShip)) {
-        throw new HttpsError('failed-precondition', 'Warrior must be admitted, charged for Salvage Drones, and free of mutiny.');
-      }
-      const rangeReceipts = (receipt as unknown as RecordValue).ranges as RecordValue[];
-      if (!Array.isArray(rangeReceipts) || rangeReceipts.some((range) => !record(range) || !record(range.damageByInstance))) {
-        throw new HttpsError('failed-precondition', 'The private range damage receipts are malformed.');
-      }
-      let result: ReturnType<typeof resolveWarriorSalvage>;
-      try {
-        result = resolveWarriorSalvage({
-          ranges: rangeReceipts.map((range) => {
-            const values = range.damageByInstance as RecordValue;
-            if (Object.values(values).some((amount) => !safeCounter(amount))) {
-              throw new HttpsError('failed-precondition', 'The private range damage receipts are malformed.');
+        if (command.action === 'doctor') {
+          if (privateAftermath.doctor !== undefined) {
+            throw new HttpsError('failed-precondition', 'Doctor Medical Aid was already committed for this attack.');
+          }
+          const selected = command.selectedShipIds ?? [];
+          const populations = record(sessionData.shipSurvivors) ? sessionData.shipSurvivors : {};
+          const rawResources = record(sessionData.shipResources) ? sessionData.shipResources : {};
+          const populationBeforeByTarget: Record<string, number> = Object.fromEntries(damage.map(({ target }) => {
+            const item = (receipt as unknown as RecordValue).fleetDamage as RecordValue[];
+            const source = item.find((entry) => entry.target === target)!;
+            return [target, source.populationBefore as number];
+          }));
+          const resourcesByTarget: Record<string, { food: number; water: number }> = {};
+          selected.forEach((shipId) => {
+            const stored = rawResources[shipId];
+            if (!record(stored) || !safeCounter(stored.food) || !safeCounter(stored.water)) {
+              throw new HttpsError('failed-precondition', `The ${shipId} food and water stores are unavailable.`);
             }
-            return { damageByInstance: values as unknown as Record<string, number> };
-          }),
-          fleetDamage: damage.map(({ target, amount }) => ({ target, amount })),
-          memberResults: memberResults.filter(record).map((row) => ({
-            sourceId: String(row.sourceId), outcome: record(row.outcome) ? row.outcome : {},
-          })),
-          randomInt: (upperBound) => randomInt(upperBound),
-        });
-      } catch (cause) {
-        throw new HttpsError('failed-precondition', cause instanceof Error ? cause.message : 'Warrior Salvage Drones were rejected.');
-      }
-      const hostResources = sessionData.shipResources;
-      const host = record(hostResources) ? hostResources[smallShip.hostShipId] : undefined;
-      if (!record(host) || !safeCounter(host.materials) || result.materialsGained > Number.MAX_SAFE_INTEGER - host.materials) {
-        throw new HttpsError('failed-precondition', 'The docked host material ledger is unavailable.');
-      }
-      sessionPatch[`shipResources.${smallShip.hostShipId}.materials`] = host.materials + result.materialsGained;
-      publicResults = [{ status: 'committed', range: 'boarding', sourceId: 'warrior-salvage-drones',
-        targetId: smallShip.hostShipId, bearing: null, contactReference: `${smallShip.hostShipId} materials`,
-        effect: 'Warrior salvage recovered materials from the committed attack damage',
-        outcome: { materialsGained: result.materialsGained }, serverTime: now }];
-      privateResult = { action: command.action, actorUid: uid, actorRoleId, turn,
-        hostShipId: smallShip.hostShipId, damageDice: result.damageDice,
-        materialsGained: result.materialsGained, committedAt: now };
-      privateAftermath.warriorSalvage = privateResult;
-    } else {
-      const targetDamage = damage.find((row) => row.target === command.targetShipId);
-      const { shuttleId, targetShipId, actorRoleId: custodyRoleId } = await requireScrapCustody(tx, db, command,
-        actor, sessionData, uid, targetDamage && targetDamage.amount >= 3
-          // A ship destroyed after its attack keeps its pickup for the shuttle retained from it.
-          ? { destroyed: targetDamage.state.destroyed || shipIsDestroyed(sessionData.shipDamage, targetDamage.target) }
-          : undefined);
-      actorRoleId = custodyRoleId;
-      const opportunities = wolfDamageScrapOpportunities(command.attackId,
-        damage.map(({ target, amount, draws }) => ({ target, amount, draws })));
-      if (!opportunities.some((row) => row.shipId === targetShipId)) {
-        throw new HttpsError('failed-precondition', 'That ship has no collectable Scrap opportunity from this attack.');
-      }
-      const claims = record(privateAftermath.scrapClaims) ? { ...privateAftermath.scrapClaims } : {};
-      if (claims[targetShipId] !== undefined) {
-        throw new HttpsError('failed-precondition', 'This attack’s Scrap opportunity has already been collected.');
-      }
-      sessionPatch.shuttleCargo = cargoWithOneMoreScrap(sessionData, shuttleId);
-      const claim = { shuttleId, actorUid: uid, actorRoleId, requestId: command.requestId, scrap: 1, committedAt: now };
-      claims[targetShipId] = claim;
-      privateAftermath.scrapClaims = claims;
-      publicResults = [{ status: 'committed', range: 'boarding', sourceId: `capybara-scrap-collection-${shuttleId}`,
-        targetId: targetShipId, bearing: null, contactReference: `${targetShipId} Scrap opportunity`,
-        effect: `${shuttleId === 'macaw' ? 'Macaw' : 'Boa'} collected one Scrap from the attack aftermath`,
-        outcome: { scrapGained: 1 }, serverTime: now }];
-      privateResult = { action: command.action, actorUid: uid, actorRoleId, turn,
-        targetShipId, shuttleId, scrapGained: 1, committedAt: now };
-    }
+            resourcesByTarget[shipId] = { food: stored.food, water: stored.water };
+          });
+          for (const target of damage) {
+            if (selected.includes(target.target) && populations[target.target] !== target.population) {
+              throw new HttpsError('failed-precondition', `${target.target} survivors changed after this attack.`);
+            }
+          }
+          let result: ReturnType<typeof resolveDoctorMedicalAid>;
+          try {
+            result = resolveDoctorMedicalAid({ shipResults: damage, populationBeforeByTarget,
+              resourcesByTarget, selectedShipIds: selected });
+          } catch (cause) {
+            throw new HttpsError('failed-precondition', cause instanceof Error ? cause.message : 'Doctor Medical Aid was rejected.');
+          }
+          for (const shipId of selected) {
+            const newPopulation = result.populationByTarget[shipId];
+            sessionPatch[`shipSurvivors.${shipId}`] = newPopulation;
+            const resources = result.resourcesByTarget[shipId];
+            if (resources) {
+              sessionPatch[`shipResources.${shipId}.food`] = resources.food;
+              sessionPatch[`shipResources.${shipId}.water`] = resources.water;
+            }
+          }
+          publicResults = result.mitigated.map((entry) => ({
+            status: 'committed', range: 'boarding', sourceId: 'doctor-medical-aid',
+            targetId: entry.shipId, bearing: null, contactReference: `${entry.shipId} medical-aid result`,
+            effect: `Doctor Medical Aid prevents ${entry.casualtiesPrevented} population casualty${entry.casualtiesPrevented === 1 ? '' : 'ies'}`,
+            outcome: { casualtiesPrevented: entry.casualtiesPrevented,
+              foodSpent: entry.foodSpent, waterSpent: entry.waterSpent }, serverTime: now,
+          }));
+          privateResult = { action: command.action, actorUid: uid, actorRoleId, turn,
+            selectedShipIds: [...selected], mitigated: result.mitigated, committedAt: now };
+          privateAftermath.doctor = privateResult;
+        } else if (command.action === 'warrior-salvage') {
+          if (privateAftermath.warriorSalvage !== undefined) {
+            throw new HttpsError('failed-precondition', 'Warrior Salvage Drones were already resolved for this attack.');
+          }
+          const activeVesselIds = sessionData.activeVesselIds;
+          const smallShipStates = sessionData.smallShipStates;
+          const smallShip = record(smallShipStates) ? parseSmallShipState(smallShipStates.warrior, 'warrior') : undefined;
+          if (!Array.isArray(activeVesselIds) || activeVesselIds.some((id) => typeof id !== 'string' || !isResourceShipId(id)) ||
+              !isExtraShipAdmitted({ smallShipId: 'warrior', activeVesselIds,
+                smallShipStates: smallShipStates ?? {}, expansion: sessionData.expansion ?? 'base',
+                capybaraEnabled: sessionData.capybaraEnabled }) || !smallShip ||
+              smallShip.hostShipId === null || !activeVesselIds.includes(smallShip.hostShipId) ||
+              smallShip.cycle.turn !== turn || !smallShip.cycle.charges.includes('salvage-drones') ||
+              isSmallShipInMutiny(smallShip)) {
+            throw new HttpsError('failed-precondition', 'Warrior must be admitted, charged for Salvage Drones, and free of mutiny.');
+          }
+          const rangeReceipts = (receipt as unknown as RecordValue).ranges as RecordValue[];
+          if (!Array.isArray(rangeReceipts) || rangeReceipts.some((range) => !record(range) || !record(range.damageByInstance))) {
+            throw new HttpsError('failed-precondition', 'The private range damage receipts are malformed.');
+          }
+          let result: ReturnType<typeof resolveWarriorSalvage>;
+          try {
+            result = resolveWarriorSalvage({
+              ranges: rangeReceipts.map((range) => {
+                const values = range.damageByInstance as RecordValue;
+                if (Object.values(values).some((amount) => !safeCounter(amount))) {
+                  throw new HttpsError('failed-precondition', 'The private range damage receipts are malformed.');
+                }
+                return { damageByInstance: values as unknown as Record<string, number> };
+              }),
+              fleetDamage: damage.map(({ target, amount }) => ({ target, amount })),
+              memberResults: memberResults.filter(record).map((row) => ({
+                sourceId: String(row.sourceId), outcome: record(row.outcome) ? row.outcome : {},
+              })),
+              randomInt: (upperBound) => randomInt(upperBound),
+            });
+          } catch (cause) {
+            throw new HttpsError('failed-precondition', cause instanceof Error ? cause.message : 'Warrior Salvage Drones were rejected.');
+          }
+          const hostResources = sessionData.shipResources;
+          const host = record(hostResources) ? hostResources[smallShip.hostShipId] : undefined;
+          if (!record(host) || !safeCounter(host.materials) || result.materialsGained > Number.MAX_SAFE_INTEGER - host.materials) {
+            throw new HttpsError('failed-precondition', 'The docked host material ledger is unavailable.');
+          }
+          sessionPatch[`shipResources.${smallShip.hostShipId}.materials`] = host.materials + result.materialsGained;
+          publicResults = [{ status: 'committed', range: 'boarding', sourceId: 'warrior-salvage-drones',
+            targetId: smallShip.hostShipId, bearing: null, contactReference: `${smallShip.hostShipId} materials`,
+            effect: 'Warrior salvage recovered materials from the committed attack damage',
+            outcome: { materialsGained: result.materialsGained }, serverTime: now }];
+          privateResult = { action: command.action, actorUid: uid, actorRoleId, turn,
+            hostShipId: smallShip.hostShipId, damageDice: result.damageDice,
+            materialsGained: result.materialsGained, committedAt: now };
+          privateAftermath.warriorSalvage = privateResult;
+        } else {
+          const targetDamage = damage.find((row) => row.target === command.targetShipId);
+          const { shuttleId, targetShipId, actorRoleId: custodyRoleId } = await requireScrapCustody(tx, db, command,
+            actor, sessionData, uid, targetDamage && targetDamage.amount >= 3
+              // A ship destroyed after its attack keeps its pickup for the shuttle retained from it.
+              ? { destroyed: targetDamage.state.destroyed || shipIsDestroyed(sessionData.shipDamage, targetDamage.target) }
+              : undefined);
+          actorRoleId = custodyRoleId;
+          const opportunities = wolfDamageScrapOpportunities(command.attackId,
+            damage.map(({ target, amount, draws }) => ({ target, amount, draws })));
+          if (!opportunities.some((row) => row.shipId === targetShipId)) {
+            throw new HttpsError('failed-precondition', 'That ship has no collectable Scrap opportunity from this attack.');
+          }
+          const claims = record(privateAftermath.scrapClaims) ? { ...privateAftermath.scrapClaims } : {};
+          if (claims[targetShipId] !== undefined) {
+            throw new HttpsError('failed-precondition', 'This attack’s Scrap opportunity has already been collected.');
+          }
+          sessionPatch.shuttleCargo = cargoWithOneMoreScrap(sessionData, shuttleId);
+          const claim = { shuttleId, actorUid: uid, actorRoleId, requestId: command.requestId, scrap: 1, committedAt: now };
+          claims[targetShipId] = claim;
+          privateAftermath.scrapClaims = claims;
+          publicResults = [{ status: 'committed', range: 'boarding', sourceId: `capybara-scrap-collection-${shuttleId}`,
+            targetId: targetShipId, bearing: null, contactReference: `${targetShipId} Scrap opportunity`,
+            effect: `${shuttleId === 'macaw' ? 'Macaw' : 'Boa'} collected one Scrap from the attack aftermath`,
+            outcome: { scrapGained: 1 }, serverTime: now }];
+          privateResult = { action: command.action, actorUid: uid, actorRoleId, turn,
+            targetShipId, shuttleId, scrapGained: 1, committedAt: now };
+        }
 
-    const nextRevision = (attack.get('revision') as number) + 1;
-    const nextPostFinalizationRevision = revisionBinding.postFinalizationRevision + 1;
-    if (!Number.isSafeInteger(nextRevision) || nextRevision < 2 ||
-        !Number.isSafeInteger(nextPostFinalizationRevision)) {
-      throw new HttpsError('failed-precondition', 'The attack result revision is invalid.');
-    }
-    const nextState: RecordValue = {
-      ...stateData,
-      revision: nextRevision,
-      finalizationRevision: revisionBinding.finalizationRevision,
-      postFinalizationRevision: nextPostFinalizationRevision,
-      memberResults: [...memberResults, ...publicResults],
-      aftermath: privateAftermath,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    const publicView = currentView(command.sessionId, nextState, now);
-    const reply = command.action === 'warrior-salvage'
-      ? { status: 'committed', sessionId: command.sessionId, attackId: command.attackId,
-        action: command.action,
-        requestId: command.requestId, materialsGained: privateResult.materialsGained,
-        damageDice: privateResult.damageDice }
-      : { status: 'committed', sessionId: command.sessionId, attackId: command.attackId,
-        requestId: command.requestId, action: command.action,
-        ...(command.action === 'doctor' ? { mitigated: privateResult.mitigated } :
-          { targetShipId: privateResult.targetShipId, shuttleId: privateResult.shuttleId, scrapGained: 1 }) };
+        const nextRevision = (attack.get('revision') as number) + 1;
+        const nextPostFinalizationRevision = revisionBinding.postFinalizationRevision + 1;
+        if (!Number.isSafeInteger(nextRevision) || nextRevision < 2 ||
+            !Number.isSafeInteger(nextPostFinalizationRevision)) {
+          throw new HttpsError('failed-precondition', 'The attack result revision is invalid.');
+        }
+        const nextState: RecordValue = {
+          ...stateData,
+          revision: nextRevision,
+          finalizationRevision: revisionBinding.finalizationRevision,
+          postFinalizationRevision: nextPostFinalizationRevision,
+          memberResults: [...memberResults, ...publicResults],
+          aftermath: privateAftermath,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        const publicView = currentView(command.sessionId, nextState, now);
+        const reply = command.action === 'warrior-salvage'
+          ? { status: 'committed', sessionId: command.sessionId, attackId: command.attackId,
+            action: command.action,
+            requestId: command.requestId, materialsGained: privateResult.materialsGained,
+            damageDice: privateResult.damageDice }
+          : { status: 'committed', sessionId: command.sessionId, attackId: command.attackId,
+            requestId: command.requestId, action: command.action,
+            ...(command.action === 'doctor' ? { mitigated: privateResult.mitigated } :
+              { targetShipId: privateResult.targetShipId, shuttleId: privateResult.shuttleId, scrapGained: 1 }) };
 
-    tx.update(sessionRef, sessionPatch);
-    tx.update(stateRef, nextState);
-    tx.set(audienceRef, publicView);
-    tx.set(receiptRef, { fingerprint, actorRoleId, result: reply, createdAt: FieldValue.serverTimestamp() });
+        tx.update(sessionRef, sessionPatch);
+        tx.update(stateRef, nextState);
+        tx.set(audienceRef, publicView);
+        return { kind: 'commit', reply, writes: [] };
+      },
+    });
+    // A Scrap pickup has no expiry, so its committed receipt stays replayable
+    // for the current holder after its attack stops being the current attack;
+    // any other aftermath replays only for the current resolved attack.
+    if (outcome === 'replayed' && !collectsScrap) requireCurrentResolvedAttack();
     return reply;
   });
 });

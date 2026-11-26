@@ -25,15 +25,19 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
  * An action whose own subject is what a check pattern reads. fleeDestroyedShip
  * resolves the caller's destroyed-ship escape, so reading that escape state is
  * its domain step; its declared row, not the handler, admits the caller.
+ * resolveShipMutiny checks that the outgoing and incoming captains, not the
+ * facilitator calling it, are active and not escaping.
  */
 const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
   fleeDestroyedShip: ['escape check'],
+  resolveShipMutiny: ['active-player check', 'escape check'],
 };
 
 /** Split-out action modules that import the command-receipt module directly (#467). */
 const SPLIT_MODULE_FILES: readonly string[] = [
   'allyRepairCallable.ts', 'warriorRepairDronesCallable.ts', 'gorgoneionRepairDronesCallable.ts',
   'maliadesCallable.ts', 'baseCapybaraCargoTransferCallable.ts', 'shuttleArrivalCallable.ts',
+  'wolfAttackAftermathCallable.ts',
 ];
 
 /**
