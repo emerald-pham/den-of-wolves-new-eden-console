@@ -1826,7 +1826,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Current Blacksmith control holder (no named role checked), fleet group containing ' +
       'the docked host, live Coordination window (airspace lifted, no timer pause, before ' +
       'deadline); expectedCycle and expectedHostShipId also compared.',
@@ -1837,7 +1837,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Refinery 124 Engineer both assigned and on console, holding Chacau control, fleet ' +
       'group containing the docked host, live Coordination window; expectedCycle also compared.',
   },
@@ -1856,7 +1856,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Active Dione Engineer console (activeConsoleRoleId plus bound assignment) holding ' +
       'Philia control, fleet group containing the docked host, live Coordination window; ' +
       'expectedCycle and expectedHostShipId also compared.',
