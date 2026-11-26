@@ -90,6 +90,10 @@ import {
   getPdfFighterAceCombatView,
   grantPdfFighterAcePermission,
   commitPdfFighterAceCombat,
+  applyAegisCommandAndControl,
+  passAegisCommandAndControl,
+  launchPdfEscortWing as launchPdfEscortWingCommand,
+  launchDioneMaliades,
 } from './index';
 import { initialFighterWingCounts } from './fighterWings';
 import { beginPdfEscortWingAttack, initialPdfEscortWingState, launchPdfEscortWing } from './pdfEscortWingState';
@@ -3025,4 +3029,56 @@ it('acknowledges the same committed fatal Ace action without rolling or applying
   await expect(commitPdfFighterAceCombat.run(request(payload, 'ace-current'))).resolves.toEqual({ ...committed, status: 'replayed' });
   expect([...testState.documents]).toEqual(saved);
   expect(entropy.randomInt).toHaveBeenCalledTimes(3);
+});
+
+// #481: an escaping player who is not on the action's console hears the console
+// refusal, as these actions always answered, and never the escape refusal first.
+const escaping = { status: 'pending', shipId: 'aegis', destructionEventId: 'damage-destroyed-aegis', revision: 8 };
+
+it.each([
+  ['launchAegisFighterWing', () => launchAegisFighterWing, { sessionId: 's1', requestId: 'escape-launch', expectedTurn: 1,
+    expectedRevision: 4, expectedWingRevision: 0, wingId: 'fighter-wing-alpha' }, 'The active AEGIS Wing Commander console is required.'],
+  ['commitAegisEnrichedWarheadChoice', () => commitAegisEnrichedWarheadChoice, { sessionId: 's1', requestId: 'escape-enrich',
+    expectedTurn: 1, expectedRevision: 4, choice: 'enrich' }, 'The active AEGIS Executive Officer console is required.'],
+  ['applyAegisCommandAndControl', () => applyAegisCommandAndControl, { sessionId: 's1', requestId: 'escape-cnc',
+    expectedTurn: 1, expectedRevision: 4, rosterIndex: 0 }, 'The active AEGIS Executive Officer console is required.'],
+  ['passAegisCommandAndControl', () => passAegisCommandAndControl, { sessionId: 's1', requestId: 'escape-cnc-pass',
+    expectedTurn: 1, expectedRevision: 4 }, 'The active AEGIS Executive Officer console is required.'],
+  ['launchPdfEscortWing', () => launchPdfEscortWingCommand, { sessionId: 's1', requestId: 'escape-pdf', expectedTurn: 1,
+    expectedRevision: 4, expectedWingRevision: 0 }, 'The active P.D.F. Colonel console is required.'],
+  ['launchDioneMaliades', () => launchDioneMaliades, { sessionId: 's1', requestId: 'escape-maliades', expectedTurn: 1,
+    expectedRevision: 4 }, 'The active Dione Engineer console is required.'],
+] as const)('%s refuses an escaping caller off its console with the console refusal', async (_name, handler, data, message) => {
+  put('sessions/s1/players/escaper', { uid: 'escaper', role: 'player', connected: true, assignedRoleId: 'quartermaster',
+    activeConsoleRoleId: null, fleetGroupId: 'fleet-1', escapeState: escaping });
+  const saved = structuredClone([...testState.documents]);
+  await expect(handler().run(request(data, 'escaper'))).rejects.toMatchObject({ code: 'permission-denied', message });
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('refuses an escaping source officer off the console with the console refusal before granting Ace permission', async () => {
+  const f = admitCurrentAce();
+  put('sessions/s1/players/escaper', { uid: 'escaper', role: 'player', connected: true, assignedRoleId: 'quartermaster',
+    activeConsoleRoleId: null, fleetGroupId: 'fleet-1', escapeState: escaping });
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), 'escaper'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'The active P.D.F. Colonel console is required.',
+  });
+});
+
+it('refuses an escaping Ace with the unique-Ace refusal, and still reads back an action committed before escaping', async () => {
+  const f = admitCurrentAce();
+  await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
+  const ace = testState.documents.get('sessions/s1/players/ace-current')!;
+  const payload = f.actionPayload();
+  put('sessions/s1/players/ace-current', { ...ace, escapeState: escaping });
+  await expect(commitPdfFighterAceCombat.run(request(payload, 'ace-current'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Only the unique current P.D.F. Fighter Ace may take this action.',
+  });
+
+  put('sessions/s1/players/ace-current', ace);
+  const committed = await commitPdfFighterAceCombat.run(request(payload, 'ace-current'));
+  const current = testState.documents.get('sessions/s1/players/ace-current')!;
+  put('sessions/s1/players/ace-current', { ...current, escapeState: escaping });
+  await expect(commitPdfFighterAceCombat.run(request(payload, 'ace-current')))
+    .resolves.toEqual({ ...committed, status: 'replayed' });
 });
