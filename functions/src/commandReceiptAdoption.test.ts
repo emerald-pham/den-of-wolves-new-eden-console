@@ -20,10 +20,15 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
   ['GM-instance check', /\bisLiveGmInstance\(/],
 ];
 
-/** Each exported callable in the main callables file that runs the command-receipt module. */
+/**
+ * Each exported callable in the main callables file that runs the
+ * command-receipt module. A block ends at the callable's closing line, so
+ * helpers declared after it are not read as part of it.
+ */
 function moduleCallables(): ReadonlyArray<readonly [string, string]> {
   const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
   return source.split(/\n(?=export const )/)
+    .map((block) => block.split(/\n\}\);\n/)[0]!)
     .filter((block) => /\brunCommandReceipt\(/.test(block))
     .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const);
 }
