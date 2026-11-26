@@ -202,6 +202,20 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Gorgoneion mission support': ['applyGorgoneionMissionSupport'],
 };
 
+/**
+ * #483: actions whose domain step returns its writes for the command-receipt
+ * module to apply with the receipt and audit, instead of writing to the
+ * transaction itself. The list may only grow.
+ */
+const STEP_WRITES_THROUGH_MODULE: readonly string[] = [
+  'setPressEnabled', 'relayPdfColonelNews', 'publishAdmiralDirectiveCommand', 'publishWolfCommanderAddress',
+  'attestVipHostVisit',
+  'configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection',
+  'addShipDamage', 'applyShipCounterSteps', 'scavengeDestroyedShipStores',
+];
+
+const DIRECT_TRANSACTION_WRITE = /\btx\.(set|update|delete)\(/;
+
 describe('command-receipt module adoption', () => {
   it('finds the actions that run through the command-receipt module', () => {
     // Guards the scan itself: an empty list would make the next test vacuous.
@@ -245,6 +259,16 @@ describe('command-receipt module adoption', () => {
       /\brunCommandReceipt\(/.test(callableBlock(name) ?? '') ||
       (file !== undefined && /\brunCommandReceipt\(/.test(readFileSync(join(__dirname, file), 'utf8'))));
     expect(runsModule.map(([name]) => name)).toEqual([]);
+  });
+
+  it('returns the step writes of each listed action to the module, never writing the transaction directly', () => {
+    const offenders = STEP_WRITES_THROUGH_MODULE.flatMap((name) => {
+      const block = callableBlock(name);
+      if (!block) return [`${name}: not exported`];
+      if (!/\brunCommandReceipt\s*[<(]/.test(block)) return [`${name}: does not run the module`];
+      return DIRECT_TRANSACTION_WRITE.test(block) ? [`${name}: writes the transaction directly`] : [];
+    });
+    expect(offenders).toEqual([]);
   });
 
   it.each(Object.entries(SHIP_FAMILIES))('runs every %s action through the command-receipt module', (_family, actions) => {
