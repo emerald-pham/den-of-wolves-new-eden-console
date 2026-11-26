@@ -41556,18 +41556,14 @@ export const requestScout = onCall<{
   const actorRef = db.doc(`sessions/${sessionId}/players/${uid}`);
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const requestRef = scoutRequestRef(sessionId, requestId);
-  const markerRef = commandReceiptRef(sessionId, requestId);
   const navigationRef = navigationStateRef(sessionId);
 
   return db.runTransaction(async tx => {
-    const [session, actor, marker, priorRequest, navigation] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(markerRef), tx.get(requestRef), tx.get(navigationRef),
+    const [session, actor, priorRequest, navigation] = await Promise.all([
+      tx.get(sessionRef), tx.get(actorRef), tx.get(requestRef), tx.get(navigationRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'Only a connected player may request scouting.');
-    }
-    requirePlayerShipActionAuthority(actor);
+    // Session gates refused a retry too, so they stay before the receipt.
     if (session.get('phase') !== 'active') {
       throw commandError('failed-precondition', 'Scouting requests require active gameplay.', 'invalid-phase');
     }
@@ -41581,7 +41577,7 @@ export const requestScout = onCall<{
     const { activeRoleIds, activeVesselIds } = strictScoutRosters(session);
     const cadenceRef = scoutCadenceRef(sessionId, cycle as number, entitlementId);
     const cadenceSnapshot = await tx.get(cadenceRef);
-    let cadence;
+    let cadence: ReturnType<typeof parseScoutCadence>;
     try {
       cadence = parseScoutCadence(
         cadenceSnapshot.exists ? cadenceSnapshot.data() : undefined,
@@ -41590,101 +41586,121 @@ export const requestScout = onCall<{
     } catch {
       throw commandError('failed-precondition', 'The current scout cadence is unavailable or malformed.', 'malformed-input');
     }
-    let entitlement: ScoutEntitlement;
+    // Holding the printed scout entitlement is this action's console.
+    let entitlement: ScoutEntitlement | undefined;
     try {
       entitlement = requireScoutEntitlement({
-        requestedEntitlementId: entitlementId,
-        playerRole: actor.get('role'),
-        connected: actor.get('connected'),
-        assignedRoleId: actor.get('assignedRoleId'),
-        seatId: actor.get('seatId'),
-        replacementRoleId: actor.get('replacementRoleId'),
-        activeRoleIds,
-        activeVesselIds,
+        requestedEntitlementId: entitlementId, ...scoutActorFields(actor), activeRoleIds, activeVesselIds,
       });
     } catch {
-      throw new HttpsError('permission-denied', 'The current player does not hold that printed scout entitlement.');
+      entitlement = undefined;
     }
-    await rejectForeignLegacyM1Command(tx, sessionId, requestId, 'scout request', []);
     const fingerprint: CommandFingerprint = {
       action: 'request-scout', sessionId, requestId, actorUid: uid,
       instanceId: null, expectedRevision: null,
       payload: { entitlementId, targetCoordinate, cycle: cycle as number },
     };
-    const replay = replayBoundCommand(
-      marker, fingerprint, isScoutRequestReply, 'scout request',
-    );
-    if (replay) {
-      if (replay.sessionId !== sessionId || replay.requestId !== requestId ||
-          replay.cycle !== cycle || replay.entitlementId !== entitlement.id ||
-          replay.source !== entitlement.source || replay.ownerRoleId !== entitlement.ownerRoleId ||
-          replay.anchorShipId !== entitlement.anchorShipId || replay.targetCoordinate !== targetCoordinate ||
-          !cadence.scans.some(({ requestId: id, actorUid, scan }) =>
-            id === requestId && actorUid === uid && isCurrentScoutRequestRecord(priorRequest, replay, uid, scan))) {
-        throw commandError('failed-precondition', 'The stored scout request is incomplete or stale.', 'conflict');
-      }
-      return { ...replay, status: 'replayed' as const };
-    }
-    // A committed, still-entitled receipt remains replayable after station
-    // authority is lost. New craft requests, however, require the owner to
-    // have the matching station selected in the authoritative player record.
-    if (entitlement.source === 'craft' && actor.get('activeConsoleRoleId') !== entitlement.ownerRoleId) {
-      throw commandError(
-        'permission-denied',
-        'That station is no longer available. Return to station select and reselect your role.',
-        'station-selection-required',
-      );
-    }
-    if (priorRequest.exists) {
-      throw commandError('failed-precondition', 'The scout request has no matching command receipt.', 'conflict');
-    }
-    const rawCoordinates = navigation.exists ? navigation.get('shipGalacticCoordinates') : undefined;
-    if (!isRecord(rawCoordinates) || Object.keys(rawCoordinates).length !== activeVesselIds.length ||
-        activeVesselIds.some((shipId) =>
-          typeof rawCoordinates[shipId] !== 'string' || !STAR_CHART_COORDINATES.includes(rawCoordinates[shipId] as string)) ||
-        Object.keys(rawCoordinates).some((shipId) => !activeVesselIds.includes(shipId))) {
-      throw commandError('failed-precondition', 'Current ship positions are unavailable for scouting.', 'malformed-input');
-    }
-    const receivingShipId = scoutReceivingShipId(session, entitlementId, activeRoleIds, activeVesselIds);
-    requireUsableShip(session, entitlement.anchorShipId);
-    if (receivingShipId !== entitlement.anchorShipId) requireUsableShip(session, receivingShipId);
-    let scan: AuthorizedScoutScan;
-    try {
-      scan = authorizeCurrentScoutScan({
-        entitlementId, cycle: cycle as number, targetCoordinate,
-        playerRole: actor.get('role'), connected: actor.get('connected'),
-        assignedRoleId: actor.get('assignedRoleId'), seatId: actor.get('seatId'),
-        replacementRoleId: actor.get('replacementRoleId'), activeRoleIds, activeVesselIds,
-        shipGalacticCoordinates: rawCoordinates, cadence,
-        maintenanceCycles: session.get('maintenanceCycles'),
-        shuttleFuelled: session.get('shuttleFuelled'),
-      });
-    } catch {
-      throw commandError('failed-precondition', 'The selected scout is out of range or has no current-cycle capacity.', 'conflict');
-    }
-    const reply: ScoutRequestReply = {
-      status: 'requested', resolution: 'pending', requestId, sessionId,
-      cycle: cycle as number, entitlementId: entitlement.id, source: entitlement.source,
-      ownerRoleId: entitlement.ownerRoleId, anchorShipId: entitlement.anchorShipId,
-      receivingShipId,
-      targetCoordinate,
-    };
-    tx.create(requestRef, {
-      type: 'scout-request', ...reply, actorUid: uid, scan,
+    const connected = 'Only a connected player may request scouting.';
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'requestScout',
+        actor: { uid, player: actor, consoleHolderUid: entitlement ? uid : undefined, now: new Date() },
+        authorize: () => requirePlayerReplacementSettled(actor),
+        denialWording: {
+          'missing-player': connected, 'kicked': connected, 'disconnected': connected,
+          'stale-presence': connected, 'not-player-role': connected,
+          'not-console-holder': 'The current player does not hold that printed scout entitlement.',
+        },
+        // A committed, still-entitled receipt remains replayable after station
+        // authority is lost. New craft requests, however, require the owner to
+        // have the matching station selected in the authoritative player record.
+        preconditions: () => {
+          if (entitlement!.source === 'craft' && actor.get('activeConsoleRoleId') !== entitlement!.ownerRoleId) {
+            throw commandError(
+              'permission-denied',
+              'That station is no longer available. Return to station select and reselect your role.',
+              'station-selection-required',
+            );
+          }
+          if (priorRequest.exists) {
+            throw commandError('failed-precondition', 'The scout request has no matching command receipt.', 'conflict');
+          }
+        },
+      },
+      fingerprint,
+      label: 'scout request',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: isScoutRequestReply,
+      legacyRequestIds: { allowedPaths: [] },
+      receiptWrite: 'create',
+      step: (): CommandStepResult<ScoutRequestReply> => {
+        const held = entitlement!;
+        const rawCoordinates = navigation.exists ? navigation.get('shipGalacticCoordinates') : undefined;
+        if (!isRecord(rawCoordinates) || Object.keys(rawCoordinates).length !== activeVesselIds.length ||
+            activeVesselIds.some((shipId) =>
+              typeof rawCoordinates[shipId] !== 'string' || !STAR_CHART_COORDINATES.includes(rawCoordinates[shipId] as string)) ||
+            Object.keys(rawCoordinates).some((shipId) => !activeVesselIds.includes(shipId))) {
+          throw commandError('failed-precondition', 'Current ship positions are unavailable for scouting.', 'malformed-input');
+        }
+        const receivingShipId = scoutReceivingShipId(session, entitlementId, activeRoleIds, activeVesselIds);
+        requireUsableShip(session, held.anchorShipId);
+        if (receivingShipId !== held.anchorShipId) requireUsableShip(session, receivingShipId);
+        let scan: AuthorizedScoutScan;
+        try {
+          scan = authorizeCurrentScoutScan({
+            entitlementId, cycle: cycle as number, targetCoordinate, ...scoutActorFields(actor),
+            activeRoleIds, activeVesselIds,
+            shipGalacticCoordinates: rawCoordinates, cadence,
+            maintenanceCycles: session.get('maintenanceCycles'),
+            shuttleFuelled: session.get('shuttleFuelled'),
+          });
+        } catch {
+          throw commandError('failed-precondition', 'The selected scout is out of range or has no current-cycle capacity.', 'conflict');
+        }
+        const committed: ScoutRequestReply = {
+          status: 'requested', resolution: 'pending', requestId, sessionId,
+          cycle: cycle as number, entitlementId: held.id, source: held.source,
+          ownerRoleId: held.ownerRoleId, anchorShipId: held.anchorShipId,
+          receivingShipId,
+          targetCoordinate,
+        };
+        tx.create(requestRef, {
+          type: 'scout-request', ...committed, actorUid: uid, scan,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        const nextCadence = {
+          ...cadence,
+          scans: [...cadence.scans, { requestId, actorUid: uid, scan }],
+        };
+        if (cadenceSnapshot.exists) tx.set(cadenceRef, nextCadence);
+        else tx.create(cadenceRef, nextCadence);
+        return { kind: 'commit', reply: committed, writes: [] };
+      },
     });
-    const nextCadence = {
-      ...cadence,
-      scans: [...cadence.scans, { requestId, actorUid: uid, scan }],
-    };
-    if (cadenceSnapshot.exists) tx.set(cadenceRef, nextCadence);
-    else tx.create(cadenceRef, nextCadence);
-    tx.create(markerRef, {
-      fingerprint, result: reply, createdAt: FieldValue.serverTimestamp(),
-    });
-    return reply;
+    if (outcome !== 'replayed') return reply;
+    const held = entitlement!;
+    if (reply.sessionId !== sessionId || reply.requestId !== requestId ||
+        reply.cycle !== cycle || reply.entitlementId !== held.id ||
+        reply.source !== held.source || reply.ownerRoleId !== held.ownerRoleId ||
+        reply.anchorShipId !== held.anchorShipId || reply.targetCoordinate !== targetCoordinate ||
+        !cadence.scans.some(({ requestId: id, actorUid, scan }) =>
+          id === requestId && actorUid === uid && isCurrentScoutRequestRecord(priorRequest, reply, uid, scan))) {
+      throw commandError('failed-precondition', 'The stored scout request is incomplete or stale.', 'conflict');
+    }
+    return { ...reply, status: 'replayed' as const };
   });
 });
+
+/** The player-record fields the scout entitlement and scan rules read. */
+function scoutActorFields(actor: DocumentSnapshot) {
+  return {
+    playerRole: actor.get('role'),
+    connected: actor.get('connected'),
+    assignedRoleId: actor.get('assignedRoleId'),
+    seatId: actor.get('seatId'),
+    replacementRoleId: actor.get('replacementRoleId'),
+  };
+}
 
 function hummingbirdHarvestRequestRef(sessionId: string, requestId: string): DocumentReference {
   return db.doc(`sessions/${sessionId}/hummingbirdHarvestRequests/${requestId}`);

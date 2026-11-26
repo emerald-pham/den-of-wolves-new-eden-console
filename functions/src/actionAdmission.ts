@@ -1808,6 +1808,7 @@ export const ACTION_ADMISSION = {
       '(requireScoutEntitlement); craft entitlements also need activeConsoleRoleId equal to the ' +
       'craft owner role; anchor and receiving ships not in mutiny; Scouting action phase; no GM ' +
       'path.',
+    handlerAuthorization: 'Before the receipt: a pending replacement is refused.',
   },
   requestShuttleDeparture: {
     // The shuttle holder is checked by the domain step of a new command, with
