@@ -76,7 +76,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 
 // Updated only alongside a reviewed workflow/scope/command contract change,
 // with `npm run ci:fingerprint -- --write`.
-const SUPPORTED_CI_FINGERPRINT = 'd78fb5c202cbc53c1d4d442b6248c4202ca7778940cbe296fcc8de454b929e62';
+const SUPPORTED_CI_FINGERPRINT = '4dabd15998e10f141ba080dce152ffd6b0cd65fab09f6ace079d8bb68c69c891';
 
 function fail(message) {
   throw new Error(message);
