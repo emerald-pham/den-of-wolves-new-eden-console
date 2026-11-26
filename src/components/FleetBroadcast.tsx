@@ -48,7 +48,7 @@ function standingAirspaceFallback(
   const isStandingState = message.source === 'automatic' &&
     message.passCount === 1 &&
     (/^airspace:[1-9]\d*:(?:restricted|lifted)$/.test(message.sourceId ?? '') ||
-      /^wolf-attack:[1-9]\d*$/.test(message.sourceId ?? ''));
+      /^wolf-attack(?:-airspace-reopened)?:[1-9]\d*$/.test(message.sourceId ?? ''));
   if (!isStandingState) return undefined;
   const { passes: _finitePasses, ...standing } = displayFleetTickerMessage(message);
   void _finitePasses;
