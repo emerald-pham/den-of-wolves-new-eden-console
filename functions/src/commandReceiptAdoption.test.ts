@@ -76,6 +76,7 @@ const SPLIT_MODULE_FILES: readonly string[] = [
   'allyRepairCallable.ts', 'warriorRepairDronesCallable.ts', 'gorgoneionRepairDronesCallable.ts',
   'maliadesCallable.ts', 'baseCapybaraCargoTransferCallable.ts', 'shuttleArrivalCallable.ts',
   'wolfAttackAftermathCallable.ts', 'boaMissionReclamationCallable.ts', 'gorgoneionMissionSupportCallable.ts',
+  'endeavourResearchWriter.ts', 'endeavourScienceDeviceWriter.ts', 'endeavourEcmDeviceWriter.ts',
 ];
 
 /**
@@ -200,6 +201,9 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'ship confetti': ['popShipConfetti'],
   'scout taxi courier': ['sendScoutTaxiCourier'],
   'Gorgoneion mission support': ['applyGorgoneionMissionSupport'],
+  'Endeavour research and science devices': [
+    'advanceEndeavourResearchTrack', 'buildEndeavourScienceDevice', 'activateEndeavourEcmDevice',
+  ],
 };
 
 /**
