@@ -6446,12 +6446,10 @@ export const setFacilitatorResponsibility = onCall<{
   const uid = requireUid(request.auth);
   const responsibility = requireFacilitatorResponsibilityRequest(request.data ?? {});
   const sessionRef = db.doc(`sessions/${responsibility.sessionId}`);
-  const instanceRef = db.doc(`sessions/${responsibility.sessionId}/gmInstances/${responsibility.instanceId}`);
   const instancesRef = db.collection(`sessions/${responsibility.sessionId}/gmInstances`);
   const requestRef = db.doc(
     `sessions/${responsibility.sessionId}/gmResponsibilityRequests/${responsibility.requestId}`,
   );
-  const markerRef = commandReceiptRef(responsibility.sessionId, responsibility.requestId);
   const eventRef = db.doc(
     `sessions/${responsibility.sessionId}/events/gm-responsibility-${responsibility.requestId}`,
   );
@@ -6479,153 +6477,156 @@ export const setFacilitatorResponsibility = onCall<{
       targetInstanceId: responsibility.targetInstanceId ?? null,
       expectedSetupRevision: responsibility.expectedSetupRevision,
     } as const;
-    const [authority, prior, marker, legacyEvent] = await Promise.all([
-      requireFacilitatorInstance(tx, responsibility.sessionId, uid, responsibility.instanceId),
-      tx.get(requestRef),
-      tx.get(markerRef),
-      tx.get(eventRef),
+    const [authority, instances, players] = await Promise.all([
+      readFacilitatorActor(tx, responsibility.sessionId, uid, responsibility.instanceId),
+      tx.get(instancesRef),
+      tx.get(db.collection(`sessions/${responsibility.sessionId}/players`)),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, responsibility.sessionId, responsibility.requestId, 'responsibility',
-      [requestRef.path, eventRef.path],
-    );
-    if (hasCompatibleCommandMarker(marker, markerFingerprint, 'responsibility') && !prior.exists) {
-      throw commandError('failed-precondition', 'This responsibility request has a marker without a replayable receipt.', 'conflict');
-    }
-    if (!prior.exists && legacyEvent.exists) rejectLegacyEventReplay('responsibility');
-    if (prior.exists) {
-      const stored = prior.get('fingerprint');
-      const same = typeof stored === 'object' && stored !== null &&
-        Object.entries(fingerprint).every(([key, value]) =>
-          (stored as Record<string, unknown>)[key] === value);
-      if (!same) {
-        throw commandError('failed-precondition', 'This request id was already used for a different responsibility command.', 'conflict');
-      }
-      const reply = prior.get('reply');
-      if (typeof reply !== 'object' || reply === null) {
-        throw commandError('failed-precondition', 'This responsibility request has no replayable result.', 'conflict');
-      }
-      if (reply.status === 'stale') return reply;
-      return { ...(reply as Record<string, unknown>), status: 'replayed' };
-    }
-
-    const [instance, instances, players] = await Promise.all([
-      tx.get(instanceRef), tx.get(instancesRef), tx.get(db.collection(`sessions/${responsibility.sessionId}/players`)),
-    ]);
-    requireCastingWindow(authority.session);
-    if (!instance.exists) throw new HttpsError('not-found', 'No such facilitator instance.');
-    const liveInstances = liveGmInstanceDocs(instances.docs, players.docs);
-    if (setupRevision(authority.session) !== responsibility.expectedSetupRevision) {
-      const reply = {
-        status: 'stale' as const,
-        requestId: responsibility.requestId,
-        entity: 'facilitator' as const,
-        expectedRevision: responsibility.expectedSetupRevision,
-        currentRevision: setupRevision(authority.session),
-      };
-      tx.set(requestRef, {
-        ...fingerprint,
-        requestId: responsibility.requestId,
-        expectedSetupRevision: responsibility.expectedSetupRevision,
-        fingerprint, reply,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
-      return reply;
-    }
-
-    const targetInstanceId = responsibility.targetInstanceId ?? responsibility.instanceId;
-    if (
-      liveInstances.length > 1 &&
-      (responsibility.mode === 'share' || responsibility.mode === 'handoff') &&
-      responsibility.targetInstanceId === undefined
-    ) {
-      throw new HttpsError('invalid-argument', 'targetInstanceId is required when multiple facilitator instances are active.');
-    }
-    const targetRecord = instances.docs.find((candidate) => candidate.id === targetInstanceId);
-    if (!targetRecord) throw new HttpsError('not-found', 'No such target facilitator instance.');
-    const target = liveInstances.find((candidate) => candidate.id === targetInstanceId);
-    if (!target) {
-      throw commandError('failed-precondition', 'The target facilitator instance is no longer active.', 'conflict');
-    }
-    const onlyInstance = liveInstances.length === 1;
-    if (onlyInstance && responsibility.mode === 'drop') {
-      throw commandError('failed-precondition', 'The sole active facilitator must carry both printed responsibilities.', 'conflict');
-    }
-
-    const nextByInstance = new Map<string, FacilitatorResponsibility[]>(
-      liveInstances.map((candidate) => [candidate.id, normalizedResponsibilities(candidate)]),
-    );
-    const current = nextByInstance.get(instance.id) ?? [];
-    if (onlyInstance) {
-      nextByInstance.set(instance.id, ['main', 'assistant']);
-    } else if (responsibility.mode === 'drop') {
-      nextByInstance.set(
-        instance.id,
-        current.filter((lane) => lane !== responsibility.responsibility),
-      );
-    } else if (responsibility.mode === 'share') {
-      const targetResponsibilities = nextByInstance.get(target.id) ?? [];
-      nextByInstance.set(target.id, [...new Set([...targetResponsibilities, responsibility.responsibility])]);
-    } else {
-      for (const [candidateId, lanes] of nextByInstance) {
-        nextByInstance.set(candidateId, lanes.filter((lane) => lane !== responsibility.responsibility));
-      }
-      nextByInstance.set(target.id, [
-        ...new Set([...(nextByInstance.get(target.id) ?? []), responsibility.responsibility]),
-      ]);
-    }
-
-    for (const candidate of liveInstances) {
-      const responsibilities = nextByInstance.get(candidate.id) ?? [];
-      const legacyResponsibility = responsibilities[0] ?? null;
-      tx.update(candidate.ref, {
-        responsibilities,
-        // Keep the singular field for legacy clients; the array is authoritative.
-        responsibility: legacyResponsibility,
-      });
-    }
-
-    const nextRevision = responsibility.expectedSetupRevision + 1;
-    const nextInstances = liveInstances.map((candidate) => ({
-      ...candidate,
-      get: (field: string) => field === 'responsibilities'
-        ? nextByInstance.get(candidate.id) ?? []
-        : field === 'responsibility'
-          ? (nextByInstance.get(candidate.id)?.[0] ?? null)
-          : candidate.get(field),
-    } as DocumentSnapshot));
-    const reply = {
-      status: 'committed' as const,
-      requestId: responsibility.requestId,
-      setupRevision: nextRevision,
-      responsibilities: nextByInstance.get(instance.id) ?? [],
-      coverage: responsibilityCoverage(nextInstances),
-    };
-    tx.update(sessionRef, {
-      setupRevision: nextRevision,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'gm-responsibility',
-      payload: {
-        action: 'set-facilitator-responsibility',
-        actorUid: uid,
-        requestId: responsibility.requestId,
-        expectedSetupRevision: responsibility.expectedSetupRevision,
-        revision: nextRevision,
+    const instance = authority.instance;
+    type ResponsibilityReply = Record<string, unknown>;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setFacilitatorResponsibility',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: FACILITATOR_INSTANCE_WORDING,
+        preconditions: () => {
+          requireCastingWindow(authority.session);
+          if (!instance.exists) throw new HttpsError('not-found', 'No such facilitator instance.');
+        },
+        revision: {
+          current: setupRevision(authority.session),
+          stale: () => ({
+            status: 'stale' as const,
+            requestId: responsibility.requestId,
+            entity: 'facilitator' as const,
+            expectedRevision: responsibility.expectedSetupRevision,
+            currentRevision: setupRevision(authority.session),
+          }),
+        },
       },
+      fingerprint: markerFingerprint,
+      label: 'responsibility',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(requestRef, {
-      ...fingerprint,
-      requestId: responsibility.requestId,
-      expectedSetupRevision: responsibility.expectedSetupRevision,
-      fingerprint,
-      reply,
-      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ResponsibilityReply => typeof value === 'object' && value !== null,
+      legacyRequestIds: { allowedPaths: [] },
+      unboundRecords: [eventRef.path],
+      legacyReceipt: {
+        path: requestRef.path,
+        replay: (prior) => {
+          const stored = prior.get('fingerprint');
+          const same = typeof stored === 'object' && stored !== null &&
+            Object.entries(fingerprint).every(([key, value]) =>
+              (stored as Record<string, unknown>)[key] === value);
+          if (!same) {
+            throw commandError('failed-precondition', 'This request id was already used for a different responsibility command.', 'conflict');
+          }
+          const storedReply = prior.get('reply');
+          if (typeof storedReply !== 'object' || storedReply === null) {
+            throw commandError('failed-precondition', 'This responsibility request has no replayable result.', 'conflict');
+          }
+          if ((storedReply as ResponsibilityReply).status === 'stale') return storedReply as ResponsibilityReply;
+          return { ...(storedReply as ResponsibilityReply), status: 'replayed' };
+        },
+        record: (stored) => ({
+          ...fingerprint,
+          requestId: responsibility.requestId,
+          expectedSetupRevision: responsibility.expectedSetupRevision,
+          fingerprint,
+          reply: stored,
+          createdAt: FieldValue.serverTimestamp(),
+        }),
+      },
+      step: (): CommandStepResult<ResponsibilityReply> => {
+        const liveInstances = liveGmInstanceDocs(instances.docs, players.docs);
+        const targetInstanceId = responsibility.targetInstanceId ?? responsibility.instanceId;
+        if (
+          liveInstances.length > 1 &&
+          (responsibility.mode === 'share' || responsibility.mode === 'handoff') &&
+          responsibility.targetInstanceId === undefined
+        ) {
+          throw new HttpsError('invalid-argument', 'targetInstanceId is required when multiple facilitator instances are active.');
+        }
+        const targetRecord = instances.docs.find((candidate) => candidate.id === targetInstanceId);
+        if (!targetRecord) throw new HttpsError('not-found', 'No such target facilitator instance.');
+        const target = liveInstances.find((candidate) => candidate.id === targetInstanceId);
+        if (!target) {
+          throw commandError('failed-precondition', 'The target facilitator instance is no longer active.', 'conflict');
+        }
+        const onlyInstance = liveInstances.length === 1;
+        if (onlyInstance && responsibility.mode === 'drop') {
+          throw commandError('failed-precondition', 'The sole active facilitator must carry both printed responsibilities.', 'conflict');
+        }
+
+        const nextByInstance = new Map<string, FacilitatorResponsibility[]>(
+          liveInstances.map((candidate) => [candidate.id, normalizedResponsibilities(candidate)]),
+        );
+        const current = nextByInstance.get(instance.id) ?? [];
+        if (onlyInstance) {
+          nextByInstance.set(instance.id, ['main', 'assistant']);
+        } else if (responsibility.mode === 'drop') {
+          nextByInstance.set(
+            instance.id,
+            current.filter((lane) => lane !== responsibility.responsibility),
+          );
+        } else if (responsibility.mode === 'share') {
+          const targetResponsibilities = nextByInstance.get(target.id) ?? [];
+          nextByInstance.set(target.id, [...new Set([...targetResponsibilities, responsibility.responsibility])]);
+        } else {
+          for (const [candidateId, lanes] of nextByInstance) {
+            nextByInstance.set(candidateId, lanes.filter((lane) => lane !== responsibility.responsibility));
+          }
+          nextByInstance.set(target.id, [
+            ...new Set([...(nextByInstance.get(target.id) ?? []), responsibility.responsibility]),
+          ]);
+        }
+
+        const writes: CommandWrite[] = liveInstances.map((candidate) => {
+          const responsibilities = nextByInstance.get(candidate.id) ?? [];
+          return {
+            kind: 'update', reference: candidate.ref, fields: {
+              responsibilities,
+              // Keep the singular field for legacy clients; the array is authoritative.
+              responsibility: responsibilities[0] ?? null,
+            },
+          };
+        });
+
+        const nextRevision = responsibility.expectedSetupRevision + 1;
+        const nextInstances = liveInstances.map((candidate) => ({
+          ...candidate,
+          get: (field: string) => field === 'responsibilities'
+            ? nextByInstance.get(candidate.id) ?? []
+            : field === 'responsibility'
+              ? (nextByInstance.get(candidate.id)?.[0] ?? null)
+              : candidate.get(field),
+        } as DocumentSnapshot));
+        const committed = {
+          status: 'committed' as const,
+          requestId: responsibility.requestId,
+          setupRevision: nextRevision,
+          responsibilities: nextByInstance.get(instance.id) ?? [],
+          coverage: responsibilityCoverage(nextInstances),
+        };
+        writes.push(
+          { kind: 'update', reference: sessionRef, fields: {
+            setupRevision: nextRevision,
+            updatedAt: FieldValue.serverTimestamp(),
+          } },
+          { kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+            type: 'gm-responsibility',
+            payload: {
+              action: 'set-facilitator-responsibility',
+              actorUid: uid,
+              requestId: responsibility.requestId,
+              expectedSetupRevision: responsibility.expectedSetupRevision,
+              revision: nextRevision,
+            },
+            createdAt: FieldValue.serverTimestamp(),
+          }) },
+        );
+        return { kind: 'commit', reply: committed, writes };
+      },
     });
-    tx.set(markerRef, { fingerprint: markerFingerprint, result: reply, createdAt: FieldValue.serverTimestamp() });
     return reply;
   });
 });
