@@ -288,6 +288,8 @@ type Advance = Readonly<{
   unseen?: string;
   /** #482: replay before the transaction with plain reads only. */
   preflight?: boolean;
+  /** #483: the preflight also checks a new command, as the transaction would before its step. */
+  checkNew?: boolean;
   /** #482: the action keeps no receipt for its commit. */
   unreceiptedCommit?: boolean;
   /** #483: further revision fields the action declares, each compared with its current value. */
@@ -329,7 +331,8 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         // A preflight gets a reader that cannot write.
         const run = options.preflight
           ? (input: Parameters<typeof replayCommandReceipt<CounterReply>>[2]) =>
-            replayCommandReceipt({ get: (reference) => tx.get(reference) }, h.db, input)
+            replayCommandReceipt({ get: (reference) => tx.get(reference) }, h.db,
+              options.checkNew ? { ...input, checkNew: true } : input)
           : (input: Parameters<typeof runCommandReceipt<CounterReply>>[2]) => runCommandReceipt(tx, h.db, input);
         return run({
         fingerprint: command,
@@ -556,6 +559,42 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await expect(advance({ legacyReceipt: true, preflight: true })).resolves.toEqual({
         outcome: 'replayed', reply: { ...committed, phase: 'legacy' },
       });
+    });
+
+    // #483: an action that draws entropy between its preflight and its transaction
+    // refuses a new command before the draw, as its transaction would.
+    it('a preflight that checks a new command refuses it on its preconditions or a refusing stale revision', async () => {
+      const closed = () => { throw new Error('The counter window is closed.'); };
+      await expect(advance({ preflight: true, checkNew: true, preconditions: closed }))
+        .rejects.toThrow('The counter window is closed.');
+      await expect(advance({ preflight: true, checkNew: true, expectedRevision: 4, refuseStale: true }))
+        .rejects.toThrow('The counter changed; refresh first.');
+      const { field, ...picked } = actionWithSecondRevisionField();
+      await expect(advance({
+        ...picked, preflight: true, checkNew: true, refuseStale: true,
+        moreRevisions: { [field]: { expected: 2, current: 3 } },
+      })).rejects.toThrow('The counter changed; refresh first.');
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    it('a preflight that checks a new command refuses a holding action while an attack blocks movement', async () => {
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+
+      await expect(advance({ ...actionWith('holds', 'required'), preflight: true, checkNew: true }))
+        .rejects.toMatchObject(HOLD_DENIAL);
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a preflight that checks a new command leaves one that passes, or a stale reply to store, to the transaction', async () => {
+      await expect(advance({ preflight: true, checkNew: true })).resolves.toBeUndefined();
+      await expect(advance({ preflight: true, checkNew: true, expectedRevision: 4 })).resolves.toBeUndefined();
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+
+      await advance();
+      await expect(advance({ preflight: true, checkNew: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
     });
 
     it('a commit the action keeps no receipt for writes only its domain change, so a retry runs again', async () => {
