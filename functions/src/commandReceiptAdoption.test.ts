@@ -33,7 +33,7 @@ const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
 /** Split-out action modules that import the command-receipt module directly (#467). */
 const SPLIT_MODULE_FILES: readonly string[] = [
   'allyRepairCallable.ts', 'warriorRepairDronesCallable.ts', 'gorgoneionRepairDronesCallable.ts',
-  'maliadesCallable.ts', 'baseCapybaraCargoTransferCallable.ts',
+  'maliadesCallable.ts', 'baseCapybaraCargoTransferCallable.ts', 'shuttleArrivalCallable.ts',
 ];
 
 /**
@@ -46,8 +46,18 @@ function moduleCallables(): ReadonlyArray<readonly [string, string]> {
     // after a callable is not read as part of it.
     .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
     // A call may name its reply type: runCommandReceipt<Reply | StaleReply>(...).
-    .filter((block) => block.startsWith('export const ') && /\brunCommandReceipt\s*[<(]/.test(block))
-    .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const));
+    // A split-out module may export a factory, createXCallable, for callable x.
+    .filter((block) => /^export (?:const |function create\w+Callable\()/.test(block) &&
+      /\brunCommandReceipt\s*[<(]/.test(block))
+    .map((block) => [callableName(block), block] as const));
+}
+
+/** The callable an exported block declares: its constant, or the callable its factory makes. */
+function callableName(block: string): string {
+  const constant = /^export const (\w+)/.exec(block)?.[1];
+  if (constant) return constant;
+  const factory = /^export function create(\w)(\w*)Callable\(/.exec(block);
+  return factory ? `${factory[1]!.toLowerCase()}${factory[2]}` : '?';
 }
 
 /**
@@ -114,6 +124,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'shuttle retarget': ['retargetShuttleTransit'],
   'small-ship repair drones': ['repairWarriorWithDrones', 'repairGorgoneionWithDrones'],
   'Maliades repair and base Capybara cargo': ['repairMaliades', 'transferBaseCapybaraCargo'],
+  'shuttle arrival': ['completeShuttleArrival'],
 };
 
 describe('command-receipt module adoption', () => {
