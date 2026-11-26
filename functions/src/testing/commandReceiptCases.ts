@@ -10,10 +10,12 @@ import {
 import type { ActorRecord, ActorSnapshots } from '../actor';
 import type { CommandFingerprint } from '../commandIdempotency';
 import {
+  replayCommandReceipt,
   runCommandReceipt,
   runCommandWithoutReceipt,
   type CommandReceiptDatabase,
   type CommandReceiptOutcome,
+  type CommandReceiptSnapshot,
   type CommandReceiptTransaction,
   type CommandReplayAudit,
   type CommandStepResult,
@@ -78,7 +80,8 @@ function actionWithHandlerAuthorization(): DeclaredActionName {
   const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
-    return row.handlerAuthorization !== undefined &&
+    // This case supplies no Wolf-attack predicate, so it needs a row without its own attack rule.
+    return row.handlerAuthorization !== undefined && holdKind(row) !== 'exception' &&
       row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
   });
   if (!found) throw new Error('No declared action records authorization its actor paths cannot express.');
@@ -113,6 +116,26 @@ function record(fields: Record<string, unknown> | null, id = 'u1'): ActorRecord 
     : { exists: true, id, get: (field) => fields[field] };
 }
 
+/**
+ * A transaction that reads one document as absent, as if another writer stored
+ * it after this transaction read it.
+ */
+function hiding(tx: CommandReceiptTransaction, hiddenPath: string): CommandReceiptTransaction {
+  const pathOf = (reference: unknown) => (reference as { path?: string }).path;
+  return {
+    get: async (reference) => (pathOf(reference) === hiddenPath
+      ? { exists: false, get: () => undefined, data: () => undefined }
+      : tx.get(reference)),
+    set: (reference, fields, options) => (options ? tx.set(reference, fields, options) : tx.set(reference, fields)),
+    update: (reference, fields) => tx.update(reference, fields),
+    delete: (reference) => tx.delete(reference),
+    create: (reference, fields) => {
+      if (!tx.create) throw new Error('This transaction cannot create documents.');
+      return tx.create(reference, fields);
+    },
+  };
+}
+
 type Caller = Readonly<{
   uid?: string | null;
   player?: Record<string, unknown> | null;
@@ -144,19 +167,42 @@ function holdKind(row: ActionAdmissionDeclaration): HoldKind {
 
 /**
  * The first declared action with this hold and revision rule that a seated
- * player can take. A case that supplies an authorize may also pick a row that
- * records handler authorization, so every declared combination stays covered.
+ * player can take. A row that records handler authorization is admitted by a
+ * pass-through authorize, since these cases are about its hold and revision
+ * rule; the handler-authorization case covers the authorize requirement.
  */
-function actionWith(hold: HoldKind, revision: RevisionRule, withAuthorize = false): DeclaredActionName {
-  const names = (Object.keys(ACTION_ADMISSION) as DeclaredActionName[])
-    .filter((name) => withAuthorize || modelledByGenericCases(name));
+function actionWith(hold: HoldKind, revision: RevisionRule): Readonly<{
+  action: DeclaredActionName;
+  authorize?: () => void;
+}> {
+  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
     return holdKind(row) === hold && row.revision === revision &&
       row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
   });
   if (!found) throw new Error(`No declared player action has hold ${hold} and revision ${revision}.`);
-  return found;
+  return modelledByGenericCases(found) ? { action: found } : { action: found, authorize: () => undefined };
+}
+
+/**
+ * The first declared player action with a required revision and no attack rule
+ * of its own that names more than one revision field, with one of its further fields.
+ */
+function actionWithSecondRevisionField(): Readonly<{
+  action: DeclaredActionName;
+  field: string;
+  authorize?: () => void;
+}> {
+  const names = Object.keys(ACTION_ADMISSION) as DeclaredActionName[];
+  const found = names.find((name) => {
+    const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
+    return holdKind(row) === 'allowed' && row.revision === 'required' && row.revisionFields.length > 1 &&
+      row.actor.some((path) => !path.includes('verified-facilitator') && !path.includes('gm-role'));
+  });
+  if (!found) throw new Error('No declared player action names more than one revision field.');
+  const field = ACTION_ADMISSION[found].revisionFields[1]!;
+  return modelledByGenericCases(found) ? { action: found, field } : { action: found, field, authorize: () => undefined };
 }
 
 /** Every hold and revision combination the declaration table uses. */
@@ -214,6 +260,34 @@ type Advance = Readonly<{
   classifyReplay?: (reply: CounterReply) => CommandReplayAudit;
   /** An action that writes no standardized audit. */
   unaudited?: boolean;
+  /** The expected revision an action supplies apart from its fingerprint's. */
+  suppliedRevision?: number | null;
+  /** An action that refuses a stale view outright instead of storing a stale reply. */
+  staleThrows?: boolean;
+  /** An action that returns its stale reply without storing a receipt. */
+  unstoredStale?: boolean;
+  /** The step finds another field the action compares has moved on. */
+  stepStale?: boolean;
+  /** #482: the action keeps writing, and replays from, its own older receipt store. */
+  legacyReceipt?: boolean;
+  /** #480: the older receipt answers only a retry with no shared receipt. */
+  legacyReceiptWithoutSharedOnly?: boolean;
+  /** #481: an event id the action stores on its receipt and checks on replay. */
+  boundEventId?: string;
+  /** #481: the action's receipts store their own older fingerprint shape. */
+  ownFingerprintShape?: boolean;
+  /** #481: the action writes its receipt with create semantics. */
+  createReceipt?: boolean;
+  /** #481: the action's receipts live at this document instead of commandReceipts/{requestId}. */
+  receiptPath?: string;
+  /** #481: the transaction reads this document as absent, as if another writer stored it after the read. */
+  unseen?: string;
+  /** #482: replay before the transaction with plain reads only. */
+  preflight?: boolean;
+  /** #482: the action keeps no receipt for its commit. */
+  unreceiptedCommit?: boolean;
+  /** #483: further revision fields the action declares, each compared with its current value. */
+  moreRevisions?: Readonly<Record<string, Readonly<{ expected: unknown; current: unknown; ownStale?: boolean }>>>;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -240,13 +314,43 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       };
     }
 
-    function advance(options: Advance = {}): Promise<CommandReceiptOutcome<CounterReply>> {
+    function advance(options: Advance = {}): Promise<CommandReceiptOutcome<CounterReply> | undefined> {
       const command = fingerprint(options);
       const base = { requestId: REQUEST, actorRoleId: 'wing-commander', phase: 'active' } as const;
-      return h.run(async (tx) => {
+      // The toy action's own older fingerprint shape: no instance or revision fields.
+      const ownShape = { kind: 'counter-advance', requestId: REQUEST, actorUid: command.actorUid, step: options.step ?? 1 };
+      return h.run(async (realTx) => {
+        const tx = options.unseen ? hiding(realTx, options.unseen) : realTx;
         const current = await tx.get(h.db.doc(paths().session));
-        return runCommandReceipt(tx, h.db, {
+        // A preflight gets a reader that cannot write.
+        const run = options.preflight
+          ? (input: Parameters<typeof replayCommandReceipt<CounterReply>>[2]) =>
+            replayCommandReceipt({ get: (reference) => tx.get(reference) }, h.db, input)
+          : (input: Parameters<typeof runCommandReceipt<CounterReply>>[2]) => runCommandReceipt(tx, h.db, input);
+        return run({
         fingerprint: command,
+        ...(options.ownFingerprintShape ? {
+          storedFingerprint: {
+            value: ownShape,
+            disposition: (stored: unknown) => {
+              const prior = stored as Record<string, unknown> | undefined;
+              if (prior?.actorUid !== ownShape.actorUid) return { kind: 'foreign-actor' as const };
+              return JSON.stringify(prior) === JSON.stringify(ownShape)
+                ? { kind: 'replay' as const } : { kind: 'collision' as const };
+            },
+          },
+        } : {}),
+        ...(options.boundEventId ? {
+          receiptFields: {
+            record: () => ({ eventId: options.boundEventId }),
+            replay: (stored: CommandReceiptSnapshot, reply: CounterReply) => {
+              if (stored.get('eventId') !== options.boundEventId) throw new Error('This counter advance has no replayable event.');
+              if (reply.requestId !== REQUEST) throw new Error('The replayed reply is not this request.');
+            },
+          },
+        } : {}),
+        ...(options.createReceipt ? { receiptWrite: 'create' as const } : {}),
+        ...(options.receiptPath ? { receiptPath: options.receiptPath } : {}),
         label: 'counter advance',
         admission: {
           action: options.action ?? actionWithPaths(CONSOLE_OR_FACILITATOR),
@@ -254,12 +358,24 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           revision: {
             current: current.get('revision') as number,
             stale: () => {
+              if (options.staleThrows) throw new Error('The counter view is stale. Refresh it.');
               if (options.refuseStale) throw new Error('The counter changed; refresh first.');
               return {
                 ...base, status: 'stale', counter: current.get('counter') as number,
                 revision: current.get('revision') as number,
               };
             },
+            ...(options.suppliedRevision === undefined ? {} : { expected: options.suppliedRevision }),
+            ...(options.unstoredStale ? { unstored: true as const } : {}),
+            ...(options.moreRevisions ? {
+              fields: Object.fromEntries(Object.entries(options.moreRevisions).map(([field, value]) => [field, {
+                expected: value.expected,
+                current: value.current,
+                ...(value.ownStale ? {
+                  stale: (): CounterReply => ({ ...base, status: 'stale', counter: -1, revision: value.current as number }),
+                } : {}),
+              }])),
+            } : {}),
           },
           ...(options.attackException ? { wolfAttackException: options.attackException } : {}),
           ...(options.preconditions ? { preconditions: options.preconditions } : {}),
@@ -273,6 +389,21 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
         ...(options.unboundRecords ? { unboundRecords: options.unboundRecords } : {}),
         ...(options.replayed ? { replayed: options.replayed } : {}),
+        ...(options.legacyReceipt ? {
+          legacyReceipt: {
+            path: paths().legacy,
+            // The toy action's own older replay: its own collision wording, and
+            // a reply marked so a case can tell which store answered.
+            replay: (stored: { get(field: string): unknown }): CounterReply => {
+              if (stored.get('step') !== command.payload.step) {
+                throw new Error('This request id belongs to a different counter command.');
+              }
+              return { ...(stored.get('reply') as CounterReply), phase: 'legacy' };
+            },
+            record: (reply: CounterReply) => ({ step: command.payload.step, reply, createdAt: h.serverTimestamp() }),
+            ...(options.legacyReceiptWithoutSharedOnly ? { answers: 'without-shared-receipt' as const } : {}),
+          },
+        } : {}),
         step: async (): Promise<CommandStepResult<CounterReply>> => {
           stepRuns += 1;
           const sessionRef = h.db.doc(paths().session);
@@ -280,6 +411,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
           const counter = session.get('counter') as number;
           const revision = session.get('revision') as number;
           if (options.refuse) throw new Error('The domain step refused this advance.');
+          if (options.stepStale) return { kind: 'stale-unstored', reply: { ...base, status: 'stale', counter, revision } };
           // The module owns the declared revision rule; the step never compares it.
           if (counter >= LIMIT) return { kind: 'no-op', reply: { ...base, status: 'unchanged', counter, revision } };
           const reply: CounterReply = { ...base, status: 'committed', counter: counter + 1, revision: revision + 1 };
@@ -296,6 +428,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
               }]
               : []),
           ];
+          if (options.unreceiptedCommit) return { kind: 'commit', reply, writes, receipt: 'none' };
           if (options.unaudited) return { kind: 'commit', reply, writes };
           return {
             kind: 'commit',
@@ -372,6 +505,64 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(storedAt).toEqual([expect.anything(), storedAt[0]]);
     });
 
+    it('a preflight replays a committed command with plain reads, without running the step or writing', async () => {
+      await advance();
+      stepRuns = 0;
+      const audit = await h.read(paths().audit);
+
+      await expect(advance({ preflight: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+      expect(await h.read(paths().audit)).toEqual(audit);
+    });
+
+    it('a preflight answers nothing for a new command and refuses a reused request id as the transaction would', async () => {
+      await expect(advance({ preflight: true })).resolves.toBeUndefined();
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+
+      await advance();
+      await expect(advance({ preflight: true, actorUid: 'u2' })).rejects.toMatchObject({
+        code: 'permission-denied', details: { commandError: 'unauthorized' },
+      });
+      await expect(advance({ preflight: true, step: 2 })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+      await expect(advance({ preflight: true, actor: caller({ player: { role: 'player', connected: false } }) }))
+        .rejects.toMatchObject({ code: 'permission-denied', details: { admissionDenial: 'disconnected' } });
+    });
+
+    it('a preflight leaves a replay whose audit needs a backfill to the transaction', async () => {
+      await advance();
+      await h.remove(paths().audit);
+
+      await expect(advance({ preflight: true })).resolves.toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+      await expect(advance()).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(await h.read(paths().audit)).toMatchObject({ action: 'fighter-construction', revision: 1 });
+    });
+
+    it('a preflight replays an action\'s own older receipt', async () => {
+      await advance({ legacyReceipt: true });
+
+      await expect(advance({ legacyReceipt: true, preflight: true })).resolves.toEqual({
+        outcome: 'replayed', reply: { ...committed, phase: 'legacy' },
+      });
+    });
+
+    it('a commit the action keeps no receipt for writes only its domain change, so a retry runs again', async () => {
+      await expect(advance({ unaudited: true, unreceiptedCommit: true }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+
+      stepRuns = 0;
+      await expect(advance({ unaudited: true, unreceiptedCommit: true, expectedRevision: 1 }))
+        .resolves.toEqual({ outcome: 'committed', reply: { ...committed, counter: 2, revision: 2 } });
+      expect(stepRuns).toBe(1);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
     it('a retry that reuses the request id with a changed payload is a collision', async () => {
       await advance();
       stepRuns = 0;
@@ -404,6 +595,36 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
 
       await expect(advance({ expectedRevision: 4 })).resolves.toEqual({ outcome: 'replayed', reply: stale });
       expect(await h.read(paths().audit)).toBeUndefined();
+    });
+
+    it('a stale view the action refuses outright stores no receipt, and a fresh retry commits', async () => {
+      // Attack-bound actions refuse a stale view instead of storing a stale reply.
+      await expect(advance({ expectedRevision: 4, staleThrows: true }))
+        .rejects.toThrow('The counter view is stale. Refresh it.');
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+
+      await expect(advance({ staleThrows: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+    });
+
+    it('a stale reply the action keeps unstored writes nothing, so a fresh retry commits', async () => {
+      // Audited repairs and shuttle service answer a stale view without a receipt.
+      const stale = { ...committed, status: 'stale', counter: 0, revision: 0 };
+      await expect(advance({ expectedRevision: 4, unstoredStale: true })).resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+
+      // Another field the step compares has moved on.
+      await expect(advance({ unstoredStale: true, stepStale: true })).resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+      expect(await h.read(paths().detail)).toBeUndefined();
+
+      await expect(advance({ unstoredStale: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
     });
 
     it('an audit without its bound receipt is orphaned and fails closed before the step runs', async () => {
@@ -510,7 +731,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
 
     // #480: an older client may still send a command with no request id; it gets
     // the same admission, hold and revision rule, and no receipt or audit.
-    function advanceWithoutReceipt(options: Pick<Advance, 'actor' | 'expectedRevision' | 'action'> = {}) {
+    function advanceWithoutReceipt(options: Pick<Advance, 'actor' | 'expectedRevision' | 'action' | 'authorize'> = {}) {
       return h.run(async (tx) => {
         const sessionRef = h.db.doc(paths().session);
         const current = await tx.get(sessionRef);
@@ -522,6 +743,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
             action: options.action ?? actionWithPaths(CONSOLE_OR_FACILITATOR),
             actor: options.actor ?? caller(),
             revision: { current: revision, stale: () => ({ ...base, status: 'stale', counter, revision }) },
+            ...(options.authorize ? { authorize: options.authorize } : {}),
           },
           command: {
             sessionId: h.sessionId, actorUid: 'u1',
@@ -554,7 +776,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         .rejects.toMatchObject({ details: { admissionDenial: 'disconnected' } });
 
       await h.seed(paths().attack, ACTIVE_ATTACK);
-      await expect(advanceWithoutReceipt({ action: actionWith('holds', 'required'), expectedRevision: 1 }))
+      await expect(advanceWithoutReceipt({ ...actionWith('holds', 'required'), expectedRevision: 1 }))
         .rejects.toMatchObject(HOLD_DENIAL);
       expect(stepRuns).toBe(1);
     });
@@ -639,12 +861,155 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
     });
 
+    it('an action with its own older receipt store also writes it beside the shared receipt, for a stale reply and a commit', async () => {
+      const stale = { ...committed, status: 'stale', counter: 0, revision: 0 };
+      await expect(advance({ legacyReceipt: true, expectedRevision: 4 })).resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(await h.read(paths().legacy)).toEqual({ step: 1, reply: stale, createdAt: expect.anything() });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: stale });
+
+      await h.remove(paths().legacy);
+      await h.remove(paths().receipt);
+      await expect(advance({ legacyReceipt: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().legacy)).toEqual({ step: 1, reply: committed, createdAt: expect.anything() });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
+    });
+
+    it('an older receipt from before the shared receipt replays exactly as the action replays it, with nothing written', async () => {
+      await h.seed(paths().legacy, { step: 1, reply: committed });
+
+      await expect(advance({ legacyReceipt: true, legacyAllowedPaths: [] }))
+        .resolves.toEqual({ outcome: 'replayed', reply: { ...committed, phase: 'legacy' } });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+
+      await expect(advance({ legacyReceipt: true, legacyAllowedPaths: [], step: 2 }))
+        .rejects.toThrow('This request id belongs to a different counter command.');
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a retry answered by both stores replays the older receipt once the shared receipt admits the caller and command', async () => {
+      await advance({ legacyReceipt: true });
+      stepRuns = 0;
+
+      await expect(advance({ legacyReceipt: true }))
+        .resolves.toEqual({ outcome: 'replayed', reply: { ...committed, phase: 'legacy' } });
+      await expect(advance({ legacyReceipt: true, actorUid: 'u2' })).rejects.toMatchObject({
+        code: 'permission-denied', details: { commandError: 'unauthorized' },
+      });
+      await expect(advance({ legacyReceipt: true, step: 2 })).rejects.toMatchObject({
+        code: 'failed-precondition', message: 'This counter advance request id is bound to a different command.',
+        details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a shared receipt whose older receipt is missing fails closed instead of replaying', async () => {
+      await advance({ legacyReceipt: true });
+      await h.remove(paths().legacy);
+      stepRuns = 0;
+
+      await expect(advance({ legacyReceipt: true })).rejects.toMatchObject({
+        code: 'failed-precondition',
+        message: 'This counter advance request has a marker without a replayable receipt.',
+        details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+    });
+
+    it('an older receipt store that answers only retries without a shared receipt leaves the shared receipt in charge', async () => {
+      const options = { legacyReceipt: true, legacyReceiptWithoutSharedOnly: true } as const;
+      await expect(advance(options)).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().legacy)).toEqual({ step: 1, reply: committed, createdAt: expect.anything() });
+      stepRuns = 0;
+
+      await expect(advance(options)).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      await h.remove(paths().legacy);
+      await expect(advance(options)).resolves.toEqual({ outcome: 'replayed', reply: committed });
+
+      await h.remove(paths().receipt);
+      await h.seed(paths().legacy, { step: 1, reply: committed });
+      await expect(advance({ ...options, legacyAllowedPaths: [] }))
+        .resolves.toEqual({ outcome: 'replayed', reply: { ...committed, phase: 'legacy' } });
+      expect(stepRuns).toBe(0);
+    });
+
     it('a foreign legacy command refusal tells the player how to recover', async () => {
       await h.seed(paths().legacy, { requestId: REQUEST });
 
       await expect(advance({ legacyAllowedPaths: [] })).rejects.toMatchObject({
         message: expect.stringMatching(/already bound to a legacy command\. Refresh or resume the authoritative result/),
       });
+    });
+
+    // #481: receipt options for actions whose stored receipts differ from the shared shape.
+    it('an action may store its own fields on the receipt and check them when a retry replays it', async () => {
+      const eventId = 'counter-event-1';
+      await expect(advance({ boundEventId: eventId })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().receipt)).toEqual({
+        fingerprint: expect.anything(), result: committed, eventId, createdAt: expect.anything(),
+      });
+      stepRuns = 0;
+
+      await expect(advance({ boundEventId: eventId })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      await expect(advance({ boundEventId: 'another-event' })).rejects.toThrow('This counter advance has no replayable event.');
+      expect(stepRuns).toBe(0);
+
+      // A stored stale reply keeps the action's fields too.
+      await h.remove(paths().receipt);
+      await h.remove(paths().audit);
+      await expect(advance({ boundEventId: eventId, expectedRevision: 4 }))
+        .resolves.toMatchObject({ outcome: 'stale' });
+      expect(await h.read(paths().receipt)).toMatchObject({ eventId });
+    });
+
+    it('an action whose receipts keep an older fingerprint shape stores that shape, and an older receipt still replays', async () => {
+      const ownShape = { kind: 'counter-advance', requestId: REQUEST, actorUid: 'u1', step: 1 };
+      await expect(advance({ ownFingerprintShape: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().receipt)).toMatchObject({ fingerprint: ownShape, result: committed });
+      stepRuns = 0;
+
+      await expect(advance({ ownFingerprintShape: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      await expect(advance({ ownFingerprintShape: true, step: 2 })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+      await expect(advance({ ownFingerprintShape: true, actorUid: 'u2' })).rejects.toMatchObject({
+        code: 'permission-denied', details: { commandError: 'unauthorized' },
+      });
+
+      // A receipt an earlier release stored, with no standardized audit beside it yet.
+      await h.remove(paths().audit);
+      await h.seed(paths().receipt, { fingerprint: ownShape, result: committed, createdAt: 'earlier' });
+      await expect(advance({ ownFingerprintShape: true })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('an action that creates its receipt never overwrites a receipt another writer stored after its read', async () => {
+      const other = { fingerprint: { action: 'other' }, result: committed, createdAt: 'other-writer' };
+      await h.seed(paths().receipt, other);
+
+      await expect(advance({ createReceipt: true, unseen: paths().receipt })).rejects.toThrow();
+      expect(await h.read(paths().receipt)).toEqual(other);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+
+      await h.remove(paths().receipt);
+      await expect(advance({ createReceipt: true })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
+    });
+
+    it('an action whose receipts live at their own document reads and writes its receipt there', async () => {
+      const own = `sessions/${h.sessionId}/counterReceipts/transit-1`;
+      await expect(advance({ receiptPath: own })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(own)).toMatchObject({ result: committed });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      stepRuns = 0;
+
+      await expect(advance({ receiptPath: own })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      await expect(advance({ receiptPath: own, step: 2 })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
     });
 
     // #479: the declared actor paths are enforced before the receipt is read.
@@ -726,7 +1091,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     it('a holding action is refused with the shared hold denial while an attack blocks movement', async () => {
       await h.seed(paths().attack, ACTIVE_ATTACK);
 
-      await expect(advance({ action: actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
+      await expect(advance({ ...actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
       expect(await h.read(paths().receipt)).toBeUndefined();
@@ -736,23 +1101,23 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     it('a malformed attack document holds the action too', async () => {
       await h.seed(paths().attack, { attackId: 'attack-1' });
 
-      await expect(advance({ action: actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
+      await expect(advance({ ...actionWith('holds', 'required') })).rejects.toMatchObject(HOLD_DENIAL);
       expect(stepRuns).toBe(0);
     });
 
     it('a holding action commits once the attack has released normal movement', async () => {
       await h.seed(paths().attack, RELEASED_ATTACK);
 
-      await expect(advance({ action: actionWith('holds', 'required') }))
+      await expect(advance({ ...actionWith('holds', 'required') }))
         .resolves.toEqual({ outcome: 'committed', reply: committed });
     });
 
     it('a holding action still replays a command committed before the attack', async () => {
-      await advance({ action: actionWith('holds', 'required') });
+      await advance({ ...actionWith('holds', 'required') });
       await h.seed(paths().attack, ACTIVE_ATTACK);
       stepRuns = 0;
 
-      await expect(advance({ action: actionWith('holds', 'required') }))
+      await expect(advance({ ...actionWith('holds', 'required') }))
         .resolves.toEqual({ outcome: 'replayed', reply: committed });
       expect(stepRuns).toBe(0);
     });
@@ -760,7 +1125,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     it('an action the attack allows commits while an attack blocks movement', async () => {
       await h.seed(paths().attack, ACTIVE_ATTACK);
 
-      await expect(advance({ action: actionWith('allowed', 'required') }))
+      await expect(advance({ ...actionWith('allowed', 'required') }))
         .resolves.toEqual({ outcome: 'committed', reply: committed });
     });
 
@@ -772,18 +1137,18 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         throw new Error('This action waits for its attack step.');
       };
 
-      await expect(advance({ action: actionWith('exception', 'required'), attackException: refuseDuringAttack }))
+      await expect(advance({ ...actionWith('exception', 'required'), attackException: refuseDuringAttack }))
         .rejects.toThrow('This action waits for its attack step.');
       expect(seen).toEqual([ACTIVE_ATTACK]);
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().receipt)).toBeUndefined();
 
-      await expect(advance({ action: actionWith('exception', 'required'), attackException: () => undefined }))
+      await expect(advance({ ...actionWith('exception', 'required'), attackException: () => undefined }))
         .resolves.toEqual({ outcome: 'committed', reply: committed });
     });
 
     it('a named-exception action without its own attack predicate fails closed', async () => {
-      await expect(advance({ action: actionWith('exception', 'required') })).rejects.toThrow();
+      await expect(advance({ ...actionWith('exception', 'required') })).rejects.toThrow();
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().receipt)).toBeUndefined();
     });
@@ -803,7 +1168,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     ];
 
     it.each(revisionCases)('a %s revision rule with a %s expected revision', async (rule, _label, expectedRevision, result) => {
-      const attempt = advance({ action: actionWith('allowed', rule), expectedRevision });
+      const attempt = advance({ ...actionWith('allowed', rule), expectedRevision });
       if (result === 'refused') {
         await expect(attempt).rejects.toMatchObject(MISSING_REVISION_DENIAL);
         expect(stepRuns).toBe(0);
@@ -819,11 +1184,67 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       }
     });
 
+    it('an action whose expected revision is not its fingerprint\'s supplies it, and the declared rule compares that one', async () => {
+      // Its stored fingerprints keep expectedRevision null; the revision travels in the payload.
+      const picked = actionWith('allowed', 'required');
+      await expect(advance({ ...picked, expectedRevision: null, suppliedRevision: 4 }))
+        .resolves.toEqual({ outcome: 'stale', reply: stale });
+      await h.remove(paths().receipt);
+      await expect(advance({ ...picked, expectedRevision: null, suppliedRevision: null }))
+        .rejects.toMatchObject(MISSING_REVISION_DENIAL);
+      await expect(advance({ ...picked, expectedRevision: null, suppliedRevision: 0 }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().receipt)).toMatchObject({ fingerprint: { expectedRevision: null } });
+    });
+
+    it('a further declared revision field that moved on gives the action\'s stale reply before its step runs', async () => {
+      const { field, ...picked } = actionWithSecondRevisionField();
+      await expect(advance({ ...picked, moreRevisions: { [field]: { expected: 2, current: 3 } } }))
+        .resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: stale });
+      expect(await h.read(paths().audit)).toBeUndefined();
+
+      await h.remove(paths().receipt);
+      await expect(advance({ ...picked, moreRevisions: { [field]: { expected: 3, current: 3 } } }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+    });
+
+    it('a further revision field may give its own stale reply, and the first moved field decides', async () => {
+      const { field, ...picked } = actionWithSecondRevisionField();
+      const own = { ...stale, counter: -1, revision: 3 };
+      await expect(advance({ ...picked, moreRevisions: { [field]: { expected: 2, current: 3, ownStale: true } } }))
+        .resolves.toEqual({ outcome: 'stale', reply: own });
+      await h.remove(paths().receipt);
+      // The primary revision is compared first.
+      await expect(advance({
+        ...picked, expectedRevision: 4, moreRevisions: { [field]: { expected: 2, current: 3, ownStale: true } },
+      })).resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(stepRuns).toBe(0);
+    });
+
+    it('a further revision field is compared for a stale reply the action keeps unstored too', async () => {
+      const { field, ...picked } = actionWithSecondRevisionField();
+      await expect(advance({ ...picked, unstoredStale: true, moreRevisions: { [field]: { expected: 2, current: 3 } } }))
+        .resolves.toEqual({ outcome: 'stale', reply: stale });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    it('a revision field the action\'s row does not declare fails closed before anything is written', async () => {
+      const { action, authorize } = actionWithSecondRevisionField();
+      await expect(advance({ action, ...(authorize ? { authorize } : {}), moreRevisions: { expectedUndeclaredRevision: { expected: 1, current: 1 } } }))
+        .rejects.toThrow(/expectedUndeclaredRevision/);
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
     it.each(declaredCombinations())('hold %s with revision %s: the hold is decided before the revision during an attack',
       async (hold, rule) => {
         await h.seed(paths().attack, ACTIVE_ATTACK);
         const attempt = advance({
-          action: actionWith(hold, rule, true), expectedRevision: 4, authorize: () => undefined,
+          ...actionWith(hold, rule), expectedRevision: 4,
           ...(hold === 'exception' ? { attackException: () => undefined } : {}),
         });
         if (hold === 'holds') await expect(attempt).rejects.toMatchObject(HOLD_DENIAL);
@@ -834,7 +1255,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
     it('call-site preconditions refuse a new command before the declared hold, and a replay skips them', async () => {
       const closed = () => { throw new Error('Not this phase.'); };
       await h.seed(paths().attack, ACTIVE_ATTACK);
-      await expect(advance({ action: actionWith('holds', 'required'), preconditions: closed }))
+      await expect(advance({ ...actionWith('holds', 'required'), preconditions: closed }))
         .rejects.toThrow('Not this phase.');
 
       await h.remove(paths().attack);

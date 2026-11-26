@@ -14,6 +14,10 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
   ['Wolf-attack hold', /\bwolfAttackBlocksNormalMovement\(/],
   ['Wolf-attack hold', /\brequireWolfAttackMovementReleased\(/],
   ['revision comparison', /expectedRevision\s*[!=]==|[!=]==\s*[\w.]*expectedRevision\b/],
+  // #483: every revision field an action compares with another value, not only
+  // expectedRevision, is declared to the module (`revision.fields`), which
+  // compares it. Checking that an optional request field was sent is parsing.
+  ['further revision comparison', /expected(?!Revision\b)\w*Revision\s*[!=]==(?!\s*undefined\b)|(?<!undefined\s*)[!=]==\s*[\w.]*expected(?!Revision\b)\w*Revision\b/],
   // requireConsoleAuthority repeats the escape and live GM-instance checks a
   // declared actor path makes; these actions keep only the console checks.
   ['escape or GM-instance check inside console authority', /\brequireConsoleAuthority\(/],
@@ -21,14 +25,116 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
   ['GM-instance check', /\bisLiveGmInstance\(/],
 ];
 
-/** Each exported callable in the main callables file that runs the command-receipt module. */
+/**
+ * #483: actions on the module that still compare a further revision field
+ * inline, each an open gap until it declares the field to the module:
+ * - the audited repairs, Boa recycling, Endeavour upgrades and the hosted
+ *   recharge compare every field inside the assessment that also builds their
+ *   unstored stale reply;
+ * - rerollHostedShipMaintenance compares in its preflight transaction, before
+ *   it draws entropy;
+ * - advanceTurn compares the pursuit emergency window's navigation revision on
+ *   one of its paths;
+ * - resolveShipMutiny compares the eligibility of a Captain the step chooses;
+ * - submitCivilUnrestGrievance compares its crisis revision before the receipt,
+ *   so a retry is refused too, which no declared revision does;
+ * - commitWolfBoardingSpecialChoice compares a relocated shuttle's control
+ *   revision for one choice kind only.
+ * The list may only shrink: a listed action that no longer compares inline
+ * must leave it.
+ */
+const REVISIONS_STILL_INLINE: readonly string[] = [
+  'advanceTurn', 'commitWolfBoardingSpecialChoice', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
+  'repairConsolesFromBlacksmith', 'repairConsolesFromChacau', 'repairConsolesFromPhilia', 'rerollHostedShipMaintenance',
+  'resolveShipMutiny', 'submitCivilUnrestGrievance', 'upgradeEndeavourFieldTargets',
+];
+
+function pendingRevision(name: string): readonly string[] {
+  return REVISIONS_STILL_INLINE.includes(name) ? ['further revision comparison'] : [];
+}
+
+/**
+ * An action whose own subject is what a check pattern reads. fleeDestroyedShip
+ * resolves the caller's destroyed-ship escape, so reading that escape state is
+ * its domain step; its declared row, not the handler, admits the caller.
+ * resolveShipMutiny checks that the outgoing and incoming captains, not the
+ * facilitator calling it, are active and not escaping.
+ */
+const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
+  fleeDestroyedShip: ['escape check'],
+  resolveShipMutiny: ['active-player check', 'escape check', ...pendingRevision('resolveShipMutiny')],
+  // #483: these compare a stored reply or saved visit with the request when a
+  // retry replays, which is the receipt's own binding, not a revision rule.
+  sendScoutTaxiCourier: ['further revision comparison'],
+  setEmergencyTimerPaused: ['further revision comparison'],
+  // Escape applies to the Highwall and Boa shuttle sources but never to the
+  // Gorgoneion Missile Array, which shares the row, so the row cannot declare
+  // it; `authorize` refuses it for a shuttle source only (#480, risk review 2 S1).
+  commitWolfRangeSupportActionChoice: ['escape check'],
+  ...Object.fromEntries(REVISIONS_STILL_INLINE.filter((name) => name !== 'resolveShipMutiny')
+    .map((name) => [name, ['further revision comparison']])),
+};
+
+/**
+ * #483 (spec review 2, a1): module actions whose declared row admits the caller
+ * without the holder or actor check the action needs, which instead runs in
+ * `preconditions` or the domain step, after the receipt is read. An exact retry
+ * therefore replays before that check (a former holder still reads back their
+ * command), while a new command is refused there with its original code. Each
+ * is an open gap until its check moves into the row or `authorize`; the list
+ * may only shrink.
+ */
+const ACTOR_CHECKED_AFTER_RECEIPT: Readonly<Record<string, string>> = {
+  requestShuttleDeparture: 'shuttle holder, in the domain step',
+  beginShuttleTransit: 'shuttle and departure holder, in the domain step',
+  evacuateShuttleSurvivorsCommand: 'shuttle holder, in the domain step',
+  retargetShuttleTransit: 'transit and shuttle holder, in the domain step',
+  completeShuttleArrival: 'transit holder, in the arrival step',
+  transferShuttleCargoCommand: 'shuttle holder, in the transfer assessment',
+  rechargeHostConsoleFromShuttle: 'shuttle holder, in the recharge assessment and on replay',
+  repairConsolesFromBlacksmith: 'Engineer console and Blacksmith holder, in the repair assessment',
+  repairConsolesFromChacau: 'Engineer console and Chacau holder, in the repair assessment',
+  recycleWithBoa: 'Capybara Recycler and Boa holder, in the recycling assessment',
+  upgradeEndeavourFieldTargets: 'Scientist and Endeavour holder, in the upgrade assessment',
+  sendScoutTaxiTransfer: 'taxi owner and holder, in the taxi plan',
+  sendScoutTaxiCourier: 'taxi owner and holder, in the courier plan, which a replay re-runs',
+  chooseBoaMissionReclamationOpportunity: 'every actor check (row `[[]]`): Recycler and Boa holder, in preconditions',
+  submitWolfHomingBeacon: 'Wolf authority (loyalty, cover role, escape), in the step',
+  submitWolfIntelligence: 'Wolf authority (loyalty, cover role, escape), in the step',
+  submitWolfSupplySabotage: 'Wolf authority (loyalty, cover role, escape), in the step',
+  commitPdfFighterAceCombat: 'unique current Ace, escape included, in the step',
+  discardPrivateMissionCard: 'recorded mission participant, in the step',
+};
+
+/** Split-out action modules that import the command-receipt module directly (#467). */
+const SPLIT_MODULE_FILES: readonly string[] = [
+  'allyRepairCallable.ts', 'warriorRepairDronesCallable.ts', 'gorgoneionRepairDronesCallable.ts',
+  'maliadesCallable.ts', 'baseCapybaraCargoTransferCallable.ts', 'shuttleArrivalCallable.ts',
+  'wolfAttackAftermathCallable.ts', 'boaMissionReclamationCallable.ts', 'gorgoneionMissionSupportCallable.ts',
+];
+
+/**
+ * Each exported callable in the main callables file, or in a split-out action
+ * module, that runs the command-receipt module.
+ */
 function moduleCallables(): ReadonlyArray<readonly [string, string]> {
-  const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
-  // Each block ends at the next top-level declaration, so a helper declared
-  // after a callable is not read as part of it.
-  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
-    .filter((block) => block.startsWith('export const ') && /\brunCommandReceipt\(/.test(block))
-    .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const);
+  return ['index.ts', ...SPLIT_MODULE_FILES].flatMap((file) => readFileSync(join(__dirname, file), 'utf8')
+    // Each block ends at the next top-level declaration, so a helper declared
+    // after a callable is not read as part of it.
+    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    // A call may name its reply type: runCommandReceipt<Reply | StaleReply>(...).
+    // A split-out module may export a factory, createXCallable, for callable x.
+    .filter((block) => /^export (?:const |function create\w+Callable\()/.test(block) &&
+      /\brunCommandReceipt\s*[<(]/.test(block))
+    .map((block) => [callableName(block), block] as const));
+}
+
+/** The callable an exported block declares: its constant, or the callable its factory makes. */
+function callableName(block: string): string {
+  const constant = /^export const (\w+)/.exec(block)?.[1];
+  if (constant) return constant;
+  const factory = /^export function create(\w)(\w*)Callable\(/.exec(block);
+  return factory ? `${factory[1]!.toLowerCase()}${factory[2]}` : '?';
 }
 
 /**
@@ -44,6 +150,32 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'facilitator authoring': ['authorArbourVision', 'transitionCrisis', 'setCandidatePlanCheckpoint'],
   replacement: ['setReplacementEligibility', 'assignReplacementRole'],
   'away-mission discards': ['openPrivateMissionDiscards', 'discardPrivateMissionCard'],
+  'facilitator rule calls': ['authorFacilitatorRuleCall'],
+  'Voyage 33-0 admission': ['admitVoyage33'],
+  'fleet partition': ['confirmFleetPartition'],
+  'emergency timer': ['setEmergencyTimerPaused'],
+  'dice rolls': ['rollDice'],
+  'setup and start': ['confirmSetup', 'startGame'],
+  'away-mission card deal': ['dealPrivateInitialCards'],
+  'cycle advance': ['advanceTurn'],
+  seats: ['claimSeat', 'releaseSeat'],
+  'facilitator responsibility': ['setFacilitatorResponsibility'],
+  // #480's loyalty assignment, moved with the other older-receipt actions.
+  'loyalty assignment': ['assignLoyalty'],
+};
+
+/**
+ * #482: the actions that keep their own receipt path instead of the module.
+ * Each is a declared exception, with its reason, in its admission row. #481:
+ * Voyage 33-0 movement and the away-mission lifecycle keep their domain
+ * receipts too; each is read with its split-out module.
+ */
+const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
+  commitAwayMissionLifecycleCommand: 'awayMissionLifecycleCallable.ts',
+  createSession: undefined,
+  dockVoyage33: 'voyage33MovementCallable.ts',
+  jumpVoyage33: 'voyage33MovementCallable.ts',
+  releaseGmInstance: undefined,
 };
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
@@ -69,7 +201,59 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     'adjustShipResource', 'adjustShipUnrest', 'adjustShipPopulation', 'applyShipCounterSteps',
   ],
   'ship damage and stores': ['addShipDamage', 'repairAllShipDamage', 'scavengeDestroyedShipStores'],
+  'attack-bound combat': [
+    'launchAegisFighterWing', 'commitAegisEnrichedWarheadChoice', 'applyAegisCommandAndControl',
+    'passAegisCommandAndControl', 'launchPdfEscortWing', 'grantPdfFighterAcePermission',
+    'commitPdfFighterAceCombat', 'launchDioneMaliades',
+  ],
+  'audited repairs and shuttle service': [
+    'repairConsolesFromBlacksmith', 'repairConsolesFromPhilia', 'repairConsolesFromMacaw',
+    'repairConsolesFromChacau', 'repairConsolesFromAlly', 'transferShuttleCargoCommand',
+    'rechargeHostConsoleFromShuttle',
+  ],
+  'ship console lock and facilitator movement': [
+    'setShipConsoleLock', 'moveShipToLocation', 'adjudicateFailedJump',
+  ],
+  'crew ship jumps': ['jumpShip'],
+  'shuttle departure, transit and evacuation': [
+    'requestShuttleDeparture', 'beginShuttleTransit', 'evacuateShuttleSurvivorsCommand',
+  ],
+  'known-system sharing': ['shareKnownSystemDetails'],
+  'scout requests': ['requestScout'],
+  'Highwall mining': ['runHighwallMining'],
+  'destroyed-ship escape and fleet red alert': ['fleeDestroyedShip', 'setFleetRedAlert'],
+  'shuttle retarget': ['retargetShuttleTransit'],
+  'small-ship repair drones': ['repairWarriorWithDrones', 'repairGorgoneionWithDrones'],
+  'Maliades repair and base Capybara cargo': ['repairMaliades', 'transferBaseCapybaraCargo'],
+  'shuttle arrival': ['completeShuttleArrival'],
+  'Fighter Wing exchange': ['exchangeAegisFighterWings'],
+  'Boa recycling': ['recycleWithBoa'],
+  'Endeavour field upgrades': ['upgradeEndeavourFieldTargets'],
+  'scout taxi transfer': ['sendScoutTaxiTransfer'],
+  'hosted maintenance reroll': ['rerollHostedShipMaintenance'],
+  'Boa mission reclamation choice': ['chooseBoaMissionReclamationOpportunity'],
+  'ship confetti': ['popShipConfetti'],
+  'scout taxi courier': ['sendScoutTaxiCourier'],
+  'Gorgoneion mission support': ['applyGorgoneionMissionSupport'],
 };
+
+/**
+ * #483: actions whose domain step returns its writes for the command-receipt
+ * module to apply with the receipt and audit, instead of writing to the
+ * transaction itself. The list may only grow.
+ */
+const STEP_WRITES_THROUGH_MODULE: readonly string[] = [
+  'setPressEnabled', 'relayPdfColonelNews', 'publishAdmiralDirectiveCommand', 'publishWolfCommanderAddress',
+  'attestVipHostVisit',
+  'configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection',
+  'addShipDamage', 'applyShipCounterSteps', 'scavengeDestroyedShipStores',
+  'drawVipCard', 'transferVipCard', 'rerollVipUnrest',
+  'recordPresidentActionCommand', 'recordPresidentialVisit', 'updatePoliticalCapital',
+  'consentCommissarPurge', 'applyCommissarPurge',
+  'setFleetRedAlert', 'revealAndroidProof', 'investigateAsIntelligenceAgent',
+];
+
+const DIRECT_TRANSACTION_WRITE = /\btx\.(set|update|delete)\(/;
 
 describe('command-receipt module adoption', () => {
   it('finds the actions that run through the command-receipt module', () => {
@@ -79,9 +263,24 @@ describe('command-receipt module adoption', () => {
 
   it('leaves no inline actor, hold or revision check in those actions', () => {
     const offenders = moduleCallables().flatMap(([name, block]) => INLINE_ADMISSION_CHECK
-      .filter(([, pattern]) => pattern.test(block))
+      .filter(([check, pattern]) => pattern.test(block) && !DOMAIN_READS[name]?.includes(check))
       .map(([check]) => `${name}: ${check}`));
     expect(offenders).toEqual([]);
+  });
+
+  it('keeps on the open revision list only actions that still compare a revision inline', () => {
+    const revision = INLINE_ADMISSION_CHECK.find(([check]) => check === 'further revision comparison')![1];
+    const blocks = new Map(moduleCallables());
+    expect(REVISIONS_STILL_INLINE.filter((name) => !revision.test(blocks.get(name) ?? ''))).toEqual([]);
+  });
+
+  it('lists, without growing, the declared module actions whose holder or actor check runs after the receipt', () => {
+    const blocks = new Map(moduleCallables());
+    const listed = Object.keys(ACTOR_CHECKED_AFTER_RECEIPT);
+    expect(listed.filter((name) => !(name in ACTION_ADMISSION) || !blocks.has(name) ||
+      'ownReceipt' in ACTION_ADMISSION[name as keyof typeof ACTION_ADMISSION])).toEqual([]);
+    // Shrink only: a new action admits its caller in its row or `authorize`.
+    expect(listed.length).toBeLessThanOrEqual(19);
   });
 
   it.each(Object.entries(MOVED_TO_MODULE))('the %s family runs only through the module', (_family, names) => {
@@ -92,9 +291,30 @@ describe('command-receipt module adoption', () => {
         ...(name in ACTION_ADMISSION ? [] : [`${name}: no admission row`]),
         ...(/\brunCommandReceipt\(/.test(block) ? [] : [`${name}: does not run the module`]),
         ...[...HAND_WRITTEN_ENVELOPE, ...INLINE_ADMISSION_CHECK]
-          .filter(([, pattern]) => pattern.test(block))
+          .filter(([check, pattern]) => pattern.test(block) && !DOMAIN_READS[name]?.includes(check))
           .map(([check]) => `${name}: ${check}`),
       ];
+    });
+    expect(offenders).toEqual([]);
+  });
+
+  it('declares, with its reason, each action that keeps its own receipt path', () => {
+    const declared = Object.entries(ACTION_ADMISSION)
+      .filter(([, row]) => typeof (row as { ownReceipt?: unknown }).ownReceipt === 'string')
+      .map(([name]) => name).sort();
+    expect(declared).toEqual(Object.keys(OWN_RECEIPT_EXCEPTIONS).sort());
+    const runsModule = Object.entries(OWN_RECEIPT_EXCEPTIONS).filter(([name, file]) =>
+      /\brunCommandReceipt\(/.test(callableBlock(name) ?? '') ||
+      (file !== undefined && /\brunCommandReceipt\(/.test(readFileSync(join(__dirname, file), 'utf8'))));
+    expect(runsModule.map(([name]) => name)).toEqual([]);
+  });
+
+  it('returns the step writes of each listed action to the module, never writing the transaction directly', () => {
+    const offenders = STEP_WRITES_THROUGH_MODULE.flatMap((name) => {
+      const block = callableBlock(name);
+      if (!block) return [`${name}: not exported`];
+      if (!/\brunCommandReceipt\s*[<(]/.test(block)) return [`${name}: does not run the module`];
+      return DIRECT_TRANSACTION_WRITE.test(block) ? [`${name}: writes the transaction directly`] : [];
     });
     expect(offenders).toEqual([]);
   });

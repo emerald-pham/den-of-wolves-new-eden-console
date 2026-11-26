@@ -90,6 +90,10 @@ import {
   getPdfFighterAceCombatView,
   grantPdfFighterAcePermission,
   commitPdfFighterAceCombat,
+  applyAegisCommandAndControl,
+  passAegisCommandAndControl,
+  launchPdfEscortWing as launchPdfEscortWingCommand,
+  launchDioneMaliades,
 } from './index';
 import { initialFighterWingCounts } from './fighterWings';
 import { beginPdfEscortWingAttack, initialPdfEscortWingState, launchPdfEscortWing } from './pdfEscortWingState';
@@ -1745,6 +1749,43 @@ it('reads casualty alert audiences before any final boarding write under Firesto
   });
 });
 
+async function resolveBoardingWithOpenWindowEndingIn(milliseconds: number): Promise<Fields> {
+  openBoardingFixture();
+  entropy.randomInt.mockReturnValue(0);
+  await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'boarding-window',
+    expectedTurn: 1, expectedRevision: 10, targetShipId: 'aegis', securityTeams: 0 }));
+  // Automatic resolution continues after the crew's last choice, so it can
+  // finish on either side of the open window's deadline.
+  const session = testState.documents.get('sessions/s1')!;
+  const openAirspaceEndsAt = Date.now() + milliseconds;
+  put('sessions/s1', { ...session, turnPhase: { ...session.turnPhase as Fields,
+    teamPhaseEndsAt: new Date(openAirspaceEndsAt - 600000).toISOString(),
+    openAirspaceEndsAt: new Date(openAirspaceEndsAt).toISOString() } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current'))
+    .toMatchObject({ status: 'resolved', airspaceLocked: false });
+  return testState.documents.get('sessions/s1')!;
+}
+
+it('announces AIRSPACE OPEN when a Wolf attack resolves inside the open window', async () => {
+  const session = await resolveBoardingWithOpenWindowEndingIn(300000);
+  expect(session).toMatchObject({
+    turnPhase: { airspace: { state: 'lifted' } },
+    fleetTicker: { current: { sourceId: 'wolf-attack-airspace-reopened:1', text: 'AIRSPACE CONTROL // AIRSPACE OPEN' } },
+  });
+});
+
+it('keeps AIRSPACE CLOSED when a Wolf attack resolves after the open window has ended', async () => {
+  const session = await resolveBoardingWithOpenWindowEndingIn(-60000);
+  expect(session).toMatchObject({
+    turnPhase: { airspace: { state: 'lifted' } },
+    fleetTicker: { current: { sourceId: 'airspace:1:restricted', text: 'AIRSPACE CONTROL // AIRSPACE CLOSED' } },
+  });
+  const { queued } = session.fleetTicker as { queued: Array<{ text: string }> };
+  expect(queued.map(({ text }) => text)).not.toContain('AIRSPACE CONTROL // AIRSPACE OPEN');
+});
+
 it('bounds the boarding choice by current resources and holds it during a session pause', async () => {
   openBoardingFixture();
   await expect(commitWolfBoardingDefenceChoice.run(request({
@@ -3026,3 +3067,135 @@ it('acknowledges the same committed fatal Ace action without rolling or applying
   expect([...testState.documents]).toEqual(saved);
   expect(entropy.randomInt).toHaveBeenCalledTimes(3);
 });
+
+// #481: an escaping player who is not on the action's console hears the console
+// refusal, as these actions always answered, and never the escape refusal first.
+const escaping = { status: 'pending', shipId: 'aegis', destructionEventId: 'damage-destroyed-aegis', revision: 8 };
+
+it.each([
+  ['launchAegisFighterWing', () => launchAegisFighterWing, { sessionId: 's1', requestId: 'escape-launch', expectedTurn: 1,
+    expectedRevision: 4, expectedWingRevision: 0, wingId: 'fighter-wing-alpha' }, 'The active AEGIS Wing Commander console is required.'],
+  ['commitAegisEnrichedWarheadChoice', () => commitAegisEnrichedWarheadChoice, { sessionId: 's1', requestId: 'escape-enrich',
+    expectedTurn: 1, expectedRevision: 4, choice: 'enrich' }, 'The active AEGIS Executive Officer console is required.'],
+  ['applyAegisCommandAndControl', () => applyAegisCommandAndControl, { sessionId: 's1', requestId: 'escape-cnc',
+    expectedTurn: 1, expectedRevision: 4, rosterIndex: 0 }, 'The active AEGIS Executive Officer console is required.'],
+  ['passAegisCommandAndControl', () => passAegisCommandAndControl, { sessionId: 's1', requestId: 'escape-cnc-pass',
+    expectedTurn: 1, expectedRevision: 4 }, 'The active AEGIS Executive Officer console is required.'],
+  ['launchPdfEscortWing', () => launchPdfEscortWingCommand, { sessionId: 's1', requestId: 'escape-pdf', expectedTurn: 1,
+    expectedRevision: 4, expectedWingRevision: 0 }, 'The active P.D.F. Colonel console is required.'],
+  ['launchDioneMaliades', () => launchDioneMaliades, { sessionId: 's1', requestId: 'escape-maliades', expectedTurn: 1,
+    expectedRevision: 4 }, 'The active Dione Engineer console is required.'],
+] as const)('%s refuses an escaping caller off its console with the console refusal', async (_name, handler, data, message) => {
+  put('sessions/s1/players/escaper', { uid: 'escaper', role: 'player', connected: true, assignedRoleId: 'quartermaster',
+    activeConsoleRoleId: null, fleetGroupId: 'fleet-1', escapeState: escaping });
+  const saved = structuredClone([...testState.documents]);
+  await expect(handler().run(request(data, 'escaper'))).rejects.toMatchObject({ code: 'permission-denied', message });
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('refuses an escaping non-Captain the Gorgoneion support choice with the Captain refusal, as before the module', async () => {
+  // Escape never applied to the Gorgoneion Missile Array source (#480 risk review 2, S1).
+  admitRangeSupportChoices();
+  const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1',
+    sourceId: 'gorgoneion-missile-array', range: 'short-range' }, 'gorg-captain-1'));
+  const payload = { sessionId: 's1', requestId: 'escaping-gorg-support', expectedTurn: 1,
+    expectedRevision: view.revision, sourceId: 'gorgoneion-missile-array', range: 'short-range', use: false };
+  const miner = testState.documents.get('sessions/s1/players/miner-1')!;
+  put('sessions/s1/players/miner-1', { ...miner, escapeState: escaping });
+  const captain = testState.documents.get('sessions/s1/players/gorg-captain-1')!;
+  put('sessions/s1/players/gorg-captain-1', { ...captain, escapeState: escaping, replacementStatus: 'awaiting-role' });
+  const saved = structuredClone([...testState.documents]);
+
+  for (const uid of ['miner-1', 'gorg-captain-1']) {
+    await expect(commitWolfRangeSupportActionChoice.run(request(payload, uid))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'The current Gorgoneion Captain replacement is required.',
+    });
+  }
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('still refuses an escaping shuttle holder the support choice with the escape refusal', async () => {
+  admitRangeSupportChoices();
+  const view = await getWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall',
+    range: 'short-range' }, 'miner-1'));
+  const miner = testState.documents.get('sessions/s1/players/miner-1')!;
+  put('sessions/s1/players/miner-1', { ...miner, escapeState: escaping });
+  const saved = structuredClone([...testState.documents]);
+  await expect(commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall',
+    range: 'short-range', requestId: 'escaping-highwall-support', expectedTurn: 1,
+    expectedRevision: view.revision, use: false }, 'miner-1'))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
+  });
+  expect([...testState.documents]).toEqual(saved);
+});
+
+it('refuses an escaping source officer off the console with the console refusal before granting Ace permission', async () => {
+  const f = admitCurrentAce();
+  put('sessions/s1/players/escaper', { uid: 'escaper', role: 'player', connected: true, assignedRoleId: 'quartermaster',
+    activeConsoleRoleId: null, fleetGroupId: 'fleet-1', escapeState: escaping });
+  await expect(grantPdfFighterAcePermission.run(request(f.permissionPayload(), 'escaper'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'The active P.D.F. Colonel console is required.',
+  });
+});
+
+it('refuses an escaping Ace with the unique-Ace refusal, and still reads back an action committed before escaping', async () => {
+  const f = admitCurrentAce();
+  await grantPdfFighterAcePermission.run(request(f.permissionPayload(), f.officer));
+  const ace = testState.documents.get('sessions/s1/players/ace-current')!;
+  const payload = f.actionPayload();
+  put('sessions/s1/players/ace-current', { ...ace, escapeState: escaping });
+  await expect(commitPdfFighterAceCombat.run(request(payload, 'ace-current'))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Only the unique current P.D.F. Fighter Ace may take this action.',
+  });
+
+  put('sessions/s1/players/ace-current', ace);
+  const committed = await commitPdfFighterAceCombat.run(request(payload, 'ace-current'));
+  const current = testState.documents.get('sessions/s1/players/ace-current')!;
+  put('sessions/s1/players/ace-current', { ...current, escapeState: escaping });
+  await expect(commitPdfFighterAceCombat.run(request(payload, 'ace-current')))
+    .resolves.toEqual({ ...committed, status: 'replayed' });
+});
+
+// #480 risk review 2b, SF1: the escape transition clears the console, so an
+// escaping caller of a Wolf range action is off its console and hears the
+// console refusal, as on origin/main; an escaping holder still hears the escape.
+const wolfRangeEscapeCases = [
+  ['commitWolfRangeActionChoice', () => commitWolfRangeActionChoice, { sessionId: 's1', requestId: 'escape-range',
+    expectedTurn: 1, expectedRevision: 4, range: 'long-range', actionIds: [] }, 'executive-officer',
+  'The active AEGIS Executive Officer console is required.'],
+  ['assignWolfRangeTargets', () => assignWolfRangeTargets, { sessionId: 's1', requestId: 'escape-assign',
+    expectedTurn: 1, expectedRevision: 4, range: 'medium-range',
+    assignments: [{ actionId: 'aegis-missile-launchers', contactIds: ['contact-1'] }] }, 'executive-officer',
+  'The active AEGIS Executive Officer console is required.'],
+  ['commitWolfFighterRangeActionChoice', () => commitWolfFighterRangeActionChoice, { sessionId: 's1',
+    requestId: 'escape-fighter-range', expectedTurn: 1, expectedRevision: 4, range: 'short-range',
+    sourceId: 'fighter-wing-alpha', fighterIndexes: [0] }, 'wing-commander',
+  'The active AEGIS Wing Commander console is required.'],
+  ['commitWolfEscortRangeActionChoice', () => commitWolfEscortRangeActionChoice, { sessionId: 's1',
+    requestId: 'escape-escort-range', sourceId: 'pdf-escort-fighter-wing', range: 'medium-range', expectedTurn: 1,
+    expectedRevision: 4, actions: [{ fighterIndex: 0, kind: 'attack', targetContactId: 'contact-1' }] },
+  'refinery-124-pdf-colonel', 'The active P.D.F. Colonel console is required.'],
+  ['passWolfFighterLaunchChoice', () => passWolfFighterLaunchChoice, { sessionId: 's1', requestId: 'escape-launch-pass',
+    sourceId: 'maliades', expectedTurn: 1, expectedRevision: 4 }, 'dione-engineer',
+  'The active Dione Engineer console is required.'],
+] as const;
+
+it.each(wolfRangeEscapeCases)('%s refuses an escaping caller, whose console the escape cleared, with the console refusal',
+  async (_name, handler, data, roleId, message) => {
+    put('sessions/s1/players/escaper', { uid: 'escaper', role: 'player', connected: true, assignedRoleId: roleId,
+      activeConsoleRoleId: null, fleetGroupId: 'fleet-1', escapeState: escaping });
+    const saved = structuredClone([...testState.documents]);
+    await expect(handler().run(request(data, 'escaper'))).rejects.toMatchObject({ code: 'permission-denied', message });
+    expect([...testState.documents]).toEqual(saved);
+  });
+
+it.each(wolfRangeEscapeCases)('%s still refuses an escaping caller holding its console with the escape refusal',
+  async (_name, handler, data, roleId) => {
+    put('sessions/s1/players/escaper', { uid: 'escaper', role: 'player', connected: true, assignedRoleId: roleId,
+      activeConsoleRoleId: roleId, fleetGroupId: 'fleet-1', escapeState: escaping });
+    const saved = structuredClone([...testState.documents]);
+    await expect(handler().run(request(data, 'escaper'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
+    });
+    expect([...testState.documents]).toEqual(saved);
+  });

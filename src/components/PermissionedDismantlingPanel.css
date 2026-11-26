@@ -101,6 +101,15 @@
   }
 }
 
+/* Enlarged text on phones: the panel gutter stops at its default-text size and
+   the uppercase heading stops growing where PERMISSIONED still fits a 320px
+   phone, so the panel never widens the page. Both equal their default-text
+   values on phones, so default text is unchanged. */
+@media (max-width: 42rem) {
+  .permissioned-dismantling { padding: min(1rem, 16px); }
+  .permissioned-dismantling h3 { font-size: min(1.05rem, 8.5vw); }
+}
+
 @media (max-height: 30rem) and (orientation: landscape) {
   .permissioned-dismantling {
     gap: 0.45rem;

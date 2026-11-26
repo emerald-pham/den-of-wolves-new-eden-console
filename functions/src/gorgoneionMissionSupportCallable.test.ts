@@ -132,19 +132,6 @@ function seededDatabase(): MemoryDatabase {
 function dependencies(db: MemoryDatabase) {
   return createGorgoneionMissionSupportCallables({
     db,
-    commandMarkers: {
-      read: async (transaction: unknown, sessionId: string, requestId: string) => {
-        const receipt = await (transaction as Transaction).get(db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`));
-        if ('docs' in receipt) throw new Error('A command receipt read returns one document.');
-        return receipt;
-      },
-      create: (transaction: unknown, fingerprint: unknown, result: unknown) => {
-        (transaction as Transaction).create(
-          db.doc(`sessions/${SESSION_ID}/commandReceipts/${(fingerprint as { requestId: string }).requestId}`),
-          { fingerprint, result, createdAt: 'server-time' },
-        );
-      },
-    },
     isActivePlayer: (player) => player.exists && player.get('role') === 'player' &&
       player.get('connected') === true && player.get('kickedAt') == null,
     serverTimestamp: () => 'server-time',
@@ -473,5 +460,28 @@ describe('Gorgoneion mission-support callable', () => {
       code: 'failed-precondition',
     });
     expect(db.writesByTransaction.flat()).toHaveLength(priorWriteCount);
+  });
+
+  it('refuses a non-holder\'s first request with the Gorgoneion Captain refusal it always gave', async () => {
+    // Regression guard (#481, risk review 2 N11): the row dropped console-holder; authorize/the step still refuses a non-holder.
+    const db = seededDatabase();
+    db.records.set(`sessions/${SESSION_ID}/players/doctor-holder`, {
+      // No lastSeenAt: this file's snapshots structuredClone records, so a Timestamp would read as
+      // stale presence; an absent clock is the actor model's fresh legacy presence.
+      role: 'player', connected: true, kickedAt: null,
+      assignedRoleId: 'doctor', replacementRoleId: null, replacementStatus: null,
+      activeConsoleRoleId: 'doctor', seatId: 'doctor',
+    });
+    const projection = await availableProjection(db);
+    const priorWriteCount = db.writesByTransaction.flat().length;
+
+    await expect(apply(db, 'doctor-holder', applyCommand(projection, {
+      actorUid: 'doctor-holder', requestId: 'non-holder-first',
+    }))).rejects.toMatchObject({
+      code: 'permission-denied', message: 'Only the connected current Gorgoneion Captain may use mission support.',
+    });
+    expect(db.writesByTransaction.flat()).toHaveLength(priorWriteCount);
+    expect(db.records.get(DECK_PATH)!.order).toEqual(initialDeck.order);
+    expect(db.records.has(`sessions/${SESSION_ID}/commandReceipts/non-holder-first`)).toBe(false);
   });
 });

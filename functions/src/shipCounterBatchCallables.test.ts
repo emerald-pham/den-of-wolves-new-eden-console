@@ -45,7 +45,7 @@ vi.mock('firebase-admin/firestore', () => ({
   Timestamp: { now: () => ({ toMillis: () => Date.now() }) },
 }));
 
-import { adjustShipResource, adjustShipUnrest, applyShipCounterSteps } from './index';
+import { adjustShipResource, adjustShipUnrest, applyShipCounterSteps, dismissUnrestAlert } from './index';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
   const withRevision = data.counter === undefined || data.expectedRevision !== undefined
@@ -423,6 +423,43 @@ it('rejects single and batched counter mutations after pursuit failure without w
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+const dioneUnrestAlert = { shipId: 'dione', shipName: 'Dione', targetGmInstanceIds: ['gm1'], createdAt: 'first' };
+const dismissal = { sessionId: 's1', instanceId: 'gm1', shipId: 'dione', requestId: 'dismiss-1', expectedRevision: 0 };
+
+it('dismisses a ship unrest alert once, and a retry replays the dismissal', async () => {
+  mock.unrestAlerts = { dione: dioneUnrestAlert };
+  const dismissed = await dismissUnrestAlert.run(request(dismissal));
+  expect(dismissed).toMatchObject({ dismissed: true, actorUid: 'u1', vesselId: 'dione', revision: 1 });
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    unrestAlerts: {}, 'vesselActionRevisions.dione': 1,
+  }));
+  await expect(dismissUnrestAlert.run(request(dismissal))).resolves.toEqual(dismissed);
+  expect(mock.update).toHaveBeenCalledTimes(1);
+});
+
+it('stores the stale reply for an out-of-date unrest alert dismissal', async () => {
+  mock.unrestAlerts = { dione: dioneUnrestAlert };
+  const stale = await dismissUnrestAlert.run(request({ ...dismissal, expectedRevision: 3 }));
+  expect(stale).toMatchObject({ status: 'stale', shipId: 'dione', currentRevision: 0 });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.receipts['sessions/s1/commandReceipts/dismiss-1']).toMatchObject({ result: stale });
+});
+
+it('refuses a player and a disconnected facilitator an unrest alert dismissal without a write', async () => {
+  mock.unrestAlerts = { dione: dioneUnrestAlert };
+  mock.role = 'player';
+  await expect(dismissUnrestAlert.run(request(dismissal))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Active GM instance required.',
+  });
+  mock.role = 'gm';
+  mock.connected = false;
+  await expect(dismissUnrestAlert.run(request(dismissal))).rejects.toMatchObject({
+    code: 'permission-denied', message: 'Join the session first.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 // A former player who escaped a destroyed ship and later became a facilitator
 // keeps the escape state on their record; only a player is escape-checked.
 const RECORDED_ESCAPE = {
@@ -454,5 +491,111 @@ it.each(COUNTER_ACTIONS)('still refuses %s to an escaping player with the escape
   await expect(run()).rejects.toMatchObject({
     code: 'failed-precondition', message: 'Flee the destroyed ship before taking another ship action.',
   });
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('replays a counter batch receipt and audit as the previous release stored them, backfilling only a missing audit', async () => {
+  // Stored by the previous release (main 33e8c2f60) for this exact batch.
+  const reply = {
+    amount: 7, appliedSteps: [1, 1, -1], alertRaised: false, sessionId: 's1', instanceId: 'gm1',
+    shipId: 'dione', counter: 'resource', resourceId: 'fuel', requestId: 'counter-previous-release',
+    expectedRevision: 0, actorUid: 'u1', actorRoleId: null, vesselId: 'dione', turn: 1, phase: 'active',
+    revision: 1, idempotencyKey: 'counter-previous-release', auditId: 'counter-batch-counter-previous-release',
+  };
+  const previousRelease = {
+    reply,
+    receipt: {
+      fingerprint: {
+        action: 'counter-batch', sessionId: 's1', requestId: 'counter-previous-release', actorUid: 'u1',
+        instanceId: 'gm1', expectedRevision: 0,
+        payload: { shipId: 'dione', counter: 'resource', steps: '1,1,-1', resourceId: 'fuel' },
+      },
+      result: reply,
+      createdAt: 'server-time',
+    },
+    audit: {
+      schemaVersion: 1, sessionId: 's1', actorUid: 'u1', actorRoleId: null, action: 'ship-counter-batch',
+      phase: 'active', requestId: 'counter-previous-release', revision: 1, outcome: 'committed',
+      resolutionSource: 'facilitator', redactionPolicy: 'action-audit-metadata-only-v1', createdAt: 'server-time',
+    },
+  };
+  const receiptPath = 'sessions/s1/commandReceipts/counter-previous-release';
+  const auditPath = 'sessions/s1/actionAudits/counter-previous-release';
+  const command = request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'resource',
+    resourceId: 'fuel', steps: [1, 1, -1], expectedRevision: 0, requestId: 'counter-previous-release',
+  });
+
+  // A batch committed now stores the same receipt and audit.
+  await expect(applyShipCounterSteps.run(command)).resolves.toEqual(previousRelease.reply);
+  expect(mock.receipts[receiptPath]).toEqual(previousRelease.receipt);
+  expect(mock.audits[auditPath]).toEqual(previousRelease.audit);
+
+  // The session as that batch left it, with the previous release's receipt and audit.
+  mock.fuel = 7; mock.revision = 1;
+  mock.receipts = { [receiptPath]: structuredClone(previousRelease.receipt) };
+  mock.audits = { [auditPath]: structuredClone(previousRelease.audit) };
+  mock.set.mockClear(); mock.update.mockClear();
+  await expect(applyShipCounterSteps.run(command)).resolves.toEqual(previousRelease.reply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+
+  // A receipt from before standardized audits gains exactly the audit the previous release wrote, once.
+  mock.audits = {};
+  await expect(applyShipCounterSteps.run(command)).resolves.toEqual(previousRelease.reply);
+  expect(mock.set.mock.calls).toEqual([[auditPath, previousRelease.audit]]);
+  expect(mock.update).not.toHaveBeenCalled();
+  mock.set.mockClear();
+  await expect(applyShipCounterSteps.run(command)).resolves.toEqual(previousRelease.reply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
+it('replays a counter batch receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const reply = {
+    amount: 7, appliedSteps: [1, 1, -1], alertRaised: false, sessionId: 's1', instanceId: 'gm1',
+    shipId: 'dione', counter: 'resource', resourceId: 'fuel', requestId: 'counter-0586',
+    expectedRevision: 0, actorUid: 'u1', actorRoleId: null, vesselId: 'dione', turn: 1, phase: 'active',
+    revision: 1, idempotencyKey: 'counter-0586', auditId: 'counter-batch-counter-0586',
+  };
+  const receiptPath = 'sessions/s1/commandReceipts/counter-0586';
+  const auditPath = 'sessions/s1/actionAudits/counter-0586';
+  const release0586 = {
+    reply,
+    replayReply: reply,
+    documents: {
+      [auditPath]: {
+        schemaVersion: 1, sessionId: 's1', actorUid: 'u1', actorRoleId: null, action: 'ship-counter-batch',
+        phase: 'active', requestId: 'counter-0586', revision: 1, outcome: 'committed',
+        resolutionSource: 'facilitator', redactionPolicy: 'action-audit-metadata-only-v1', createdAt: 'server-time',
+      },
+      [receiptPath]: {
+        fingerprint: {
+          action: 'counter-batch', sessionId: 's1', requestId: 'counter-0586', actorUid: 'u1',
+          instanceId: 'gm1', expectedRevision: 0,
+          payload: { shipId: 'dione', counter: 'resource', steps: '1,1,-1', resourceId: 'fuel' },
+        },
+        result: reply,
+        createdAt: 'server-time',
+      },
+    } as Record<string, Record<string, unknown>>,
+  };
+  const command = request({
+    sessionId: 's1', instanceId: 'gm1', shipId: 'dione', counter: 'resource',
+    resourceId: 'fuel', steps: [1, 1, -1], expectedRevision: 0, requestId: 'counter-0586',
+  });
+
+  // Committed now, the batch writes exactly the receipt and audit 0.5.86 wrote, and no facilitator detail.
+  await expect(applyShipCounterSteps.run(command)).resolves.toEqual(release0586.reply);
+  expect(Object.fromEntries(mock.set.mock.calls)).toEqual(release0586.documents);
+
+  // The session as 0.5.86's commit left it, holding 0.5.86's own receipt and audit.
+  mock.fuel = 7; mock.revision = 1;
+  mock.receipts = { [receiptPath]: structuredClone(release0586.documents[receiptPath]!) };
+  mock.audits = { [auditPath]: structuredClone(release0586.documents[auditPath]!) };
+  mock.set.mockClear(); mock.update.mockClear();
+  await expect(applyShipCounterSteps.run(command)).resolves.toEqual(release0586.replayReply);
+  expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });

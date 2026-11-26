@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ADMIRAL_ALERT_PREFIX, DEFAULT_FLEET_ALERT_MESSAGE } from '@/lib/fleetAlertMessage';
 import { fleetTickerState } from '@/lib/fleetTickerState';
 import type { FleetTickerMessage as AuthoritativeFleetTickerMessage } from '@/types/game';
-import { phaseForSession } from '@/lib/turnPhase';
+import { phaseForSession, turnPhaseReadout } from '@/lib/turnPhase';
 import { useSessionStore } from '@/store/useSessionStore';
 import FleetTicker, { type FleetTickerProps } from './FleetTicker';
 
@@ -57,6 +57,26 @@ function standingAirspaceFallback(
     id: `${message.id}:standing`,
     priority: 30,
   };
+}
+
+// Browsers fire longer setTimeout delays at once; re-arm until the deadline.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/** Re-render once the device clock reaches a running lifted window's deadline. */
+function useOpenWindowDeadline(phase: ReturnType<typeof phaseForSession>): void {
+  const [checks, setChecks] = useState(0);
+  const endsAt = phase?.airspace.state === 'lifted' && !phase.timerPause
+    ? Date.parse(phase.openAirspaceEndsAt)
+    : Number.NaN;
+  useEffect(() => {
+    const remaining = endsAt - Date.now();
+    if (!(remaining > 0)) return undefined;
+    const timeout = window.setTimeout(
+      () => setChecks((count) => count + 1),
+      Math.min(remaining, MAX_TIMER_DELAY_MS),
+    );
+    return () => window.clearTimeout(timeout);
+  }, [endsAt, checks]);
 }
 
 const NARROW_TICKER_QUERY = '(max-width: 48rem)';
@@ -144,6 +164,7 @@ export default function FleetBroadcast() {
   const alert = session?.fleetRedAlert;
   const debriefMode = session?.debriefMode ?? { active: false, revision: 0 };
   const phase = phaseForSession(session);
+  useOpenWindowDeadline(phase);
   const emergencyPauseBulletin = session && phase?.timerPause
     ? {
         id: `${session.id}:emergency-timer:${phase.turn}:${phase.timerPause.pausedAt}`,
@@ -168,13 +189,18 @@ export default function FleetBroadcast() {
   };
   const authoritativeTicker = fleetTickerState(session.fleetTicker);
   if (session.fleetTicker && authoritativeTicker.revision > 0) {
+    // A lifted window past its running deadline is closed, as the status line reads it.
+    const airspaceState = phase?.airspace.state === 'lifted' &&
+        turnPhaseReadout(phase)?.kind === 'complete'
+      ? 'restricted'
+      : phase?.airspace.state;
     const isCurrentAirspace = (entry: AuthoritativeFleetTickerMessage): boolean => {
       if (entry.source !== 'automatic') return true;
       const cycle = session.currentTurn ?? 0;
       if (entry.sourceId === 'turn-zero-atc') return cycle === 0;
       const match = /^airspace:([1-9]\d*):(restricted|lifted)$/.exec(entry.sourceId ?? '');
       if (!match) return true;
-      return Number(match[1]) === cycle && (!phase || phase.airspace.state === match[2]);
+      return Number(match[1]) === cycle && (!airspaceState || airspaceState === match[2]);
     };
     const streamMessage = authoritativeTicker.current && isCurrentAirspace(authoritativeTicker.current)
       ? displayFleetTickerMessage(authoritativeTicker.current) : undefined;

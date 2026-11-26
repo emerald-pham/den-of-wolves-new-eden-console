@@ -422,7 +422,8 @@ describe('private security-denial telemetry', () => {
 
     expect(securityDenials()).toEqual([{
       type: 'security-denial', schemaVersion: 1, callableName: 'rollDice',
-      code: 'permission-denied', category: 'authorization', authState: 'present', appCheck: 'absent',
+      code: 'permission-denied', category: 'authorization', commandError: 'unauthorized',
+      authState: 'present', appCheck: 'absent',
       actorHash: expect.stringMatching(HASH), sessionHash: expect.stringMatching(HASH),
       requestHash: expect.stringMatching(HASH),
     }]);
@@ -1032,6 +1033,134 @@ describe('presence lease', () => {
 
     expect(read('sessions/s1')?.fleetTicker).toMatchObject({
       current: { sourceId: 'airspace:2:lifted', text: 'AIRSPACE CONTROL // AIRSPACE OPEN' },
+    });
+  });
+
+  describe('after a lifted window has passed its deadline', () => {
+    // NOW is 20:00. The stored airspace is still lifted, but its open window
+    // closed at 19:50, so the authoritative airspace is closed.
+    const lapsedTurnPhase = (fields: Record<string, unknown> = {}) => ({
+      turn: 2,
+      teamPhaseEndsAt: '2026-09-06T19:35:00.000Z',
+      openAirspaceEndsAt: '2026-09-06T19:50:00.000Z',
+      airspace: { state: 'lifted', tickerActive: true, pressAccess: true },
+      ...fields,
+    });
+    const atc = (sequence: number, sourceId: string, text: string) => ({
+      id: `s1:fleet-ticker:${sequence}`, sequence, source: 'automatic', priority: 40, passCount: 1,
+      text, tone: 'normal', gap: 'long', sourceId, createdAt: '2026-09-06T19:20:00.000Z',
+    });
+    const announcedTexts = () => {
+      const ticker = read('sessions/s1')?.fleetTicker as {
+        current: { text: string } | null; queued: { text: string }[];
+      };
+      return [ticker.current, ...ticker.queued].map((entry) => entry?.text);
+    };
+
+    it('seeds AIRSPACE CLOSED, not AIRSPACE OPEN, on an empty stream', async () => {
+      session({ phase: 'active', currentTurn: 2, turnPhase: lapsedTurnPhase() });
+      player();
+
+      await refreshPresence.run(request({ sessionId: 's1' }));
+
+      expect(read('sessions/s1')?.fleetTicker).toMatchObject({
+        current: { sourceId: 'airspace:2:restricted', text: 'AIRSPACE CONTROL // AIRSPACE CLOSED' },
+        queued: [],
+      });
+    });
+
+    it('keeps the stored AIRSPACE CLOSED bulletin instead of replacing it with AIRSPACE OPEN', async () => {
+      session({
+        phase: 'active', currentTurn: 2, turnPhase: lapsedTurnPhase(),
+        fleetTicker: {
+          revision: 1, nextSequence: 1, replayCursor: 1,
+          current: atc(1, 'airspace:2:restricted', 'AIRSPACE CONTROL // AIRSPACE CLOSED'),
+          queued: [], draining: [], dismissed: [],
+        },
+      });
+      player();
+
+      await refreshPresence.run(request({ sessionId: 's1' }));
+
+      expect(read('sessions/s1')?.fleetTicker).toMatchObject({
+        revision: 1,
+        current: { id: 's1:fleet-ticker:1', sourceId: 'airspace:2:restricted' },
+      });
+      expect(announcedTexts()).not.toContain('AIRSPACE CONTROL // AIRSPACE OPEN');
+    });
+
+    it('stops announcing the outdated AIRSPACE OPEN bulletin and announces AIRSPACE CLOSED', async () => {
+      session({
+        phase: 'active', currentTurn: 2, turnPhase: lapsedTurnPhase(),
+        fleetTicker: {
+          revision: 1, nextSequence: 1, replayCursor: 1,
+          current: atc(1, 'airspace:2:lifted', 'AIRSPACE CONTROL // AIRSPACE OPEN'),
+          queued: [], draining: [], dismissed: [],
+        },
+      });
+      player();
+
+      await refreshPresence.run(request({ sessionId: 's1' }));
+
+      expect(announcedTexts()).toEqual(['AIRSPACE CONTROL // AIRSPACE CLOSED']);
+    });
+
+    it('stops announcing a Wolf attack\'s reopened AIRSPACE OPEN and announces AIRSPACE CLOSED', async () => {
+      session({
+        phase: 'active', currentTurn: 2, turnPhase: lapsedTurnPhase(),
+        fleetTicker: {
+          revision: 1, nextSequence: 1, replayCursor: 1,
+          current: atc(1, 'wolf-attack-airspace-reopened:2', 'AIRSPACE CONTROL // AIRSPACE OPEN'),
+          queued: [], draining: [], dismissed: [],
+        },
+      });
+      player();
+
+      await refreshPresence.run(request({ sessionId: 's1' }));
+
+      expect(announcedTexts()).toEqual(['AIRSPACE CONTROL // AIRSPACE CLOSED']);
+    });
+
+    it('keeps a Wolf attack\'s reopened AIRSPACE OPEN while the open window is live', async () => {
+      session({
+        phase: 'active', currentTurn: 2,
+        turnPhase: lapsedTurnPhase({ openAirspaceEndsAt: '2026-09-06T20:10:00.000Z' }),
+        fleetTicker: {
+          revision: 1, nextSequence: 1, replayCursor: 1,
+          current: atc(1, 'wolf-attack-airspace-reopened:2', 'AIRSPACE CONTROL // AIRSPACE OPEN'),
+          queued: [], draining: [], dismissed: [],
+        },
+      });
+      player();
+
+      await refreshPresence.run(request({ sessionId: 's1' }));
+
+      expect(read('sessions/s1')?.fleetTicker).toMatchObject({
+        revision: 1,
+        current: { id: 's1:fleet-ticker:1', sourceId: 'wolf-attack-airspace-reopened:2' },
+      });
+    });
+
+    it('keeps AIRSPACE OPEN while the open window is paused', async () => {
+      session({
+        phase: 'active', currentTurn: 2,
+        turnPhase: lapsedTurnPhase({
+          timerPause: { window: 'open', remainingMs: 300_000, pausedAt: '2026-09-06T19:45:00.000Z' },
+        }),
+        fleetTicker: {
+          revision: 1, nextSequence: 1, replayCursor: 1,
+          current: atc(1, 'airspace:2:lifted', 'AIRSPACE CONTROL // AIRSPACE OPEN'),
+          queued: [], draining: [], dismissed: [],
+        },
+      });
+      player();
+
+      await refreshPresence.run(request({ sessionId: 's1' }));
+
+      expect(read('sessions/s1')?.fleetTicker).toMatchObject({
+        revision: 1,
+        current: { id: 's1:fleet-ticker:1', sourceId: 'airspace:2:lifted' },
+      });
     });
   });
 

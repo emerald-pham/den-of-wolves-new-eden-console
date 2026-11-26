@@ -16,7 +16,11 @@ import {
 } from './actionAdmission';
 import { admitActor, type ActorDenial, type ActorSnapshots } from './actor';
 import { commandError, REQUEST_RECOVERY_GUIDANCE, type CommandErrorKind } from './commandErrors';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import {
+  commandReceiptDisposition,
+  type CommandFingerprint,
+  type CommandReceiptDisposition,
+} from './commandIdempotency';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 
 /**
@@ -39,7 +43,8 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * (`actionAdmission.ts`). The actor module answers the actor paths from
  * snapshots the action read inside the same transaction; the existing
  * attack-state predicate stays the one definition of "an attack blocks this";
- * a revision mismatch stores the action's stale reply with no audit. Each
+ * a revision mismatch stores the action's stale reply with no audit (or, for an
+ * action that keeps it unstored, returns it with no write at all). Each
  * failed requirement is refused with one shared denial code and slug; an
  * action may keep the wording its players already see.
  *
@@ -50,7 +55,10 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * Stored shapes are the wire contract: the receipt at
  * `sessions/{sessionId}/commandReceipts/{requestId}` is
  * `{ fingerprint, result, createdAt }`, and the audit and detail keep the
- * shapes in `actionAudit.ts`.
+ * shapes in `actionAudit.ts`. An action whose receipts were stored differently
+ * before the module (its own fingerprint shape, fields beside the wire fields,
+ * create semantics or its own receipt document) declares that, so its stored
+ * receipts keep replaying and keep their shape.
  */
 
 type Fields = Record<string, unknown>;
@@ -68,6 +76,8 @@ export interface CommandReceiptTransaction {
   set(reference: unknown, fields: Fields, options?: { merge: boolean } | { mergeFields: string[] }): unknown;
   update(reference: unknown, fields: Fields): unknown;
   delete(reference: unknown): unknown;
+  /** Required only by an action that writes its receipt with create semantics. */
+  create?(reference: unknown, fields: Fields): unknown;
 }
 
 export interface CommandReceiptDatabase {
@@ -99,9 +109,19 @@ export type CommandStepResult<R> =
     writes: readonly CommandWrite[];
     /** Required for an audited action; an action with no standardized audit omits it. */
     audit?: CommandAuditBinding & Readonly<{ detail?: ActionAuditDetail }>;
+    /**
+     * `none`: this result keeps no receipt, as the action has always done for
+     * it, so a retry runs again. Never with an audit, which needs its receipt.
+     */
+    receipt?: 'none';
   }>
   /** The session moved on: store the stale reply, write no audit. */
   | Readonly<{ kind: 'stale'; reply: R }>
+  /**
+   * The session moved on, and the action answers without storing its stale
+   * reply: write nothing, so a retry reads the current state again.
+   */
+  | Readonly<{ kind: 'stale-unstored'; reply: R }>
   /** Nothing to change: store the reply, write no audit. */
   | Readonly<{ kind: 'no-op'; reply: R }>;
 
@@ -131,7 +151,27 @@ export type CommandAdmission<R> = Readonly<{
    * and the reply stored when they differ. Required unless the row's revision
    * rule is `not-applicable`.
    */
-  revision?: Readonly<{ current: number; stale(): R }>;
+  revision?: Readonly<{
+    current: number;
+    stale(): R;
+    /**
+     * The expected revision to compare when it is not the fingerprint's, such
+     * as an action whose stored fingerprints keep `expectedRevision` null and
+     * carry the revision in their payload. The fingerprint is never changed,
+     * so its stored receipts still replay.
+     */
+    expected?: number | null;
+    /** Return the stale reply without storing a receipt, as a `stale-unstored` step result does. */
+    unstored?: true;
+    /**
+     * Further revision fields the action compares with current state, keyed by
+     * the request field each row names in `revisionFields`. Each is compared
+     * after the expected revision, in order, and a mismatch gives `stale()`, or
+     * the field's own stale reply, exactly as the expected revision does. The
+     * request guards have already checked each value's shape.
+     */
+    fields?: Readonly<Record<string, CommandRevisionField<R>>>;
+  }>;
   /**
    * The action's own attack predicate, required when its row names a Wolf
    * attack exception. It receives the attack state (undefined when none) and
@@ -155,6 +195,14 @@ export type CommandAdmission<R> = Readonly<{
    * such as its Wolf-attack hold. The code and denial slug stay shared.
    */
   denialWording?: Readonly<Partial<Record<AdmissionDenial, string>>>;
+}>;
+
+/** One further revision field: the value the request expects and the current one. */
+export type CommandRevisionField<R> = Readonly<{
+  expected: unknown;
+  current: unknown;
+  /** The action's stale reply for this field, when it is not `revision.stale()`. */
+  stale?(): R;
 }>;
 
 export type CommandReceiptInput<R> = Readonly<{
@@ -188,7 +236,63 @@ export type CommandReceiptInput<R> = Readonly<{
    * stored receipt is never rewritten.
    */
   replayed?(reply: R, storedAt: unknown): R;
+  /**
+   * The action's own receipt store from before commandReceipts, which it keeps
+   * writing beside the shared receipt and which still answers its retries.
+   */
+  legacyReceipt?: CommandLegacyReceipt<R>;
+  /**
+   * The fingerprint the action's receipts already store, when it is not the
+   * shared `CommandFingerprint`, and how a stored one compares with this
+   * command. New receipts keep that shape, so a receipt any release stored
+   * still replays. `fingerprint` above stays the command's identity for the
+   * revision rule, the audit and the refusals.
+   */
+  storedFingerprint?: Readonly<{
+    value: Fields;
+    disposition(stored: unknown): CommandReceiptDisposition;
+  }>;
+  /**
+   * Fields the action stores on its receipt beside `fingerprint`, `result`
+   * and `createdAt`, such as the role or event a command was bound to, and
+   * checks when a retry replays that receipt.
+   */
+  receiptFields?: Readonly<{
+    /** The fields stored with this reply, for every stored reply. */
+    record(reply: R): Fields;
+    /** Check the stored receipt of a replay, after its reply is recognised; throw to refuse. */
+    replay(stored: CommandReceiptSnapshot, reply: R): void | Promise<void>;
+  }>;
+  /** `create`: never overwrite a receipt another writer stored after this transaction read it. */
+  receiptWrite?: 'create';
+  /**
+   * The action's receipt document, when its receipts never lived at
+   * `sessions/{sessionId}/commandReceipts/{requestId}`.
+   */
+  receiptPath?: string;
   step(): CommandStepResult<R> | Promise<CommandStepResult<R>>;
+}>;
+
+/**
+ * An action's older domain receipt. When one exists for the request it is
+ * replayed exactly as the action always replayed it, after the shared receipt,
+ * if any, has refused a foreign actor or a changed command; nothing is migrated
+ * into the shared receipt. A shared receipt without it fails closed, unless the
+ * shared receipt answers first. Every stored reply, committed, stale or no-op,
+ * writes both.
+ */
+export type CommandLegacyReceipt<R> = Readonly<{
+  path: string;
+  /** Replay the stored record with the action's own checks; throw to refuse. */
+  replay(stored: CommandReceiptSnapshot): R;
+  /** The record stored beside the shared receipt for this reply. */
+  record(reply: R): Fields;
+  /**
+   * Which store answers a retry. By default the older receipt answers every
+   * retry. `without-shared-receipt`: the shared receipt replays as for any
+   * action, and the older one answers only a retry that has no shared receipt.
+   */
+  answers?: 'always' | 'without-shared-receipt';
 }>;
 
 export type CommandAudit<R> = Readonly<{
@@ -311,19 +415,29 @@ function enforceDeclaredHold<R>(
 function enforceDeclaredRevision<R>(
   row: ActionAdmissionDeclaration,
   admission: CommandAdmission<R>,
-  expected: unknown,
+  fingerprintExpected: unknown,
 ): CommandStepResult<R> | undefined {
   if (row.revision === 'not-applicable') return undefined;
   if (!admission.revision) {
     throw new Error(`${admission.action} declares a ${row.revision} revision but supplied no current revision.`);
   }
-  if (expected === null && row.revision === 'legacy-optional') return undefined;
-  if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
-    throw admissionDenied('missing-revision');
+  const { revision } = admission;
+  const fields = Object.entries(revision.fields ?? {});
+  const undeclared = fields.map(([field]) => field).filter((field) => !row.revisionFields.includes(field));
+  if (undeclared.length) {
+    throw new Error(`${admission.action} compares revision fields its row does not declare: ${undeclared.join(', ')}.`);
   }
-  return expected === admission.revision.current
-    ? undefined
-    : { kind: 'stale', reply: admission.revision.stale() };
+  const expected = revision.expected === undefined ? fingerprintExpected : revision.expected;
+  const kind = revision.unstored ? 'stale-unstored' : 'stale';
+  if (expected !== null || row.revision !== 'legacy-optional') {
+    if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
+      throw admissionDenied('missing-revision');
+    }
+    if (expected !== revision.current) return { kind, reply: revision.stale() };
+  }
+  const moved = fields.find(([, field]) => field.expected !== field.current)?.[1];
+  if (!moved) return undefined;
+  return { kind, reply: moved.stale ? moved.stale() : revision.stale() };
 }
 
 function conflict(message: string) {
@@ -359,6 +473,24 @@ async function admitCommand<R>(admission: CommandAdmission<R>, actorUid: string)
   }
   await admission.authorize?.();
   return row;
+}
+
+/**
+ * A new command's call-site preconditions, then its declared Wolf-attack hold
+ * and revision rule, then its domain step: the order every action shares,
+ * with or without a receipt.
+ */
+async function runDeclaredStep<R>(
+  row: ActionAdmissionDeclaration,
+  admission: CommandAdmission<R>,
+  attack: CommandReceiptSnapshot | undefined,
+  label: string,
+  expectedRevision: unknown,
+  step: () => CommandStepResult<R> | Promise<CommandStepResult<R>>,
+): Promise<CommandStepResult<R>> {
+  admission.preconditions?.();
+  enforceDeclaredHold(row, admission, attack, label);
+  return enforceDeclaredRevision(row, admission, expectedRevision) ?? await step();
 }
 
 function applyWrites(tx: CommandReceiptTransaction, writes: readonly CommandWrite[]): void {
@@ -397,14 +529,13 @@ export async function runCommandWithoutReceipt<R>(
   const attack = row.wolfAttack === 'allowed'
     ? undefined
     : await tx.get(db.doc(`sessions/${command.sessionId}/wolfAttackState/current`));
-  input.admission.preconditions?.();
-  enforceDeclaredHold(row, input.admission, attack, label);
-  const result = enforceDeclaredRevision(row, input.admission, command.expectedRevision) ?? await input.step();
+  const result = await runDeclaredStep(row, input.admission, attack, label, command.expectedRevision, input.step);
   if (result.kind === 'commit') {
     if (result.audit !== undefined) throw new Error(`A ${label} command with no request id cannot carry an audit.`);
     applyWrites(tx, result.writes);
   }
-  return { outcome: result.kind === 'commit' ? 'committed' : result.kind, reply: result.reply };
+  const outcome = result.kind === 'commit' ? 'committed' : result.kind === 'stale-unstored' ? 'stale' : result.kind;
+  return { outcome, reply: result.reply };
 }
 
 /** Run one game action's receipt, replay and audit envelope inside its transaction. */
@@ -413,6 +544,40 @@ export async function runCommandReceipt<R>(
   db: CommandReceiptDatabase,
   input: CommandReceiptInput<R>,
 ): Promise<CommandReceiptOutcome<R>> {
+  return (await runEnvelope(tx, tx, db, input))!;
+}
+
+/** Plain reads, outside any transaction. */
+export interface CommandReceiptReader {
+  get(reference: unknown): Promise<CommandReceiptSnapshot>;
+}
+
+/**
+ * Answer an exact retry before the action's own pre-transaction work, such as
+ * its expensive-callable rate limit, with plain reads. The caller is admitted
+ * and a reused request id is refused exactly as `runCommandReceipt` would, up
+ * to the replay. It never writes: a new command, or a replay whose audit needs
+ * a backfill, answers undefined, and the action's transaction then runs the
+ * whole envelope, replay included.
+ */
+export async function replayCommandReceipt<R>(
+  reader: CommandReceiptReader,
+  db: CommandReceiptDatabase,
+  input: Omit<CommandReceiptInput<R>, 'step'>,
+): Promise<CommandReceiptOutcome<R> | undefined> {
+  return runEnvelope(reader, undefined, db, {
+    ...input,
+    step: () => { throw new Error('A preflight replay never runs the domain step.'); },
+  });
+}
+
+/** The envelope; without a writer it stops before anything would be written. */
+async function runEnvelope<R>(
+  reader: CommandReceiptReader,
+  writer: CommandReceiptTransaction | undefined,
+  db: CommandReceiptDatabase,
+  input: CommandReceiptInput<R>,
+): Promise<CommandReceiptOutcome<R> | undefined> {
   const { fingerprint, label } = input;
   const { sessionId, requestId } = fingerprint;
   if (sessionId === null) throw new Error('A command receipt needs the session it belongs to.');
@@ -420,52 +585,70 @@ export async function runCommandReceipt<R>(
   // cannot read back an earlier reply either.
   const row = await admitCommand(input.admission, fingerprint.actorUid);
   const bound = { ...fingerprint, sessionId };
-  const receiptRef = db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`);
+  const receiptRef = db.doc(input.receiptPath ?? `sessions/${sessionId}/commandReceipts/${requestId}`);
   const auditRef = db.doc(`sessions/${sessionId}/actionAudits/${requestId}`);
   const audited = input.audit;
   const unboundPaths = input.unboundRecords ?? [];
   const legacyPaths = input.legacyRequestIds ? legacyCommandPaths(sessionId, requestId) : [];
+  const ownLegacy = input.legacyReceipt;
   // An action with no standardized audit never reads one, as before the module.
-  const [[receipt, unbound, legacy], audit, attack] = await Promise.all([
+  const [[receipt, unbound, legacy, ownLegacyReceipt], audit, attack] = await Promise.all([
     Promise.all([
-      tx.get(receiptRef),
-      Promise.all(unboundPaths.map((path) => tx.get(db.doc(path)))),
-      Promise.all(legacyPaths.map((path) => tx.get(db.doc(path)))),
+      reader.get(receiptRef),
+      Promise.all(unboundPaths.map((path) => reader.get(db.doc(path)))),
+      Promise.all(legacyPaths.map((path) => reader.get(db.doc(path)))),
+      ownLegacy ? reader.get(db.doc(ownLegacy.path)) : Promise.resolve(undefined),
     ]),
-    input.audit ? tx.get(auditRef) : Promise.resolve(undefined),
-    row.wolfAttack === 'allowed'
+    input.audit ? reader.get(auditRef) : Promise.resolve(undefined),
+    row.wolfAttack === 'allowed' || !writer
       ? Promise.resolve(undefined)
-      : tx.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
+      : reader.get(db.doc(`sessions/${sessionId}/wolfAttackState/current`)),
   ]);
 
-  const allowedLegacy = new Set([...(input.legacyRequestIds?.allowedPaths ?? []), ...unboundPaths]);
+  const allowedLegacy = new Set([
+    ...(input.legacyRequestIds?.allowedPaths ?? []), ...unboundPaths, ...(ownLegacy ? [ownLegacy.path] : []),
+  ]);
   if (legacy.some((snapshot, index) => snapshot.exists && !allowedLegacy.has(legacyPaths[index]!))) {
     throw conflict(`This ${label} request id is already bound to a legacy command. ${REQUEST_RECOVERY_GUIDANCE}`);
   }
 
   if (receipt.exists) {
-    const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
+    const disposition = input.storedFingerprint
+      ? input.storedFingerprint.disposition(receipt.get('fingerprint'))
+      : commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
     if (disposition.kind === 'foreign-actor') {
       throw commandError('permission-denied', `This ${label} request belongs to a different actor.`, 'unauthorized');
     }
     if (disposition.kind === 'collision') throw conflict(`This ${label} request id is bound to a different command.`);
+    if (ownLegacy && ownLegacy.answers !== 'without-shared-receipt') {
+      if (!ownLegacyReceipt?.exists) throw conflict(`This ${label} request has a marker without a replayable receipt.`);
+      return { outcome: 'replayed', reply: ownLegacy.replay(ownLegacyReceipt) };
+    }
     const reply = receipt.get('result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
-    if (audited && audit) replayAudit(tx, auditRef, audit, bound, audited, label, reply, input.createdAt);
+    await input.receiptFields?.replay(receipt, reply);
+    if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, input.createdAt)) {
+      return undefined;
+    }
     return { outcome: 'replayed', reply: input.replayed ? input.replayed(reply, receipt.get('createdAt')) : reply };
   }
+  if (ownLegacy && ownLegacyReceipt?.exists) return { outcome: 'replayed', reply: ownLegacy.replay(ownLegacyReceipt) };
 
   if (audit?.exists) throw conflict(`This ${label} request has a standardized audit without its bound receipt.`);
   if (unbound.some((snapshot) => snapshot.exists)) {
     throw conflict(`This ${label} request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`);
   }
+  if (!writer) return undefined;
+  const tx = writer;
 
-  input.admission.preconditions?.();
-  enforceDeclaredHold(row, input.admission, attack, label);
-  const result = enforceDeclaredRevision(row, input.admission, fingerprint.expectedRevision) ?? await input.step();
+  const result = await runDeclaredStep(row, input.admission, attack, label, fingerprint.expectedRevision, input.step);
+  if (result.kind === 'stale-unstored') return { outcome: 'stale', reply: result.reply };
   if (result.kind === 'commit') {
     if ((input.audit === undefined) !== (result.audit === undefined)) {
       throw new Error(`A ${label} commit must carry a standardized audit exactly when the action declares one.`);
+    }
+    if (result.receipt === 'none' && (input.audit !== undefined || input.legacyReceipt !== undefined)) {
+      throw new Error(`A ${label} commit with no receipt cannot carry an audit or an older receipt.`);
     }
     applyWrites(tx, result.writes);
     if (input.audit && result.audit) {
@@ -481,15 +664,44 @@ export async function runCommandReceipt<R>(
       );
     }
   }
-  tx.set(receiptRef, { fingerprint, result: result.reply, createdAt: input.createdAt });
+  if (result.kind === 'commit' && result.receipt === 'none') return { outcome: 'committed', reply: result.reply };
+  if (ownLegacy) tx.set(db.doc(ownLegacy.path), ownLegacy.record(result.reply));
+  writeReceipt(tx, receiptRef, input, result.reply);
   return {
     outcome: result.kind === 'commit' ? 'committed' : result.kind,
     reply: result.reply,
   };
 }
 
-function replayAudit<R>(
+const RECEIPT_WIRE_FIELDS = ['fingerprint', 'result', 'createdAt'];
+
+function writeReceipt<R>(
   tx: CommandReceiptTransaction,
+  receiptRef: unknown,
+  input: CommandReceiptInput<R>,
+  reply: R,
+): void {
+  const own = input.receiptFields?.record(reply) ?? {};
+  if (Object.keys(own).some((field) => RECEIPT_WIRE_FIELDS.includes(field))) {
+    throw new Error(`A ${input.label} receipt field may not replace a shared receipt field.`);
+  }
+  const fields = {
+    ...own,
+    fingerprint: input.storedFingerprint?.value ?? input.fingerprint,
+    result: reply,
+    createdAt: input.createdAt,
+  };
+  if (input.receiptWrite !== 'create') {
+    tx.set(receiptRef, fields);
+    return;
+  }
+  if (!tx.create) throw new Error(`A ${input.label} receipt needs a transaction that can create documents.`);
+  tx.create(receiptRef, fields);
+}
+
+/** Confirm or backfill a replay's audit; false when a preflight would have to write. */
+function replayAudit<R>(
+  tx: CommandReceiptTransaction | undefined,
   auditRef: unknown,
   audit: CommandReceiptSnapshot,
   fingerprint: CommandFingerprint & { sessionId: string },
@@ -497,17 +709,17 @@ function replayAudit<R>(
   label: string,
   reply: R,
   createdAt: unknown,
-): void {
+): boolean {
   const classification = audited.classifyReplay(reply);
   if (classification.kind === 'mismatch') {
     throw conflict(`This ${label} receipt does not match its standardized audit request.`);
   }
   if (classification.kind === 'unaudited') {
     if (audit.exists) throw conflict(`This ${label} receipt conflicts with an existing standardized audit.`);
-    return;
+    return true;
   }
   // Nothing to confirm, and this receipt may not invent an audit.
-  if (classification.kind === 'committed-if-audited' && !audit.exists) return;
+  if (classification.kind === 'committed-if-audited' && !audit.exists) return true;
   let expected: ActionAuditRecord;
   try {
     expected = auditRecord(fingerprint, audited.action, classification, createdAt);
@@ -518,9 +730,11 @@ function replayAudit<R>(
     if (!actionAuditRecordMatches(audit.data(), expected)) {
       throw conflict(`This ${label} receipt has a mismatched standardized audit record.`);
     }
-    return;
+    return true;
   }
   // Receipts committed before standardized audits may add their original
   // metadata once, from the bound receipt only. The detail is never backfilled.
+  if (!tx) return false;
   tx.set(auditRef, expected);
+  return true;
 }

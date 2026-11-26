@@ -7,6 +7,7 @@ const mock = vi.hoisted(() => ({
   events: new Map<string, Record<string, unknown>>(),
   role: 'player', post: 'dione-president', connected: true, sessionExists: true,
   assignedRole: 'dione-president', seat: 'dione-president',
+  escapeState: undefined as unknown,
   phase: 'active', currentTurn: 2, revision: 0,
   shipUnrest: undefined as unknown,
   vesselActionRevisions: undefined as unknown,
@@ -50,7 +51,7 @@ const request = (input: Record<string, unknown> = data, uid = 'u1') => ({
 beforeEach(() => {
   Object.assign(mock, {
     role: 'player', post: 'dione-president', connected: true, sessionExists: true,
-    assignedRole: 'dione-president', seat: 'dione-president',
+    assignedRole: 'dione-president', seat: 'dione-president', escapeState: undefined,
     phase: 'active', currentTurn: 2, revision: 0, entries: [], rawState: undefined,
     shipUnrest: undefined,
     vesselActionRevisions: undefined, unrestAlerts: undefined,
@@ -97,7 +98,7 @@ beforeEach(() => {
     if (path.includes('/players/')) {
       const fields: Record<string, unknown> = {
         role: mock.role, activeConsoleRoleId: mock.post, connected: mock.connected,
-        assignedRoleId: mock.assignedRole, seatId: mock.seat,
+        assignedRoleId: mock.assignedRole, seatId: mock.seat, escapeState: mock.escapeState,
       };
       return { id: 'u1', exists: true, get: (key: string) => fields[key] };
     }
@@ -371,6 +372,32 @@ it.each([
   mock.presidentialOffices = offices;
   await expect(recordPresidentActionCommand.run(request({ ...data, kind: 'fleet-policy' })))
     .rejects.toMatchObject({ code: 'permission-denied' });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+const pendingEscape = { status: 'pending', shipId: 'icebreaker', destructionEventId: 'e1', revision: 1 };
+
+it('denies an escaping elected President the office powers, as it denies any non-President', async () => {
+  mock.post = 'icebreaker-captain';
+  mock.assignedRole = 'icebreaker-captain';
+  mock.seat = 'icebreaker-captain';
+  mock.presidentialOffices = { presidentUid: 'u1', vicePresidentUid: 'u3', revision: 1 };
+  mock.escapeState = pendingEscape;
+  await expect(recordPresidentActionCommand.run(request())).rejects.toMatchObject({
+    code: 'permission-denied',
+    message: 'Only the current elected President may use these office powers.',
+  });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('tells an escaping Dione station President to flee the destroyed ship first', async () => {
+  mock.escapeState = { ...pendingEscape, shipId: 'dione' };
+  await expect(recordPresidentActionCommand.run(request())).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: 'Flee the destroyed ship before taking another ship action.',
+  });
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });

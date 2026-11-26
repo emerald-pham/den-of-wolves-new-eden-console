@@ -61,6 +61,7 @@ vi.mock('firebase-admin/firestore', () => ({
 
 import { drawVipCard, rerollVipUnrest, transferVipCard } from './index';
 import { emptyVipDeckState } from './vipCards';
+import { recommendedRoleIds } from './roleConfiguration';
 
 function snapshot(fields: Record<string, unknown>, path: string, exists = true) {
   return {
@@ -183,6 +184,29 @@ describe('rerollVipUnrest', () => {
     await expect(rerollVipUnrest.run(request({ ...command, expectedRevision: 3 }, 'alice')))
       .resolves.toMatchObject({ status: 'stale' });
     expect(mock.randomInt).not.toHaveBeenCalled();
+  });
+
+  it('lets a Joint Engineering console reroll for a ship it serves, and for no other ship', async () => {
+    setupReroll('joint');
+    const { activeRoleIds, activeVesselIds } = sessionFields;
+    try {
+      const cycles = sessionFields.maintenanceCycles as Record<string, unknown>;
+      sessionFields.activeRoleIds = [...recommendedRoleIds(8)];
+      sessionFields.activeVesselIds = ['aegis', 'dione', 'quellon'];
+      sessionFields.maintenanceCycles = { ...cycles, quellon: cycles.dione };
+      sessionFields.shipUnrest = { dione: 8, quellon: 8 };
+      mock.documents.set('sessions/s1/players/joint', {
+        role: 'player', connected: true, activeConsoleRoleId: 'joint-engineering-quellon-refinery',
+      });
+      mock.randomInt.mockReturnValue(6);
+      await expect(rerollVipUnrest.run(request({ ...command, shipId: 'quellon', requestId: 'joint-quellon' }, 'joint')))
+        .resolves.toMatchObject({ status: 'committed', shipId: 'quellon', unrest: 7 });
+      await expect(rerollVipUnrest.run(request({ ...command, requestId: 'joint-dione' }, 'joint')))
+        .rejects.toMatchObject({ code: 'permission-denied', message: 'An active role aboard this ship is required.' });
+    } finally {
+      sessionFields.activeRoleIds = activeRoleIds;
+      sessionFields.activeVesselIds = activeVesselIds;
+    }
   });
 
   it('denies an invalid phase, prior riot, and an ungranted GM before randomness', async () => {
@@ -373,6 +397,26 @@ describe('transferVipCard', () => {
     await expect(transferVipCard.run(request({ ...command, requestId: 'transfer-2', expectedRevision: 2 }, 'alice'))).rejects.toMatchObject({
       code: 'failed-precondition',
     });
+  });
+
+  it.each([0, false, ''])('transfers to a target whose kickedAt is the falsy value %j, as origin/main did', async (kickedAt) => {
+    // #482 spec review b1: the original active-player rule read only a truthy kickedAt as kicked.
+    mock.documents.set('sessions/s1/serverState/vipCards', {
+      revision: 1,
+      cards: [
+        { id: 'party-deck', name: 'Party Deck', ownerUid: 'alice', status: 'available' },
+        ...['spa-deck', 'gaming-deck', 'casino-deck', 'theatre-deck', 'restaurant-deck', 'art-deck', 'family-fun-deck', 'theme-park-deck']
+          .map(id => ({ id, name: id, ownerUid: null, status: 'available' })),
+      ],
+    });
+    Object.assign(bobFields, { kickedAt });
+    try {
+      await expect(transferVipCard.run(request({
+        sessionId: 's1', requestId: 'falsy-kicked-target', cardId: 'party-deck', targetUid: 'bob', expectedRevision: 1,
+      }, 'alice'))).resolves.toMatchObject({ status: 'committed', targetUid: 'bob', committedRevision: 2 });
+    } finally {
+      delete (bobFields as Record<string, unknown>).kickedAt;
+    }
   });
 
   it('rechecks a GM grant before replaying a committed transfer', async () => {

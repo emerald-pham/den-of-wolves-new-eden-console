@@ -1,6 +1,7 @@
-// Rendered 200% text check for the shared console workspace frame (#450) and
-// the readability of what it wraps (#546). It loads the built app with a
-// prepared, offline session (no authentication, no Firebase traffic) and
+// Rendered 200% text check for the shared console workspace frame (#450), the
+// readability of what it wraps (#546), narrow phones and text-size changes made
+// after the page has loaded (#555), and titles after a rotation (#563). It loads
+// the built app with a prepared, offline session (no authentication, no Firebase traffic) and
 // measures real layout boxes in Chromium.
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
@@ -16,7 +17,7 @@ const UID = 'console-text-player';
 const PHONE = {width: 390, height: 844};
 const NARROW_PHONE = {width: 320, height: 844};
 
-function preparedSession(roleId, {shuttleControl} = {}) {
+function preparedSession(roleId, {shuttleControl, shuttleDockings} = {}) {
   return {
     session: {
       id: 'console-text', name: 'Console text review', phase: 'active', currentTurn: 3,
@@ -24,6 +25,7 @@ function preparedSession(roleId, {shuttleControl} = {}) {
       activeRoleIds: ['admiral', 'shepherd-scientist', 'quellon-captain', 'quellon-explorer'],
       activeVesselIds: ['aegis', 'shepherd', 'quellon'],
       ...(shuttleControl ? {shuttleControl} : {}),
+      ...(shuttleDockings ? {shuttleDockings} : {}),
     },
     me: {uid: UID, sessionId: 'console-text', displayName: 'Text reviewer', role: 'player',
       seatId: roleId, assignedRoleId: roleId, activeConsoleRoleId: roleId, joinedAt: STAMP},
@@ -119,8 +121,8 @@ const HEADINGS_CONTROLS_AND_LABELS = [WHOLE_WORD_LABELS, HEADINGS_AND_BUTTONS, '
 // hyphen (or soft hyphen) is a hyphenation point. Any other break counts as one
 // only when the engine still makes it with anywhere-breaking switched off, which
 // leaves hyphenation as its only way into a word.
-async function measureWordBreaks(page, selector) {
-  return page.evaluate((selector) => {
+async function measureWordBreaks(page, selector, within = '.console-workspace') {
+  return page.evaluate(({selector, within}) => {
     const visible = (element) => {
       const style = getComputedStyle(element);
       const box = element.getBoundingClientRect();
@@ -142,7 +144,7 @@ async function measureWordBreaks(page, selector) {
     };
     const splits = [];
     for (const element of document.querySelectorAll(selector)) {
-      if (!element.closest('.console-workspace') || !visible(element)) continue;
+      if (!element.closest(within) || !visible(element)) continue;
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         for (const match of node.data.matchAll(/\S+/g)) {
@@ -166,7 +168,7 @@ async function measureWordBreaks(page, selector) {
       }
     }
     return splits;
-  }, selector);
+  }, {selector, within});
 }
 
 const shownSplit = ({tag, label, word, breaks}) =>
@@ -514,4 +516,263 @@ test('at 320x844 with default text, the coordinate digit bank fits inside the ju
     await page.locator('.jump-drive').first().screenshot({path: `${EVIDENCE}/shepherd-jump-drive-320x844-root16.png`});
     assert.deepEqual(await measureDigitBank(page), [], 'digit bank at 320x844, 16px root');
   });
+});
+
+// The Shepherd with the SNN press shuttle docked beside its two starting shuttles,
+// so the longest shuttle name can be chosen for refuelling.
+const SHEPHERD_WITH_PRESS_SHUTTLE = {
+  ...PAGES.find(({name}) => name === 'shepherd-scientist-ship'),
+  name: 'shepherd-scientist-ship-with-press-shuttle',
+  state: preparedSession('shepherd-scientist', {shuttleDockings: [
+    {shuttleId: 'endeavour', shipId: 'shepherd', dockedAt: 'SESSION START'},
+    {shuttleId: 'black-sheep', shipId: 'shepherd', dockedAt: 'SESSION START'},
+    {shuttleId: 'snn-press-shuttle', shipId: 'shepherd', dockedAt: 'SESSION START'},
+  ]}),
+};
+
+test('at 320x844 with default text, the press-shuttle name chosen for refuelling reads in full on screen', async () => {
+  const choice = 'SNN Independent Press Shuttle';
+  await withConsolePage(SHEPHERD_WITH_PRESS_SHUTTLE, NARROW_PHONE, async (page) => {
+    await setRootFontSize(page, '16px');
+    const found = await chooseAndFindChoice(page, LONGEST_REFUEL_CHOICE.select, choice);
+    assert.equal(found.error, undefined, found.error);
+    assert.equal(found.chosen, choice, 'the refuelling select holds the press shuttle');
+    assert.ok(found.needed <= found.shown + 0.5 || found.readouts.some(({drawn}) => drawn),
+      `"${choice}" needs ${found.needed}px in a ${found.shown}px select and no other ` +
+      `text beside it shows it in full (${JSON.stringify(found.readouts)})`);
+  });
+});
+
+test('at 320x844 with 200% text, the refuelling controls keep whole words', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  await withConsolePage(shepherd, NARROW_PHONE, async (page) => {
+    await setRootFontSize(page, '32px');
+    assert.ok(await page.getByRole('button', {name: 'Proceed with refuelling'}).isVisible(),
+      'the Shepherd shows its refuelling button');
+    const split = (await measureWordBreaks(page, HEADINGS_CONTROLS_AND_LABELS))
+      .filter(({word, breaks}) => /refuel/i.test(word) && breaks.some((at) => !/[-\u2010\u00ad]/.test(word[at - 1])));
+    assert.deepEqual(split.map(shownSplit), [], 'refuelling words split at 320x844, 32px root');
+  });
+});
+
+// Every visible box inside the jump drive and the refuelling controls, relative to
+// its own frame, with the refuelling choice made after the text size is set.
+async function textSizeLayout(page) {
+  await chooseAndFindChoice(page, LONGEST_REFUEL_CHOICE.select, LONGEST_REFUEL_CHOICE.choice);
+  return page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const refuel = document.querySelector('.console-workspace select[aria-label="Shuttle Bay refuelling"]')?.closest('fieldset');
+    const frames = {'jump drive': document.querySelector('.console-workspace .jump-drive'), refuelling: refuel};
+    const boxes = [];
+    for (const [name, frame] of Object.entries(frames)) {
+      if (!frame) { boxes.push(`${name}: missing`); continue; }
+      const origin = frame.getBoundingClientRect();
+      boxes.push(`${name}: ${Math.round(origin.width)}x${Math.round(origin.height)}`);
+      for (const element of frame.querySelectorAll('*')) {
+        const box = element.getBoundingClientRect();
+        if (box.width === 0 && box.height === 0) continue;
+        const text = element.children.length === 0 ? ` "${element.textContent.trim().slice(0, 24)}"` : '';
+        boxes.push(`${name} ${element.tagName.toLowerCase()}${text} at ${Math.round(box.left - origin.left)},` +
+          `${Math.round(box.top - origin.top)} ${Math.round(box.width)}x${Math.round(box.height)}`);
+      }
+    }
+    return boxes;
+  });
+}
+
+test('at 390x844, enlarging the text after load lays out the jump drive and refuelling choice as loading at 200% does', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  let loaded;
+  await withConsolePage(shepherd, PHONE, async (page) => {
+    await setRootFontSize(page, '32px');
+    loaded = await textSizeLayout(page);
+  }, {rootFontSize: '32px'});
+  let changed;
+  await withConsolePage(shepherd, PHONE, async (page) => {
+    await setRootFontSize(page, '16px');
+    await setRootFontSize(page, '32px');
+    changed = await textSizeLayout(page);
+  });
+  const onlyLoaded = loaded.filter((box) => !changed.includes(box));
+  const onlyChanged = changed.filter((box) => !loaded.includes(box));
+  assert.deepEqual({onlyChanged, onlyLoaded}, {onlyChanged: [], onlyLoaded: []},
+    'boxes that differ between a text-size change after load and loading at that size');
+});
+
+// How far the page scrolls sideways, and which elements reach past the right edge
+// of the viewport with nothing around them clipping or scrolling them.
+async function measurePageScroll(page) {
+  return page.evaluate(() => {
+    const scroll = document.documentElement.scrollWidth - innerWidth;
+    const reaching = [];
+    for (const element of document.body.querySelectorAll('*')) {
+      const box = element.getBoundingClientRect();
+      if (box.width === 0 || box.right <= innerWidth + 0.5) continue;
+      let contained = false;
+      for (let clip = element.parentElement; clip && clip !== document.body && !contained; clip = clip.parentElement) {
+        contained = getComputedStyle(clip).overflowX !== 'visible';
+      }
+      if (contained) continue;
+      const name = `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().split(/\s+/)[0]}` : ''}`;
+      reaching.push(`${name} "${(element.getAttribute('aria-label') ?? element.textContent).trim().replace(/\s+/g, ' ').slice(0, 32)}" ends at ${Math.round(box.right)}px`);
+    }
+    return {scroll, reaching};
+  });
+}
+
+test('at 320x844 with 200% text, no console page scrolls sideways', async () => {
+  const failures = [];
+  for (const target of PAGES) {
+    await withConsolePage(target, NARROW_PHONE, async (page) => {
+      await setRootFontSize(page, '32px');
+      const {scroll, reaching} = await measurePageScroll(page);
+      if (scroll > 0) failures.push(`${target.name} scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(failures, [], `Pages wider than a 320px phone with a 32px root:\n${failures.join('\n')}`);
+});
+
+// Opens each crew and passenger capacity warning with keyboard focus, as a player
+// tabbing to it does, and reports any whose tooltip reaches outside the viewport
+// or makes the page scroll sideways.
+async function measureCapacityTooltips(page) {
+  const problems = [];
+  const warnings = page.getByRole('button', {name: /crew and passenger capacity exceeded/i});
+  const count = await warnings.count();
+  if (count === 0) problems.push('no capacity warning to open');
+  for (let index = 0; index < count; index += 1) {
+    await warnings.nth(index).focus();
+    const tooltip = page.getByRole('tooltip');
+    await tooltip.waitFor({state: 'visible', timeout: 2_000});
+    const measured = await page.evaluate(async () => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const box = document.querySelector('[role="tooltip"]').getBoundingClientRect();
+      const width = document.documentElement.clientWidth;
+      return {left: Math.round(box.left), right: Math.round(box.right), width,
+        scroll: document.documentElement.scrollWidth - width, scrollX: Math.round(scrollX)};
+    });
+    if (measured.scroll > 0 || measured.scrollX !== 0) {
+      problems.push(`warning ${index + 1}: the page scrolls ${measured.scroll}px sideways (scrolled to ${measured.scrollX}px)`);
+    }
+    if (measured.left < 0 || measured.right > measured.width) {
+      problems.push(`warning ${index + 1}: tooltip spans ${measured.left}-${measured.right}px in a ${measured.width}px viewport`);
+    }
+    await page.keyboard.press('Escape');
+    await tooltip.waitFor({state: 'hidden', timeout: 2_000});
+  }
+  return problems;
+}
+
+test('at 320x844, an open capacity tooltip stays inside the viewport and never scrolls the page sideways', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  const failures = [];
+  for (const rootFontSize of ['16px', '32px']) {
+    await withConsolePage(shepherd, NARROW_PHONE, async (page) => {
+      await setRootFontSize(page, rootFontSize);
+      const problems = await measureCapacityTooltips(page);
+      if (problems.length > 0) failures.push(`${rootFontSize} root:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize});
+  }
+  assert.deepEqual(failures, [], `Capacity tooltips outside a 320x844 viewport:\n${failures.join('\n')}`);
+});
+
+// Changes that reach an already open tooltip: the phone rotating to a narrow portrait
+// screen, and the player raising the text size. Each tooltip opens inside the viewport.
+const CHANGES_WHILE_OPEN = [
+  {name: 'rotating from 844x390 to 320x844', viewport: {width: 844, height: 390},
+    apply: (page) => page.setViewportSize(NARROW_PHONE)},
+  {name: 'raising the root text from 16px to 32px at 320x844', viewport: NARROW_PHONE,
+    apply: (page) => setRootFontSize(page, '32px')},
+];
+
+// Where the open tooltip sits after the layout settles, and whether the page scrolls sideways.
+const measureOpenTooltip = (page) => page.evaluate(async () => {
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  const box = document.querySelector('[role="tooltip"]').getBoundingClientRect();
+  const width = document.documentElement.clientWidth;
+  return {left: Math.round(box.left), right: Math.round(box.right), width,
+    scroll: document.documentElement.scrollWidth - width, scrollX: Math.round(scrollX)};
+});
+
+test('a capacity tooltip left open through a rotation or a text-size change stays inside the viewport', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  const failures = [];
+  for (const change of CHANGES_WHILE_OPEN) {
+    for (const index of [0, 1]) {
+      await withConsolePage(shepherd, change.viewport, async (page) => {
+        await setRootFontSize(page, '16px');
+        const warnings = page.getByRole('button', {name: /crew and passenger capacity exceeded/i});
+        assert.equal(await warnings.count(), 2, 'the Shepherd page shows a crew and a passenger warning');
+        await warnings.nth(index).focus();
+        await page.getByRole('tooltip').waitFor({state: 'visible', timeout: 2_000});
+        const opened = await measureOpenTooltip(page);
+        assert.ok(opened.left >= 0 && opened.right <= opened.width,
+          `warning ${index + 1} must open inside the viewport before ${change.name}`);
+        await change.apply(page);
+        assert.equal(await page.getByRole('tooltip').count(), 1, `warning ${index + 1} stays open through ${change.name}`);
+        const measured = await measureOpenTooltip(page);
+        if (measured.scroll > 0 || measured.scrollX !== 0) {
+          failures.push(`${change.name}, warning ${index + 1}: the page scrolls ${measured.scroll}px sideways (scrolled to ${measured.scrollX}px)`);
+        }
+        if (measured.left < 0 || measured.right > measured.width) {
+          failures.push(`${change.name}, warning ${index + 1}: tooltip spans ${measured.left}-${measured.right}px in a ${measured.width}px viewport`);
+        }
+      });
+    }
+  }
+  assert.deepEqual(failures, [], `Open capacity tooltips left outside the viewport:\n${failures.join('\n')}`);
+});
+
+// Every title and heading a player reads on a ship or shuttle console, the ship's
+// own name included, which sits outside the workspace frame.
+const TITLES_AND_HEADINGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', '.console-workspace__eyebrow'].join(',');
+const ROTATIONS_TO_NARROW_PHONE = [{width: 844, height: 390}, {width: 1440, height: 900}];
+
+// Size and type size of each visible title and heading, after the layout settles.
+const titleLayout = (page, selector) => page.evaluate(async (selector) => {
+  await document.fonts.ready;
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  return [...document.querySelectorAll(selector)]
+    .filter((element) => element.closest('.ship-console') && element.getBoundingClientRect().width > 2)
+    .map((element) => {
+      const box = element.getBoundingClientRect();
+      const text = element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32);
+      return `${element.tagName.toLowerCase()} "${text}" ${Math.round(box.width)}x${Math.round(box.height)} ` +
+        `at ${getComputedStyle(element).fontSize}`;
+    });
+}, selector);
+
+// Words split anywhere but a written hyphen in the console's titles and headings.
+const splitTitleWords = async (page) => (await measureWordBreaks(page, TITLES_AND_HEADINGS, '.ship-console'))
+  .filter(({word, breaks}) => breaks.some((at) => !/[-\u2010\u00ad]/.test(word[at - 1])));
+
+test('at 320x844, titles and headings keep whole words on load and after a rotation or window narrowing, laid out as loading there does', async () => {
+  const failures = [];
+  for (const target of PAGES) {
+    let loaded;
+    await withConsolePage(target, NARROW_PHONE, async (page) => {
+      await setRootFontSize(page, '16px');
+      loaded = await titleLayout(page, TITLES_AND_HEADINGS);
+      const split = await splitTitleWords(page);
+      if (split.length > 0) failures.push(`${target.name} loaded at 320x844, words split:\n  ${split.map(shownSplit).join('\n  ')}`);
+    });
+    for (const start of ROTATIONS_TO_NARROW_PHONE) {
+      await withConsolePage(target, start, async (page) => {
+        await setRootFontSize(page, '16px');
+        await page.setViewportSize(NARROW_PHONE);
+        const resized = await titleLayout(page, TITLES_AND_HEADINGS);
+        const from = `${target.name} from ${start.width}x${start.height}`;
+        const split = await splitTitleWords(page);
+        if (split.length > 0) failures.push(`${from}, words split:\n  ${split.map(shownSplit).join('\n  ')}`);
+        const onlyLoaded = loaded.filter((box) => !resized.includes(box));
+        const onlyResized = resized.filter((box) => !loaded.includes(box));
+        if (onlyLoaded.length + onlyResized.length > 0) {
+          failures.push(`${from}, after resizing:\n  ${onlyResized.join('\n  ')}\n` +
+            `  loading at 320x844:\n  ${onlyLoaded.join('\n  ')}`);
+        }
+      });
+    }
+  }
+  assert.deepEqual(failures, [], `Titles and headings at 320x844, loaded or narrowed:\n${failures.join('\n')}`);
 });

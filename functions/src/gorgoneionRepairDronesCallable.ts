@@ -1,12 +1,13 @@
 import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
-import { commandReceiptDisposition, type CommandFingerprint } from './commandIdempotency';
+import type { CommandFingerprint } from './commandIdempotency';
+import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import { isExtraShipAdmitted } from './extraShipAdmission';
 import { buildAuthoritativeEventEnvelope, EventVisibility } from './eventEnvelope';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
 import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
-import { admitActor, requireSignedInUid } from './actor';
+import { playerRecordMeets, requireSignedInUid } from './actor';
 import {
   parseGorgoneionRepairDronesState,
   resolveGorgoneionRepairDrones,
@@ -47,21 +48,6 @@ export interface GorgoneionRepairDronesReply {
   readonly cycle: number;
   readonly repairRevision: number;
 }
-
-const LEGACY_REQUEST_PATHS = [
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/setupMutationRequests/${requestId}`,
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/gmResponsibilityRequests/${requestId}`,
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/seatMutationRequests/${requestId}`,
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/loyaltyAssignmentRequests/${requestId}`,
-  (sessionId: string, requestId: string) => `sessionStartRequests/${sessionId}_${requestId}`,
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/events/setup-confirm-${requestId}`,
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/events/gm-responsibility-${requestId}`,
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/events/start-${requestId}`,
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/events/seat-claim-${requestId}`,
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/events/seat-release-${requestId}`,
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/events/${requestId}`,
-  (sessionId: string, requestId: string) => `sessions/${sessionId}/events/press-availability-${requestId}`,
-] as const;
 
 function isRecord(value: unknown): value is RecordValue {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -141,24 +127,13 @@ function replyMatchesFingerprint(value: unknown, fingerprint: CommandFingerprint
     Number.isSafeInteger(value.repairRevision) && value.repairRevision === fingerprint.expectedRevision! + 1;
 }
 
-function replayReply(
-  receipt: DocumentSnapshot,
-  fingerprint: CommandFingerprint,
-): GorgoneionRepairDronesReply | undefined {
-  if (!receipt.exists) return undefined;
-  const disposition = commandReceiptDisposition(receipt.get('fingerprint'), fingerprint);
-  if (disposition.kind === 'foreign-actor') {
-    throw new HttpsError('permission-denied', 'This Repair Drones request belongs to a different actor.');
-  }
-  if (disposition.kind === 'collision') {
-    throw new HttpsError('failed-precondition', 'This Repair Drones request id is bound to a different command.');
-  }
-  const result = receipt.get('result');
-  if (!replyMatchesFingerprint(result, fingerprint)) {
-    throw new HttpsError('failed-precondition', 'This Repair Drones request has no replayable result.');
-  }
-  return { ...result, status: 'replayed' };
-}
+const CAPTAIN_DENIALS: Readonly<Partial<Record<AdmissionDenial, string>>> = {
+  'missing-player': 'A connected Gorgoneion Captain is required.',
+  'kicked': 'A connected Gorgoneion Captain is required.',
+  'disconnected': 'A connected Gorgoneion Captain is required.',
+  'stale-presence': 'A connected Gorgoneion Captain is required.',
+  'not-player-role': 'A connected Gorgoneion Captain is required.',
+};
 
 function activeVessels(session: DocumentSnapshot): readonly string[] {
   const ids = session.get('activeVesselIds');
@@ -185,153 +160,196 @@ export const repairGorgoneionWithDrones = onCall<{
   const db = getFirestore();
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
   const actorRef = db.doc(`sessions/${command.sessionId}/players/${uid}`);
-  const receiptRef = db.doc(`sessions/${command.sessionId}/commandReceipts/${command.requestId}`);
   const eventRef = db.doc(`sessions/${command.sessionId}/events/${EVENT_TYPE}-${command.requestId}`);
-  const legacyRefs = LEGACY_REQUEST_PATHS.map((path) => db.doc(path(command.sessionId, command.requestId)));
 
   return db.runTransaction(async (tx) => {
-    const [session, actor, receipt, event, ...legacy] = await Promise.all([
-      tx.get(sessionRef), tx.get(actorRef), tx.get(receiptRef), tx.get(eventRef),
-      ...legacyRefs.map((ref) => tx.get(ref)),
-    ]);
+    const [session, actor, event] = await Promise.all([tx.get(sessionRef), tx.get(actorRef), tx.get(eventRef)]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!admitActor(['active-player', 'player-role', 'not-escaping'], { uid, player: actor, now: new Date() }).admitted) {
-      throw new HttpsError('permission-denied', 'A connected Gorgoneion Captain is required.');
-    }
-    currentCaptainReplacementRole(actor);
-    const replay = replayReply(receipt, fingerprint);
-    if (replay) return replay;
-    if (legacy.some((snapshot) => snapshot.exists)) {
-      throw new HttpsError('failed-precondition', 'This Repair Drones request id is already bound to another command.');
-    }
-    if (event.exists) {
-      throw new HttpsError('failed-precondition', 'This Repair Drones request has an unbound event receipt.');
-    }
-
-    if (session.get('phase') !== 'active') {
-      throw new HttpsError('failed-precondition', 'Repair Drones are available only during active gameplay.');
-    }
-    const currentCycle = session.get('currentTurn');
-    const phase = turnPhaseState(session.get('turnPhase'));
-    const openAirspaceEndsAt = phase ? Date.parse(phase.openAirspaceEndsAt) : Number.NaN;
-    if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle ||
-        !phase || phase.turn !== currentCycle || phase.airspace.state !== 'lifted' ||
-        phase.timerPause !== undefined || !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
-      throw new HttpsError('failed-precondition', 'Repair Drones are available only during the current live Coordination cycle.');
-    }
-
-    const activeVesselIds = activeVessels(session);
-    const smallShipStates = session.get('smallShipStates');
-    if (!isExtraShipAdmitted({
-      smallShipId: SMALL_SHIP_ID,
-      activeVesselIds,
-      smallShipStates,
-      expansion: session.get('expansion') ?? 'base',
-      capybaraEnabled: session.get('capybaraEnabled'),
-    })) {
-      throw new HttpsError('failed-precondition', 'Gorgoneion has not been admitted by current host docking.');
-    }
-    const smallShipState = isRecord(smallShipStates)
-      ? parseSmallShipState(smallShipStates[SMALL_SHIP_ID], SMALL_SHIP_ID)
-      : undefined;
-    if (!smallShipState || smallShipState.dockingRevision !== command.expectedDockingRevision ||
-        smallShipState.hostShipId !== command.expectedHostShipId) {
-      throw new HttpsError('failed-precondition', 'Gorgoneion’s dock or state changed. Refresh before repairing.');
-    }
-    if (isSmallShipInMutiny(smallShipState)) {
-      throw new HttpsError(
-        'failed-precondition',
-        'Gorgoneion is in mutiny and cannot be used until a new captain is installed.',
-      );
-    }
-    const hostShipId = smallShipState.hostShipId;
-    if (typeof hostShipId !== 'string' || !isResourceShipId(hostShipId) ||
-        !activeVesselIds.includes(hostShipId)) {
-      throw new HttpsError('failed-precondition', 'Gorgoneion is not docked with a current eligible host.');
-    }
-    const hostResources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
-    const hostDamage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
-    if (!hostResources || !hostDamage) {
-      throw new HttpsError('failed-precondition', 'The current docked-host repair state is unavailable.');
-    }
-
-    let result: ReturnType<typeof resolveGorgoneionRepairDrones>;
-    try {
-      result = resolveGorgoneionRepairDrones({
-        actorRoleId: actor.get('replacementRoleId'),
-        actorScope: 'player',
-        currentCycle: currentCycle as number,
-        expectedRevision: command.expectedRepairRevision,
-        turnPhase: session.get('turnPhase'),
-        smallShipState,
-        hostResources,
-        hostDamage,
-        systemId: command.systemId,
-        state: session.get('gorgoneionRepairDrones'),
-      });
-    } catch (cause) {
-      if (cause instanceof Error && cause.message === 'Repair Drones changed; refresh before repairing.') {
-        const currentRepair = parseGorgoneionRepairDronesState(session.get('gorgoneionRepairDrones'));
-        if (currentRepair && currentRepair.revision > command.expectedRepairRevision &&
-            currentRepair.cycle <= (currentCycle as number)) {
-          const dockingRevision = smallShipState.dockingRevision;
-          if (typeof dockingRevision === 'number' && Number.isSafeInteger(dockingRevision)) {
-            return {
-              status: 'stale' as const,
-              sessionId: command.sessionId,
-              requestId: command.requestId,
-              actorUid: uid,
-              actorRoleId: ROLE_ID,
-              smallShipId: SMALL_SHIP_ID,
-              hostShipId,
-              systemId: command.systemId,
-              expectedCycle: command.expectedCycle,
-              cycle: currentCycle as number,
-              expectedRepairRevision: command.expectedRepairRevision,
-              repairRevision: currentRepair.revision,
-              expectedDockingRevision: command.expectedDockingRevision,
-              dockingRevision,
-              repairCycle: currentRepair.cycle,
-            };
+    let currentCycle: unknown;
+    let smallShipState: ReturnType<typeof parseSmallShipState> | undefined;
+    let hostShipId = '';
+    let hostResources: ReturnType<typeof serviceRechargeResourceState>;
+    let hostDamage: ReturnType<typeof serviceRechargeDamageState>;
+    type StaleReply = Readonly<Record<string, unknown> & { status: 'stale' }>;
+    /** The repair exactly as before: the resolved repair, or the stale reply a moved-on repair state answers with. */
+    const resolve = (): Readonly<{ kind: 'resolved'; result: ReturnType<typeof resolveGorgoneionRepairDrones> }> |
+      Readonly<{ kind: 'stale'; reply: StaleReply }> => {
+      try {
+        return { kind: 'resolved', result: resolveGorgoneionRepairDrones({
+          actorRoleId: actor.get('replacementRoleId'),
+          actorScope: 'player',
+          currentCycle: currentCycle as number,
+          expectedRevision: command.expectedRepairRevision,
+          turnPhase: session.get('turnPhase'),
+          smallShipState: smallShipState!,
+          hostResources: hostResources!,
+          hostDamage: hostDamage!,
+          systemId: command.systemId,
+          state: session.get('gorgoneionRepairDrones'),
+        }) };
+      } catch (cause) {
+        if (cause instanceof Error && cause.message === 'Repair Drones changed; refresh before repairing.') {
+          const currentRepair = parseGorgoneionRepairDronesState(session.get('gorgoneionRepairDrones'));
+          if (currentRepair && currentRepair.revision > command.expectedRepairRevision &&
+              currentRepair.cycle <= (currentCycle as number)) {
+            const dockingRevision = smallShipState!.dockingRevision;
+            if (typeof dockingRevision === 'number' && Number.isSafeInteger(dockingRevision)) {
+              return { kind: 'stale', reply: {
+                status: 'stale' as const,
+                sessionId: command.sessionId,
+                requestId: command.requestId,
+                actorUid: uid,
+                actorRoleId: ROLE_ID,
+                smallShipId: SMALL_SHIP_ID,
+                hostShipId,
+                systemId: command.systemId,
+                expectedCycle: command.expectedCycle,
+                cycle: currentCycle as number,
+                expectedRepairRevision: command.expectedRepairRevision,
+                repairRevision: currentRepair.revision,
+                expectedDockingRevision: command.expectedDockingRevision,
+                dockingRevision,
+                repairCycle: currentRepair.cycle,
+              } };
+            }
           }
         }
+        throw new HttpsError('failed-precondition', cause instanceof Error
+          ? cause.message : 'Gorgoneion Repair Drones were rejected.');
       }
-      throw new HttpsError('failed-precondition', cause instanceof Error
-        ? cause.message : 'Gorgoneion Repair Drones were rejected.');
-    }
-
-    const reply: GorgoneionRepairDronesReply = {
-      status: 'committed', sessionId: command.sessionId, requestId: command.requestId,
-      smallShipId: SMALL_SHIP_ID, hostShipId: result.hostShipId,
-      systemId: result.repairedSystemId, materialsSpent: REPAIR_COST,
-      materialsRemaining: result.hostResources.materials, cycle: currentCycle as number,
-      repairRevision: result.state.revision,
     };
-    tx.update(sessionRef, {
-      [`shipDamage.${result.hostShipId}`]: result.hostDamage,
-      [`shipResources.${result.hostShipId}.materials`]: result.hostResources.materials,
-      gorgoneionRepairDrones: result.state satisfies GorgoneionRepairDronesState,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: EVENT_TYPE,
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId: command.sessionId, actorUid: uid, actorRoleId: ROLE_ID,
-        turn: currentCycle as number, phase: 'active', type: EVENT_TYPE,
-        requestId: command.requestId, revision: result.state.revision,
-        serverTime: new Date(), visibility: EventVisibility.Member,
-      }),
-      payload: {
-        smallShipId: SMALL_SHIP_ID, hostShipId: result.hostShipId,
-        systemId: result.repairedSystemId, materialsSpent: REPAIR_COST,
+    const outcome = await runCommandReceipt<GorgoneionRepairDronesReply | StaleReply>(tx, db, {
+      admission: {
+        action: 'repairGorgoneionWithDrones',
+        actor: { uid, player: actor, now: new Date() },
+        denialWording: CAPTAIN_DENIALS,
+        // As before: the escape is refused with the Captain refusal, then the Captain role is checked.
+        authorize: () => {
+          if (!playerRecordMeets(['not-escaping'], actor, new Date())) {
+            throw new HttpsError('permission-denied', 'A connected Gorgoneion Captain is required.');
+          }
+          currentCaptainReplacementRole(actor);
+        },
+        preconditions: () => {
+          if (event.exists) {
+            throw new HttpsError('failed-precondition', 'This Repair Drones request has an unbound event receipt.');
+          }
+          if (session.get('phase') !== 'active') {
+            throw new HttpsError('failed-precondition', 'Repair Drones are available only during active gameplay.');
+          }
+          currentCycle = session.get('currentTurn');
+          const phase = turnPhaseState(session.get('turnPhase'));
+          const openAirspaceEndsAt = phase ? Date.parse(phase.openAirspaceEndsAt) : Number.NaN;
+          if (!Number.isSafeInteger(currentCycle) || currentCycle !== command.expectedCycle ||
+              !phase || phase.turn !== currentCycle || phase.airspace.state !== 'lifted' ||
+              phase.timerPause !== undefined || !Number.isFinite(openAirspaceEndsAt) || Date.now() >= openAirspaceEndsAt) {
+            throw new HttpsError('failed-precondition', 'Repair Drones are available only during the current live Coordination cycle.');
+          }
+          const activeVesselIds = activeVessels(session);
+          const smallShipStates = session.get('smallShipStates');
+          if (!isExtraShipAdmitted({
+            smallShipId: SMALL_SHIP_ID,
+            activeVesselIds,
+            smallShipStates,
+            expansion: session.get('expansion') ?? 'base',
+            capybaraEnabled: session.get('capybaraEnabled'),
+          })) {
+            throw new HttpsError('failed-precondition', 'Gorgoneion has not been admitted by current host docking.');
+          }
+          smallShipState = isRecord(smallShipStates)
+            ? parseSmallShipState(smallShipStates[SMALL_SHIP_ID], SMALL_SHIP_ID)
+            : undefined;
+          if (!smallShipState || smallShipState.hostShipId !== command.expectedHostShipId) {
+            throw new HttpsError('failed-precondition', 'Gorgoneion’s dock or state changed. Refresh before repairing.');
+          }
+          if (isSmallShipInMutiny(smallShipState)) {
+            throw new HttpsError(
+              'failed-precondition',
+              'Gorgoneion is in mutiny and cannot be used until a new captain is installed.',
+            );
+          }
+          const host = smallShipState.hostShipId;
+          if (typeof host !== 'string' || !isResourceShipId(host) || !activeVesselIds.includes(host)) {
+            throw new HttpsError('failed-precondition', 'Gorgoneion is not docked with a current eligible host.');
+          }
+          hostShipId = host;
+          hostResources = serviceRechargeResourceState(session.get('shipResources'), hostShipId);
+          hostDamage = serviceRechargeDamageState(session.get('shipDamage'), hostShipId);
+          if (!hostResources || !hostDamage) {
+            throw new HttpsError('failed-precondition', 'The current docked-host repair state is unavailable.');
+          }
+        },
+        // The dock is compared first and refused with its own reason, as before; then
+        // the repair's own revision: a moved-on repair answers with an unstored stale
+        // reply, any other mismatch is refused with the repair's own reason.
+        revision: {
+          expected: command.expectedDockingRevision,
+          get current() { return smallShipState?.dockingRevision ?? -1; },
+          stale: () => {
+            throw new HttpsError('failed-precondition', 'Gorgoneion’s dock or state changed. Refresh before repairing.');
+          },
+          unstored: true,
+          fields: {
+            expectedRepairRevision: {
+              expected: command.expectedRepairRevision,
+              current: parseGorgoneionRepairDronesState(session.get('gorgoneionRepairDrones'))?.revision ?? -1,
+              stale: () => {
+                const resolved = resolve();
+                if (resolved.kind === 'stale') return resolved.reply;
+                throw new HttpsError('failed-precondition', 'Repair Drones changed; refresh before repairing.');
+              },
+            },
+          },
+        },
       },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, {
       fingerprint,
-      result: reply,
+      label: 'Repair Drones',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is GorgoneionRepairDronesReply => replyMatchesFingerprint(value, fingerprint),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<GorgoneionRepairDronesReply | StaleReply> => {
+        const resolved = resolve();
+        if (resolved.kind === 'stale') return { kind: 'stale-unstored', reply: resolved.reply };
+        const { result } = resolved;
+        const reply: GorgoneionRepairDronesReply = {
+          status: 'committed', sessionId: command.sessionId, requestId: command.requestId,
+          smallShipId: SMALL_SHIP_ID, hostShipId: result.hostShipId,
+          systemId: result.repairedSystemId, materialsSpent: REPAIR_COST,
+          materialsRemaining: result.hostResources.materials, cycle: currentCycle as number,
+          repairRevision: result.state.revision,
+        };
+        return {
+          kind: 'commit',
+          reply,
+          writes: [
+            {
+              kind: 'update', reference: sessionRef, fields: {
+                [`shipDamage.${result.hostShipId}`]: result.hostDamage,
+                [`shipResources.${result.hostShipId}.materials`]: result.hostResources.materials,
+                gorgoneionRepairDrones: result.state satisfies GorgoneionRepairDronesState,
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+            },
+            {
+              kind: 'set', reference: eventRef, fields: buildPrivacySafeEventRecord({
+                type: EVENT_TYPE,
+                envelope: buildAuthoritativeEventEnvelope({
+                  sessionId: command.sessionId, actorUid: uid, actorRoleId: ROLE_ID,
+                  turn: currentCycle as number, phase: 'active', type: EVENT_TYPE,
+                  requestId: command.requestId, revision: result.state.revision,
+                  serverTime: new Date(), visibility: EventVisibility.Member,
+                }),
+                payload: {
+                  smallShipId: SMALL_SHIP_ID, hostShipId: result.hostShipId,
+                  systemId: result.repairedSystemId, materialsSpent: REPAIR_COST,
+                },
+                createdAt: FieldValue.serverTimestamp(),
+              }) as Record<string, unknown>,
+            },
+          ],
+        };
+      },
     });
-    return reply;
+    return outcome.outcome === 'replayed' ? { ...outcome.reply, status: 'replayed' as const } : outcome.reply;
   });
 });

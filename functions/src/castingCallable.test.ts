@@ -535,3 +535,56 @@ it('deletes a reciprocal Friend only when both records are exact private Friend 
     );
   }
 });
+
+it('replays a role assignment receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const reply = { sessionId: 's1', setupRevision: 1 };
+  const receiptPath = 'sessions/s1/commandReceipts/assign-0586';
+  const eventPath = 'sessions/s1/events/assign-0586';
+  const release0586 = {
+    [eventPath]: {
+      type: 'role-assignment', createdAt: 'server-time', actorUid: 'u1', targetUid: 'u2',
+      roleId: 'icebreaker-miner', requestId: 'assign-0586',
+    },
+    [receiptPath]: {
+      fingerprint: {
+        action: 'assign-role', sessionId: 's1', requestId: 'assign-0586', actorUid: 'u1',
+        instanceId: 'bridge', expectedRevision: null,
+        payload: { targetUid: 'u2', roleId: 'icebreaker-miner' },
+      },
+      result: reply,
+      createdAt: 'server-time',
+    },
+  };
+  const release0586Updates = [
+    { path: 'sessions/s1/players/u2', fields: { assignedRoleId: 'icebreaker-miner', activeConsoleRoleId: null } },
+    { path: 'sessions/s1', fields: { phase: 'casting', setupRevision: 1, updatedAt: 'server-time' } },
+  ];
+  const writes = (fn: typeof mock.set) =>
+    fn.mock.calls.map(([ref, fields]) => ({ path: (ref as { path: string }).path, fields }));
+  const command = request({
+    sessionId: 's1', instanceId: 'bridge', requestId: 'assign-0586', targetUid: 'u2', roleId: 'icebreaker-miner',
+  });
+
+  // The branch writes the same receipt and event, and the same casting updates, 0.5.86 wrote.
+  await expect(assignRole.run(command)).resolves.toEqual(reply);
+  expect(Object.fromEntries(writes(mock.set)
+    .filter(({ path }) => path === receiptPath || path === eventPath)
+    .map(({ path, fields }) => [path, fields]))).toEqual(release0586);
+  expect(writes(mock.update)).toEqual(release0586Updates);
+
+  // From the state 0.5.86's commit left and its own stored documents, the identical request replays without writing.
+  Object.assign(mock.session, { phase: 'casting', setupRevision: 1, updatedAt: 'server-time' });
+  Object.assign(mock.target, { assignedRoleId: 'icebreaker-miner', activeConsoleRoleId: null });
+  const stored = new Map(Object.entries(structuredClone(release0586)));
+  const baseGet = mock.get.getMockImplementation()!;
+  mock.get.mockImplementation(async (ref: { path: string }) =>
+    stored.has(ref.path) ? snapshot(stored.get(ref.path)!, ref.path) : baseGet(ref));
+  mock.set.mockClear();
+  mock.update.mockClear();
+  mock.delete.mockClear();
+  await expect(assignRole.run(command)).resolves.toEqual(reply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.delete).not.toHaveBeenCalled();
+});

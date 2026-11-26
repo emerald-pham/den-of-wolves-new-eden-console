@@ -503,6 +503,74 @@ describe('claimSeat', () => {
       read('sessions/s1/players/u2')?.seatId,
     ].filter(Boolean)).toHaveLength(1);
   });
+
+  it('replays a seat claim from its older domain receipt and shared marker as the previous release stored them', async () => {
+    // Stored by the previous release (main 33e8c2f60) for this exact claim.
+    const committedReply = {
+      status: 'committed', requestId: 'claim-previous-release', setupRevision: 1, seatId: 'admiral', holderUid: 'u1',
+    };
+    const previousRelease = {
+      reply: committedReply,
+      replayReply: { ...committedReply, status: 'replayed' },
+      documents: {
+        'sessions/s1': {
+          phase: 'lobby', currentTurn: 0, setupRevision: 1, configurationLocked: false,
+          activeRoleIds: ['admiral', 'seat-1', 'seat-2'], updatedAt: 'server-time',
+        },
+        'sessions/s1/players/u1': {
+          uid: 'u1', sessionId: 's1', displayName: 'u1', role: 'player', seatId: 'admiral', connected: true,
+        },
+        'sessions/s1/seats/admiral': { roleId: 'admiral', status: 'claimed', holderUid: 'u1', claimedAt: 'server-time' },
+        'sessions/s1/events/seat-claim-claim-previous-release': {
+          type: 'seat-claim', createdAt: 'server-time', actorUid: 'u1', seatId: 'admiral', revision: 1,
+          requestId: 'claim-previous-release',
+        },
+        'sessions/s1/seatMutationRequests/claim-previous-release': {
+          requestId: 'claim-previous-release', action: 'claim', sessionId: 's1', seatId: 'admiral', actorUid: 'u1',
+          fingerprint: {
+            action: 'claim', sessionId: 's1', seatId: 'admiral', actorUid: 'u1', expectedSetupRevision: 0,
+            instanceId: null, reason: null,
+          },
+          reply: committedReply,
+          createdAt: 'server-time',
+        },
+        'sessions/s1/commandReceipts/claim-previous-release': {
+          fingerprint: {
+            action: 'claim-seat', sessionId: 's1', requestId: 'claim-previous-release', actorUid: 'u1',
+            instanceId: null, expectedRevision: 0, payload: { seatId: 'admiral' },
+          },
+          result: committedReply,
+          createdAt: 'server-time',
+        },
+      } as Record<string, StoredDocument>,
+    };
+    player('u1');
+    seat('admiral');
+    const beforeClaim = new Map([...mock.documents].map(([path, fields]) => [path, structuredClone(fields)]));
+    const command = {
+      sessionId: 's1', seatId: 'admiral', requestId: 'claim-previous-release', expectedSetupRevision: 0,
+    };
+
+    // A claim committed now stores the same documents.
+    await expect(claimSeat.run(request(command))).resolves.toEqual(previousRelease.reply);
+    for (const [path, fields] of Object.entries(previousRelease.documents)) {
+      expect(read(path)).toEqual(fields);
+    }
+
+    mock.documents.clear();
+    for (const [path, fields] of beforeClaim) put(path, fields);
+    for (const [path, fields] of Object.entries(previousRelease.documents)) put(path, structuredClone(fields));
+    const stored = JSON.stringify([...mock.documents]);
+    mock.update.mockClear();
+    mock.set.mockClear();
+    mock.remove.mockClear();
+
+    await expect(claimSeat.run(request(command))).resolves.toEqual(previousRelease.replayReply);
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.remove).not.toHaveBeenCalled();
+    expect(JSON.stringify([...mock.documents])).toBe(stored);
+  });
 });
 
 describe('releaseSeat', () => {

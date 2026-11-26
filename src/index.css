@@ -3202,7 +3202,7 @@ body {
 }
 
 .shuttle-console .ship-console__name {
-  font-size: clamp(2.4rem, 7vw, 5.5rem);
+  --ship-name-size: clamp(2.4rem, 7vw, 5.5rem);
   line-height: 0.88;
 }
 
@@ -3218,6 +3218,7 @@ body {
 }
 
 .ship-console__identity {
+  container-type: inline-size;
   min-width: 0;
   position: absolute;
   z-index: 21;
@@ -3278,11 +3279,15 @@ body {
   color: var(--ship-accent);
 }
 
+/* The title shrinks until its longest word fits the identity panel, so a ship
+   name never splits mid-word, at load or after a rotation or resize. 0.62em is a
+   monospace advance (0.6em) plus the 0.01em letter spacing, rounded up. */
 .ship-console__name {
+  --ship-name-size: clamp(3.3rem, 12vw, 8.5rem);
   overflow-wrap: anywhere;
   margin: 0;
   color: var(--cic-ink);
-  font: 400 clamp(3.3rem, 12vw, 8.5rem)/0.82 var(--cic-display);
+  font: 400 min(var(--ship-name-size), 100cqi / (0.62 * var(--ship-name-longest-word, 1)))/0.82 var(--cic-display);
   letter-spacing: 0.01em;
   text-transform: uppercase;
   text-shadow: 0 0 24px color-mix(in srgb, var(--ship-accent) 36%, transparent);
@@ -5700,7 +5705,11 @@ body {
   font-family: var(--cic-mono);
 }
 .ship-specifications dt { color: var(--cic-amber); font-size: 0.65rem; text-transform: uppercase; }
-.ship-specifications dd { display: flex; align-items: center; gap: 0.4rem; margin: 0.2rem 0 0; color: var(--cic-cyan); }
+/* The capacity warning wraps under its value when enlarged text leaves no room
+   beside it; a wrapped end-column warning keeps to the column's right edge so
+   its touch area and tooltip stay on screen. The value hugs its content, so
+   on one line the warning still sits beside it. */
+.ship-specifications dd { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; width: fit-content; max-width: 100%; margin: 0.2rem 0 0; color: var(--cic-cyan); }
 .ship-capacity-warning {
   position: relative;
   display: inline-grid;
@@ -5744,6 +5753,7 @@ body {
 }
 .ship-capacity-warning[data-align="start"] .ship-capacity-warning__tooltip { left: -0.825rem; }
 .ship-capacity-warning[data-align="end"] .ship-capacity-warning__tooltip { right: -0.825rem; }
+.ship-capacity-warning[data-align="end"] { margin-inline-start: auto; }
 .population-track { min-width: 0; font-family: var(--cic-mono); }
 .population-track__reading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.4rem; font-size: 0.7rem; color: var(--cic-amber); }
 .population-track__reading strong { color: var(--cic-cyan); }
@@ -6393,14 +6403,10 @@ body {
   font: 0.875rem/1.5 var(--cic-mono);
   overflow-wrap: anywhere;
 }
-/* A closed select shows one line. When enlarged text leaves the refuelling
-   fieldset narrower than a long ship name needs, the chosen ship is repeated
-   below its select, wrapping at spaces. Default text never reaches this width. */
-.maintenance-controls--refuel { container: maintenance-refuel / inline-size; }
-.maintenance-controls__choice { display: none; flex-basis: 100%; color: var(--cic-cyan); }
-@container maintenance-refuel (width < 11rem) {
-  .maintenance-controls__choice { display: block; }
-}
+/* A closed select shows one line. When its select is too narrow for the
+   chosen ship's name, at any text size, the name is repeated below it,
+   wrapping at spaces (MaintenanceSystems measures the select). */
+.maintenance-controls__choice { flex-basis: 100%; color: var(--cic-cyan); }
 .maintenance-controls__confirmation { display: flex; flex-wrap: wrap; gap: 0.75rem; min-width: 0; }
 .maintenance-controls__confirmation .cic-action-button { max-width: 100%; white-space: normal; }
 .maintenance-systems button:disabled,
@@ -6447,6 +6453,9 @@ body {
   /* A closed select shows one line: its text stops growing where the current
      choice still fits. The ration table keeps whole words and scrolls instead. */
   .maintenance-controls select { font-size: min(1em, 6vw); }
+  /* Maintenance action words (REFUELLING, RECLAMATION) stay whole on a 320px
+     phone: the button text stops growing at 6vw, above its default size. */
+  .maintenance-controls .cic-action-button { font-size: min(0.72rem, 6vw); }
   .aegis-ration-table th { overflow-wrap: normal; }
 }
 

@@ -747,3 +747,53 @@ it('binds outbreak retries to their public details and freezes the delivered rep
   await expect(transitionCrisis.run(request({ ...delivered, requestId: 'changed-debate', expectedRevision: 2, state: 'debated', diseaseOutbreak: changed }))).rejects.toMatchObject({ code: 'failed-precondition' });
   expect(mock.documents.get('sessions/s1/crisisState/current')).toMatchObject({ diseaseOutbreak });
 });
+
+it('replays a crisis transition receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const reply = {
+    status: 'committed', sessionId: 's1', crisisId: 'approaching-vessel', state: 'draft', revision: 1,
+    title: 'Approaching vessel',
+  };
+  const crisisFields = {
+    sessionId: 's1', crisisId: 'approaching-vessel', state: 'draft', revision: 1, title: 'Approaching vessel',
+    details: 'The facilitator records the table decision here.', crisisKind: 'approaching-vessel',
+    configurationOverride: '', actorUid: 'u1', instanceId: 'gm-1',
+  };
+  const release0586 = {
+    'sessions/s1/crisisState/current': { type: 'crisis-state', ...crisisFields, updatedAt: 'server-time' },
+    'sessions/s1/crisisState/current/audit/crisis-0586': {
+      type: 'crisis-state', action: 'transition', ...crisisFields, createdAt: 'server-time',
+    },
+    'sessions/s1/commandReceipts/crisis-0586': {
+      fingerprint: {
+        action: 'transition-crisis', sessionId: 's1', requestId: 'crisis-0586', actorUid: 'u1',
+        instanceId: 'gm-1', expectedRevision: 0,
+        payload: {
+          crisisId: 'approaching-vessel', state: 'draft', title: 'Approaching vessel',
+          details: 'The facilitator records the table decision here.',
+        },
+      },
+      result: reply,
+      createdAt: 'server-time',
+    },
+  };
+  const command = request({ ...baseData, requestId: 'crisis-0586' });
+
+  // The branch stores the same receipt family 0.5.86 stored.
+  const before = new Map(mock.documents);
+  await expect(transitionCrisis.run(command)).resolves.toEqual(reply);
+  const written = Object.fromEntries([...mock.documents].filter(([path, fields]) => before.get(path) !== fields));
+  expect(written).toEqual(release0586);
+
+  // From 0.5.86's own stored documents, the identical request replays without writing.
+  mock.documents.clear();
+  provision();
+  for (const [path, fields] of Object.entries(release0586)) put(path, structuredClone(fields));
+  const stored = structuredClone(mock.documents);
+  mock.set.mockClear();
+  mock.update.mockClear();
+  await expect(transitionCrisis.run(command)).resolves.toEqual(reply);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.documents).toEqual(stored);
+});

@@ -1,7 +1,21 @@
-import { useId, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { SHIP_SPECIFICATIONS } from '@/data/shipPopulation';
 
 const CAPACITY_WARNING = 'Crew and passenger capacity exceeded. OVERRIDE: Within Operation New Eden parameters';
+
+// A tooltip that would reach past either edge of the viewport slides back inside
+// it, keeping up to 1rem clear of the edge; one that already fits stays put.
+function keepInsideViewport(tooltip: HTMLElement) {
+  tooltip.style.translate = '';
+  const box = tooltip.getBoundingClientRect();
+  const viewport = document.documentElement.clientWidth;
+  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const gutter = Math.max(0, Math.min(rem, (viewport - box.width) / 2));
+  let shift = 0;
+  if (box.right > viewport) shift = viewport - gutter - box.right;
+  else if (box.left < 0) shift = gutter - box.left;
+  if (shift !== 0) tooltip.style.translate = `${shift}px 0`;
+}
 
 function CapacityWarning({ align }: { align: 'start' | 'end' }) {
   const tooltipId = useId();
@@ -9,6 +23,23 @@ function CapacityWarning({ align }: { align: 'start' | 'end' }) {
   const [focused, setFocused] = useState(false);
   const [tapped, setTapped] = useState(false);
   const open = hovered || focused || tapped;
+  const tooltipRef = useRef<HTMLSpanElement>(null);
+
+  // Measured on opening, then again while open whenever the window resizes (a phone
+  // rotating) or the tooltip's own size changes (its rem width follows the text size).
+  useLayoutEffect(() => {
+    const tooltip = tooltipRef.current;
+    if (!open || !tooltip) return undefined;
+    const remeasure = () => keepInsideViewport(tooltip);
+    remeasure();
+    window.addEventListener('resize', remeasure);
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(remeasure);
+    observer?.observe(tooltip);
+    return () => {
+      window.removeEventListener('resize', remeasure);
+      observer?.disconnect();
+    };
+  }, [open]);
 
   return (
     <span className="ship-capacity-warning" data-align={align}>
@@ -37,7 +68,8 @@ function CapacityWarning({ align }: { align: 'start' | 'end' }) {
           <path d="M12 3 22 21H2Z M12 9v6 M12 17v2" />
         </svg>
       </button>
-      {open && <span id={tooltipId} className="ship-capacity-warning__tooltip" role="tooltip">
+      {open && <span id={tooltipId} ref={tooltipRef} className="ship-capacity-warning__tooltip"
+        role="tooltip">
         {CAPACITY_WARNING}
       </span>}
     </span>

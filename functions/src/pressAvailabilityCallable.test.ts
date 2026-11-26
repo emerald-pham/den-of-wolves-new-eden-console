@@ -489,3 +489,59 @@ it('rejects disconnected and missing stale GM instances without writing', async 
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.set).not.toHaveBeenCalled();
 });
+
+it('replays a Press availability receipt as release 0.5.86 stored it', async () => {
+  // Stored by release 0.5.86 (main 55e142ace) through the command-receipt module (#483 spec review 2, a4).
+  const release0586 = {
+    reply: { pressEnabled: false, revision: 1 },
+    replay: { pressEnabled: false, revision: 1 },
+    documents: {
+      'sessions/s1': {
+        phase: 'lobby', pressEnabled: false, pressAvailabilityRevision: 1, pressHolderUid: null,
+        updatedAt: 'server-time',
+      },
+      'sessions/s1/events/press-availability-press-0586': {
+        type: 'press-availability', createdAt: 'server-time', actorUid: 'u1', requestId: 'press-0586',
+        expectedRevision: 0, previousPressEnabled: true, pressEnabled: false,
+      },
+      'sessions/s1/commandReceipts/press-0586': {
+        fingerprint: {
+          action: 'set-press-availability', sessionId: 's1', requestId: 'press-0586', actorUid: 'u1',
+          instanceId: 'gm-1', expectedRevision: 0, payload: { pressEnabled: false },
+        },
+        result: { pressEnabled: false, revision: 1 }, createdAt: 'server-time',
+      },
+    } as Record<string, Fields>,
+  };
+  const receiptFamily = /\/(commandReceipts|actionAudits|actionAuditDetails|events|audit)\//;
+  const family = (entries: Iterable<[string, Fields]>) =>
+    Object.fromEntries([...entries].filter(([path]) => receiptFamily.test(path)));
+  const change = { ...baseData, requestId: 'press-0586' };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-26T12:00:00.000Z'));
+  try {
+    session();
+    gm();
+    const beforeCommit = new Map([...mock.documents].map(([path, fields]) => [path, { ...fields }]));
+
+    // A Press change committed now stores the same receipt and audit event.
+    await expect(setPressEnabled.run(request(change))).resolves.toEqual(release0586.reply);
+    expect(family(mock.documents)).toEqual(family(Object.entries(release0586.documents)));
+
+    mock.documents.clear();
+    for (const [path, fields] of beforeCommit) put(path, fields);
+    for (const [path, fields] of Object.entries(release0586.documents)) put(path, fields);
+    const stored = JSON.stringify([...mock.documents]);
+    mock.set.mockClear();
+    mock.update.mockClear();
+    mock.remove.mockClear();
+
+    await expect(setPressEnabled.run(request(change))).resolves.toEqual(release0586.replay);
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.remove).not.toHaveBeenCalled();
+    expect(JSON.stringify([...mock.documents])).toBe(stored);
+  } finally {
+    vi.useRealTimers();
+  }
+});

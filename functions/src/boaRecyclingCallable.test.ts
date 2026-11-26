@@ -146,6 +146,22 @@ it.each([
   expect(mock.update).not.toHaveBeenCalled();
 });
 
+it('refuses a non-holder\'s first request with the Boa-holder conflict it always gave', async () => {
+  // Regression guard (#481, risk review 2 N11): the row dropped console-holder; the step still refuses a non-holder.
+  // The Recycler still owns Boa but has handed its control to a connected fleet-mate.
+  ((mock.documents.get('sessions/s1')!.shuttleControl as Fields).boa as Fields).holderUid = 'borrower';
+  put('sessions/s1/players/borrower', {
+    role: 'player', connected: true, assignedRoleId: 'capybara-captain', fleetGroupId: 'fleet-1',
+  });
+  mock.documents.get('sessions/s1/fleetGroups/fleet-1')!.memberUids = ['holder', 'borrower'];
+  await expect(recycleWithBoa.run(request({ ...command, requestId: 'non-holder' }))).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'Only the current Capybara Recycler holding Boa may recycle resources.',
+  });
+  expect(mock.documents.has('sessions/s1/commandReceipts/non-holder')).toBe(false);
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it.each([
   ['fuelled', (session: Fields) => { (session.shuttleFuelled as Fields).boa = false; }],
   ['current host', (session: Fields) => { (session.shuttleDockings as Fields[])[1]!.shipId = 'capybara'; }],
