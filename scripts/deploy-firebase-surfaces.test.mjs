@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { deploymentBatches, deployFirebaseSurfaces } from './deploy-firebase-surfaces.mjs';
+import { listFirebaseManagedFunctions } from './verify-deployment.mjs';
 
 const namedTargets = count => Array.from({ length: count }, (_, index) => 'functions:callable' + index);
 const project = 'demo-deploy-batches';
@@ -72,6 +73,67 @@ test('invalid project input is rejected without invoking the CLI', async () => {
   await assert.rejects(deployFirebaseSurfaces({ project: '--unsafe', deployOnly: 'hosting',
     run: async () => { calls += 1; }, log: () => {} }), /project ID/);
   assert.equal(calls, 0);
+});
+
+// #551: a manual full deployment names every Function in source, so a Function
+// still deployed in production but gone from source is deleted, not left live.
+const sourceFunctions = 'hosting,functions:callable0,functions:callable1';
+
+test('a manual full deployment deletes a deployed Function missing from source before it deploys', async () => {
+  const calls = [];
+  await deployFirebaseSurfaces({ project, deployOnly: sourceFunctions, deleteFunctionsMissingFromSource: true,
+    listDeployedFunctions: async ({ projectId }) => {
+      assert.equal(projectId, project);
+      return ['callable0', 'vulnerableCallable', 'callable1'];
+    },
+    run: async (command, args) => { calls.push([command, ...args]); }, log: () => {} });
+  assert.deepEqual(calls[0], ['npx', '--yes', 'firebase-tools@15.29.0', 'functions:delete', 'vulnerableCallable',
+    '--region', 'us-central1', '--project', project, '--force']);
+  assert.deepEqual(calls.slice(1).map(call => call[call.indexOf('--only') + 1]),
+    ['functions:callable0,functions:callable1', 'hosting']);
+});
+
+test('a manual full deployment that cannot list production deploys nothing', async () => {
+  let calls = 0;
+  await assert.rejects(deployFirebaseSurfaces({ project, deployOnly: sourceFunctions,
+    deleteFunctionsMissingFromSource: true,
+    listDeployedFunctions: async () => { throw new Error('gcloud functions list failed'); },
+    run: async () => { calls += 1; }, log: () => {} }), /gcloud functions list failed/);
+  assert.equal(calls, 0);
+});
+
+test('deletion of Functions missing from source needs a plan that names the source Functions', async () => {
+  let listed = 0;
+  let calls = 0;
+  await assert.rejects(deployFirebaseSurfaces({ project, deployOnly: 'hosting,firestore',
+    deleteFunctionsMissingFromSource: true,
+    listDeployedFunctions: async () => { listed += 1; return ['callable0']; },
+    run: async () => { calls += 1; }, log: () => {} }), /names no Function/);
+  assert.deepEqual([listed, calls], [0, 0]);
+});
+
+test('an automatic release never lists or deletes production Functions', async () => {
+  const calls = [];
+  await deployFirebaseSurfaces({ project, deployOnly: sourceFunctions,
+    listDeployedFunctions: async () => { throw new Error('an automatic release listed production'); },
+    run: async (command, args) => { calls.push(args); }, log: () => {} });
+  assert.ok(calls.every(args => !args.includes('functions:delete')));
+  assert.equal(calls.length, 2);
+});
+
+test('only Functions the Firebase CLI deployed count as deployed, as its own unnamed deploy deletes', async () => {
+  const resource = name => 'projects/' + project + '/locations/us-central1/functions/' + name;
+  const inventory = [
+    { name: resource('callable0'), state: 'ACTIVE', labels: { 'deployment-tool': 'cli-firebase' } },
+    { name: resource('extensionTask'), state: 'ACTIVE', labels: { 'deployment-tool': 'extensions' } },
+    { name: resource('consoleMade'), state: 'ACTIVE' },
+  ];
+  const commands = [];
+  const names = await listFirebaseManagedFunctions({ projectId: project,
+    runCommand: async (command, args) => { commands.push([command, ...args]); return JSON.stringify(inventory); } });
+  assert.deepEqual(names, ['callable0']);
+  assert.deepEqual(commands, [['gcloud', 'functions', 'list', '--v2', '--project=' + project,
+    '--regions=us-central1', '--format=json']]);
 });
 
 test('main uses batching and retains verified artifacts, WIF, and strict revision verification', () => {

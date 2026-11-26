@@ -382,13 +382,17 @@ test('Deploy treats an automerge dispatch like a push to main, not a manual full
     const calls = deployCommands(false);
     assert.ok(calls.every((call) => !call.includes('--force')));
     assert.deepEqual(calls.map((call) => call.slice(0, 2)), [['node', 'scripts/deploy-firebase-surfaces.mjs']]);
+    // #551: only an owner's full deployment deletes Functions missing from source.
+    assert.ok(calls.every((call) => !call.includes('--delete-functions-missing-from-source')));
   });
   // #521: an owner's full deployment takes the helper's Hosting dist checks
   // and ten-Function batches too; no direct CLI call goes around them.
   await t.test('an owner dispatch deploys through the batching helper, never the CLI directly', () => {
     const named = 'hosting,firestore,functions:loadCargo,functions:rollDice';
-    assert.deepEqual(deployCommands(true, named), [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', named]]);
-    assert.deepEqual(deployCommands(true), [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', 'hosting,firestore,functions']]);
+    // #551: it also deletes Functions still deployed but gone from source.
+    const prune = '--delete-functions-missing-from-source';
+    assert.deepEqual(deployCommands(true, named), [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', named, prune]]);
+    assert.deepEqual(deployCommands(true), [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', 'hosting,firestore,functions', prune]]);
   });
 });
 
