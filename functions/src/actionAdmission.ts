@@ -97,12 +97,16 @@ export const ACTION_ADMISSION = {
       'refuse a pending replacementStatus or require activeConsoleRoleId \'shepherd-scientist\'.',
   },
   addShipDamage: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true with a scoped GM ship write ' +
       'grant for the target ship; expectedRevision may be omitted only on an exact receipt replay.',
+
+    handlerAuthorization: 'A scoped GM ship write grant for the target ship, held by the calling ' +
+      'GM console instance.',
   },
   adjudicateFailedJump: {
     actor: [['active-player', 'verified-facilitator']],
@@ -113,7 +117,8 @@ export const ACTION_ADMISSION = {
       'unresolved adjudicable failure; mismatch returns a stale envelope without mutating.',
   },
   adjustShipPopulation: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -121,7 +126,8 @@ export const ACTION_ADMISSION = {
       'grant.',
   },
   adjustShipResource: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -130,7 +136,8 @@ export const ACTION_ADMISSION = {
       'session.',
   },
   adjustShipUnrest: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
@@ -241,7 +248,8 @@ export const ACTION_ADMISSION = {
       'failed-precondition and changes nothing.',
   },
   applyShipCounterSteps: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRevision'],
@@ -1585,12 +1593,15 @@ export const ACTION_ADMISSION = {
       'returns a stale receipt without mutating.',
   },
   repairAllShipDamage: {
-    actor: [['active-player', 'verified-facilitator']],
+    // An escaping player hears the escape refusal before the facilitator one.
+    actor: [['active-player', 'not-escaping', 'verified-facilitator']],
     wolfAttack: 'allowed',
     revision: 'legacy-optional',
     revisionFields: ['expectedRevision'],
     callSite: 'GM-only via requireShipCounterAuthority gmOnly=true with a scoped GM ship write ' +
       'grant.',
+    handlerAuthorization: 'A scoped GM ship write grant for the target ship, held by the calling ' +
+      'GM console instance.',
     openQuestion: 'addShipDamage requires expectedRevision on new commands, but ' +
       'repairAllShipDamage still accepts a new command without it.',
   },
