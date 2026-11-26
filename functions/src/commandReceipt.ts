@@ -90,7 +90,8 @@ export type CommandStepResult<R> =
     kind: 'commit';
     reply: R;
     writes: readonly CommandWrite[];
-    audit: CommandAuditBinding & Readonly<{ detail?: ActionAuditDetail }>;
+    /** The standardized audit; present exactly when the action declares one. */
+    audit?: CommandAuditBinding & Readonly<{ detail?: ActionAuditDetail }>;
   }>
   /** The session moved on: store the stale reply, write no audit. */
   | Readonly<{ kind: 'stale'; reply: R }>
@@ -153,7 +154,12 @@ export type CommandReceiptInput<R> = Readonly<{
   /** The server timestamp sentinel for every write. */
   createdAt: unknown;
   isReply(value: unknown): value is R;
-  audit: Readonly<{
+  /**
+   * The action's standardized audit. An action that keeps only its own domain
+   * records omits it: it commits and replays with no standardized audit, and
+   * a standardized audit beside its receipt still fails closed.
+   */
+  audit?: Readonly<{
     action: ActionAuditAction;
     classifyReplay(reply: R): CommandReplayAudit;
   }>;
@@ -374,12 +380,17 @@ export async function runCommandReceipt<R>(
   enforceDeclaredHold(row, input.admission, attack, label);
   const result = enforceDeclaredRevision(row, input.admission, fingerprint.expectedRevision) ?? await input.step();
   if (result.kind === 'commit') {
+    if ((input.audit === undefined) !== (result.audit === undefined)) {
+      throw new Error(`A ${label} commit must carry a standardized audit exactly when the action declares one.`);
+    }
     for (const write of result.writes) {
       if (write.kind === 'set') tx.set(write.reference, write.fields);
       else tx.update(write.reference, write.fields);
     }
-    tx.set(auditRef, auditRecord(bound, input.audit.action, result.audit, input.createdAt));
-    if (result.audit.detail) {
+    if (input.audit && result.audit) {
+      tx.set(auditRef, auditRecord(bound, input.audit.action, result.audit, input.createdAt));
+    }
+    if (input.audit && result.audit?.detail) {
       tx.set(
         db.doc(`sessions/${sessionId}/actionAuditDetails/${requestId}`),
         buildActionAuditDetailRecord({
@@ -405,17 +416,19 @@ function replayAudit<R>(
   reply: R,
 ): void {
   const { label } = input;
-  const classification = input.audit.classifyReplay(reply);
+  // An action with no standardized audit replays every reply as unaudited.
+  const declared = input.audit;
+  const classification: CommandReplayAudit = declared ? declared.classifyReplay(reply) : { kind: 'unaudited' };
   if (classification.kind === 'mismatch') {
     throw conflict(`This ${label} receipt does not match its standardized audit request.`);
   }
-  if (classification.kind === 'unaudited') {
+  if (classification.kind === 'unaudited' || !declared) {
     if (audit.exists) throw conflict(`This ${label} receipt conflicts with an existing standardized audit.`);
     return;
   }
   let expected: ActionAuditRecord;
   try {
-    expected = auditRecord(fingerprint, input.audit.action, classification, input.createdAt);
+    expected = auditRecord(fingerprint, declared.action, classification, input.createdAt);
   } catch {
     throw conflict(`This ${label} receipt has no valid committed attribution for its audit.`);
   }
