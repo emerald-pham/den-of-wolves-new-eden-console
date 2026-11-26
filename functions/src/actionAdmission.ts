@@ -1772,7 +1772,8 @@ export const ACTION_ADMISSION = {
       'does not refuse a pending replacement.',
   },
   repairWarriorWithDrones: {
-    actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
+    // The Captain is a replacement role with no console, so the handler checks it.
+    actor: [['active-player', 'player-role']],
     wolfAttack: 'allowed',
     revision: 'required',
     revisionFields: ['expectedRepairRevision', 'expectedDockingRevision', 'expectedCycle'],
@@ -1780,6 +1781,8 @@ export const ACTION_ADMISSION = {
       '\'warrior-captain\', no pending replacementStatus, no seat or active console); Warrior must be ' +
       'admitted, docked at the expected host and not in mutiny; live unpaused Coordination window ' +
       'only; no GM path.',
+    handlerAuthorization: 'Before the receipt, as before: an escaping player is refused with the ' +
+      'Captain refusal (permission-denied), then anyone but the current Warrior Captain replacement.',
   },
   replayTurnStartAnnouncement: {
     actor: [['active-player', 'verified-facilitator']],
