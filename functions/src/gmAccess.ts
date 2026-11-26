@@ -26,11 +26,11 @@ function configuredDigest(config: unknown): Buffer | null {
  * Check a submitted GM password against the server config document's data.
  * A missing or malformed config is `unconfigured`, so every login fails closed.
  */
-export function checkGmAccessPassword(value: unknown, config: unknown): GmAccessPasswordCheck {
+export function checkGmAccessPassword(password: unknown, config: unknown): GmAccessPasswordCheck {
   const expected = configuredDigest(config);
   if (!expected) return 'unconfigured';
-  if (typeof value !== 'string' || value.length === 0) return 'rejected';
-  const digest = createHash('sha256').update(value, 'utf8').digest();
+  if (typeof password !== 'string' || password.length === 0) return 'rejected';
+  const digest = createHash('sha256').update(password, 'utf8').digest();
   return timingSafeEqual(digest, expected) ? 'accepted' : 'rejected';
 }
 
