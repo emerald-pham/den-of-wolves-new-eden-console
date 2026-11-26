@@ -2,7 +2,9 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { describe, expect, it } from 'vitest';
 import {
   admitActor,
+  callerRecordMeets,
   isActiveSessionMember,
+  isKickedRecord,
   playerRecordMeets,
   requireSignedInUid,
   type ActorDenial,
@@ -161,5 +163,37 @@ describe('another player\'s record', () => {
   it('does not depend on the record carrying an id', () => {
     const anonymous: ActorRecord = { exists: true, get: (field) => ({ role: 'player', connected: true })[field] };
     expect(playerRecordMeets(['active-player', 'player-role'], anonymous, NOW)).toBe(true);
+  });
+});
+
+describe('the caller\'s own record, in a helper that decides whether the caller may act (#469)', () => {
+  it('includes the caller\'s fresh record that meets the requirements', () => {
+    expect(callerRecordMeets(['active-player', 'player-role'], player(), 'caller', NOW)).toBe(true);
+  });
+
+  it.each([
+    ['another player\'s record', player(), 'someone-else'],
+    ['a missing record', record(undefined), 'caller'],
+    ['a kicked record', player({ kickedAt: secondsAgo(60) }), 'caller'],
+    ['a disconnected record', player({ connected: false }), 'caller'],
+    ['a facilitator record on a player path', gm(), 'caller'],
+  ])('excludes %s', (_label, member, uid) => {
+    expect(callerRecordMeets(['active-player', 'player-role'], member, uid, NOW)).toBe(false);
+  });
+
+  it('keeps the rule its helpers always applied: a falsy stored kickedAt is not kicked', () => {
+    expect(callerRecordMeets(['active-player', 'player-role'], player({ kickedAt: 0 }), 'caller', NOW)).toBe(true);
+  });
+});
+
+describe('a record\'s kick mark (#469)', () => {
+  it.each([
+    ['a kick time', player({ kickedAt: secondsAgo(60) }), true],
+    ['any stored non-null value, even a falsy one', player({ kickedAt: 0 }), true],
+    ['no kick mark', player(), false],
+    ['a null kick mark', player({ kickedAt: null }), false],
+    ['a missing record', record(undefined), false],
+  ])('%s', (_label, member, kicked) => {
+    expect(isKickedRecord(member)).toBe(kicked);
   });
 });
