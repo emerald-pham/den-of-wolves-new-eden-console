@@ -291,7 +291,11 @@ type Advance = Readonly<{
   /** #482: the action keeps no receipt for its commit. */
   unreceiptedCommit?: boolean;
   /** #483: further revision fields the action declares, each compared with its current value. */
-  moreRevisions?: Readonly<Record<string, Readonly<{ expected: unknown; current: unknown; ownStale?: boolean }>>>;
+  moreRevisions?: Readonly<Record<string, Readonly<{
+    expected: unknown; current: unknown; ownStale?: boolean;
+    /** #483: compared before the receipt is read, so a retry is refused too. */
+    beforeReceipt?: boolean;
+  }>>>;
 }>;
 
 export function commandReceiptCaseTable(name: string, harness: () => Promise<CommandReceiptHarness>): void {
@@ -379,6 +383,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
                 ...(value.ownStale ? {
                   stale: (): CounterReply => ({ ...base, status: 'stale', counter: -1, revision: value.current as number }),
                 } : {}),
+                ...(value.beforeReceipt ? { beforeReceipt: true as const } : {}),
               }])),
             } : {}),
           },
@@ -1288,6 +1293,33 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         .rejects.toThrow(/expectedUndeclaredRevision/);
       expect(stepRuns).toBe(0);
       expect(await h.read(paths().receipt)).toBeUndefined();
+    });
+
+    it('a further revision field compared before the receipt refuses a retry of a committed command too', async () => {
+      const { field, ...picked } = actionWithSecondRevisionField();
+      await expect(advance({ ...picked, moreRevisions: { [field]: { expected: 3, current: 3, beforeReceipt: true } } }))
+        .resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(stepRuns).toBe(1);
+      // The exact retry, once that field has moved on, hears the stale reply instead of its replay.
+      await expect(advance({ ...picked, moreRevisions: { [field]: { expected: 3, current: 4, beforeReceipt: true } } }))
+        .resolves.toEqual({ outcome: 'stale', reply: { ...stale, counter: 1, revision: 1 } });
+      expect(stepRuns).toBe(1);
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+      expect(await h.read(paths().receipt)).toMatchObject({ result: committed });
+    });
+
+    it('a further revision field compared before the receipt decides first and stores no stale reply', async () => {
+      const { field, ...picked } = actionWithSecondRevisionField();
+      const own = { ...stale, counter: -1, revision: 4 };
+      // Compared before the primary revision, which is also out of date here.
+      await expect(advance({
+        ...picked, expectedRevision: 4,
+        moreRevisions: { [field]: { expected: 3, current: 4, ownStale: true, beforeReceipt: true } },
+      })).resolves.toEqual({ outcome: 'stale', reply: own });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
     });
 
     it.each(declaredCombinations())('hold %s with revision %s: the hold is decided before the revision during an attack',

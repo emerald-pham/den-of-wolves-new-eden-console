@@ -33,18 +33,13 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
  *   unstored stale reply;
  * - rerollHostedShipMaintenance compares in its preflight transaction, before
  *   it draws entropy;
- * - advanceTurn compares the pursuit emergency window's navigation revision on
- *   one of its paths;
- * - resolveShipMutiny compares the eligibility of a Captain the step chooses;
- * - submitCivilUnrestGrievance compares its crisis revision before the receipt,
- *   so a retry is refused too, which no declared revision does.
  * The list may only shrink: a listed action that no longer compares inline
  * must leave it.
  */
 const REVISIONS_STILL_INLINE: readonly string[] = [
-  'advanceTurn', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
+  'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
   'repairConsolesFromBlacksmith', 'repairConsolesFromChacau', 'repairConsolesFromPhilia', 'rerollHostedShipMaintenance',
-  'resolveShipMutiny', 'submitCivilUnrestGrievance', 'upgradeEndeavourFieldTargets',
+  'upgradeEndeavourFieldTargets',
 ];
 
 function pendingRevision(name: string): readonly string[] {
@@ -305,15 +300,6 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
  * listed action that no longer does either must leave it.
  */
 const STEP_WRITES_STILL_DIRECT: readonly string[] = [
-  'adjudicateFailedJump', 'admitVoyage33', 'advanceTurn',
-  'commitPdfFighterAceCombat',
-  'confirmFleetPartition',
-  'confirmSetup', 'dealPrivateInitialCards',
-  'evacuateShuttleSurvivorsCommand', 'fleeDestroyedShip', 'jumpShip', 'kickPlayer',
-  'moveShipToLocation', 'popShipConfetti', 'requestScout', 'resolveShipMutiny',
-  'retargetShuttleTransit', 'rollHummingbirdHarvest',
-  'runMaintenance', 'sendScoutTaxiCourier', 'sendScoutTaxiTransfer', 'setEmergencyTimerPaused',
-  'shareKnownSystemDetails', 'startGame', 'submitCivilUnrestGrievance',
 ];
 
 /**
@@ -337,8 +323,8 @@ function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
  * hand must leave it.
  */
 const LEGACY_EVENT_STILL_INLINE: readonly string[] = [
-  'attestVipHostVisit', 'commitPdfFighterAceCombat', 'configurePresidentialElection', 'createWolfAmnestyOffer',
-  'evacuateShuttleSurvivorsCommand', 'grantPdfFighterAcePermission',
+  'attestVipHostVisit', 'configurePresidentialElection', 'createWolfAmnestyOffer',
+  'grantPdfFighterAcePermission',
   'launchAegisFighterWing', 'launchDioneMaliades', 'launchPdfEscortWing', 'publishAdmiralDirectiveCommand',
   'publishWolfCommanderAddress', 'rechargeHostConsoleFromShuttle', 'recordCivilUnrestResolution',
   'recordPresidentActionCommand', 'recordPresidentialVisit', 'recordWolfAmnestyConsequence', 'repairConsolesFromBlacksmith',

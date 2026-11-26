@@ -223,7 +223,7 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
      * fields that clear its facilitator flag; the deal merges them into its own
      * session update.
      */
-    settleAtDeal(transaction: BoaChoiceTransaction, input: SettleBoaChoiceAtDealInput): Data {
+    settleAtDeal(transaction: Pick<BoaChoiceTransaction, 'update'>, input: SettleBoaChoiceAtDealInput): Data {
       transaction.update(db.doc(choicePath(input.sessionId, input.opportunityId)), input.lapseReason ? {
         status: 'lapsed', missionId: input.missionId, lapseReason: input.lapseReason, lapsedCycle: input.cycle,
         lapsedByRequestId: input.requestId, lapsedAt: input.timestamp,
@@ -268,7 +268,7 @@ export function createBoaChoiceStore(db: BoaChoiceStoreDatabase) {
      * session update.
      */
     applyMigrations(
-      transaction: BoaChoiceTransaction,
+      transaction: Pick<BoaChoiceTransaction, 'set' | 'delete'>,
       sessionId: string,
       plan: Extract<BoaChoiceMigrationPlan, { status: 'ready' }>,
       write: Readonly<{ timestamp: unknown; deleteField: unknown }>,
