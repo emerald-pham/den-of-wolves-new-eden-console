@@ -238,6 +238,15 @@ gh workflow run Deploy --repo "$REPO"
 gh run watch --repo "$REPO"
 ```
 
+This dispatch is a manual full deployment: it deploys every Function by name in
+batches of ten (about 40 minutes) and deletes every Firebase-deployed Function
+that source no longer exports. To preview those deletions first, compare the
+read-only `gcloud functions list --v2 --regions=us-central1 --format=json`
+entries labelled `deployment-tool: cli-firebase` with the `function_names` that
+`node scripts/deployment-targets.mjs --after "$(git rev-parse origin/main)"
+--current-main-tip "$(git rev-parse origin/main)" --before '' --verification-before ''
+--manual true` prints.
+
 Green means the federation works. The deploy step itself was known-good when
 this handoff was written: hosting, Firestore rules and the then-current
 functions were deployed by hand from a local login on 2026-09-04. A later
@@ -251,6 +260,11 @@ still complete.
   The repo moved to federation deliberately (commit `f328191`), and `CLAUDE.md`
   forbids committing or storing a key. Federation issues short-lived
   credentials and stores nothing.
+- Deploy deletes Functions removed from source before it deploys the rest. If a
+  run fails after its log shows `Deleting deployed Functions gone from source`,
+  re-run it or dispatch a manual full deployment before reverting that removal:
+  a later release does not re-create a Function whose source did not change
+  across its range.
 - Documentation-only pushes are intentionally excluded from CI and deployment;
   use `workflow_dispatch` if the workflow itself needs to be verified without a
   product change.
