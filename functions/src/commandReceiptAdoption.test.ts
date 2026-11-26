@@ -358,16 +358,6 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
   .filter(([check]) => check === 'receipt reference' || check === 'receipt replay');
 
 /**
- * #483: every action on the module returns its domain step's writes for the
- * module to apply with the receipt and audit, instead of writing to the
- * transaction itself. These still write it directly, or return no writes while
- * a helper writes for them; each is an open gap. The list may only shrink: a
- * listed action that no longer does either must leave it.
- */
-const STEP_WRITES_STILL_DIRECT: readonly string[] = [
-];
-
-/**
  * A step that writes the transaction itself (a split-out module may name it
  * `transaction`), or commits `writes: []` while a helper writes for it. A
  * commit that genuinely changes nothing returns `NO_DOMAIN_WRITES`.
@@ -624,8 +614,9 @@ describe('command-receipt module adoption', () => {
   });
 
   it('returns every action\'s step writes to the module, never writing the transaction directly', () => {
+    // #483: every action on the module returns its step writes; none is left writing directly.
     const offenders = allModuleCallables()
-      .filter(([name, block]) => DIRECT_TRANSACTION_WRITE.test(block) && !STEP_WRITES_STILL_DIRECT.includes(name))
+      .filter(([, block]) => DIRECT_TRANSACTION_WRITE.test(block))
       .map(([name]) => `${name}: writes the transaction directly`);
     expect(offenders).toEqual([]);
   });
@@ -659,9 +650,18 @@ describe('command-receipt module adoption', () => {
     expect(helperTransactionWrites(direct, helpers)).toEqual(['writeLog', 'reconcileSeats', 'moveCraft']);
   });
 
-  it('keeps on the open step-writes list only actions that still write the transaction directly', () => {
-    const blocks = new Map(allModuleCallables());
-    expect(STEP_WRITES_STILL_DIRECT.filter((name) => !DIRECT_TRANSACTION_WRITE.test(blocks.get(name) ?? ''))).toEqual([]);
+  it('finds a step that writes the transaction itself or hides its writes, but not returned writes', () => {
+    for (const direct of [
+      'tx.update(sessionRef, { turnPhase });',
+      'transaction.set(eventRef, event);',
+      'tx.create(receiptRef, fields);',
+      "return { kind: 'commit', reply, writes: [] };",
+    ]) expect(DIRECT_TRANSACTION_WRITE.test(direct)).toBe(true);
+    for (const returned of [
+      'writes.update(sessionRef, { turnPhase });',
+      "return { kind: 'commit', reply, writes: NO_DOMAIN_WRITES };",
+      "return { kind: 'commit', reply, writes: [{ kind: 'update', reference: sessionRef, fields }] };",
+    ]) expect(DIRECT_TRANSACTION_WRITE.test(returned)).toBe(false);
   });
 
   it('calls no hand uid or active-player predicate from any callable on the module', () => {
