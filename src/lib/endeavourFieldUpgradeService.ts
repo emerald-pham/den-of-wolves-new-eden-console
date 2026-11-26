@@ -1,6 +1,7 @@
 import { SHIPS } from '@/data/ships';
 import type { GameSession, ShuttleControlEntry } from '@/types/game';
 import type { ActionSpec, CommandRequest } from './commandClient';
+import { ClientGuardError } from './clientGuardError';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -152,17 +153,17 @@ function currentScientistAuthority(): Readonly<{
       !session.activeRoleIds?.includes('shepherd-scientist') ||
       control?.shuttleId !== 'endeavour' || control.ownerRoleId !== 'shepherd-scientist' ||
       control.holderUid !== me.uid || !isCounter(control.revision)) {
-    throw new Error('Reconnect as the current Shepherd Scientist holding Endeavour.');
+    throw new ClientGuardError('Reconnect as the current Shepherd Scientist holding Endeavour.');
   }
   const fleetGroupId = me.fleetGroupId;
   if (typeof fleetGroupId !== 'string' || !fleetGroupId) {
-    throw new Error('The current Endeavour group docking is unavailable. Refresh the Scientist workspace.');
+    throw new ClientGuardError('The current Endeavour group docking is unavailable. Refresh the Scientist workspace.');
   }
   const hostShipId = currentEndeavourHostShipId(session, fleetGroupId);
-  if (!hostShipId) throw new Error('The current Endeavour group docking is unavailable. Refresh the Scientist workspace.');
+  if (!hostShipId) throw new ClientGuardError('The current Endeavour group docking is unavailable. Refresh the Scientist workspace.');
   requireFreshSessionAuthority();
   const checkpoint = captureSessionAuthority(session.id, me.uid);
-  if (!checkpoint) throw new Error('Reconnect before upgrading Endeavour target consoles.');
+  if (!checkpoint) throw new ClientGuardError('Reconnect before upgrading Endeavour target consoles.');
   const binding: EndeavourUpgradeAuthorityBinding = {
     sessionId: session.id,
     uid: me.uid,
@@ -347,7 +348,7 @@ function validatePurchaseState(
       !isCounter(purchaseState.researchRevision) || !isCounter(purchaseState.upgradeRevision) ||
       purchaseState.upgradeRevision >= Number.MAX_SAFE_INTEGER ||
       !isCounter(purchaseState.targetsUsedThisCycle)) {
-    throw new Error('Research pricing changed. Refresh the Scientist workspace.');
+    throw new ClientGuardError('Research pricing changed. Refresh the Scientist workspace.');
   }
 }
 
@@ -360,32 +361,32 @@ export function prepareEndeavourFieldUpgrade(input: Readonly<{
   const { session, me, control, hostShipId, binding } = currentScientistAuthority();
   validatePurchaseState(input.workspace, input.purchaseState, session);
   if (!hasLiveCoordinationWindow(session, input.workspace.cycle)) {
-    throw new Error('Purchases are available during the live Coordination window.');
+    throw new ClientGuardError('Purchases are available during the live Coordination window.');
   }
   if (!Array.isArray(input.targets) || input.targets.length === 0) {
-    throw new Error('Choose at least one Endeavour target console.');
+    throw new ClientGuardError('Choose at least one Endeavour target console.');
   }
   const targets = input.targets.map((candidate) => {
     const target = record(candidate);
     if (!target || !hasExactKeys(target, ['shipId', 'systemId']) ||
         typeof target.shipId !== 'string' || typeof target.systemId !== 'string') {
-      throw new Error('Choose canonical target consoles from the current fleet group.');
+      throw new ClientGuardError('Choose canonical target consoles from the current fleet group.');
     }
     return { shipId: target.shipId, systemId: target.systemId };
   }).sort((a, b) => `${a.shipId}:${a.systemId}`.localeCompare(`${b.shipId}:${b.systemId}`));
   const targetKeys = targets.map(({ shipId, systemId }) => `${shipId}:${systemId}`);
-  if (new Set(targetKeys).size !== targets.length) throw new Error('Choose distinct target consoles.');
+  if (new Set(targetKeys).size !== targets.length) throw new ClientGuardError('Choose distinct target consoles.');
 
   const options = new Set(availableEndeavourFieldUpgradeOptions(
     session, me.fleetGroupId ?? '', input.workspace,
   ).map(({ shipId, systemId }) => `${shipId}:${systemId}`));
   if (targets.some((target) => !options.has(`${target.shipId}:${target.systemId}`))) {
-    throw new Error('Choose target consoles from your current fleet group.');
+    throw new ClientGuardError('Choose target consoles from your current fleet group.');
   }
   const limit = session.shuttleFuelled?.endeavour === true ? 4 : 2;
   const remaining = Math.max(0, limit - input.purchaseState.targetsUsedThisCycle);
   if (input.purchaseState.targetsUsedThisCycle > limit || targets.length > remaining) {
-    throw new Error(`Choose no more than the ${remaining} remaining Endeavour upgrades this cycle.`);
+    throw new ClientGuardError(`Choose no more than the ${remaining} remaining Endeavour upgrades this cycle.`);
   }
 
   return Object.freeze({
@@ -408,7 +409,7 @@ export function endeavourFieldUpgradeAction(
   attempt: EndeavourFieldUpgradeAttempt,
 ): ActionSpec<EndeavourFieldUpgradeServiceResult> {
   if (!currentScientistAuthorityMatches(attempt.authority, false)) {
-    throw new Error('Endeavour authority changed. Reconnect and refresh the Scientist console.');
+    throw new ClientGuardError('Endeavour authority changed. Reconnect and refresh the Scientist console.');
   }
   const checkpoint = captureSessionAuthority(attempt.sessionId, attempt.authority.uid);
   const payload = {

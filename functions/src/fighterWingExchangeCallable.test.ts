@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 const mock = vi.hoisted(() => ({
   get: vi.fn(), update: vi.fn(), set: vi.fn(), role: 'player', activeRole: 'wing-commander' as string | undefined,
@@ -26,7 +26,7 @@ vi.mock('firebase-admin/firestore', () => ({
 import { exchangeAegisFighterWings } from './index';
 
 function request(data: Record<string, unknown>, uid = 'u1') {
-  return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+  return callableRequest(data, uid);
 }
 
 const base = {
@@ -312,7 +312,7 @@ it('rejects malformed requests before reading the session', async () => {
   for (const data of malformed) {
     await expect(exchangeAegisFighterWings.run(request(data))).rejects.toMatchObject({ code: 'invalid-argument' });
   }
-  await expect(exchangeAegisFighterWings.run({ data: base } as CallableRequest<Record<string, unknown>>))
+  await expect(exchangeAegisFighterWings.run(callableRequest(base)))
     .rejects.toMatchObject({ code: 'unauthenticated' });
   expect(mock.get).not.toHaveBeenCalled();
 });

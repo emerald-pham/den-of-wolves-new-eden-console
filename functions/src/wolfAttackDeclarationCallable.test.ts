@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { CallableRequest } from 'firebase-functions/v2/https';
+import { callableRequest } from './testing/requests';
 
 const cryptoMock = vi.hoisted(() => ({ randomInt: vi.fn() }));
 vi.mock('node:crypto', async (importOriginal) => ({
@@ -113,7 +113,7 @@ const activeRoleIds = [
 ] as const;
 
 function request(data: Record<string, unknown> = baseData, uid = 'u1') {
-  return { data, auth: { uid } } as CallableRequest<Record<string, unknown>>;
+  return callableRequest(data, uid);
 }
 
 function put(path: string, fields: Fields): void {
@@ -2337,9 +2337,7 @@ it('lets the assigned Commander commit ten plus the selected group pursuit once 
   expect(mock.documents.get('sessions/s1/wolfAttackWindow/current')).toMatchObject({
     status: 'due', turn: 4, targetGroupId: 'fleet-2', threatSiteCode: 'commander',
   });
-  await expect(commitWolfCommanderAttackDial.run({
-    data: { ...payload, requestId: 'commander-dial-cycle-4-second' }, auth: { uid: 'wolfcmd' },
-  } as CallableRequest<Record<string, unknown>>)).rejects.toMatchObject({ code: 'failed-precondition' });
+  await expect(commitWolfCommanderAttackDial.run(callableRequest({ ...payload, requestId: 'commander-dial-cycle-4-second' }, 'wolfcmd'))).rejects.toMatchObject({ code: 'failed-precondition' });
   await expect(commitWolfCommanderAttackDial.run(request({ ...payload, requestId: 'wrong-actor' }, 'u1')))
     .rejects.toMatchObject({ code: 'permission-denied' });
   expect(mock.documents.get('sessions/s1/wolfAttackWindow/current')).toMatchObject({

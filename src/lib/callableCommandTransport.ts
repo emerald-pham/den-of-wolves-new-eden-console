@@ -32,16 +32,3 @@ export const callableCommandTransport: CommandTransport = {
     return (await httpsCallable(functions(), callable)(payload)).data;
   },
 };
-
-/**
- * A named callable sent through a transport, in the `{ data }` reply shape the
- * Functions SDK returns, for action modules that keep their own parsing.
- */
-export function transportCallable<Payload, Reply = unknown>(
-  callable: string,
-  transport: CommandTransport = callableCommandTransport,
-): (payload: Payload) => Promise<{ readonly data: Reply }> {
-  return async (payload) => ({
-    data: await transport.call(callable, payload as Readonly<Record<string, unknown>>) as Reply,
-  });
-}

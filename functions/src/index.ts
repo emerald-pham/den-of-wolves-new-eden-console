@@ -808,7 +808,8 @@ import {
   type CommandStepResult,
   type CommandWrite,
 } from './commandReceipt';
-import { playerRecordMeets, type ActorSnapshots } from './actor';
+import { runCommandWithoutReceipt } from './commandReceipt';
+import { playerRecordMeets } from './actor';
 import {
   dismissFleetTickerSource,
   emptyFleetTickerState,
@@ -6371,26 +6372,6 @@ const JOIN_SESSION_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> =
     .map((denial) => [denial, 'Join the session first.']),
 );
 
-/**
- * Read what a facilitator action's declared actor path needs: the session, the
- * caller's player record and the GM instance the caller presented. The module
- * decides admission from these snapshots.
- */
-async function readFacilitatorActor(
-  tx: Transaction,
-  sessionId: string,
-  uid: string,
-  instanceId: string,
-): Promise<{ session: DocumentSnapshot; player: DocumentSnapshot; actor: ActorSnapshots }> {
-  const [session, player, instance] = await Promise.all([
-    tx.get(db.doc(`sessions/${sessionId}`)),
-    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-    tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
-  ]);
-  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  return { session, player, actor: { uid, player, facilitatorInstance: instance, now: new Date() } };
-}
-
 /** The writes a domain helper makes, to a transaction or to a command-write recorder. */
 type DomainWriter = {
   set(
@@ -11196,7 +11177,7 @@ export const openPrivateMissionDiscards = onCall<{
     const { outcome, reply: stored } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'openPrivateMissionDiscards',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         revision: {
           current: currentSetupRevision,
@@ -11646,7 +11627,7 @@ export const assignRole = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'assignRole',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => requireCastingWindow(authority.session),
       },
@@ -11777,7 +11758,7 @@ export const releaseRole = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'releaseRole',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => requireCastingWindow(authority.session),
       },
@@ -12029,7 +12010,7 @@ export const setReplacementEligibility = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'setReplacementEligibility',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           requireActiveGameplayPhase(authority.session);
@@ -12163,7 +12144,7 @@ export const assignReplacementRole = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'assignReplacementRole',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => requireActiveGameplayPhase(authority.session),
         revision: {
@@ -12737,7 +12718,7 @@ export const setFacilitatorCensusNote = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'setFacilitatorCensusNote',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           requireActiveGameplayPhase(authority.session);
@@ -12857,7 +12838,6 @@ export const calculateArrestPosse = onCall<{
   const censusRef = db.doc(`sessions/${calculation.sessionId}/loyaltyCensus/current`);
   const secretRef = db.doc(`sessions/${calculation.sessionId}/secrets/loyalty-${calculation.targetUid}`);
   const playersRef = db.collection(`sessions/${calculation.sessionId}/players`);
-  const receiptRef = commandReceiptRef(calculation.sessionId, calculation.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'calculate-arrest-posse',
     sessionId: calculation.sessionId,
@@ -12873,114 +12853,118 @@ export const calculateArrestPosse = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ArrestPosseCalculationResult> => {
-    const [authority, current, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, calculation.sessionId, uid, calculation.instanceId),
+    const [authority, current] = await Promise.all([
+      readFacilitatorActor(tx, calculation.sessionId, uid, calculation.instanceId),
       tx.get(currentRef),
-      tx.get(receiptRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, calculation.sessionId, calculation.requestId, 'arrest posse calculation', [],
-    );
-    const replay = replayBoundCommand(
-      receipt,
+    const projection = current.exists ? current.data() : undefined;
+    const currentRevision = projection === undefined ? 0
+      : isArrestPosseCalculationResult(projection, calculation.sessionId) ? projection.revision : -1;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'calculateArrestPosse',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (currentRevision < 0) {
+            throw commandError(
+              'failed-precondition',
+              'The current arrest calculation is malformed; refresh the facilitator console.',
+              'malformed-input',
+            );
+          }
+        },
+        revision: {
+          current: currentRevision,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'The arrest calculation changed. Wait for the live facilitator readout and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
       fingerprint,
-      (value): value is ArrestPosseCalculationResult =>
+      label: 'arrest posse calculation',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArrestPosseCalculationResult =>
         isArrestPosseCalculationResult(value, calculation.sessionId),
-      'arrest posse calculation',
-    );
-    if (replay) return replay;
-    requireActiveGameplayPhase(authority.session);
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<ArrestPosseCalculationResult>> => {
+        if (currentRevision >= Number.MAX_SAFE_INTEGER) {
+          throw commandError(
+            'failed-precondition',
+            'The arrest calculation revision cannot advance safely.',
+            'malformed-input',
+          );
+        }
 
-    let currentRevision = 0;
-    if (current.exists) {
-      const projection = current.data();
-      if (!isArrestPosseCalculationResult(projection, calculation.sessionId)) {
-        throw commandError(
-          'failed-precondition',
-          'The current arrest calculation is malformed; refresh the facilitator console.',
-          'malformed-input',
+        const [census, secret, players] = await Promise.all([
+          tx.get(censusRef), tx.get(secretRef), tx.get(playersRef),
+        ]);
+        const censusRevision = census.get('revision');
+        if (!census.exists || census.get('type') !== 'loyalty-census' ||
+            !Number.isSafeInteger(censusRevision) || (censusRevision as number) < 0) {
+          throw commandError(
+            'failed-precondition',
+            'The facilitator loyalty census is unavailable or malformed; refresh before calculating.',
+            'malformed-input',
+          );
+        }
+        const censusEntries = storedLoyaltyCensusEntries(census);
+        if (!censusEntries) {
+          throw commandError(
+            'failed-precondition',
+            'The facilitator loyalty census is malformed; refresh before calculating.',
+            'malformed-input',
+          );
+        }
+        const censusTarget = censusEntries.find((entry) => entry.uid === calculation.targetUid);
+        const authoritativeTarget = loyaltyCensusEntryFromSecret(
+          secret, players.docs, sessionActiveRoleIds(authority.session),
         );
-      }
-      currentRevision = projection.revision;
-    }
-    if (currentRevision !== calculation.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'The arrest calculation changed. Wait for the live facilitator readout and try again.',
-        'stale-revision',
-      );
-    }
-    if (currentRevision >= Number.MAX_SAFE_INTEGER) {
-      throw commandError(
-        'failed-precondition',
-        'The arrest calculation revision cannot advance safely.',
-        'malformed-input',
-      );
-    }
+        if (!censusTarget || !authoritativeTarget ||
+            censusTarget.kind !== authoritativeTarget.kind ||
+            censusTarget.suspicion !== authoritativeTarget.suspicion ||
+            !Number.isSafeInteger(authoritativeTarget.suspicion) ||
+            (authoritativeTarget.suspicion as number) < 0) {
+          throw commandError(
+            'failed-precondition',
+            'The selected player has no matching current loyalty record; refresh the facilitator census.',
+            'conflict',
+          );
+        }
 
-    const [census, secret, players] = await Promise.all([
-      tx.get(censusRef), tx.get(secretRef), tx.get(playersRef),
-    ]);
-    const censusRevision = census.get('revision');
-    if (!census.exists || census.get('type') !== 'loyalty-census' ||
-        !Number.isSafeInteger(censusRevision) || (censusRevision as number) < 0) {
-      throw commandError(
-        'failed-precondition',
-        'The facilitator loyalty census is unavailable or malformed; refresh before calculating.',
-        'malformed-input',
-      );
-    }
-    const censusEntries = storedLoyaltyCensusEntries(census);
-    if (!censusEntries) {
-      throw commandError(
-        'failed-precondition',
-        'The facilitator loyalty census is malformed; refresh before calculating.',
-        'malformed-input',
-      );
-    }
-    const censusTarget = censusEntries.find((entry) => entry.uid === calculation.targetUid);
-    const authoritativeTarget = loyaltyCensusEntryFromSecret(
-      secret, players.docs, sessionActiveRoleIds(authority.session),
-    );
-    if (!censusTarget || !authoritativeTarget ||
-        censusTarget.kind !== authoritativeTarget.kind ||
-        censusTarget.suspicion !== authoritativeTarget.suspicion ||
-        !Number.isSafeInteger(authoritativeTarget.suspicion) ||
-        (authoritativeTarget.suspicion as number) < 0) {
-      throw commandError(
-        'failed-precondition',
-        'The selected player has no matching current loyalty record; refresh the facilitator census.',
-        'conflict',
-      );
-    }
-
-    const nextRevision = currentRevision + 1;
-    let requiredPlayers: number;
-    try {
-      requiredPlayers = calculateArrestPosseSize(
-        authoritativeTarget.suspicion, calculation.defenders, calculation.adjustment,
-      );
-    } catch {
-      throw commandError(
-        'failed-precondition',
-        'The arrest count exceeds the supported integer range; check the defender count.',
-        'malformed-input',
-      );
-    }
-    const result: ArrestPosseCalculationResult = {
-      type: 'arrest-posse-calculation',
-      sessionId: calculation.sessionId,
-      revision: nextRevision,
-      requestId: calculation.requestId,
-      targetUid: calculation.targetUid,
-      defenders: calculation.defenders,
-      ...(calculation.adjustment === undefined ? {} : { adjustment: calculation.adjustment }),
-      requiredPlayers,
-      censusRevision: censusRevision as number,
-    };
-    tx.set(currentRef, result);
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+        const nextRevision = currentRevision + 1;
+        let requiredPlayers: number;
+        try {
+          requiredPlayers = calculateArrestPosseSize(
+            authoritativeTarget.suspicion, calculation.defenders, calculation.adjustment,
+          );
+        } catch {
+          throw commandError(
+            'failed-precondition',
+            'The arrest count exceeds the supported integer range; check the defender count.',
+            'malformed-input',
+          );
+        }
+        const result: ArrestPosseCalculationResult = {
+          type: 'arrest-posse-calculation',
+          sessionId: calculation.sessionId,
+          revision: nextRevision,
+          requestId: calculation.requestId,
+          targetUid: calculation.targetUid,
+          defenders: calculation.defenders,
+          ...(calculation.adjustment === undefined ? {} : { adjustment: calculation.adjustment }),
+          requiredPlayers,
+          censusRevision: censusRevision as number,
+        };
+        return { kind: 'commit', reply: result, writes: [{ kind: 'set', reference: currentRef, fields: result }] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -13053,7 +13037,6 @@ export const resolveArrestPosse = onCall<{
   const censusRef = db.doc(`sessions/${command.sessionId}/loyaltyCensus/current`);
   const playersRef = db.collection(`sessions/${command.sessionId}/players`);
   const caseRef = db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}`);
-  const receiptRef = commandReceiptRef(command.sessionId, command.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'resolve-arrest-posse', sessionId: command.sessionId, requestId: command.requestId,
     actorUid: uid, instanceId: command.instanceId, expectedRevision: command.expectedRevision,
@@ -13062,88 +13045,107 @@ export const resolveArrestPosse = onCall<{
   };
 
   return db.runTransaction(async (tx): Promise<ArrestPosseOutcomeResult> => {
-    const [authority, current, target, secret, census, players, currentCase, receipt] = await Promise.all([
-      requireFacilitatorInstance(tx, command.sessionId, uid, command.instanceId),
+    const [authority, current, target, secret, census, players, currentCase] = await Promise.all([
+      readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
       tx.get(currentRef), tx.get(targetRef), tx.get(secretRef), tx.get(censusRef),
-      tx.get(playersRef), tx.get(caseRef), tx.get(receiptRef),
+      tx.get(playersRef), tx.get(caseRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is ArrestPosseOutcomeResult => isArrestPosseOutcomeResult(value, command.sessionId),
-      'arrest-posse resolution');
-    if (replay) return replay;
-    await rejectForeignLegacyM1Command(tx, command.sessionId, command.requestId, 'arrest-posse resolution', []);
-    requireActiveGameplayPhase(authority.session);
     const turn = sessionTurn(authority.session.get('currentTurn'));
-    if (turn !== command.expectedCycle) {
-      throw commandError('failed-precondition', 'The cycle changed. Refresh the current posse calculation.', 'stale-revision');
-    }
     const calculation = current.exists ? current.data() : undefined;
-    if (!isArrestPosseCalculationResult(calculation, command.sessionId) ||
-        calculation.revision !== command.expectedRevision || calculation.targetUid !== command.targetUid) {
-      throw commandError('failed-precondition', 'Calculate the current posse for this target before resolving attendance.', 'stale-revision');
-    }
-    const censusRevision = census.get('revision');
-    const entries = census.exists ? storedLoyaltyCensusEntries(census) : undefined;
-    const censusTarget = entries?.find((entry) => entry.uid === command.targetUid);
-    const authoritativeTarget = loyaltyCensusEntryFromSecret(
-      secret, players.docs, sessionActiveRoleIds(authority.session),
-    );
-    if (!Number.isSafeInteger(censusRevision) || censusRevision !== calculation.censusRevision ||
-        !censusTarget || !authoritativeTarget || censusTarget.kind !== authoritativeTarget.kind ||
-        censusTarget.suspicion !== authoritativeTarget.suspicion || !isActivePlayer(target) ||
-        target.get('role') !== 'player') {
-      throw commandError('failed-precondition', 'The selected player or facilitator census changed; recalculate the posse.', 'conflict');
-    }
-    if (currentCase.exists) {
-      const rawCase = currentCase.data();
-      if (!isRecord(rawCase) || rawCase.type !== 'arrest-case' ||
-          rawCase.sessionId !== command.sessionId || rawCase.targetUid !== command.targetUid ||
-          !Number.isSafeInteger(rawCase.revision) || (rawCase.revision as number) < 1 ||
-          !['not-arrested', 'released', 'executed', 'facilitator-resolution'].includes(String(rawCase.status))) {
-        throw commandError('failed-precondition', 'The current prisoner case must be resolved before another attempt.', 'conflict');
-      }
-      if ((rawCase.status === 'not-arrested' || rawCase.status === 'released') &&
-          (rawCase.revision as number) >= Number.MAX_SAFE_INTEGER) {
-        throw commandError('failed-precondition', 'The arrest-case revision cannot advance safely.', 'malformed-input');
-      }
-      if (rawCase.status === 'executed' || rawCase.status === 'facilitator-resolution') {
-        throw commandError('failed-precondition', 'This player already has a terminal arrest outcome.', 'conflict');
-      }
-    }
-    const livePlayerUids = new Set(players.docs.filter((player) => player.id !== command.targetUid &&
-      isActivePlayer(player) && player.get('role') === 'player' && player.get('replacementStatus') == null)
-      .map((player) => player.id));
-    if (command.presentPlayerUids.some((presentUid) => !livePlayerUids.has(presentUid))) {
-      throw commandError('failed-precondition', 'Every posse member must be a current connected player.', 'conflict');
-    }
-    const outcome = resolveArrestOutcome(calculation.requiredPlayers, command.presentPlayerUids.length);
-    const oldCaseRevision = currentCase.exists ? currentCase.get('revision') as number : 0;
-    if (oldCaseRevision >= Number.MAX_SAFE_INTEGER || turn >= Number.MAX_SAFE_INTEGER && outcome === 'arrested') {
-      throw commandError('failed-precondition', 'The arrest-cycle record cannot advance safely.', 'malformed-input');
-    }
-    const deadlineCycle = outcome === 'arrested' ? turn + 1 : undefined;
-    const nextRevision = oldCaseRevision + 1;
-    const result: ArrestPosseOutcomeResult = {
-      status: 'committed', type: 'arrest-posse-outcome', sessionId: command.sessionId,
-      requestId: command.requestId, turn, revision: nextRevision, targetUid: command.targetUid,
-      requiredPlayers: calculation.requiredPlayers, presentPlayers: command.presentPlayerUids.length,
-      outcome, ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
-    };
-    tx.set(caseRef, {
-      type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
-      status: outcome === 'arrested' ? 'pending-resolution' : 'not-arrested', outcome,
-      turn, revision: nextRevision, requiredPlayers: calculation.requiredPlayers,
-      presentPlayers: command.presentPlayerUids.length,
-      ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
-      createdBy: uid, requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
+    const calculated = isArrestPosseCalculationResult(calculation, command.sessionId) &&
+      calculation.targetUid === command.targetUid ? calculation : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolveArrestPosse',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          requireActiveGameplayPhase(authority.session);
+          if (turn !== command.expectedCycle) {
+            throw commandError('failed-precondition', 'The cycle changed. Refresh the current posse calculation.', 'stale-revision');
+          }
+        },
+        revision: {
+          // A missing or other-target calculation is stale for every expected revision.
+          current: calculated?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Calculate the current posse for this target before resolving attendance.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'arrest-posse resolution',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArrestPosseOutcomeResult => isArrestPosseOutcomeResult(value, command.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<ArrestPosseOutcomeResult> => {
+        if (!calculated) throw new Error('A current arrest-posse calculation passed the revision rule.');
+        const checkedAt = new Date();
+        const censusRevision = census.get('revision');
+        const entries = census.exists ? storedLoyaltyCensusEntries(census) : undefined;
+        const censusTarget = entries?.find((entry) => entry.uid === command.targetUid);
+        const authoritativeTarget = loyaltyCensusEntryFromSecret(
+          secret, players.docs, sessionActiveRoleIds(authority.session),
+        );
+        if (!Number.isSafeInteger(censusRevision) || censusRevision !== calculated.censusRevision ||
+            !censusTarget || !authoritativeTarget || censusTarget.kind !== authoritativeTarget.kind ||
+            censusTarget.suspicion !== authoritativeTarget.suspicion ||
+            !playerRecordMeets(['active-player', 'player-role'], target, checkedAt)) {
+          throw commandError('failed-precondition', 'The selected player or facilitator census changed; recalculate the posse.', 'conflict');
+        }
+        if (currentCase.exists) {
+          const rawCase = currentCase.data();
+          if (!isRecord(rawCase) || rawCase.type !== 'arrest-case' ||
+              rawCase.sessionId !== command.sessionId || rawCase.targetUid !== command.targetUid ||
+              !Number.isSafeInteger(rawCase.revision) || (rawCase.revision as number) < 1 ||
+              !['not-arrested', 'released', 'executed', 'facilitator-resolution'].includes(String(rawCase.status))) {
+            throw commandError('failed-precondition', 'The current prisoner case must be resolved before another attempt.', 'conflict');
+          }
+          if ((rawCase.status === 'not-arrested' || rawCase.status === 'released') &&
+              (rawCase.revision as number) >= Number.MAX_SAFE_INTEGER) {
+            throw commandError('failed-precondition', 'The arrest-case revision cannot advance safely.', 'malformed-input');
+          }
+          if (rawCase.status === 'executed' || rawCase.status === 'facilitator-resolution') {
+            throw commandError('failed-precondition', 'This player already has a terminal arrest outcome.', 'conflict');
+          }
+        }
+        const livePlayerUids = new Set(players.docs.filter((player) => player.id !== command.targetUid &&
+          playerRecordMeets(['active-player', 'player-role'], player, checkedAt) && player.get('replacementStatus') == null)
+          .map((player) => player.id));
+        if (command.presentPlayerUids.some((presentUid) => !livePlayerUids.has(presentUid))) {
+          throw commandError('failed-precondition', 'Every posse member must be a current connected player.', 'conflict');
+        }
+        const outcome = resolveArrestOutcome(calculated.requiredPlayers, command.presentPlayerUids.length);
+        const oldCaseRevision = currentCase.exists ? currentCase.get('revision') as number : 0;
+        if (oldCaseRevision >= Number.MAX_SAFE_INTEGER || turn >= Number.MAX_SAFE_INTEGER && outcome === 'arrested') {
+          throw commandError('failed-precondition', 'The arrest-cycle record cannot advance safely.', 'malformed-input');
+        }
+        const deadlineCycle = outcome === 'arrested' ? turn + 1 : undefined;
+        const nextRevision = oldCaseRevision + 1;
+        const result: ArrestPosseOutcomeResult = {
+          status: 'committed', type: 'arrest-posse-outcome', sessionId: command.sessionId,
+          requestId: command.requestId, turn, revision: nextRevision, targetUid: command.targetUid,
+          requiredPlayers: calculated.requiredPlayers, presentPlayers: command.presentPlayerUids.length,
+          outcome, ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
+        };
+        return { kind: 'commit', reply: result, writes: [
+        { kind: 'set', reference: caseRef, fields: {
+          type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
+          status: outcome === 'arrested' ? 'pending-resolution' : 'not-arrested', outcome,
+          turn, revision: nextRevision, requiredPlayers: calculated.requiredPlayers,
+          presentPlayers: command.presentPlayerUids.length,
+          ...(deadlineCycle === undefined ? {} : { deadlineCycle }),
+          createdBy: uid, requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
+        } },
+        { kind: 'set', reference: db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}/audit/${command.requestId}`), fields: {
+          type: 'arrest-posse-attendance-audit', targetUid: command.targetUid, actorUid: uid,
+          requestId: command.requestId, turn, requiredPlayers: calculated.requiredPlayers,
+          presentPlayerUids: [...command.presentPlayerUids], outcome, createdAt: FieldValue.serverTimestamp(),
+        } },
+        ] };
+      },
     });
-    tx.set(db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}/audit/${command.requestId}`), {
-      type: 'arrest-posse-attendance-audit', targetUid: command.targetUid, actorUid: uid,
-      requestId: command.requestId, turn, requiredPlayers: calculation.requiredPlayers,
-      presentPlayerUids: [...command.presentPlayerUids], outcome, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -13224,7 +13226,6 @@ export const resolveArrestCaseDisposition = onCall<{
   const sessionRef = db.doc(`sessions/${command.sessionId}`);
   const caseRef = db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}`);
   const eligibilityRef = db.doc(`sessions/${command.sessionId}/replacementEligibility/${command.targetUid}`);
-  const receiptRef = commandReceiptRef(command.sessionId, command.requestId);
   const auditRef = db.doc(`sessions/${command.sessionId}/arrestCases/${command.targetUid}/audit/${command.requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'resolve-arrest-case-disposition', sessionId: command.sessionId,
@@ -13235,96 +13236,115 @@ export const resolveArrestCaseDisposition = onCall<{
       ruling: command.ruling ?? null },
   };
   return db.runTransaction(async (tx): Promise<ArrestCaseDispositionResult> => {
-    const [authority, currentCase, eligibility, receipt, audit] = await Promise.all([
-      requireFacilitatorInstance(tx, command.sessionId, uid, command.instanceId),
-      tx.get(caseRef), tx.get(eligibilityRef), tx.get(receiptRef), tx.get(auditRef),
+    const [authority, currentCase, eligibility, audit] = await Promise.all([
+      readFacilitatorActor(tx, command.sessionId, uid, command.instanceId),
+      tx.get(caseRef), tx.get(eligibilityRef), tx.get(auditRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is ArrestCaseDispositionResult => isArrestCaseDispositionResult(value, command.sessionId),
-      'arrest-case disposition');
-    if (replay) return replay;
-    await rejectForeignLegacyM1Command(tx, command.sessionId, command.requestId, 'arrest-case disposition', []);
-    if (audit.exists) rejectLegacyEventReplay('arrest-case disposition');
-    requireActiveGameplayPhase(authority.session);
     const currentTurn = sessionTurn(authority.session.get('currentTurn'));
     const setupRevisionBefore = setupRevision(authority.session);
-    if (currentTurn !== command.expectedCycle || setupRevisionBefore !== command.expectedSetupRevision) {
-      throw commandError('failed-precondition', 'The current cycle or setup changed; refresh the prisoner case.', 'stale-revision');
-    }
     const stored = currentCase.exists ? currentCase.data() : undefined;
     const deadlineCycle = isRecord(stored) ? stored.deadlineCycle : undefined;
     const caseRevision = isRecord(stored) ? stored.revision : undefined;
-    if (!isRecord(stored) || stored.type !== 'arrest-case' || stored.sessionId !== command.sessionId ||
-        stored.targetUid !== command.targetUid || stored.status !== 'pending-resolution' || stored.outcome !== 'arrested' ||
-        !Number.isSafeInteger(deadlineCycle) || (deadlineCycle as number) < 2 ||
-        !Number.isSafeInteger(caseRevision) || caseRevision !== command.expectedRevision ||
-        (caseRevision as number) >= Number.MAX_SAFE_INTEGER) {
-      throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
-    }
-    if (currentTurn < (deadlineCycle as number)) {
-      throw commandError('failed-precondition', 'The prisoner outcome is due in the next Team Phase; keep the case pending.', 'invalid-phase');
-    }
-    const phase = turnPhaseState(authority.session.get('turnPhase'));
-    const deadlineOpen = currentTurn === deadlineCycle && phase?.turn === currentTurn &&
-      phase.airspace.state === 'restricted' && phase.timerPause === undefined &&
-      Date.now() < Date.parse(phase.teamPhaseEndsAt);
-    if (!deadlineOpen && (command.disposition !== 'facilitator-resolution' || !command.ruling)) {
-      throw commandError('failed-precondition',
-        'After the next Team Phase deadline, record a reasoned facilitator resolution.', 'invalid-phase');
-    }
-    let eligibilityRevision: number | undefined;
-    let setupRevisionAfter = setupRevisionBefore;
-    if (command.disposition === 'executed') {
-      if (setupRevisionBefore >= Number.MAX_SAFE_INTEGER) {
-        throw commandError('failed-precondition', 'The session setup revision cannot advance safely.', 'malformed-input');
-      }
-      const priorRevision = eligibility.exists ? eligibility.get('revision') : 0;
-      if (!Number.isSafeInteger(priorRevision) || (priorRevision as number) < 0 ||
-          (priorRevision as number) >= Number.MAX_SAFE_INTEGER ||
-          eligibility.exists && (eligibility.get('sessionId') !== command.sessionId ||
-            eligibility.get('targetUid') !== command.targetUid || typeof eligibility.get('eligible') !== 'boolean' ||
-            !isReplacementEligibilityReason(eligibility.get('reason')))) {
-        throw commandError('failed-precondition', 'The arrested replacement-eligibility record is malformed.', 'malformed-input');
-      }
-      eligibilityRevision = (priorRevision as number) + 1;
-      setupRevisionAfter += 1;
-    }
-    const result: ArrestCaseDispositionResult = {
-      status: 'committed', type: 'arrest-case-disposition', sessionId: command.sessionId,
-      requestId: command.requestId, targetUid: command.targetUid, turn: currentTurn,
-      revision: (caseRevision as number) + 1, deadlineCycle: deadlineCycle as number,
-      deadlineMet: deadlineOpen, disposition: command.disposition, setupRevision: setupRevisionAfter,
-      ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
-      ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
-    };
-    tx.set(caseRef, {
-      type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
-      status: command.disposition, outcome: 'arrested', turn: stored.turn,
-      revision: result.revision, requiredPlayers: stored.requiredPlayers,
-      presentPlayers: stored.presentPlayers, deadlineCycle: deadlineCycle as number,
-      createdBy: stored.createdBy,
-      ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
-      requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (command.disposition === 'executed' && eligibilityRevision !== undefined) {
-      tx.set(eligibilityRef, {
-        sessionId: command.sessionId, targetUid: command.targetUid, reason: 'arrested', eligible: true,
-        revision: eligibilityRevision, actorUid: uid, requestId: command.requestId,
-        recordedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.update(sessionRef, { setupRevision: setupRevisionAfter, updatedAt: FieldValue.serverTimestamp() });
-    }
-    tx.set(auditRef, {
-      type: 'arrest-case-disposition-audit', sessionId: command.sessionId,
-      targetUid: command.targetUid, requestId: command.requestId, actorUid: uid,
-      disposition: command.disposition, turn: currentTurn, deadlineCycle: deadlineCycle as number,
-      deadlineMet: deadlineOpen, expectedRevision: command.expectedRevision,
-      ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
-      ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
+    const pendingCase = isRecord(stored) && stored.type === 'arrest-case' && stored.sessionId === command.sessionId &&
+      stored.targetUid === command.targetUid && stored.status === 'pending-resolution' && stored.outcome === 'arrested' &&
+      Number.isSafeInteger(deadlineCycle) && (deadlineCycle as number) >= 2 &&
+      Number.isSafeInteger(caseRevision) && (caseRevision as number) < Number.MAX_SAFE_INTEGER ? stored : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolveArrestCaseDisposition',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('arrest-case disposition');
+          requireActiveGameplayPhase(authority.session);
+          if (currentTurn !== command.expectedCycle || setupRevisionBefore !== command.expectedSetupRevision) {
+            throw commandError('failed-precondition', 'The current cycle or setup changed; refresh the prisoner case.', 'stale-revision');
+          }
+        },
+        revision: {
+          // A case that is not pending has no revision this disposition can match.
+          current: pendingCase ? caseRevision as number : -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
+          },
+        },
+      },
+      fingerprint,
+      label: 'arrest-case disposition',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is ArrestCaseDispositionResult => isArrestCaseDispositionResult(value, command.sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<ArrestCaseDispositionResult> => {
+        if (!pendingCase) {
+          throw commandError('failed-precondition', 'This prisoner case is no longer pending at the expected revision.', 'conflict');
+        }
+        if (currentTurn < (deadlineCycle as number)) {
+          throw commandError('failed-precondition', 'The prisoner outcome is due in the next Team Phase; keep the case pending.', 'invalid-phase');
+        }
+        const phase = turnPhaseState(authority.session.get('turnPhase'));
+        const deadlineOpen = currentTurn === deadlineCycle && phase?.turn === currentTurn &&
+          phase.airspace.state === 'restricted' && phase.timerPause === undefined &&
+          Date.now() < Date.parse(phase.teamPhaseEndsAt);
+        if (!deadlineOpen && (command.disposition !== 'facilitator-resolution' || !command.ruling)) {
+          throw commandError('failed-precondition',
+            'After the next Team Phase deadline, record a reasoned facilitator resolution.', 'invalid-phase');
+        }
+        let eligibilityRevision: number | undefined;
+        let setupRevisionAfter = setupRevisionBefore;
+        if (command.disposition === 'executed') {
+          if (setupRevisionBefore >= Number.MAX_SAFE_INTEGER) {
+            throw commandError('failed-precondition', 'The session setup revision cannot advance safely.', 'malformed-input');
+          }
+          const priorRevision = eligibility.exists ? eligibility.get('revision') : 0;
+          if (!Number.isSafeInteger(priorRevision) || (priorRevision as number) < 0 ||
+              (priorRevision as number) >= Number.MAX_SAFE_INTEGER ||
+              eligibility.exists && (eligibility.get('sessionId') !== command.sessionId ||
+                eligibility.get('targetUid') !== command.targetUid || typeof eligibility.get('eligible') !== 'boolean' ||
+                !isReplacementEligibilityReason(eligibility.get('reason')))) {
+            throw commandError('failed-precondition', 'The arrested replacement-eligibility record is malformed.', 'malformed-input');
+          }
+          eligibilityRevision = (priorRevision as number) + 1;
+          setupRevisionAfter += 1;
+        }
+        const result: ArrestCaseDispositionResult = {
+          status: 'committed', type: 'arrest-case-disposition', sessionId: command.sessionId,
+          requestId: command.requestId, targetUid: command.targetUid, turn: currentTurn,
+          revision: (caseRevision as number) + 1, deadlineCycle: deadlineCycle as number,
+          deadlineMet: deadlineOpen, disposition: command.disposition, setupRevision: setupRevisionAfter,
+          ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
+          ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
+        };
+        const writes: CommandWrite[] = [{ kind: 'set', reference: caseRef, fields: {
+          type: 'arrest-case', sessionId: command.sessionId, targetUid: command.targetUid,
+          status: command.disposition, outcome: 'arrested', turn: pendingCase.turn,
+          revision: result.revision, requiredPlayers: pendingCase.requiredPlayers,
+          presentPlayers: pendingCase.presentPlayers, deadlineCycle: deadlineCycle as number,
+          createdBy: pendingCase.createdBy,
+          ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
+          requestId: command.requestId, updatedAt: FieldValue.serverTimestamp(),
+        } }];
+        if (command.disposition === 'executed' && eligibilityRevision !== undefined) {
+          writes.push({ kind: 'set', reference: eligibilityRef, fields: {
+            sessionId: command.sessionId, targetUid: command.targetUid, reason: 'arrested', eligible: true,
+            revision: eligibilityRevision, actorUid: uid, requestId: command.requestId,
+            recordedAt: new Date().toISOString(), updatedAt: FieldValue.serverTimestamp(),
+          } });
+          writes.push({ kind: 'update', reference: sessionRef,
+            fields: { setupRevision: setupRevisionAfter, updatedAt: FieldValue.serverTimestamp() } });
+        }
+        writes.push({ kind: 'set', reference: auditRef, fields: {
+          type: 'arrest-case-disposition-audit', sessionId: command.sessionId,
+          targetUid: command.targetUid, requestId: command.requestId, actorUid: uid,
+          disposition: command.disposition, turn: currentTurn, deadlineCycle: deadlineCycle as number,
+          deadlineMet: deadlineOpen, expectedRevision: command.expectedRevision,
+          ...(command.ruling === undefined ? {} : { ruling: command.ruling }),
+          ...(eligibilityRevision === undefined ? {} : { replacementEligibilityRevision: eligibilityRevision }),
+          createdAt: FieldValue.serverTimestamp(),
+        } });
+        return { kind: 'commit', reply: result, writes };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -13375,78 +13395,90 @@ export const attestVipHostVisit = onCall<{
   const visitRef = db.doc(`sessions/${sessionId}/vipHostVisits/${expectedCycle}`);
   const grantRef = db.doc(`sessions/${sessionId}/vipHostMaintenanceGrants/${shipId}/cycles/${expectedCycle}`);
   const benefitRef = db.doc(`sessions/${sessionId}/vipHostMaintenanceBenefits/${shipId}/cycles/${expectedCycle}`);
-  const receiptRef = commandReceiptRef(sessionId, requestId);
   const auditRef = db.doc(`sessions/${sessionId}/vipHostVisitAudits/${requestId}`);
   const fingerprint: CommandFingerprint = {
     action: 'attest-vip-host-visit', sessionId, requestId, actorUid: uid, instanceId,
     expectedRevision: 0, payload: { expectedCycle, shipId },
   };
   return db.runTransaction(async (tx): Promise<VipHostVisitResult> => {
-    const [authority, visit, existingGrant, receipt, audit, players] = await Promise.all([
-      requireFacilitatorInstance(tx, sessionId, uid, instanceId), tx.get(visitRef), tx.get(grantRef),
-      tx.get(receiptRef), tx.get(auditRef), tx.get(playersRef),
+    const [authority, visit, existingGrant, audit, players] = await Promise.all([
+      readFacilitatorActor(tx, sessionId, uid, instanceId), tx.get(visitRef), tx.get(grantRef),
+      tx.get(auditRef), tx.get(playersRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint,
-      (value): value is VipHostVisitResult => isVipHostVisitResult(value, sessionId), 'VIP Host visit');
-    if (replay) return { ...replay, status: 'replayed' };
-    await rejectForeignLegacyM1Command(tx, sessionId, requestId, 'VIP Host visit', []);
-    if (audit.exists) rejectLegacyEventReplay('VIP Host visit');
-    const session = authority.session;
-    const currentTurn = sessionTurn(session.get('currentTurn'));
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (session.get('phase') !== 'active' || currentTurn !== expectedCycle ||
-        !phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted' ||
-        phase.timerPause !== undefined || !Number.isFinite(Date.parse(phase.teamPhaseEndsAt)) ||
-        Date.now() >= Date.parse(phase.teamPhaseEndsAt)) {
-      throw commandError('failed-precondition', 'The VIP Host visit must be recorded during this cycle’s Team Phase.', 'invalid-phase');
-    }
-    const activeVessels = session.get('activeVesselIds');
-    if (!Array.isArray(activeVessels) || !activeVessels.includes(shipId) ||
-        shipId === 'capybara' && session.get('capybaraEnabled') === false) {
-      throw commandError('failed-precondition', 'The visited ship is not active in this session.', 'conflict');
-    }
-    const hosts = players.docs.filter((player) => isActivePlayer(player) && player.get('role') === 'player' &&
-      player.get('replacementRoleId') === 'vip-host' && player.get('replacementStatus') == null &&
-      player.get('activeConsoleRoleId') === null);
-    if (hosts.length !== 1 || hosts[0]!.id === uid) {
-      throw commandError('failed-precondition', 'A single active VIP Host must be present for the GM attestation.', 'conflict');
-    }
-    if (visit.exists || existingGrant.exists) {
-      throw commandError('failed-precondition', 'The VIP Host has already used this cycle’s Team Time visit.', 'conflict');
-    }
-    let nextGrant: ReturnType<typeof createHostedMaintenanceGrant>;
-    try {
-      nextGrant = createHostedMaintenanceGrant({
-        sessionId, cycle: currentTurn, hostUid: hosts[0]!.id, hostRoleId: 'vip-host',
-        hostShipId: 'dione', destinationShipId: shipId, destinationActive: true,
-        attestedByUid: uid, inTeamPhase: true,
-      });
-    } catch (cause) {
-      throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The visit cannot be attested.', 'conflict');
-    }
-    const result: VipHostVisitResult = {
-      status: 'committed', type: 'vip-host-visit-attestation', sessionId, requestId,
-      shipId, cycle: currentTurn, revision: 1, benefitStatus: 'available',
-    };
-    tx.set(visitRef, {
-      type: 'vip-host-physical-visit', sessionId, cycle: currentTurn, hostUid: hosts[0]!.id,
-      hostRoleId: 'vip-host', hostShipId: 'dione', shipId, attestedByUid: uid,
-      instanceId, requestId, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(grantRef, { ...nextGrant, visitRequestId: requestId,
-      grantRequestId: requestId, updatedAt: FieldValue.serverTimestamp() });
-    // The member-readable projection intentionally omits Host and GM identities.
-    tx.set(benefitRef, {
-      type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: currentTurn,
-      status: 'available', revision: 1, requestId, updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(auditRef, {
-      type: 'vip-host-visit-audit', sessionId, cycle: currentTurn, shipId,
-      hostUid: hosts[0]!.id, actorUid: uid, instanceId, requestId,
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'attestVipHostVisit',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('VIP Host visit');
+        },
+      },
+      fingerprint,
+      label: 'VIP Host visit',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is VipHostVisitResult => isVipHostVisitResult(value, sessionId),
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<VipHostVisitResult> => {
+    const checkedAt = new Date();
+        const session = authority.session;
+        const currentTurn = sessionTurn(session.get('currentTurn'));
+        const phase = turnPhaseState(session.get('turnPhase'));
+        if (session.get('phase') !== 'active' || currentTurn !== expectedCycle ||
+            !phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted' ||
+            phase.timerPause !== undefined || !Number.isFinite(Date.parse(phase.teamPhaseEndsAt)) ||
+            Date.now() >= Date.parse(phase.teamPhaseEndsAt)) {
+          throw commandError('failed-precondition', 'The VIP Host visit must be recorded during this cycle’s Team Phase.', 'invalid-phase');
+        }
+        const activeVessels = session.get('activeVesselIds');
+        if (!Array.isArray(activeVessels) || !activeVessels.includes(shipId) ||
+            shipId === 'capybara' && session.get('capybaraEnabled') === false) {
+          throw commandError('failed-precondition', 'The visited ship is not active in this session.', 'conflict');
+        }
+        const hosts = players.docs.filter((player) => playerRecordMeets(['active-player', 'player-role'], player, checkedAt) &&
+          player.get('replacementRoleId') === 'vip-host' && player.get('replacementStatus') == null &&
+          player.get('activeConsoleRoleId') === null);
+        if (hosts.length !== 1 || hosts[0]!.id === uid) {
+          throw commandError('failed-precondition', 'A single active VIP Host must be present for the GM attestation.', 'conflict');
+        }
+        if (visit.exists || existingGrant.exists) {
+          throw commandError('failed-precondition', 'The VIP Host has already used this cycle’s Team Time visit.', 'conflict');
+        }
+        let nextGrant: ReturnType<typeof createHostedMaintenanceGrant>;
+        try {
+          nextGrant = createHostedMaintenanceGrant({
+            sessionId, cycle: currentTurn, hostUid: hosts[0]!.id, hostRoleId: 'vip-host',
+            hostShipId: 'dione', destinationShipId: shipId, destinationActive: true,
+            attestedByUid: uid, inTeamPhase: true,
+          });
+        } catch (cause) {
+          throw commandError('failed-precondition', cause instanceof Error ? cause.message : 'The visit cannot be attested.', 'conflict');
+        }
+        const result: VipHostVisitResult = {
+          status: 'committed', type: 'vip-host-visit-attestation', sessionId, requestId,
+          shipId, cycle: currentTurn, revision: 1, benefitStatus: 'available',
+        };
+        tx.set(visitRef, {
+          type: 'vip-host-physical-visit', sessionId, cycle: currentTurn, hostUid: hosts[0]!.id,
+          hostRoleId: 'vip-host', hostShipId: 'dione', shipId, attestedByUid: uid,
+          instanceId, requestId, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(grantRef, { ...nextGrant, visitRequestId: requestId,
+          grantRequestId: requestId, updatedAt: FieldValue.serverTimestamp() });
+        // The member-readable projection intentionally omits Host and GM identities.
+        tx.set(benefitRef, {
+          type: 'vip-host-maintenance-benefit', sessionId, shipId, cycle: currentTurn,
+          status: 'available', revision: 1, requestId, updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          type: 'vip-host-visit-audit', sessionId, cycle: currentTurn, shipId,
+          hostUid: hosts[0]!.id, actorUid: uid, instanceId, requestId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return outcome === 'replayed' ? { ...reply, status: 'replayed' } : reply;
   });
 });
 
@@ -14848,7 +14880,7 @@ export const transitionCrisis = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'transitionCrisis',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           requireActiveGameplayPhase(authority.session);
@@ -15256,7 +15288,7 @@ export const setDiseaseQuarantine = onCall<{
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'setDiseaseQuarantine',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           requireActiveGameplayPhase(authority.session);
@@ -15710,7 +15742,7 @@ export const recordApproachingVesselResponse = onCall<{
     const { outcome, reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'recordApproachingVesselResponse',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           requireActiveGameplayPhase(authority.session);
@@ -15840,7 +15872,7 @@ export const recordZealotryResponse = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'recordZealotryResponse',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => requireActiveGameplayPhase(authority.session),
         // A missing or malformed stored crisis revision matches no expected revision.
@@ -16306,7 +16338,7 @@ export const authorArbourVision = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'authorArbourVision',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           requireActiveGameplayPhase(authority.session);
@@ -16716,7 +16748,7 @@ export const setCandidatePlanCheckpoint = onCall<{
     const { reply } = await runCommandReceipt(tx, db, {
       admission: {
         action: 'setCandidatePlanCheckpoint',
-        actor: authority.actor,
+        actor: facilitatorAdmissionActor(uid, authority),
         denialWording: FACILITATOR_INSTANCE_WORDING,
         preconditions: () => {
           requireActiveGameplayPhase(authority.session);
@@ -17384,46 +17416,67 @@ export const relayPdfColonelNews = onCall(async request => {
   const fingerprint: CommandFingerprint = { action: 'relay-pdf-colonel-news', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: null, expectedRevision: null,
     payload: { groupId: data.expectedGroupId, text: data.text, handToPress: data.handToPress } };
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/pdfNewsRelayAudits/${data.requestId}`);
-  const attackStateRef = db.doc(`sessions/${data.sessionId}/wolfAttackState/current`);
   const now = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const actor = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
-    requirePdfColonel(actor);
-    const group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
-    const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${group.id}`);
-    const [session, notes, receipt, audit, attackState] = await Promise.all([
-      tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(notesRef), tx.get(receiptRef),
-      tx.get(auditRef), tx.get(attackStateRef),
+    const [actor, audit] = await Promise.all([
+      tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)), tx.get(auditRef),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint, (value): value is PdfNewsRelayReply =>
-      isPdfNewsRelayReply(value) && value.groupId === data.expectedGroupId && value.messageId === data.requestId &&
-        value.handedToPress === data.handToPress, 'P.D.F. news relay');
-    if (replay) return replay;
-    if (audit.exists) throw commandError('failed-precondition', 'The P.D.F. news relay has no replay receipt.', 'conflict');
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError('failed-precondition',
-        'P.D.F. news relays wait until the Wolf attack is resolved.', 'invalid-phase');
-    }
-    if (data.handToPress && session.get('pressEnabled') === false) {
-      throw commandError('failed-precondition',
-        'The Press is not enabled. Relay without the Press hand-off.', 'conflict');
-    }
-    const cycle = sessionTurn(session.get('currentTurn'));
-    appendGroupNote(tx, notesRef, notes, group.id, { id: data.requestId, actorUid: uid, text: data.text, sentAt: now });
-    if (data.handToPress) {
-      writePressLogEvent(tx, data.sessionId, buildPdfNewsRelayPressLogEntry({
-        sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
-      }));
-    }
-    tx.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
-      actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
-      handedToPress: data.handToPress, createdAt: FieldValue.serverTimestamp() });
-    const result: PdfNewsRelayReply = { status: 'committed', groupId: group.id, messageId: data.requestId,
-      handedToPress: data.handToPress };
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    let group: Awaited<ReturnType<typeof groupNoteAuthority>> | undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'relayPdfColonelNews',
+        actor: {
+          uid,
+          player: actor,
+          consoleHolderUid: actor.get('activeConsoleRoleId') === 'refinery-124-pdf-colonel' &&
+            boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) === 'refinery-124-pdf-colonel'
+            ? uid : undefined,
+          now: new Date(),
+        },
+        authorize: async () => {
+          requirePlayerReplacementSettled(actor);
+          group = await groupNoteAuthority(tx, data.sessionId, uid, data.expectedGroupId);
+        },
+        denialWording: {
+          ...politicsActorWording('The active P.D.F. Colonel console is required.',
+            POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
+          'wolf-attack-hold': 'P.D.F. news relays wait until the Wolf attack is resolved.',
+        },
+        preconditions: () => {
+          if (audit.exists) throw commandError('failed-precondition', 'The P.D.F. news relay has no replay receipt.', 'conflict');
+        },
+      },
+      fingerprint,
+      label: 'P.D.F. news relay',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is PdfNewsRelayReply =>
+        isPdfNewsRelayReply(value) && value.groupId === data.expectedGroupId && value.messageId === data.requestId &&
+          value.handedToPress === data.handToPress,
+      step: async (): Promise<CommandStepResult<PdfNewsRelayReply>> => {
+        if (!group) throw new Error('The P.D.F. news relay ran without its fleet group authority.');
+        const notesRef = db.doc(`sessions/${data.sessionId}/fleetGroupMessages/${group.id}`);
+        const [session, notes] = await Promise.all([tx.get(db.doc(`sessions/${data.sessionId}`)), tx.get(notesRef)]);
+        if (data.handToPress && session.get('pressEnabled') === false) {
+          throw commandError('failed-precondition',
+            'The Press is not enabled. Relay without the Press hand-off.', 'conflict');
+        }
+        const cycle = sessionTurn(session.get('currentTurn'));
+        appendGroupNote(tx, notesRef, notes, group.id, { id: data.requestId, actorUid: uid, text: data.text, sentAt: now });
+        if (data.handToPress) {
+          writePressLogEvent(tx, data.sessionId, buildPdfNewsRelayPressLogEntry({
+            sourceId: `pdf-news-relay:${data.requestId}`, text: data.text, cycle, recordedAt: now,
+          }));
+        }
+        tx.create(auditRef, { type: 'pdf-news-relay-audit', sessionId: data.sessionId, requestId: data.requestId,
+          actorUid: uid, actorRoleId: 'refinery-124-pdf-colonel', groupId: group.id, cycle, text: data.text,
+          handedToPress: data.handToPress, createdAt: FieldValue.serverTimestamp() });
+        const result: PdfNewsRelayReply = { status: 'committed', groupId: group.id, messageId: data.requestId,
+          handedToPress: data.handToPress };
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -19492,7 +19545,6 @@ export const setPressEnabled = onCall<{
   const eventRef = db.doc(
     `sessions/${setting.sessionId}/events/press-availability-${setting.requestId}`,
   );
-  const receiptRef = commandReceiptRef(setting.sessionId, setting.requestId);
   const playersRef = db.collection(`sessions/${setting.sessionId}/players`);
   const secretsRef = db.collection(`sessions/${setting.sessionId}/secrets`);
   const wolfSecretRef = db.doc(`sessions/${setting.sessionId}/secrets/wolf-assignment`);
@@ -19508,126 +19560,113 @@ export const setPressEnabled = onCall<{
   };
 
   const result = await db.runTransaction(async (tx) => {
-    const [session, player, instance, players, secrets, receipt, legacyEvent, wolfSecret, census] = await Promise.all([
+    const [session, player, instance, players, secrets, legacyEvent, wolfSecret, census] = await Promise.all([
       tx.get(sessionRef),
       tx.get(playerRef),
       tx.get(instanceRef),
       tx.get(playersRef),
       tx.get(secretsRef),
-      tx.get(receiptRef),
       tx.get(eventRef),
       tx.get(wolfSecretRef),
       tx.get(censusRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const liveInstance = instance.exists
-      ? {
-        id: instance.id,
-        uid: typeof instance.get('uid') === 'string' ? instance.get('uid') as string : '',
-        connected: instance.get('connected') !== false,
-        lastSeenAt: gmInstanceLeaseTimestamp(instance),
-      }
-      : null;
-    if (
-      !isActivePlayer(player) || player.get('role') !== 'gm' ||
-      liveInstance === null || liveInstance.uid !== uid || !isLiveSetupGm(liveInstance)
-    ) {
-      throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
-    }
-    requireActiveGameplayPhase(session);
-    await rejectForeignLegacyM1Command(
-      tx, setting.sessionId, setting.requestId, 'Press availability', [eventRef.path],
-    );
-    const replay = replayBoundCommand(
-      receipt,
-      fingerprint,
-      (value): value is { pressEnabled: boolean; revision: number } =>
-        typeof value === 'object' && value !== null && !Array.isArray(value) &&
-        typeof (value as { pressEnabled?: unknown }).pressEnabled === 'boolean' &&
-        Number.isSafeInteger((value as { revision?: unknown }).revision),
-      'Press availability',
-    );
-    if (replay) {
-      return { pressEnabled: replay.pressEnabled, revision: replay.revision };
-    }
-    if (legacyEvent.exists) rejectLegacyEventReplay('Press availability');
-
     const storedRevision = session.get('pressAvailabilityRevision');
     const currentRevision = Number.isSafeInteger(storedRevision) && storedRevision >= 0
       ? storedRevision as number
       : 0;
     const currentEnabled = session.get('pressEnabled') !== false;
-    if (setting.expectedRevision !== currentRevision) {
-      if (setting.pressEnabled === currentEnabled) {
-        const result = { pressEnabled: currentEnabled, revision: currentRevision } as const;
-        tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-        return result;
-      }
-      throw commandError(
-        'failed-precondition',
-        'Press availability changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    if (setting.pressEnabled === currentEnabled) {
-      const result = { pressEnabled: currentEnabled, revision: currentRevision } as const;
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    }
-
-    const result = {
-      pressEnabled: setting.pressEnabled,
-      revision: currentRevision + 1,
-    } as const;
-    tx.update(sessionRef, {
-      pressEnabled: setting.pressEnabled,
-      pressAvailabilityRevision: result.revision,
-      ...(!setting.pressEnabled ? { pressHolderUid: null } : {}),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    if (!setting.pressEnabled) {
-      // Revoke live and stale station authority, while preserving assignments,
-      // dispatch history, and every counted/core roster field.
-      const removedLoyaltyUids = new Set<string>();
-      players.docs
-        .filter(hasPressState)
-        .forEach((candidate) => {
-          tx.update(candidate.ref, releasedPressFields(candidate));
-          if (!hasCoreStation(candidate)) {
-            tx.delete(db.doc(`sessions/${setting.sessionId}/secrets/loyalty-${candidate.id}`));
-            tx.delete(db.doc(
-              `sessions/${setting.sessionId}/intelligenceInvestigations/${candidate.id}`,
-            ));
-            removedLoyaltyUids.add(candidate.id);
-          }
-        });
-      removePressWolfRole(tx, wolfSecretRef, wolfSecret);
-      if (removedLoyaltyUids.size > 0) {
-        setLoyaltyCensusFromSecrets(
-          tx,
-          setting.sessionId,
-          result.revision,
-          secrets.docs ?? [],
-          players.docs,
-          configuredRoleIds(session),
-          new Map([...removedLoyaltyUids].map((removedUid) => [removedUid, null])),
-          census,
-        );
-      }
-    }
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'press-availability',
-      payload: {
-        actorUid: uid,
-        requestId: setting.requestId,
-        expectedRevision: setting.expectedRevision,
-        previousPressEnabled: currentEnabled,
-        pressEnabled: setting.pressEnabled,
+    const unchanged = { pressEnabled: currentEnabled, revision: currentRevision } as const;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'setPressEnabled',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        // Before the receipt, as before: no retry outside the gameplay phase.
+        authorize: () => requireActiveGameplayPhase(session),
+        denialWording: politicsActorWording('This GM instance is no longer active.'),
+        preconditions: () => {
+          if (legacyEvent.exists) rejectLegacyEventReplay('Press availability');
+        },
+        revision: {
+          current: currentRevision,
+          // A stale request that asks for the current setting is already satisfied.
+          stale: () => {
+            if (setting.pressEnabled === currentEnabled) return unchanged;
+            throw commandError(
+              'failed-precondition',
+              'Press availability changed. Wait for the live update and try again.',
+              'stale-revision',
+            );
+          },
+        },
       },
+      fingerprint,
+      label: 'Press availability',
       createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+      isReply: (value): value is { pressEnabled: boolean; revision: number } =>
+        typeof value === 'object' && value !== null && !Array.isArray(value) &&
+        typeof (value as { pressEnabled?: unknown }).pressEnabled === 'boolean' &&
+        Number.isSafeInteger((value as { revision?: unknown }).revision),
+      legacyRequestIds: { allowedPaths: [eventRef.path] },
+      step: (): CommandStepResult<{ pressEnabled: boolean; revision: number }> => {
+        if (setting.pressEnabled === currentEnabled) return { kind: 'no-op', reply: unchanged };
+
+        const result = {
+          pressEnabled: setting.pressEnabled,
+          revision: currentRevision + 1,
+        } as const;
+        tx.update(sessionRef, {
+          pressEnabled: setting.pressEnabled,
+          pressAvailabilityRevision: result.revision,
+          ...(!setting.pressEnabled ? { pressHolderUid: null } : {}),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (!setting.pressEnabled) {
+          // Revoke live and stale station authority, while preserving assignments,
+          // dispatch history, and every counted/core roster field.
+          const removedLoyaltyUids = new Set<string>();
+          players.docs
+            .filter(hasPressState)
+            .forEach((candidate) => {
+              tx.update(candidate.ref, releasedPressFields(candidate));
+              if (!hasCoreStation(candidate)) {
+                tx.delete(db.doc(`sessions/${setting.sessionId}/secrets/loyalty-${candidate.id}`));
+                tx.delete(db.doc(
+                  `sessions/${setting.sessionId}/intelligenceInvestigations/${candidate.id}`,
+                ));
+                removedLoyaltyUids.add(candidate.id);
+              }
+            });
+          removePressWolfRole(tx, wolfSecretRef, wolfSecret);
+          if (removedLoyaltyUids.size > 0) {
+            setLoyaltyCensusFromSecrets(
+              tx,
+              setting.sessionId,
+              result.revision,
+              secrets.docs ?? [],
+              players.docs,
+              configuredRoleIds(session),
+              new Map([...removedLoyaltyUids].map((removedUid) => [removedUid, null])),
+              census,
+            );
+          }
+        }
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'press-availability',
+          payload: {
+            actorUid: uid,
+            requestId: setting.requestId,
+            expectedRevision: setting.expectedRevision,
+            previousPressEnabled: currentEnabled,
+            pressEnabled: setting.pressEnabled,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    // The stored reply may carry more fields than this action reports.
+    return { pressEnabled: reply.pressEnabled, revision: reply.revision };
   });
 
   return result;
@@ -22912,7 +22951,6 @@ export const publishWolfCommanderAddress = onCall<{
   const auditRef = db.doc(`sessions/${sessionId}/wolfCommanderAddresses/cycle-${cycle}/audit/${raw.requestId}`);
   const eventId = `wolf-commander-address-${cycle}`;
   const eventRef = db.doc(`sessions/${sessionId}/events/${eventId}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'publish-wolf-commander-address', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: null, expectedRevision: cycle,
@@ -22920,65 +22958,73 @@ export const publishWolfCommanderAddress = onCall<{
   };
 
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, players, address, event, receipt, audit] = await Promise.all([
+    const [session, player, players, address, event, audit] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(addressRef),
-      tx.get(eventRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(eventRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireWolfCommanderPlayer(player, uid);
-    const assigned = assignedWolfCommanderUidsFromPlayers(players);
-    if (assigned.length !== 1 || assigned[0] !== uid) {
-      throw new HttpsError('permission-denied', 'A single currently assigned Wolf Commander is required.');
-    }
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) &&
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'publishWolfCommanderAddress',
+        actor: { uid, player, now: new Date() },
+        authorize: () => requireAssignedWolfCommander(player, uid, players),
+        denialWording: politicsActorWording('Only the active Wolf Commander player may use this action.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf Commander address');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: sessionTurn(session.get('currentTurn')),
+          stale: () => {
+            throw commandError('failed-precondition', 'The cycle changed. Refresh the Commander address.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf Commander address',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) &&
         value.type === 'wolf-commander-address-result' && value.status === 'committed' &&
         value.sessionId === sessionId && value.cycle === cycle && value.eventId === eventId,
-      'Wolf Commander address',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf Commander address');
-    requireActiveGameplayPhase(session);
-    if (sessionTurn(session.get('currentTurn')) !== cycle) {
-      throw commandError('failed-precondition', 'The cycle changed. Refresh the Commander address.', 'stale-revision');
-    }
-    const phase = turnPhaseState(session.get('turnPhase'));
-    const nowMs = Date.now();
-    if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || nowMs >= Date.parse(phase.teamPhaseEndsAt)) {
-      throw commandError('failed-precondition', 'The Commander address is available only during the live Team Phase.', 'invalid-phase');
-    }
-    if (address.exists || event.exists) {
-      throw commandError('failed-precondition', 'The Commander has already addressed the fleet this cycle.', 'conflict');
-    }
-    const expiresAt = new Date(nowMs + 30_000).toISOString();
-    const serverTime = new Date(nowMs);
-    const result = {
-      type: 'wolf-commander-address-result', status: 'committed', sessionId, requestId: raw.requestId,
-      cycle, actorRoleId: 'wolf-commander', eventId, expiresAt,
-    } as const;
-    tx.set(addressRef, {
-      type: 'wolf-commander-address', status: 'committed', sessionId, cycle,
-      actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
-      message, expiresAt, createdAt: FieldValue.serverTimestamp(),
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const phase = turnPhaseState(session.get('turnPhase'));
+        const nowMs = Date.now();
+        if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || nowMs >= Date.parse(phase.teamPhaseEndsAt)) {
+          throw commandError('failed-precondition', 'The Commander address is available only during the live Team Phase.', 'invalid-phase');
+        }
+        if (address.exists || event.exists) {
+          throw commandError('failed-precondition', 'The Commander has already addressed the fleet this cycle.', 'conflict');
+        }
+        const expiresAt = new Date(nowMs + 30_000).toISOString();
+        const serverTime = new Date(nowMs);
+        const result = {
+          type: 'wolf-commander-address-result', status: 'committed', sessionId, requestId: raw.requestId,
+          cycle, actorRoleId: 'wolf-commander', eventId, expiresAt,
+        } as const;
+        tx.set(addressRef, {
+          type: 'wolf-commander-address', status: 'committed', sessionId, cycle,
+          actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+          message, expiresAt, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(auditRef, {
+          type: 'wolf-commander-address', action: 'published', sessionId, cycle,
+          actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+          eventId, expiresAt, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(eventRef, buildPrivacySafeEventRecord({
+          type: 'wolf-commander-address',
+          envelope: buildAuthoritativeEventEnvelope({
+            sessionId, actorUid: uid, actorRoleId: 'wolf-commander', turn: cycle, phase: 'active',
+            type: 'wolf-commander-address', requestId: raw.requestId as string, revision: 1,
+            serverTime, visibility: EventVisibility.Member,
+          }),
+          payload: { cycle, message, expiresAt },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    tx.set(auditRef, {
-      type: 'wolf-commander-address', action: 'published', sessionId, cycle,
-      actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
-      eventId, expiresAt, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(eventRef, buildPrivacySafeEventRecord({
-      type: 'wolf-commander-address',
-      envelope: buildAuthoritativeEventEnvelope({
-        sessionId, actorUid: uid, actorRoleId: 'wolf-commander', turn: cycle, phase: 'active',
-        type: 'wolf-commander-address', requestId: raw.requestId as string, revision: 1,
-        serverTime, visibility: EventVisibility.Member,
-      }),
-      payload: { cycle, message, expiresAt },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -23012,85 +23058,98 @@ export const createWolfAmnestyOffer = onCall<{
   const addressRef = db.doc(`sessions/${sessionId}/wolfCommanderAddresses/cycle-${cycle}`);
   const offerRef = db.doc(`sessions/${sessionId}/wolfCommanderAmnesty/current`);
   const auditRef = db.doc(`sessions/${sessionId}/wolfCommanderAmnesty/current/audit/${raw.requestId}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'create-wolf-amnesty-offer', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: null, expectedRevision: cycle,
     payload: { expectedCycle: cycle, targetShipId, responseDeadlineMinutes: deadlineMinutes },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, players, address, current, receipt, audit] = await Promise.all([
+    const [session, player, players, address, current, audit] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(playersRef), tx.get(addressRef),
-      tx.get(offerRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(offerRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    requireWolfCommanderPlayer(player, uid);
-    const assigned = assignedWolfCommanderUidsFromPlayers(players);
-    if (assigned.length !== 1 || assigned[0] !== uid) {
-      throw new HttpsError('permission-denied', 'A single currently assigned Wolf Commander is required.');
-    }
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
-        value.sessionId === sessionId && value.commanderUid === uid,
-      'Wolf amnesty offer',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf amnesty offer');
-    requireActiveGameplayPhase(session);
-    if (sessionTurn(session.get('currentTurn')) !== cycle) {
-      throw commandError('failed-precondition', 'The cycle changed. Refresh the amnesty offer.', 'stale-revision');
-    }
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || Date.now() >= Date.parse(phase.openAirspaceEndsAt)) {
-      throw commandError('failed-precondition', 'Offer amnesty during the current live cycle.', 'invalid-phase');
-    }
-    if (!address.exists || address.get('type') !== 'wolf-commander-address' ||
-        address.get('status') !== 'committed' || address.get('actorUid') !== uid || address.get('cycle') !== cycle) {
-      throw commandError('failed-precondition', 'The Commander must address the fleet before offering amnesty.', 'conflict');
-    }
-    if (!activeVesselIdsForSession(session).includes(targetShipId)) {
-      throw commandError('failed-precondition', 'Choose a currently active ship for the amnesty offer.', 'conflict');
-    }
-    const targetCaptainRole = targetShipId === 'aegis' ? 'admiral' : `${targetShipId}-captain`;
-    const targetCaptains = players.docs.filter((candidate) =>
-      isActivePlayer(candidate) && candidate.get('role') === 'player' &&
-      candidate.get('replacementStatus') == null && currentRoleForAmnestyShip(candidate, targetShipId) === targetCaptainRole);
-    if (targetCaptains.length !== 1) {
-      throw commandError('failed-precondition', 'The target ship has no unique current captain to receive this offer.', 'conflict');
-    }
-    const previous = current.exists ? wolfAmnestyStoredOffer(current.data()) : undefined;
-    if (current.exists && !previous) {
-      throw commandError('failed-precondition', 'The private amnesty record is malformed.', 'conflict');
-    }
-    if (previous && (previous.status === 'offered' || previous.status === 'accepted-pending-facilitator')) {
-      throw commandError('failed-precondition', 'Resolve the existing private amnesty offer before making another.', 'conflict');
-    }
-    const now = Date.now();
-    const offerId = `amnesty-${cycle}-${raw.requestId}`;
-    const responseDeadline = new Date(now + deadlineMinutes * 60_000).toISOString();
-    const revision = (previous?.revision ?? 0) + 1;
-    const offer = {
-      type: 'wolf-amnesty-offer', sessionId, offerId, cycle, revision,
-      commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
-      condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
-      status: 'offered', createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
-    } as const;
-    const result = {
-      type: offer.type, sessionId, offerId, cycle, revision, commanderUid: uid,
-      targetShipId, targetUid: targetCaptains[0]!.id,
-      condition: offer.condition, responseDeadline, status: offer.status,
-    } as const;
-    tx.set(offerRef, offer);
-    tx.set(auditRef, {
-      type: 'wolf-amnesty-audit', action: 'offered', sessionId, offerId, cycle, revision,
-      commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
-      condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
-      actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'createWolfAmnestyOffer',
+        actor: { uid, player, now: new Date() },
+        authorize: () => requireAssignedWolfCommander(player, uid, players),
+        denialWording: politicsActorWording('Only the active Wolf Commander player may use this action.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty offer');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: sessionTurn(session.get('currentTurn')),
+          stale: () => {
+            throw commandError('failed-precondition', 'The cycle changed. Refresh the amnesty offer.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf amnesty offer',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
+        value.sessionId === sessionId && value.commanderUid === uid,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const phase = turnPhaseState(session.get('turnPhase'));
+        if (!phase || phase.turn !== cycle || phase.timerPause !== undefined || Date.now() >= Date.parse(phase.openAirspaceEndsAt)) {
+          throw commandError('failed-precondition', 'Offer amnesty during the current live cycle.', 'invalid-phase');
+        }
+        if (!address.exists || address.get('type') !== 'wolf-commander-address' ||
+            address.get('status') !== 'committed' || address.get('actorUid') !== uid || address.get('cycle') !== cycle) {
+          throw commandError('failed-precondition', 'The Commander must address the fleet before offering amnesty.', 'conflict');
+        }
+        if (!activeVesselIdsForSession(session).includes(targetShipId)) {
+          throw commandError('failed-precondition', 'Choose a currently active ship for the amnesty offer.', 'conflict');
+        }
+        const targetCaptainRole = targetShipId === 'aegis' ? 'admiral' : `${targetShipId}-captain`;
+        const checkedAt = new Date();
+        const targetCaptains = players.docs.filter((candidate) =>
+          playerRecordMeets(['active-player', 'player-role'], candidate, checkedAt) &&
+          candidate.get('replacementStatus') == null && currentRoleForAmnestyShip(candidate, targetShipId) === targetCaptainRole);
+        if (targetCaptains.length !== 1) {
+          throw commandError('failed-precondition', 'The target ship has no unique current captain to receive this offer.', 'conflict');
+        }
+        const previous = current.exists ? wolfAmnestyStoredOffer(current.data()) : undefined;
+        if (current.exists && !previous) {
+          throw commandError('failed-precondition', 'The private amnesty record is malformed.', 'conflict');
+        }
+        if (previous && (previous.status === 'offered' || previous.status === 'accepted-pending-facilitator')) {
+          throw commandError('failed-precondition', 'Resolve the existing private amnesty offer before making another.', 'conflict');
+        }
+        const now = Date.now();
+        const offerId = `amnesty-${cycle}-${raw.requestId}`;
+        const responseDeadline = new Date(now + deadlineMinutes * 60_000).toISOString();
+        const revision = (previous?.revision ?? 0) + 1;
+        const offer = {
+          type: 'wolf-amnesty-offer', sessionId, offerId, cycle, revision,
+          commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
+          condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
+          status: 'offered', createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+        } as const;
+        const result = {
+          type: offer.type, sessionId, offerId, cycle, revision, commanderUid: uid,
+          targetShipId, targetUid: targetCaptains[0]!.id,
+          condition: offer.condition, responseDeadline, status: offer.status,
+        } as const;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: offerRef, fields: offer },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'wolf-amnesty-audit', action: 'offered', sessionId, offerId, cycle, revision,
+              commanderUid: uid, targetShipId, targetUid: targetCaptains[0]!.id,
+              condition: 'surrender-by-medium-jump-to-0101', responseDeadline,
+              actorUid: uid, actorRoleId: 'wolf-commander', requestId: raw.requestId,
+              createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -23117,71 +23176,100 @@ export const respondToWolfAmnesty = onCall<{
   const auditRef = db.doc(`sessions/${sessionId}/wolfCommanderAmnesty/current/audit/${raw.requestId}`);
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'respond-to-wolf-amnesty', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: null, expectedRevision: raw.expectedRevision as number,
     payload: { answer },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, offerSnapshot, receipt, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(offerRef), tx.get(receiptRef), tx.get(auditRef),
+    const [session, player, offerSnapshot, audit] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(offerRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isActivePlayer(player) || player.get('role') !== 'player' || player.get('replacementStatus') != null) {
-      throw new HttpsError('permission-denied', 'An active ship captain is required to respond to amnesty.');
-    }
     const current = offerSnapshot.exists ? wolfAmnestyStoredOffer(offerSnapshot.data()) : undefined;
-    if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to answer.', 'invalid-phase');
-    if (current.targetUid !== uid || currentRoleForAmnestyShip(player, current.targetShipId) !==
-        (current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`)) {
-      throw new HttpsError('permission-denied', 'Only the current captain of the offered ship may respond.');
-    }
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
-        value.sessionId === sessionId && value.offerId === current.offerId && value.response === answer,
-      'Wolf amnesty response',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf amnesty response');
-    requireActiveGameplayPhase(session);
-    const expectedRevision = raw.expectedRevision as number;
-    if (current.revision !== expectedRevision) {
-      throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before responding.', 'stale-revision');
-    }
-    let resolved: WolfAmnestyOffer;
-    try {
-      resolved = resolveWolfAmnestyDecision(
-        current, { kind: 'response', answer }, current.cycle, new Date().toISOString(),
-      );
-    } catch (error) {
-      throw commandError(
-        'failed-precondition', error instanceof Error ? error.message : 'The amnesty response is no longer available.', 'invalid-phase',
-      );
-    }
-    const revision = expectedRevision + 1;
-    const nextRecord = {
-      ...offerSnapshot.data(), status: resolved.status, response: resolved.response,
-      responseActorUid: uid, revision, updatedAt: FieldValue.serverTimestamp(),
-    };
-    const result = {
-      type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
-      cycle: current.cycle, revision, commanderUid: current.commanderUid,
-      targetShipId: current.targetShipId, targetUid: current.targetUid,
-      condition: current.condition, responseDeadline: current.responseDeadline,
-      status: resolved.status, response: resolved.response,
-    } as const;
-    tx.set(offerRef, nextRecord);
-    tx.set(auditRef, {
-      type: 'wolf-amnesty-audit', action: `response-${answer}`, sessionId,
-      offerId: current.offerId, cycle: current.cycle, revision,
-      targetShipId: current.targetShipId, targetUid: uid, response: answer,
-      actorUid: uid, actorRoleId: current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`,
-      requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+    const captainRole = current && (current.targetShipId === 'aegis' ? 'admiral' : `${current.targetShipId}-captain`);
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'respondToWolfAmnesty',
+        actor: {
+          uid,
+          player,
+          // The console is the offered ship's captaincy. With no current offer
+          // there is none to hold; authorize refuses that case as before.
+          consoleHolderUid: !current || currentRoleForAmnestyShip(player, current.targetShipId) === captainRole
+            ? uid : undefined,
+          now: new Date(),
+        },
+        authorize: () => {
+          if (player.get('replacementStatus') != null) {
+            throw new HttpsError('permission-denied', 'An active ship captain is required to respond to amnesty.');
+          }
+          if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to answer.', 'invalid-phase');
+          if (current.targetUid !== uid) {
+            throw new HttpsError('permission-denied', 'Only the current captain of the offered ship may respond.');
+          }
+        },
+        denialWording: {
+          ...politicsActorWording('An active ship captain is required to respond to amnesty.'),
+          'not-console-holder': 'Only the current captain of the offered ship may respond.',
+        },
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty response');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: current?.revision ?? 0,
+          stale: () => {
+            throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before responding.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf amnesty response',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
+        value.sessionId === sessionId && value.offerId === current?.offerId && value.response === answer,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to answer.', 'invalid-phase');
+        let resolved: WolfAmnestyOffer;
+        try {
+          resolved = resolveWolfAmnestyDecision(
+            current, { kind: 'response', answer }, current.cycle, new Date().toISOString(),
+          );
+        } catch (error) {
+          throw commandError(
+            'failed-precondition', error instanceof Error ? error.message : 'The amnesty response is no longer available.', 'invalid-phase',
+          );
+        }
+        const revision = current.revision + 1;
+        const nextRecord = {
+          ...offerSnapshot.data(), status: resolved.status, response: resolved.response,
+          responseActorUid: uid, revision, updatedAt: FieldValue.serverTimestamp(),
+        };
+        const result = {
+          type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
+          cycle: current.cycle, revision, commanderUid: current.commanderUid,
+          targetShipId: current.targetShipId, targetUid: current.targetUid,
+          condition: current.condition, responseDeadline: current.responseDeadline,
+          status: resolved.status, response: resolved.response,
+        } as const;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: offerRef, fields: nextRecord },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'wolf-amnesty-audit', action: `response-${answer}`, sessionId,
+              offerId: current.offerId, cycle: current.cycle, revision,
+              targetShipId: current.targetShipId, targetUid: uid, response: answer,
+              actorUid: uid, actorRoleId: captainRole,
+              requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -23211,70 +23299,86 @@ export const recordWolfAmnestyConsequence = onCall<{
   const sessionRef = db.doc(`sessions/${sessionId}`);
   const playerRef = db.doc(`sessions/${sessionId}/players/${uid}`);
   const instanceRef = db.doc(`sessions/${sessionId}/gmInstances/${raw.instanceId}`);
-  const receiptRef = commandReceiptRef(sessionId, raw.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'record-wolf-amnesty-consequence', sessionId, requestId: raw.requestId,
     actorUid: uid, instanceId: raw.instanceId, expectedRevision: raw.expectedRevision as number,
     payload: { text },
   };
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, instance, offerSnapshot, receipt, audit] = await Promise.all([
-      tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(offerRef), tx.get(receiptRef), tx.get(auditRef),
+    const [session, player, instance, offerSnapshot, audit] = await Promise.all([
+      tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(offerRef), tx.get(auditRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isLiveGmInstance(instance, player, uid)) {
-      throw new HttpsError('permission-denied', 'An active facilitator instance is required.');
-    }
     const current = offerSnapshot.exists ? wolfAmnestyStoredOffer(offerSnapshot.data()) : undefined;
-    if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to adjudicate.', 'invalid-phase');
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
-        value.sessionId === sessionId && value.offerId === current.offerId && value.status === 'facilitator-ruled',
-      'Wolf amnesty consequence',
-    );
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('Wolf amnesty consequence');
-    requireActiveGameplayPhase(session);
-    const expectedRevision = raw.expectedRevision as number;
-    if (current.revision !== expectedRevision) {
-      throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before adjudicating.', 'stale-revision');
-    }
-    let resolved: WolfAmnestyOffer;
-    try {
-      resolved = resolveWolfAmnestyDecision(
-        current, { kind: 'facilitator-consequence', text }, current.cycle, new Date().toISOString(),
-      );
-    } catch (error) {
-      throw commandError(
-        'failed-precondition', error instanceof Error ? error.message : 'The amnesty offer is not ready for facilitator ruling.', 'invalid-phase',
-      );
-    }
-    const revision = expectedRevision + 1;
-    const nextRecord = {
-      ...offerSnapshot.data(), status: resolved.status, ruling: resolved.ruling,
-      facilitatorConsequence: resolved.facilitatorConsequence, rulingActorUid: uid,
-      revision, updatedAt: FieldValue.serverTimestamp(),
-    };
-    const result = {
-      type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
-      cycle: current.cycle, revision, commanderUid: current.commanderUid,
-      targetShipId: current.targetShipId, targetUid: current.targetUid,
-      condition: current.condition, responseDeadline: current.responseDeadline,
-      status: resolved.status, ...(current.response ? { response: current.response } : {}),
-      ruling: resolved.ruling,
-    } as const;
-    tx.set(offerRef, nextRecord);
-    tx.set(auditRef, {
-      type: 'wolf-amnesty-audit', action: 'facilitator-consequence', sessionId,
-      offerId: current.offerId, cycle: current.cycle, revision,
-      targetShipId: current.targetShipId, targetUid: current.targetUid,
-      ...(current.response ? { response: current.response } : {}),
-      ruling: resolved.ruling, actorUid: uid, actorRoleId: 'gm',
-      requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'recordWolfAmnestyConsequence',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        // Before the receipt, as before: a replay needs the current offer it answers.
+        authorize: () => {
+          if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to adjudicate.', 'invalid-phase');
+        },
+        denialWording: politicsActorWording('An active facilitator instance is required.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('Wolf amnesty consequence');
+          requireActiveGameplayPhase(session);
+        },
+        revision: {
+          current: current?.revision ?? 0,
+          stale: () => {
+            throw commandError('failed-precondition', 'The private amnesty offer changed. Refresh before adjudicating.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf amnesty consequence',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is Record<string, unknown> => isRecord(value) && value.type === 'wolf-amnesty-offer' &&
+        value.sessionId === sessionId && value.offerId === current?.offerId && value.status === 'facilitator-ruled',
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        if (!current) throw commandError('failed-precondition', 'There is no current amnesty offer to adjudicate.', 'invalid-phase');
+        let resolved: WolfAmnestyOffer;
+        try {
+          resolved = resolveWolfAmnestyDecision(
+            current, { kind: 'facilitator-consequence', text }, current.cycle, new Date().toISOString(),
+          );
+        } catch (error) {
+          throw commandError(
+            'failed-precondition', error instanceof Error ? error.message : 'The amnesty offer is not ready for facilitator ruling.', 'invalid-phase',
+          );
+        }
+        const revision = current.revision + 1;
+        const nextRecord = {
+          ...offerSnapshot.data(), status: resolved.status, ruling: resolved.ruling,
+          facilitatorConsequence: resolved.facilitatorConsequence, rulingActorUid: uid,
+          revision, updatedAt: FieldValue.serverTimestamp(),
+        };
+        const result = {
+          type: 'wolf-amnesty-offer', sessionId, offerId: current.offerId,
+          cycle: current.cycle, revision, commanderUid: current.commanderUid,
+          targetShipId: current.targetShipId, targetUid: current.targetUid,
+          condition: current.condition, responseDeadline: current.responseDeadline,
+          status: resolved.status, ...(current.response ? { response: current.response } : {}),
+          ruling: resolved.ruling,
+        } as const;
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: offerRef, fields: nextRecord },
+            { kind: 'set', reference: auditRef, fields: {
+              type: 'wolf-amnesty-audit', action: 'facilitator-consequence', sessionId,
+              offerId: current.offerId, cycle: current.cycle, revision,
+              targetShipId: current.targetShipId, targetUid: current.targetUid,
+              ...(current.response ? { response: current.response } : {}),
+              ruling: resolved.ruling, actorUid: uid, actorRoleId: 'gm',
+              requestId: raw.requestId, createdAt: FieldValue.serverTimestamp(),
+            } },
+          ],
+        };
+      },
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -27370,6 +27474,142 @@ function requireWolfCommanderPlayer(player: DocumentSnapshot, uid: string): void
   }
   if (player.get('replacementRoleId') !== 'wolf-commander') {
     throw new HttpsError('permission-denied', 'The historical role does not grant Wolf Commander authority.');
+  }
+}
+
+const POLITICS_ACTOR_DENIALS = [
+  'missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role',
+  'not-gm-role', 'escaping', 'not-console-holder', 'not-verified-facilitator',
+] as const satisfies readonly AdmissionDenial[];
+
+/**
+ * One existing refusal for every actor denial a politics action's row can
+ * produce, so a command-receipt move keeps the wording its players know.
+ */
+function politicsActorWording(
+  message: string,
+  denials: readonly AdmissionDenial[] = POLITICS_ACTOR_DENIALS,
+): Readonly<Partial<Record<AdmissionDenial, string>>> {
+  return Object.fromEntries(denials.map((denial) => [denial, message]));
+}
+
+/**
+ * Read the session, caller and presented GM instance for a facilitator action
+ * on the command-receipt module, which decides admission from them.
+ */
+async function readFacilitatorActor(
+  tx: Transaction,
+  sessionId: string,
+  uid: string,
+  instanceId: string,
+): Promise<{ session: DocumentSnapshot; player: DocumentSnapshot; instance: DocumentSnapshot }> {
+  const [session, player, instance] = await Promise.all([
+    tx.get(db.doc(`sessions/${sessionId}`)),
+    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+    tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
+  ]);
+  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+  return { session, player, instance };
+}
+
+/** The admission a facilitator action declares, keeping its existing refusal. */
+function facilitatorAdmissionActor(
+  uid: string,
+  authority: { player: DocumentSnapshot; instance: DocumentSnapshot },
+) {
+  return { uid, player: authority.player, facilitatorInstance: authority.instance, now: new Date() };
+}
+
+const FACILITATOR_INSTANCE_REQUIRED = 'An active facilitator instance is required.';
+
+/**
+ * A ship console's declared holder for the actor module: a player whose active
+ * console is aboard that ship. Which crew member may operate which console
+ * stays with the console authority the action runs as its authorize.
+ */
+function shipConsoleHolderUid(player: DocumentSnapshot, uid: string, targetRole: string): string | undefined {
+  const ownRole = player.get('activeConsoleRoleId');
+  return typeof ownRole === 'string' && shipForRole(ownRole) !== undefined &&
+    shipForRole(ownRole) === shipForRole(targetRole) ? uid : undefined;
+}
+
+/** The caller's presented GM instance, read only when one was presented. */
+function readPresentedGmInstance(
+  tx: Transaction, sessionId: string, instanceId: string | undefined,
+): Promise<DocumentSnapshot | undefined> {
+  return instanceId === undefined
+    ? Promise.resolve(undefined)
+    : tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`));
+}
+
+type PressDispatchReply = { dispatches: readonly unknown[]; revision: number };
+
+/**
+ * The declared Press Officer admission for a dispatch: the console is the Press
+ * post held with no core station and matching the session's Press holder. The
+ * Press toggle and gameplay phase stay before the receipt, so a retry is refused
+ * once Press is disabled or the session closes, as before.
+ */
+function pressDispatchAdmission(
+  action: 'publishPressDispatch' | 'dismissPressDispatch',
+  uid: string,
+  player: DocumentSnapshot,
+  session: DocumentSnapshot,
+  refusal: string,
+  current: number,
+  staleMessage: string,
+  gameplayGate: () => void,
+) {
+  const holder = session.get('pressHolderUid');
+  return {
+    action,
+    actor: {
+      uid,
+      player,
+      consoleHolderUid: player.get('activeConsoleRoleId') === 'press-officer' && !hasCoreStation(player) &&
+        (typeof holder !== 'string' || holder === uid) ? uid : undefined,
+      now: new Date(),
+    },
+    authorize: () => {
+      requirePlayerReplacementSettled(player);
+      if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+      if (session.get('pressEnabled') === false) {
+        throw new HttpsError('permission-denied', 'Press is disabled.');
+      }
+      if (session.get('phase') === 'closed') {
+        throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+      }
+      gameplayGate();
+    },
+    denialWording: politicsActorWording(refusal, POLITICS_ACTOR_DENIALS.filter((denial) => denial !== 'escaping')),
+    revision: {
+      current,
+      stale: () => {
+        throw commandError('failed-precondition', staleMessage, 'stale-revision');
+      },
+    },
+  } as const;
+}
+
+/**
+ * The Wolf Commander authority a declared active player-role path cannot
+ * express: the caller's own record, no pending replacement, the Wolf Commander
+ * replacement role, and the single currently assigned Commander.
+ */
+function requireAssignedWolfCommander(
+  player: DocumentSnapshot,
+  uid: string,
+  players: QuerySnapshot,
+): void {
+  if (player.id !== uid || player.get('replacementStatus') != null) {
+    throw new HttpsError('permission-denied', 'Only the active Wolf Commander player may use this action.');
+  }
+  if (player.get('replacementRoleId') !== 'wolf-commander') {
+    throw new HttpsError('permission-denied', 'The historical role does not grant Wolf Commander authority.');
+  }
+  const assigned = assignedWolfCommanderUidsFromPlayers(players);
+  if (assigned.length !== 1 || assigned[0] !== uid) {
+    throw new HttpsError('permission-denied', 'A single currently assigned Wolf Commander is required.');
   }
 }
 
@@ -42976,7 +43216,6 @@ export const publishAdmiralDirectiveCommand = onCall<{
     instanceId: raw.instanceId as string | undefined,
   };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const eventRef = db.doc(
     `sessions/${data.sessionId}/events/admiral-directive-${data.expectedRevision + 1}`,
   );
@@ -42988,83 +43227,104 @@ export const publishAdmiralDirectiveCommand = onCall<{
   };
   const serverTime = new Date().toISOString();
   return db.runTransaction(async tx => {
-    const player = await tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`));
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role')))) {
-      throw new HttpsError('permission-denied', 'Only the active AEGIS Admiral may publish fleet directives.');
-    }
-    await requireConsoleAuthority(tx, data.sessionId, player, 'admiral', data.instanceId);
-    const [session, receipt, event] = await Promise.all([
+    const [player, facilitatorInstance, session, event] = await Promise.all([
+      tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
+      readPresentedGmInstance(tx, data.sessionId, data.instanceId),
       tx.get(sessionRef),
-      tx.get(receiptRef),
       tx.get(eventRef),
     ]);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const replay = replayBoundCommand(
-      receipt, fingerprint, isAdmiralDirectiveStateResult, 'Admiral directive',
-    );
-    if (replay) return replay;
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    requireActiveGameplayPhase(session);
-    if (session.get('phase') !== 'active') {
-      throw commandError(
-        'failed-precondition',
-        'Fleet directives are available after gameplay begins.',
-        'invalid-phase',
-      );
-    }
-    requireTurnOneForGameplay(session);
-    let current: ReturnType<typeof admiralDirectiveState>;
+    let stored: ReturnType<typeof admiralDirectiveState> | undefined;
     try {
-      current = admiralDirectiveState(session.get('admiralDirectives'));
+      stored = admiralDirectiveState(session.get('admiralDirectives'));
     } catch {
-      throw commandError(
-        'failed-precondition',
-        'Stored Admiral directive state is invalid. Ask the facilitator to recover the session.',
-        'conflict',
-      );
+      stored = undefined;
     }
-    if (current.revision !== data.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Admiral directives changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    if (event.exists) rejectLegacyEventReplay('Admiral directive');
-    const next = publishAdmiralDirective({
-      current,
-      expectedRevision: data.expectedRevision,
-      id: `admiral-directive:${data.requestId}`,
-      kind: data.kind,
-      text: data.text,
-      cycle: sessionTurn(session.get('currentTurn')),
-      publishedAt: serverTime,
-    });
-    tx.update(sessionRef, {
-      admiralDirectives: next,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(
-      eventRef,
-      buildPrivacySafeEventRecord({
-        type: 'admiral-directive',
-        payload: {
-          kind: data.kind,
-          revision: next.revision,
-          cycle: sessionTurn(session.get('currentTurn')),
-          serverTime,
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'publishAdmiralDirectiveCommand',
+        actor: {
+          uid, player, facilitatorInstance, now: new Date(),
+          consoleHolderUid: shipConsoleHolderUid(player, uid, 'admiral'),
         },
-        createdAt: FieldValue.serverTimestamp(),
-      }),
-    );
-    tx.set(receiptRef, {
+        authorize: async () => {
+          await requireConsoleSpecificAuthority(tx, data.sessionId, player, 'admiral', data.instanceId);
+          if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+        },
+        denialWording: {
+          ...politicsActorWording('Only the active AEGIS Admiral may publish fleet directives.',
+            ['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-player-role']),
+          'not-console-holder': 'A role aboard this ship is required.',
+        },
+        preconditions: () => {
+          if (session.get('phase') === 'closed') {
+            throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+          }
+          requireActiveGameplayPhase(session);
+          if (session.get('phase') !== 'active') {
+            throw commandError(
+              'failed-precondition',
+              'Fleet directives are available after gameplay begins.',
+              'invalid-phase',
+            );
+          }
+          requireTurnOneForGameplay(session);
+          if (!stored) {
+            throw commandError(
+              'failed-precondition',
+              'Stored Admiral directive state is invalid. Ask the facilitator to recover the session.',
+              'conflict',
+            );
+          }
+        },
+        revision: {
+          current: stored?.revision ?? -1,
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              'Admiral directives changed. Wait for the live update and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
       fingerprint,
-      result: next,
+      label: 'Admiral directive',
       createdAt: FieldValue.serverTimestamp(),
+      isReply: isAdmiralDirectiveStateResult,
+      step: (): CommandStepResult<ReturnType<typeof admiralDirectiveState>> => {
+        if (event.exists) rejectLegacyEventReplay('Admiral directive');
+        if (!stored) throw new Error('Admiral directive state passed its precondition without a value.');
+        const current = stored;
+        const next = publishAdmiralDirective({
+          current,
+          expectedRevision: data.expectedRevision,
+          id: `admiral-directive:${data.requestId}`,
+          kind: data.kind,
+          text: data.text,
+          cycle: sessionTurn(session.get('currentTurn')),
+          publishedAt: serverTime,
+        });
+        tx.update(sessionRef, {
+          admiralDirectives: next,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(
+          eventRef,
+          buildPrivacySafeEventRecord({
+            type: 'admiral-directive',
+            payload: {
+              kind: data.kind,
+              revision: next.revision,
+              cycle: sessionTurn(session.get('currentTurn')),
+              serverTime,
+            },
+            createdAt: FieldValue.serverTimestamp(),
+          }),
+        );
+        return { kind: 'commit', reply: next, writes: [] };
+      },
     });
-    return next;
+    return reply;
   });
 });
 
@@ -43477,21 +43737,6 @@ function electionRoster(players: readonly DocumentSnapshot[], session: DocumentS
   });
 }
 
-async function requireElectionFacilitator(
-  tx: Transaction, sessionId: string, uid: string, instanceId: string,
-): Promise<{ player: DocumentSnapshot; session: DocumentSnapshot }> {
-  const [player, instance, session] = await Promise.all([
-    tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
-    tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)),
-    tx.get(db.doc(`sessions/${sessionId}`)),
-  ]);
-  if (!isActivePlayer(player) || player.get('role') !== 'gm' || !isLiveGmInstance(instance, player, uid)) {
-    throw new HttpsError('permission-denied', 'An active facilitator instance is required for this election decision.');
-  }
-  if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-  return { player, session };
-}
-
 function electionRequestBase(raw: unknown, action: string): {
   sessionId: string; requestId: string; expectedRevision: number;
 } {
@@ -43523,7 +43768,6 @@ export const configurePresidentialElection = onCall<{
   const data = { ...base, instanceId: raw.instanceId, policy: raw.policy };
   const sessionRef = db.doc(`sessions/${data.sessionId}`);
   const electionRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current`);
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current/audit/${data.requestId}`);
   const fingerprint: CommandFingerprint = { action: 'configure-presidential-election', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId, expectedRevision: data.expectedRevision,
@@ -43541,40 +43785,60 @@ export const configurePresidentialElection = onCall<{
       tieRule: typeof data.policy.tieRule === 'string' ? data.policy.tieRule : '',
     } };
   return db.runTransaction(async tx => {
-    const { session } = await requireElectionFacilitator(tx, data.sessionId, uid, data.instanceId);
-    const [election, receipt, audit, players] = await Promise.all([
-      tx.get(electionRef), tx.get(receiptRef), tx.get(auditRef), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
+    const authority = await readFacilitatorActor(tx, data.sessionId, uid, data.instanceId);
+    const { session } = authority;
+    const [election, audit, players] = await Promise.all([
+      tx.get(electionRef), tx.get(auditRef), tx.get(db.collection(`sessions/${data.sessionId}/players`)),
     ]);
-    const replay = replayBoundCommand(receipt, fingerprint, isElectionCommandReply, 'election policy');
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('election policy');
-    if (session.get('phase') !== 'active') throw commandError('failed-precondition', 'Configure elections during active gameplay.', 'invalid-phase');
-    if (election.exists || data.expectedRevision !== 0) throw commandError('failed-precondition', 'Election procedure is already fixed; refresh the current revision.', 'stale-revision');
-    const voters = electionRoster(players.docs, session);
-    const policy = normalizeElectionPolicy(data.policy, voters, sessionTurn(session.get('currentTurn')));
-    if (!policy) throw new HttpsError('invalid-argument', 'Choose eligible active players and a complete bounded election procedure.');
-    if (policy.vicePresidentEnabled && policy.eligibleVoterUids.length < 3) {
-      throw new HttpsError('invalid-argument', 'A President and distinct Vice President election require at least three eligible candidates.');
-    }
-    const profileByUid = new Map(players.docs.map(player => [player.id, player]));
-    const candidateIdsByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => [candidateUid, `candidate-${randomUUID()}`]));
-    const candidateNamesByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => {
-      const name = profileByUid.get(candidateUid)?.get('displayName');
-      return [candidateUid, typeof name === 'string' && name.trim() ? cleanName(name, 'Fleet member', 40) : 'Fleet member'];
-    }));
-    const stored: StoredPresidentialElection = { type: 'presidential-election', sessionId: data.sessionId,
-      revision: 1, state: 'scheduled', policy, candidateIdsByUid, candidateNamesByUid };
-    const projection = publicElectionProjection(stored);
-    // The facilitator sees the voter list they selected; the member session projection deliberately omits it.
-    const result = { status: 'committed', ...projection, policy: {
-      ...(projection.policy as Record<string, unknown>), eligibleVoterUids: [...policy.eligibleVoterUids],
-    } };
-    tx.set(electionRef, { ...stored, createdBy: uid, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
-    tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { type: 'presidential-election-audit', action: 'configure', sessionId: data.sessionId,
-      requestId: data.requestId, actorUid: uid, revision: 1, policy, createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'configurePresidentialElection',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('election policy');
+          if (session.get('phase') !== 'active') throw commandError('failed-precondition', 'Configure elections during active gameplay.', 'invalid-phase');
+        },
+        revision: {
+          // The procedure is fixed once: only revision 0, before any election exists, is current.
+          current: election.exists ? -1 : 0,
+          stale: () => {
+            throw commandError('failed-precondition', 'Election procedure is already fixed; refresh the current revision.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'election policy',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isElectionCommandReply,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+        const voters = electionRoster(players.docs, session);
+        const policy = normalizeElectionPolicy(data.policy, voters, sessionTurn(session.get('currentTurn')));
+        if (!policy) throw new HttpsError('invalid-argument', 'Choose eligible active players and a complete bounded election procedure.');
+        if (policy.vicePresidentEnabled && policy.eligibleVoterUids.length < 3) {
+          throw new HttpsError('invalid-argument', 'A President and distinct Vice President election require at least three eligible candidates.');
+        }
+        const profileByUid = new Map(players.docs.map(player => [player.id, player]));
+        const candidateIdsByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => [candidateUid, `candidate-${randomUUID()}`]));
+        const candidateNamesByUid = Object.fromEntries(policy.eligibleVoterUids.map(candidateUid => {
+          const name = profileByUid.get(candidateUid)?.get('displayName');
+          return [candidateUid, typeof name === 'string' && name.trim() ? cleanName(name, 'Fleet member', 40) : 'Fleet member'];
+        }));
+        const stored: StoredPresidentialElection = { type: 'presidential-election', sessionId: data.sessionId,
+          revision: 1, state: 'scheduled', policy, candidateIdsByUid, candidateNamesByUid };
+        const projection = publicElectionProjection(stored);
+        // The facilitator sees the voter list they selected; the member session projection deliberately omits it.
+        const result = { status: 'committed', ...projection, policy: {
+          ...(projection.policy as Record<string, unknown>), eligibleVoterUids: [...policy.eligibleVoterUids],
+        } };
+        tx.set(electionRef, { ...stored, createdBy: uid, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+        tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { type: 'presidential-election-audit', action: 'configure', sessionId: data.sessionId,
+          requestId: data.requestId, actorUid: uid, revision: 1, policy, createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -43598,61 +43862,79 @@ export const castPresidentialBallot = onCall<{
   }
   const sessionRef = db.doc(`sessions/${base.sessionId}`), electionRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current`);
   const ballotRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current/ballots/${uid}`);
-  const receiptRef = commandReceiptRef(base.sessionId, base.requestId), auditRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current/audit/${base.requestId}`);
+  const auditRef = db.doc(`sessions/${base.sessionId}/presidentialElections/current/audit/${base.requestId}`);
   const fingerprint: CommandFingerprint = { action: 'cast-presidential-ballot', sessionId: base.sessionId,
     requestId: base.requestId, actorUid: uid, instanceId: null, expectedRevision: base.expectedRevision,
     payload: { presidentChoice, vicePresidentChoice: vicePresidentChoice ?? null } };
   const result = { status: 'committed', electionRevision: base.expectedRevision, requestId: base.requestId };
   return db.runTransaction(async tx => {
-    const [player, session, electionSnap, ballot, receipt, audit] = await Promise.all([
+    const [player, session, electionSnap, ballot, audit] = await Promise.all([
       tx.get(db.doc(`sessions/${base.sessionId}/players/${uid}`)), tx.get(sessionRef), tx.get(electionRef),
-      tx.get(ballotRef), tx.get(receiptRef), tx.get(auditRef),
+      tx.get(ballotRef), tx.get(auditRef),
     ]);
-    if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');
-    requireActiveGameplayPhase(session);
-    const election = storedElection(electionSnap.data(), base.sessionId);
-    if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'malformed-input');
-    if (!isActivePlayer(player) || player.get('role') !== 'player' || player.get('replacementStatus') != null || player.get('escapeState') != null) {
-      throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
-    }
-    const cycle = sessionTurn(session.get('currentTurn'));
-    const phase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
-      session.get('currentTurn'), sessionTurnLimit(session));
-    if (!phase || phase.phase !== 'team' || cycle < election.policy.openCycle || cycle > election.policy.closeCycle ||
-        !['scheduled', 'open'].includes(election.state)) {
-      throw commandError('failed-precondition', 'Ballots are available only during the configured Team cycles.', 'invalid-phase');
-    }
-    if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
-    // A receipt proves the prior write, not current authority. Check the live
-    // membership, role, game phase, election window and electorate first, while
-    // still allowing an authorized retry after another transaction advances
-    // the election revision.
-    const replay = replayBoundCommand(receipt, fingerprint, (value): value is typeof result => isRecord(value) &&
-      value.status === 'committed' && value.electionRevision === base.expectedRevision && value.requestId === base.requestId, 'secret ballot');
-    if (replay) return replay;
-    if (election.revision !== base.expectedRevision) throw commandError('failed-precondition', 'Election procedure changed; refresh before voting.', 'stale-revision');
-    const candidateIds = election.candidateIdsByUid;
-    const uidForChoice = (choice: string): string | undefined =>
-      Object.entries(candidateIds).find(([candidateUid, candidateId]) => candidateId === choice || candidateUid === choice)?.[0];
-    const presidentUid = uidForChoice(presidentChoice);
-    const vicePresidentUid = vicePresidentChoice === undefined ? undefined : uidForChoice(vicePresidentChoice);
-    if (!presidentUid || (election.policy.vicePresidentEnabled && !vicePresidentUid) ||
-        (!election.policy.vicePresidentEnabled && vicePresidentChoice !== undefined) ||
-        (vicePresidentUid && vicePresidentUid === presidentUid)) {
-      throw new HttpsError('invalid-argument', 'Ballot choices do not match the configured candidates and offices.');
-    }
-    if (base.expectedRevision !== election.revision) throw commandError('failed-precondition', 'Election procedure changed; refresh before voting.', 'stale-revision');
-    if (ballot.exists || audit.exists) throw commandError('failed-precondition', 'A secret ballot can be submitted only once.', 'conflict');
-    const nextElection: StoredPresidentialElection = { ...election, state: 'open' };
-    tx.set(ballotRef, { type: 'presidential-election-ballot', sessionId: base.sessionId, electionRevision: election.revision,
-      voterUid: uid, ballot: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) }, createdAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { type: 'presidential-election-audit', action: 'ballot', sessionId: base.sessionId,
-      requestId: base.requestId, actorUid: uid, candidateChoices: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) },
-      createdAt: FieldValue.serverTimestamp() });
-    tx.update(electionRef, { state: 'open', updatedAt: FieldValue.serverTimestamp() });
-    tx.update(sessionRef, { presidentialElection: publicElectionProjection(nextElection), updatedAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    const election = electionSnap.exists ? storedElection(electionSnap.data(), base.sessionId) : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'castPresidentialBallot',
+        actor: { uid, player, now: new Date() },
+        // A receipt proves the prior write, not current authority. Check the live
+        // game phase, election window and electorate before the receipt, while
+        // still allowing an authorized retry after another transaction advances
+        // the election revision.
+        authorize: () => {
+          if (player.get('replacementStatus') != null) {
+            throw new HttpsError('permission-denied', 'Only a current connected player may submit a ballot.');
+          }
+          if (!session.exists || !electionSnap.exists) throw new HttpsError('not-found', 'No active presidential election.');
+          requireActiveGameplayPhase(session);
+          if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'malformed-input');
+          const cycle = sessionTurn(session.get('currentTurn'));
+          const phase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
+            session.get('currentTurn'), sessionTurnLimit(session));
+          if (!phase || phase.phase !== 'team' || cycle < election.policy.openCycle || cycle > election.policy.closeCycle ||
+              !['scheduled', 'open'].includes(election.state)) {
+            throw commandError('failed-precondition', 'Ballots are available only during the configured Team cycles.', 'invalid-phase');
+          }
+          if (!election.policy.eligibleVoterUids.includes(uid)) throw new HttpsError('permission-denied', 'You are not in the configured electorate.');
+        },
+        denialWording: politicsActorWording('Only a current connected player may submit a ballot.'),
+        revision: {
+          current: election?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Election procedure changed; refresh before voting.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'secret ballot',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is typeof result => isRecord(value) &&
+        value.status === 'committed' && value.electionRevision === result.electionRevision && value.requestId === result.requestId,
+      step: (): CommandStepResult<typeof result> => {
+    if (!election) throw new Error('A secret ballot passed authorization without its election.');
+        const candidateIds = election.candidateIdsByUid;
+        const uidForChoice = (choice: string): string | undefined =>
+          Object.entries(candidateIds).find(([candidateUid, candidateId]) => candidateId === choice || candidateUid === choice)?.[0];
+        const presidentUid = uidForChoice(presidentChoice);
+        const vicePresidentUid = vicePresidentChoice === undefined ? undefined : uidForChoice(vicePresidentChoice);
+        if (!presidentUid || (election.policy.vicePresidentEnabled && !vicePresidentUid) ||
+            (!election.policy.vicePresidentEnabled && vicePresidentChoice !== undefined) ||
+            (vicePresidentUid && vicePresidentUid === presidentUid)) {
+          throw new HttpsError('invalid-argument', 'Ballot choices do not match the configured candidates and offices.');
+        }
+        if (ballot.exists || audit.exists) throw commandError('failed-precondition', 'A secret ballot can be submitted only once.', 'conflict');
+        const nextElection: StoredPresidentialElection = { ...election, state: 'open' };
+        tx.set(ballotRef, { type: 'presidential-election-ballot', sessionId: base.sessionId, electionRevision: election.revision,
+          voterUid: uid, ballot: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) }, createdAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { type: 'presidential-election-audit', action: 'ballot', sessionId: base.sessionId,
+          requestId: base.requestId, actorUid: uid, candidateChoices: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) },
+          createdAt: FieldValue.serverTimestamp() });
+        tx.update(electionRef, { state: 'open', updatedAt: FieldValue.serverTimestamp() });
+        tx.update(sessionRef, { presidentialElection: publicElectionProjection(nextElection), updatedAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -43678,185 +43960,207 @@ export const resolvePresidentialElection = onCall<{
     confirmVicePresidentVacancy: raw.confirmVicePresidentVacancy === true };
   const sessionRef = db.doc(`sessions/${data.sessionId}`), electionRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current`);
   const ballotsRef = db.collection(`sessions/${data.sessionId}/presidentialElections/current/ballots`);
-  const playersRef = db.collection(`sessions/${data.sessionId}/players`), receiptRef = commandReceiptRef(data.sessionId, data.requestId);
+  const playersRef = db.collection(`sessions/${data.sessionId}/players`);
   const auditRef = db.doc(`sessions/${data.sessionId}/presidentialElections/current/audit/${data.requestId}`);
   const fingerprint: CommandFingerprint = { action: 'resolve-presidential-election', sessionId: data.sessionId,
     requestId: data.requestId, actorUid: uid, instanceId: data.instanceId, expectedRevision: data.expectedRevision,
     payload: { presidentCandidateId: data.presidentCandidateId ?? null, vicePresidentCandidateId: data.vicePresidentCandidateId ?? null,
       ...(data.confirmVicePresidentVacancy ? { confirmVicePresidentVacancy: true } : {}) } };
   return db.runTransaction(async tx => {
-    const { session } = await requireElectionFacilitator(tx, data.sessionId, uid, data.instanceId);
-    const [electionSnap, receipt, audit, ballots, players] = await Promise.all([
-      tx.get(electionRef), tx.get(receiptRef), tx.get(auditRef), tx.get(ballotsRef), tx.get(playersRef),
+    const authority = await readFacilitatorActor(tx, data.sessionId, uid, data.instanceId);
+    const { session } = authority;
+    const [electionSnap, audit, ballots, players] = await Promise.all([
+      tx.get(electionRef), tx.get(auditRef), tx.get(ballotsRef), tx.get(playersRef),
     ]);
-    requireActiveGameplayPhase(session);
-    if (!electionSnap.exists) throw new HttpsError('not-found', 'No configured presidential election.');
-    const election = storedElection(electionSnap.data(), data.sessionId);
-    if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'conflict');
-    const currentCycle = sessionTurn(session.get('currentTurn'));
-    if (currentCycle < election.policy.closeCycle) throw commandError('failed-precondition', 'The configured close cycle has not finished.', 'invalid-phase');
-    if (currentCycle === election.policy.closeCycle) {
-      const closePhase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
-        session.get('currentTurn'), sessionTurnLimit(session));
-      if (!closePhase || (closePhase.phase === 'team' && Date.now() < Date.parse(closePhase.endsAt))) {
-        throw commandError('failed-precondition', 'The configured close-cycle Team window is still open.', 'invalid-phase');
-      }
-    }
-    const replay = replayBoundCommand(receipt, fingerprint, isElectionCommandReply, 'election resolution');
-    if (replay) return replay;
-    if (audit.exists) rejectLegacyEventReplay('election resolution');
-    if (!['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
-    if (election.revision !== data.expectedRevision) throw commandError('failed-precondition', 'Election changed; refresh before resolving.', 'stale-revision');
-    const storedBallots: ElectionBallot[] = ballots.docs.map(document => {
-      const value = document.data(), rawBallot = value?.ballot;
-      if (!isRecord(value) || value.type !== 'presidential-election-ballot' || value.sessionId !== data.sessionId ||
-          typeof value.voterUid !== 'string' || !isRecord(rawBallot) || typeof rawBallot.presidentUid !== 'string' ||
-          Object.keys(rawBallot).some(key => key !== 'presidentUid' && key !== 'vicePresidentUid') ||
-          (rawBallot.vicePresidentUid !== undefined && typeof rawBallot.vicePresidentUid !== 'string')) {
-        throw commandError('failed-precondition', 'A private ballot record is malformed; ask the facilitator to recover the election.', 'malformed-input');
-      }
-      return { voterUid: value.voterUid, presidentUid: rawBallot.presidentUid,
-        ...(rawBallot.vicePresidentUid ? { vicePresidentUid: rawBallot.vicePresidentUid } : {}) };
+    const election = electionSnap.exists ? storedElection(electionSnap.data(), data.sessionId) : undefined;
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolvePresidentialElection',
+        actor: facilitatorAdmissionActor(uid, authority),
+        // Before the receipt, as before: the election must exist and its close window must have ended.
+        authorize: () => {
+          requireActiveGameplayPhase(session);
+          if (!electionSnap.exists) throw new HttpsError('not-found', 'No configured presidential election.');
+          if (!election) throw commandError('failed-precondition', 'Stored election procedure is invalid.', 'conflict');
+          const currentCycle = sessionTurn(session.get('currentTurn'));
+          if (currentCycle < election.policy.closeCycle) throw commandError('failed-precondition', 'The configured close cycle has not finished.', 'invalid-phase');
+          if (currentCycle === election.policy.closeCycle) {
+            const closePhase = turnStateForPhaseContext(session.get('turnState'), turnPhaseState(session.get('turnPhase')),
+              session.get('currentTurn'), sessionTurnLimit(session));
+            if (!closePhase || (closePhase.phase === 'team' && Date.now() < Date.parse(closePhase.endsAt))) {
+              throw commandError('failed-precondition', 'The configured close-cycle Team window is still open.', 'invalid-phase');
+            }
+          }
+        },
+        denialWording: politicsActorWording('An active facilitator instance is required for this election decision.'),
+        preconditions: () => {
+          if (audit.exists) rejectLegacyEventReplay('election resolution');
+          if (!election || !['scheduled','open','tie-pending'].includes(election.state)) throw commandError('failed-precondition', 'This election is already resolved or invalid.', 'conflict');
+        },
+        revision: {
+          current: election?.revision ?? -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Election changed; refresh before resolving.', 'stale-revision');
+          },
+        },
+      },
+      fingerprint,
+      label: 'election resolution',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isElectionCommandReply,
+      step: (): CommandStepResult<Record<string, unknown>> => {
+    if (!election) throw new Error('An election resolution passed authorization without its election.');
+        const storedBallots: ElectionBallot[] = ballots.docs.map(document => {
+          const value = document.data(), rawBallot = value?.ballot;
+          if (!isRecord(value) || value.type !== 'presidential-election-ballot' || value.sessionId !== data.sessionId ||
+              typeof value.voterUid !== 'string' || !isRecord(rawBallot) || typeof rawBallot.presidentUid !== 'string' ||
+              Object.keys(rawBallot).some(key => key !== 'presidentUid' && key !== 'vicePresidentUid') ||
+              (rawBallot.vicePresidentUid !== undefined && typeof rawBallot.vicePresidentUid !== 'string')) {
+            throw commandError('failed-precondition', 'A private ballot record is malformed; ask the facilitator to recover the election.', 'malformed-input');
+          }
+          return { voterUid: value.voterUid, presidentUid: rawBallot.presidentUid,
+            ...(rawBallot.vicePresidentUid ? { vicePresidentUid: rawBallot.vicePresidentUid } : {}) };
+        });
+        const shipPopulations = isRecord(session.get('shipSurvivors'))
+          ? session.get('shipSurvivors') as Record<string, number> : {};
+        let tally: ElectionTally;
+        try { tally = calculateElectionTally({ policy: election.policy, ballots: storedBallots, shipPopulations }); }
+        catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Election ballots are invalid.', 'malformed-input'); }
+        const currentOfficeRaw = session.get('presidentialOffices');
+        const currentPresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.presidentUid === 'string'
+          ? currentOfficeRaw.presidentUid
+          : players.docs.find(player => player.get('role') === 'player' &&
+            boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === 'dione-president')?.id;
+        const uidForAlias = (alias: string | undefined) => alias
+          ? Object.entries(election.candidateIdsByUid).find(([, candidateId]) => candidateId === alias)?.[0]
+          : undefined;
+        const presidentChoiceUid = uidForAlias(data.presidentCandidateId) ?? data.presidentCandidateId;
+        const viceChoiceUid = uidForAlias(data.vicePresidentCandidateId) ?? data.vicePresidentCandidateId;
+        const presidentDecision = resolveElectionWinner(tally.president, currentPresident, election.policy.tieRule, presidentChoiceUid);
+        const presidentIsUniqueVoteWinner = presidentDecision.status === 'winner' && presidentDecision.source === 'vote' &&
+          tally.president.winnerUid === presidentDecision.winnerUid;
+        const currentVicePresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.vicePresidentUid === 'string'
+          ? currentOfficeRaw.vicePresidentUid : undefined;
+        if (!tally.president.winnerUid && presidentDecision.status === 'winner' &&
+            tally.vicePresident?.winnerUid === presidentDecision.winnerUid) {
+          throw commandError('failed-precondition',
+            'The configured President tie outcome matches the unique Vice President leader. The automatic Vice President runner-up applies only when one candidate uniquely wins both office ballots. No offices have changed; choose a distinct President candidate under the configured tie rule.',
+            'conflict');
+        }
+        const viceDecision: ElectionVicePresidentDecision | undefined = election.policy.vicePresidentEnabled && tally.vicePresident
+          ? resolveVicePresidentElection(tally.vicePresident,
+            presidentIsUniqueVoteWinner ? presidentDecision.winnerUid : undefined,
+            currentVicePresident, election.policy.tieRule, viceChoiceUid, election.policy.eligibleVoterUids)
+          : undefined;
+        if (data.confirmVicePresidentVacancy && viceDecision?.status !== 'vacancy-required') {
+          throw commandError('failed-precondition',
+            'The current tally does not authorize a vacant Vice President decision; resolve the configured ballot outcome.', 'conflict');
+        }
+        if (viceDecision?.status === 'vacancy-required' && !data.confirmVicePresidentVacancy) {
+          const explanation = 'The same candidate uniquely leads both office ballots, but no other eligible candidate received a Vice President vote. No offices have changed. A current facilitator must explicitly record the Vice President office as vacant.';
+          throw new HttpsError('failed-precondition', explanation, {
+            commandError: 'conflict', resolutionRequired: 'vice-president-vacancy', explanation,
+          });
+        }
+        if (viceDecision?.status === 'conflict-pending') {
+          const explanation = viceDecision.reason === 'incumbent-would-hold-both-offices'
+            ? 'The configured tie rule retains the current Vice President, who also uniquely won President. No office changes have been written because this election procedure cannot assign that tied outcome to distinct offices.'
+            : 'The configured tie rule would retain a Vice President who is not eligible in this election. No office changes have been written.';
+          throw commandError('failed-precondition', explanation, 'conflict');
+        }
+        const recordVicePresidentVacancy = data.confirmVicePresidentVacancy && viceDecision?.status === 'vacancy-required';
+        const unresolvedPresidentTie = presidentDecision.status === 'tie-pending' ? presidentDecision.candidateUids : undefined;
+        const unresolvedVicePresidentTie = viceDecision?.status === 'tie-pending' ? viceDecision.candidateUids : undefined;
+        const nextRevision = election.revision + 1;
+        const electionWithoutPendingTies = { ...election };
+        delete electionWithoutPendingTies.pendingPresidentTie;
+        delete electionWithoutPendingTies.pendingVicePresidentTie;
+        delete electionWithoutPendingTies.vicePresidentOutcome;
+        if (unresolvedPresidentTie || unresolvedVicePresidentTie) {
+          const next: StoredPresidentialElection = { ...electionWithoutPendingTies, state: 'tie-pending', revision: nextRevision, tally,
+            ...(unresolvedPresidentTie ? { pendingPresidentTie: unresolvedPresidentTie } : {}),
+            ...(unresolvedVicePresidentTie ? { pendingVicePresidentTie: unresolvedVicePresidentTie } : {}),
+            ...(unresolvedVicePresidentTie && viceDecision?.status === 'tie-pending' && viceDecision.source === 'vp-ballot-runner-up'
+              ? { vicePresidentOutcome: 'runner-up-pending' as const } : {}) };
+          const projection = publicElectionProjection(next);
+          const result = { status: 'committed', ...projection, tally };
+          tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
+          tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
+          tx.set(auditRef, { type: 'presidential-election-audit', action: 'tally-tie-pending', sessionId: data.sessionId,
+            requestId: data.requestId, actorUid: uid, revision: nextRevision, tally, createdAt: FieldValue.serverTimestamp() });
+          return { kind: 'commit', reply: result, writes: [] };
+        }
+        if (presidentDecision.status === 'tie-pending' || viceDecision?.status === 'tie-pending') {
+          throw commandError('failed-precondition', 'A valid facilitator tie choice is required for each tied office.', 'conflict');
+        }
+        const presidentUid = presidentDecision.status === 'winner' ? presidentDecision.winnerUid : undefined;
+        const vicePresidentUid = viceDecision?.status === 'winner' ? viceDecision.winnerUid : undefined;
+        const hasPresidentWinner = Boolean(presidentUid);
+        const state = hasPresidentWinner ? 'resolved' as const : 'no-winner' as const;
+        const vicePresidentOutcome = recordVicePresidentVacancy ? 'vacant' as const
+          : presidentIsUniqueVoteWinner && presidentUid && tally.vicePresident?.winnerUid === presidentUid && vicePresidentUid
+            ? 'runner-up' as const : undefined;
+        const next: StoredPresidentialElection = { ...electionWithoutPendingTies, revision: nextRevision, state, tally,
+          ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}),
+          ...(vicePresidentOutcome ? { vicePresidentOutcome } : {}),
+          decidedCycle: sessionTurn(session.get('currentTurn')) };
+        const projection = publicElectionProjection(next);
+        const result = { status: 'committed', ...projection, tally,
+          ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}) };
+        const oldOffices = isRecord(currentOfficeRaw) ? currentOfficeRaw : {};
+        const effectivePresidentUid = presidentUid ??
+          (typeof oldOffices.presidentUid === 'string' ? oldOffices.presidentUid : undefined);
+        const effectiveVicePresidentUid = recordVicePresidentVacancy ? undefined : vicePresidentUid ??
+          (typeof oldOffices.vicePresidentUid === 'string' ? oldOffices.vicePresidentUid : undefined);
+        if ((presidentUid || vicePresidentUid) && effectivePresidentUid &&
+            effectivePresidentUid === effectiveVicePresidentUid) {
+          throw commandError('failed-precondition',
+            'Election resolution is pending because one candidate would hold both offices; the distinct-office outcome needs an explicit policy-backed resolution.',
+            'conflict');
+        }
+        const officeProjection = {
+          electionId: 'current', revision: Number.isSafeInteger(oldOffices.revision) ? Number(oldOffices.revision) + 1 : 1,
+          ...(presidentUid ? { presidentUid, presidentCandidateId: election.candidateIdsByUid[presidentUid] } :
+            typeof oldOffices.presidentUid === 'string' ? { presidentUid: oldOffices.presidentUid, presidentCandidateId: oldOffices.presidentCandidateId } : {}),
+          ...(presidentUid ? { presidentDisplayName: election.candidateNamesByUid[presidentUid] ?? 'Fleet member' } :
+            typeof oldOffices.presidentDisplayName === 'string' ? { presidentDisplayName: oldOffices.presidentDisplayName } : {}),
+          ...(recordVicePresidentVacancy ? { vicePresidentVacant: true } : vicePresidentUid
+            ? { vicePresidentUid, vicePresidentCandidateId: election.candidateIdsByUid[vicePresidentUid], vicePresidentDisplayName: election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member' }
+            : typeof oldOffices.vicePresidentUid === 'string'
+              ? { vicePresidentUid: oldOffices.vicePresidentUid, vicePresidentCandidateId: oldOffices.vicePresidentCandidateId,
+                ...(typeof oldOffices.vicePresidentDisplayName === 'string' ? { vicePresidentDisplayName: oldOffices.vicePresidentDisplayName } : {}) }
+              : oldOffices.vicePresidentVacant === true ? { vicePresidentVacant: true } : {}),
+          decidedCycle: sessionTurn(session.get('currentTurn')),
+        };
+        const details = presidentUid
+          ? `President: ${election.candidateNamesByUid[presidentUid] ?? 'Fleet member'}${vicePresidentUid ? ` // Vice President: ${election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member'}` : ''}.` +
+            (vicePresidentOutcome === 'runner-up'
+              ? ' The President led both office ballots; the Vice President is the next eligible distinct candidate on the independent Vice President ballot.' : '') +
+            (vicePresidentOutcome === 'vacant'
+              ? ' No other eligible candidate received a Vice President vote. The current facilitator explicitly recorded the Vice President office vacant; no replacement was selected.' : '')
+          : 'The configured election concluded without selecting a President.';
+        const pendingTeamAnnouncements = appendPendingTeamAnnouncement(session.get('pendingTeamAnnouncements'), {
+          id: `presidential-election-${nextRevision}`, kind: 'presidential-election',
+          title: presidentUid ? 'Presidential election result' : 'Presidential election concluded', details,
+          decidedCycle: sessionTurn(session.get('currentTurn')),
+        });
+        if (!pendingTeamAnnouncements) throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept the election outcome.', 'conflict');
+        tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
+        tx.update(sessionRef, { presidentialElection: projection,
+          ...(hasPresidentWinner ? { presidentialOffices: officeProjection } : {}),
+          pendingTeamAnnouncements, updatedAt: FieldValue.serverTimestamp() });
+        tx.set(auditRef, { type: 'presidential-election-audit', action: 'resolve', sessionId: data.sessionId,
+          requestId: data.requestId, actorUid: uid, revision: nextRevision, tally,
+          presidentDecision, vicePresidentDecision: recordVicePresidentVacancy
+            ? { status: 'vacant', reason: 'no-distinct-eligible-vp-ballot-candidate', acknowledgedBy: uid }
+            : viceDecision ?? null,
+          offices: { presidentUid: presidentUid ?? null, vicePresidentUid: vicePresidentUid ?? null,
+            vicePresidentVacant: recordVicePresidentVacancy },
+          createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
     });
-    const shipPopulations = isRecord(session.get('shipSurvivors'))
-      ? session.get('shipSurvivors') as Record<string, number> : {};
-    let tally: ElectionTally;
-    try { tally = calculateElectionTally({ policy: election.policy, ballots: storedBallots, shipPopulations }); }
-    catch (error) { throw commandError('failed-precondition', error instanceof Error ? error.message : 'Election ballots are invalid.', 'malformed-input'); }
-    const currentOfficeRaw = session.get('presidentialOffices');
-    const currentPresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.presidentUid === 'string'
-      ? currentOfficeRaw.presidentUid
-      : players.docs.find(player => player.get('role') === 'player' &&
-        boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId')) === 'dione-president')?.id;
-    const uidForAlias = (alias: string | undefined) => alias
-      ? Object.entries(election.candidateIdsByUid).find(([, candidateId]) => candidateId === alias)?.[0]
-      : undefined;
-    const presidentChoiceUid = uidForAlias(data.presidentCandidateId) ?? data.presidentCandidateId;
-    const viceChoiceUid = uidForAlias(data.vicePresidentCandidateId) ?? data.vicePresidentCandidateId;
-    const presidentDecision = resolveElectionWinner(tally.president, currentPresident, election.policy.tieRule, presidentChoiceUid);
-    const presidentIsUniqueVoteWinner = presidentDecision.status === 'winner' && presidentDecision.source === 'vote' &&
-      tally.president.winnerUid === presidentDecision.winnerUid;
-    const currentVicePresident = isRecord(currentOfficeRaw) && typeof currentOfficeRaw.vicePresidentUid === 'string'
-      ? currentOfficeRaw.vicePresidentUid : undefined;
-    if (!tally.president.winnerUid && presidentDecision.status === 'winner' &&
-        tally.vicePresident?.winnerUid === presidentDecision.winnerUid) {
-      throw commandError('failed-precondition',
-        'The configured President tie outcome matches the unique Vice President leader. The automatic Vice President runner-up applies only when one candidate uniquely wins both office ballots. No offices have changed; choose a distinct President candidate under the configured tie rule.',
-        'conflict');
-    }
-    const viceDecision: ElectionVicePresidentDecision | undefined = election.policy.vicePresidentEnabled && tally.vicePresident
-      ? resolveVicePresidentElection(tally.vicePresident,
-        presidentIsUniqueVoteWinner ? presidentDecision.winnerUid : undefined,
-        currentVicePresident, election.policy.tieRule, viceChoiceUid, election.policy.eligibleVoterUids)
-      : undefined;
-    if (data.confirmVicePresidentVacancy && viceDecision?.status !== 'vacancy-required') {
-      throw commandError('failed-precondition',
-        'The current tally does not authorize a vacant Vice President decision; resolve the configured ballot outcome.', 'conflict');
-    }
-    if (viceDecision?.status === 'vacancy-required' && !data.confirmVicePresidentVacancy) {
-      const explanation = 'The same candidate uniquely leads both office ballots, but no other eligible candidate received a Vice President vote. No offices have changed. A current facilitator must explicitly record the Vice President office as vacant.';
-      throw new HttpsError('failed-precondition', explanation, {
-        commandError: 'conflict', resolutionRequired: 'vice-president-vacancy', explanation,
-      });
-    }
-    if (viceDecision?.status === 'conflict-pending') {
-      const explanation = viceDecision.reason === 'incumbent-would-hold-both-offices'
-        ? 'The configured tie rule retains the current Vice President, who also uniquely won President. No office changes have been written because this election procedure cannot assign that tied outcome to distinct offices.'
-        : 'The configured tie rule would retain a Vice President who is not eligible in this election. No office changes have been written.';
-      throw commandError('failed-precondition', explanation, 'conflict');
-    }
-    const recordVicePresidentVacancy = data.confirmVicePresidentVacancy && viceDecision?.status === 'vacancy-required';
-    const unresolvedPresidentTie = presidentDecision.status === 'tie-pending' ? presidentDecision.candidateUids : undefined;
-    const unresolvedVicePresidentTie = viceDecision?.status === 'tie-pending' ? viceDecision.candidateUids : undefined;
-    const nextRevision = election.revision + 1;
-    const electionWithoutPendingTies = { ...election };
-    delete electionWithoutPendingTies.pendingPresidentTie;
-    delete electionWithoutPendingTies.pendingVicePresidentTie;
-    delete electionWithoutPendingTies.vicePresidentOutcome;
-    if (unresolvedPresidentTie || unresolvedVicePresidentTie) {
-      const next: StoredPresidentialElection = { ...electionWithoutPendingTies, state: 'tie-pending', revision: nextRevision, tally,
-        ...(unresolvedPresidentTie ? { pendingPresidentTie: unresolvedPresidentTie } : {}),
-        ...(unresolvedVicePresidentTie ? { pendingVicePresidentTie: unresolvedVicePresidentTie } : {}),
-        ...(unresolvedVicePresidentTie && viceDecision?.status === 'tie-pending' && viceDecision.source === 'vp-ballot-runner-up'
-          ? { vicePresidentOutcome: 'runner-up-pending' as const } : {}) };
-      const projection = publicElectionProjection(next);
-      const result = { status: 'committed', ...projection, tally };
-      tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-      tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
-      tx.set(auditRef, { type: 'presidential-election-audit', action: 'tally-tie-pending', sessionId: data.sessionId,
-        requestId: data.requestId, actorUid: uid, revision: nextRevision, tally, createdAt: FieldValue.serverTimestamp() });
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    }
-    if (presidentDecision.status === 'tie-pending' || viceDecision?.status === 'tie-pending') {
-      throw commandError('failed-precondition', 'A valid facilitator tie choice is required for each tied office.', 'conflict');
-    }
-    const presidentUid = presidentDecision.status === 'winner' ? presidentDecision.winnerUid : undefined;
-    const vicePresidentUid = viceDecision?.status === 'winner' ? viceDecision.winnerUid : undefined;
-    const hasPresidentWinner = Boolean(presidentUid);
-    const state = hasPresidentWinner ? 'resolved' as const : 'no-winner' as const;
-    const vicePresidentOutcome = recordVicePresidentVacancy ? 'vacant' as const
-      : presidentIsUniqueVoteWinner && presidentUid && tally.vicePresident?.winnerUid === presidentUid && vicePresidentUid
-        ? 'runner-up' as const : undefined;
-    const next: StoredPresidentialElection = { ...electionWithoutPendingTies, revision: nextRevision, state, tally,
-      ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}),
-      ...(vicePresidentOutcome ? { vicePresidentOutcome } : {}),
-      decidedCycle: sessionTurn(session.get('currentTurn')) };
-    const projection = publicElectionProjection(next);
-    const result = { status: 'committed', ...projection, tally,
-      ...(presidentUid ? { presidentUid } : {}), ...(vicePresidentUid ? { vicePresidentUid } : {}) };
-    const oldOffices = isRecord(currentOfficeRaw) ? currentOfficeRaw : {};
-    const effectivePresidentUid = presidentUid ??
-      (typeof oldOffices.presidentUid === 'string' ? oldOffices.presidentUid : undefined);
-    const effectiveVicePresidentUid = recordVicePresidentVacancy ? undefined : vicePresidentUid ??
-      (typeof oldOffices.vicePresidentUid === 'string' ? oldOffices.vicePresidentUid : undefined);
-    if ((presidentUid || vicePresidentUid) && effectivePresidentUid &&
-        effectivePresidentUid === effectiveVicePresidentUid) {
-      throw commandError('failed-precondition',
-        'Election resolution is pending because one candidate would hold both offices; the distinct-office outcome needs an explicit policy-backed resolution.',
-        'conflict');
-    }
-    const officeProjection = {
-      electionId: 'current', revision: Number.isSafeInteger(oldOffices.revision) ? Number(oldOffices.revision) + 1 : 1,
-      ...(presidentUid ? { presidentUid, presidentCandidateId: election.candidateIdsByUid[presidentUid] } :
-        typeof oldOffices.presidentUid === 'string' ? { presidentUid: oldOffices.presidentUid, presidentCandidateId: oldOffices.presidentCandidateId } : {}),
-      ...(presidentUid ? { presidentDisplayName: election.candidateNamesByUid[presidentUid] ?? 'Fleet member' } :
-        typeof oldOffices.presidentDisplayName === 'string' ? { presidentDisplayName: oldOffices.presidentDisplayName } : {}),
-      ...(recordVicePresidentVacancy ? { vicePresidentVacant: true } : vicePresidentUid
-        ? { vicePresidentUid, vicePresidentCandidateId: election.candidateIdsByUid[vicePresidentUid], vicePresidentDisplayName: election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member' }
-        : typeof oldOffices.vicePresidentUid === 'string'
-          ? { vicePresidentUid: oldOffices.vicePresidentUid, vicePresidentCandidateId: oldOffices.vicePresidentCandidateId,
-            ...(typeof oldOffices.vicePresidentDisplayName === 'string' ? { vicePresidentDisplayName: oldOffices.vicePresidentDisplayName } : {}) }
-          : oldOffices.vicePresidentVacant === true ? { vicePresidentVacant: true } : {}),
-      decidedCycle: sessionTurn(session.get('currentTurn')),
-    };
-    const details = presidentUid
-      ? `President: ${election.candidateNamesByUid[presidentUid] ?? 'Fleet member'}${vicePresidentUid ? ` // Vice President: ${election.candidateNamesByUid[vicePresidentUid] ?? 'Fleet member'}` : ''}.` +
-        (vicePresidentOutcome === 'runner-up'
-          ? ' The President led both office ballots; the Vice President is the next eligible distinct candidate on the independent Vice President ballot.' : '') +
-        (vicePresidentOutcome === 'vacant'
-          ? ' No other eligible candidate received a Vice President vote. The current facilitator explicitly recorded the Vice President office vacant; no replacement was selected.' : '')
-      : 'The configured election concluded without selecting a President.';
-    const pendingTeamAnnouncements = appendPendingTeamAnnouncement(session.get('pendingTeamAnnouncements'), {
-      id: `presidential-election-${nextRevision}`, kind: 'presidential-election',
-      title: presidentUid ? 'Presidential election result' : 'Presidential election concluded', details,
-      decidedCycle: sessionTurn(session.get('currentTurn')),
-    });
-    if (!pendingTeamAnnouncements) throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept the election outcome.', 'conflict');
-    tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-    tx.update(sessionRef, { presidentialElection: projection,
-      ...(hasPresidentWinner ? { presidentialOffices: officeProjection } : {}),
-      pendingTeamAnnouncements, updatedAt: FieldValue.serverTimestamp() });
-    tx.set(auditRef, { type: 'presidential-election-audit', action: 'resolve', sessionId: data.sessionId,
-      requestId: data.requestId, actorUid: uid, revision: nextRevision, tally,
-      presidentDecision, vicePresidentDecision: recordVicePresidentVacancy
-        ? { status: 'vacant', reason: 'no-distinct-eligible-vp-ballot-candidate', acknowledgedBy: uid }
-        : viceDecision ?? null,
-      offices: { presidentUid: presidentUid ?? null, vicePresidentUid: vicePresidentUid ?? null,
-        vicePresidentVacant: recordVicePresidentVacancy },
-      createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
@@ -44102,7 +44406,6 @@ export const publishPressDispatch = onCall<{
   const dispatchId = randomUUID();
   const ref = db.doc(`sessions/${data.sessionId}`);
   const requestId = data.requestId;
-  const receiptRef = requestId ? commandReceiptRef(data.sessionId, requestId) : undefined;
   const fingerprint: CommandFingerprint | undefined = requestId ? {
     action: 'publish-press-dispatch', sessionId: data.sessionId, requestId, actorUid: uid,
     instanceId: null, expectedRevision: data.expectedRevision,
@@ -44114,43 +44417,19 @@ export const publishPressDispatch = onCall<{
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(ref),
     ]);
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role'))) ||
-        player.get('activeConsoleRoleId') !== 'press-officer' || hasCoreStation(player) ||
-        (typeof session.get('pressHolderUid') === 'string' &&
-          session.get('pressHolderUid') !== uid)) {
-      throw new HttpsError(
-        'permission-denied',
-        'Only the active Press Officer may publish a fleet dispatch.',
-      );
-    }
-    requirePlayerShipActionAuthority(player);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (session.get('pressEnabled') === false) {
-      throw new HttpsError('permission-denied', 'Press is disabled.');
-    }
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    requireActiveGameplayPhase(session);
-    const receipt = receiptRef ? await tx.get(receiptRef) : undefined;
-    if (receipt && fingerprint) {
-      const replay = replayBoundCommand(receipt, fingerprint, isPressDispatchResult, 'Press dispatch');
-      if (replay) return replay;
-    }
     const current = pressDispatchState(session.get('pressDispatch'));
-    if (current.revision !== data.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Press dispatch changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    const pressDispatch = {
-      dispatches: [
-        ...current.dispatches,
-        { id: dispatchId, text: `SNN // ${data.text}` },
-      ],
-      revision: data.expectedRevision + 1,
+    const admission = pressDispatchAdmission(
+      'publishPressDispatch', uid, player, session, 'Only the active Press Officer may publish a fleet dispatch.',
+      current.revision, 'Press dispatch changed. Wait for the live update and try again.',
+      () => requireActiveGameplayPhase(session),
+    );
+    const step = (): CommandStepResult<PressDispatchReply> => {
+      const pressDispatch = {
+        dispatches: [
+          ...current.dispatches,
+          { id: dispatchId, text: `SNN // ${data.text}` },
+        ],
+        revision: data.expectedRevision + 1,
     };
     const phase = turnPhaseState(session.get('turnPhase'));
     const turnPhase = phase?.turn === sessionTurn(session.get('currentTurn')) &&
@@ -44161,17 +44440,24 @@ export const publishPressDispatch = onCall<{
       source: 'press', priority: FLEET_TICKER_PRIORITIES.press,
       text: `SNN // ${data.text}`, tone: 'normal', gap: 'long', sourceId: dispatchId,
     }, serverTime);
-    tx.update(ref, {
+    writeFleetTickerAudit(tx, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
+    return { kind: 'commit', reply: pressDispatch, writes: [{ kind: 'update', reference: ref, fields: {
       pressDispatch,
       fleetTicker,
       ...(turnPhase ? { turnPhase } : {}),
       updatedAt: FieldValue.serverTimestamp(),
-    });
-    writeFleetTickerAudit(tx, data.sessionId, 'publish', fleetTicker, fleetTicker.current?.id, serverTime);
-    if (receiptRef && fingerprint) {
-      tx.set(receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
-    }
-    return pressDispatch;
+    } }] };
+    };
+    const { reply } = fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'Press dispatch', createdAt: FieldValue.serverTimestamp(),
+        isReply: isPressDispatchResult, step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission, label: 'Press dispatch', step,
+        command: { sessionId: data.sessionId, actorUid: uid, expectedRevision: data.expectedRevision },
+      });
+    return reply;
   });
 });
 
@@ -44183,7 +44469,6 @@ export const dismissPressDispatch = onCall<{
   const data = requirePressDispatchDismissalRequest(request.data ?? {});
   const ref = db.doc(`sessions/${data.sessionId}`);
   const requestId = data.requestId;
-  const receiptRef = requestId ? commandReceiptRef(data.sessionId, requestId) : undefined;
   const fingerprint: CommandFingerprint | undefined = requestId ? {
     action: 'dismiss-press-dispatch', sessionId: data.sessionId, requestId, actorUid: uid,
     instanceId: null, expectedRevision: data.expectedRevision,
@@ -44195,43 +44480,19 @@ export const dismissPressDispatch = onCall<{
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(ref),
     ]);
-    if (!isActivePlayer(player) || !['player', 'gm'].includes(String(player.get('role'))) ||
-        player.get('activeConsoleRoleId') !== 'press-officer' || hasCoreStation(player) ||
-        (typeof session.get('pressHolderUid') === 'string' &&
-          session.get('pressHolderUid') !== uid)) {
-      throw new HttpsError(
-        'permission-denied',
-        'Only the active Press Officer may dismiss a fleet dispatch.',
-      );
-    }
-    requirePlayerShipActionAuthority(player);
-    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (session.get('pressEnabled') === false) {
-      throw new HttpsError('permission-denied', 'Press is disabled.');
-    }
-    if (session.get('phase') === 'closed') {
-      throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
-    }
-    requireActiveGameplayPhase(session);
-    const receipt = receiptRef ? await tx.get(receiptRef) : undefined;
-    if (receipt && fingerprint) {
-      const replay = replayBoundCommand(receipt, fingerprint, isPressDispatchResult, 'Press dismissal');
-      if (replay) return replay;
-    }
     const current = pressDispatchState(session.get('pressDispatch'));
-    if (current.revision !== data.expectedRevision) {
-      throw commandError(
-        'failed-precondition',
-        'Press dispatches changed. Wait for the live update and try again.',
-        'stale-revision',
-      );
-    }
-    if (!current.dispatches.some(dispatch => dispatch.id === data.dispatchId)) {
-      throw commandError('failed-precondition', 'That press dispatch is no longer active.', 'stale-revision');
-    }
-    const pressDispatch = {
-      dispatches: current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
-      revision: data.expectedRevision + 1,
+    const admission = pressDispatchAdmission(
+      'dismissPressDispatch', uid, player, session, 'Only the active Press Officer may dismiss a fleet dispatch.',
+      current.revision, 'Press dispatches changed. Wait for the live update and try again.',
+      () => requireActiveGameplayPhase(session),
+    );
+    const step = (): CommandStepResult<PressDispatchReply> => {
+      if (!current.dispatches.some(dispatch => dispatch.id === data.dispatchId)) {
+        throw commandError('failed-precondition', 'That press dispatch is no longer active.', 'stale-revision');
+      }
+      const pressDispatch = {
+        dispatches: current.dispatches.filter(dispatch => dispatch.id !== data.dispatchId),
+        revision: data.expectedRevision + 1,
     };
     const dismissedTicker = dismissFleetTickerSource(
       data.sessionId,
@@ -44250,12 +44511,20 @@ export const dismissPressDispatch = onCall<{
       ),
       serverTime,
     );
-    tx.update(ref, { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() });
     writeFleetTickerAudit(tx, data.sessionId, 'dismiss', fleetTicker, data.dispatchId, serverTime);
-    if (receiptRef && fingerprint) {
-      tx.set(receiptRef, { fingerprint, result: pressDispatch, createdAt: FieldValue.serverTimestamp() });
-    }
-    return pressDispatch;
+    return { kind: 'commit', reply: pressDispatch, writes: [{ kind: 'update', reference: ref,
+      fields: { pressDispatch, fleetTicker, updatedAt: FieldValue.serverTimestamp() } }] };
+    };
+    const { reply } = fingerprint
+      ? await runCommandReceipt(tx, db, {
+        admission, fingerprint, label: 'Press dismissal', createdAt: FieldValue.serverTimestamp(),
+        isReply: isPressDispatchResult, step,
+      })
+      : await runCommandWithoutReceipt(tx, db, {
+        admission, label: 'Press dismissal', step,
+        command: { sessionId: data.sessionId, actorUid: uid, expectedRevision: data.expectedRevision },
+      });
+    return reply;
   });
 });
 

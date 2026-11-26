@@ -1,5 +1,5 @@
 import { useSessionStore } from '@/store/useSessionStore';
-import { callableCommandTransport, type CommandTransport } from './commandClient';
+import { callableCommandTransport, ClientGuardError, type CommandTransport } from './commandClient';
 import { requireFreshSessionAuthority } from './sessionMutationAuthority';
 import type { SmallShipId } from '@/types/game';
 
@@ -23,7 +23,7 @@ function commandId(): string {
 
 function requireSession(): { sessionId: string; instanceId?: string } {
   const { session, gmInstance } = useSessionStore.getState();
-  if (!session) throw new Error('Reconnect before operating a small ship.');
+  if (!session) throw new ClientGuardError('Reconnect before operating a small ship.');
   requireFreshSessionAuthority();
   return { sessionId: session.id, ...(gmInstance ? { instanceId: gmInstance.id } : {}) };
 }
@@ -38,7 +38,7 @@ export async function setSmallShipDocking(
 ): Promise<unknown> {
   const { session, me, gmInstance } = useSessionStore.getState();
   if (!session || me?.role !== 'gm' || !gmInstance) {
-    throw new Error('An active GM instance is required to dock a small ship.');
+    throw new ClientGuardError('An active GM instance is required to dock a small ship.');
   }
   requireFreshSessionAuthority();
   return transport.call('setSmallShipDocking', {

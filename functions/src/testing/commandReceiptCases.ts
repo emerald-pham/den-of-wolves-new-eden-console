@@ -11,6 +11,7 @@ import type { ActorRecord, ActorSnapshots } from '../actor';
 import type { CommandFingerprint } from '../commandIdempotency';
 import {
   runCommandReceipt,
+  runCommandWithoutReceipt,
   type CommandReceiptDatabase,
   type CommandReceiptOutcome,
   type CommandReceiptTransaction,
@@ -141,9 +142,14 @@ function holdKind(row: ActionAdmissionDeclaration): HoldKind {
   return typeof row.wolfAttack === 'string' ? row.wolfAttack : 'exception';
 }
 
-/** The first declared action with this hold and revision rule that a seated player can take. */
-function actionWith(hold: HoldKind, revision: RevisionRule): DeclaredActionName {
-  const names = (Object.keys(ACTION_ADMISSION) as DeclaredActionName[]).filter(modelledByGenericCases);
+/**
+ * The first declared action with this hold and revision rule that a seated
+ * player can take. A case that supplies an authorize may also pick a row that
+ * records handler authorization, so every declared combination stays covered.
+ */
+function actionWith(hold: HoldKind, revision: RevisionRule, withAuthorize = false): DeclaredActionName {
+  const names = (Object.keys(ACTION_ADMISSION) as DeclaredActionName[])
+    .filter((name) => withAuthorize || modelledByGenericCases(name));
   const found = names.find((name) => {
     const row: ActionAdmissionDeclaration = ACTION_ADMISSION[name];
     return holdKind(row) === hold && row.revision === revision &&
@@ -502,6 +508,57 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       });
     });
 
+    // #480: an older client may still send a command with no request id; it gets
+    // the same admission, hold and revision rule, and no receipt or audit.
+    function advanceWithoutReceipt(options: Pick<Advance, 'actor' | 'expectedRevision' | 'action'> = {}) {
+      return h.run(async (tx) => {
+        const sessionRef = h.db.doc(paths().session);
+        const current = await tx.get(sessionRef);
+        const counter = current.get('counter') as number;
+        const revision = current.get('revision') as number;
+        const base = { requestId: REQUEST, actorRoleId: 'wing-commander', phase: 'active' } as const;
+        return runCommandWithoutReceipt<CounterReply>(tx, h.db, {
+          admission: {
+            action: options.action ?? actionWithPaths(CONSOLE_OR_FACILITATOR),
+            actor: options.actor ?? caller(),
+            revision: { current: revision, stale: () => ({ ...base, status: 'stale', counter, revision }) },
+          },
+          command: {
+            sessionId: h.sessionId, actorUid: 'u1',
+            expectedRevision: options.expectedRevision === undefined ? 0 : options.expectedRevision,
+          },
+          label: 'counter advance',
+          step: (): CommandStepResult<CounterReply> => {
+            stepRuns += 1;
+            const reply: CounterReply = { ...base, status: 'committed', counter: counter + 1, revision: revision + 1 };
+            return {
+              kind: 'commit', reply,
+              writes: [{ kind: 'update', reference: sessionRef, fields: { counter: counter + 1, revision: revision + 1 } }],
+            };
+          },
+        });
+      });
+    }
+
+    it('a command with no request id commits under the same admission and revision rule, with no receipt or audit', async () => {
+      await expect(advanceWithoutReceipt()).resolves.toEqual({ outcome: 'committed', reply: committed });
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().audit)).toBeUndefined();
+
+      await expect(advanceWithoutReceipt({ expectedRevision: 0 }))
+        .resolves.toMatchObject({ outcome: 'stale', reply: { status: 'stale', counter: 1, revision: 1 } });
+      expect(await h.read(paths().session)).toEqual({ counter: 1, revision: 1 });
+
+      await expect(advanceWithoutReceipt({ actor: caller({ player: { role: 'player', connected: false } }) }))
+        .rejects.toMatchObject({ details: { admissionDenial: 'disconnected' } });
+
+      await h.seed(paths().attack, ACTIVE_ATTACK);
+      await expect(advanceWithoutReceipt({ action: actionWith('holds', 'required'), expectedRevision: 1 }))
+        .rejects.toMatchObject(HOLD_DENIAL);
+      expect(stepRuns).toBe(1);
+    });
+
     it('a step that refuses leaves no receipt, audit or domain change', async () => {
       await expect(advance({ refuse: true })).rejects.toThrow('The domain step refused this advance.');
       expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
@@ -766,7 +823,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       async (hold, rule) => {
         await h.seed(paths().attack, ACTIVE_ATTACK);
         const attempt = advance({
-          action: actionWith(hold, rule), expectedRevision: 4,
+          action: actionWith(hold, rule, true), expectedRevision: 4, authorize: () => undefined,
           ...(hold === 'exception' ? { attackException: () => undefined } : {}),
         });
         if (hold === 'holds') await expect(attempt).rejects.toMatchObject(HOLD_DENIAL);

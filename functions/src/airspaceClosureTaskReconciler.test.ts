@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { mockedTriggerOptions } from './testing/requests';
 import { airspaceClosureEventId } from './airspaceClosureTasks';
 import { AIRSPACE_CLOSURE_RECONCILE_PAGE_SIZE } from './airspaceClosureTaskReconciler';
 
@@ -220,9 +221,7 @@ it('does not advance its page cursor when task enqueue fails', async () => {
 });
 
 it('runs on a bounded serial schedule for pre-deploy and delayed-trigger recovery', () => {
-  expect((reconcileAirspaceClosureTasks as {
-    options: Record<string, unknown>;
-  }).options).toMatchObject({
+  expect(mockedTriggerOptions(reconcileAirspaceClosureTasks)).toMatchObject({
     schedule: 'every 5 minutes',
     maxInstances: 1,
     concurrency: 1,

@@ -133,8 +133,11 @@ function dependencies(db: MemoryDatabase) {
   return createGorgoneionMissionSupportCallables({
     db,
     commandMarkers: {
-      read: (transaction: unknown, sessionId: string, requestId: string) =>
-        (transaction as Transaction).get(db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`)),
+      read: async (transaction: unknown, sessionId: string, requestId: string) => {
+        const receipt = await (transaction as Transaction).get(db.doc(`sessions/${sessionId}/commandReceipts/${requestId}`));
+        if ('docs' in receipt) throw new Error('A command receipt read returns one document.');
+        return receipt;
+      },
       create: (transaction: unknown, fingerprint: unknown, result: unknown) => {
         (transaction as Transaction).create(
           db.doc(`sessions/${SESSION_ID}/commandReceipts/${(fingerprint as { requestId: string }).requestId}`),
@@ -142,7 +145,7 @@ function dependencies(db: MemoryDatabase) {
         );
       },
     },
-    isActivePlayer: (player: Snapshot) => player.exists && player.get('role') === 'player' &&
+    isActivePlayer: (player) => player.exists && player.get('role') === 'player' &&
       player.get('connected') === true && player.get('kickedAt') == null,
     serverTimestamp: () => 'server-time',
   });

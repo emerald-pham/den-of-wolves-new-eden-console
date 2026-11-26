@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { firestoreEvent } from './testing/requests';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { wolfThreatComposition } from './wolfThreatProtocol';
@@ -869,7 +870,7 @@ it('keeps a launched wing pending at Medium Range while its assigned commander i
   const commander = testState.documents.get('sessions/s1/players/wc-1')!;
   put('sessions/s1/players/wc-1', { ...commander, connected: false });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
     currentStep: 'medium-range', rangeReceipts: [expect.objectContaining({ range: 'long-range' })],
@@ -890,7 +891,7 @@ it('holds completed targeting until each eligible AEGIS Fighter Bay is launched 
     vesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'],
     memberUids: ['xo-1', 'wc-1'], memberShipIds: { 'xo-1': 'aegis', 'wc-1': 'aegis' } });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
     currentStep: 'targeting',
@@ -934,7 +935,7 @@ it('auto-advances a destroyed AEGIS past ranges before current-cycle maintenance
     preparation: { ...(attack.preparation as Fields), turn: 2 },
     calculationReceipt: { ...(attack.calculationReceipt as Fields), turn: 2 } });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
     currentStep: 'medium-range', revision: 5,
@@ -965,7 +966,7 @@ it('keeps an assigned offline Wing Commander choice pending and accepts a reconn
     vesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'],
     memberUids: ['xo-1', 'wc-1'], memberShipIds: { 'xo-1': 'aegis', 'wc-1': 'aegis' } });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
     currentStep: 'targeting', revision: 4,
   });
@@ -1092,7 +1093,7 @@ it('publishes a private GM decision summary with configured-but-disconnected rol
   const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'targeting' });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
     decisionSummary: {
@@ -1330,7 +1331,7 @@ it('records an explicit pass, rejects stale/wrong-phase/wrong-actor writes, and 
 it('opens Long Range automatically when targeting has no Commander and no available C&C choice', async () => {
   const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'targeting', revision: 4 });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
     currentStep: 'long-range', revision: 5,
     commanderRerollCompletion: { status: 'no-commander', turn: 1, revision: 5, actorUid: 'server',
@@ -1350,9 +1351,9 @@ it('continues a real five-ship targeting receipt into automatic unavailable EO r
   const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   put('sessions/s1/wolfAttackState/current', { ...state, currentStep: 'targeting', revision: 4,
     calculationReceipt: { ...state.calculationReceipt as Fields, targeting: fiveTargeting }, combatRoster: wolfCombatRoster(fiveTargeting) });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'long-range', revision: 5 });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const continued = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(continued).toMatchObject({ currentStep: 'medium-range', revision: 6,
     rangeDecisions: { 'long-range': { status: 'unavailable', reason: 'no-configured-executive-officer' } } });
@@ -1365,7 +1366,7 @@ it('does not run automatic attack progression through any current session pause'
   const session = testState.documents.get('sessions/s1')!;
   put('sessions/s1', { ...session, turnPhase: { ...session.turnPhase as Fields,
     timerPause: { reason: 'turn-interstitial', pausedAt: '2026-10-02T12:00:00.000Z', remainingMs: 5000 } } });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current'))
     .toMatchObject({ currentStep: 'targeting', revision: 4 });
 });
@@ -1376,7 +1377,7 @@ it('marks a charged range unavailable and continues when the fleet configuration
   const session = testState.documents.get('sessions/s1')!;
   put('sessions/s1', { ...session, activeRoleIds: [] });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(state).toMatchObject({ currentStep: 'medium-range', revision: 5,
@@ -1399,7 +1400,7 @@ it('keeps a charged range pending while the configured Executive Officer is disc
   const player = testState.documents.get('sessions/s1/players/xo-1')!;
   put('sessions/s1/players/xo-1', { ...player, connected: false });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   expect(testState.documents.get('sessions/s1/wolfAttackState/current'))
     .toMatchObject({ currentStep: 'long-range', revision: 4 });
@@ -1414,7 +1415,7 @@ it('does not leave charged Command and Control ownerless when no Executive Offic
     aegis: { ...((session.maintenanceCycles as Fields).aegis as Fields), charges: ['command-and-control'] },
   } });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
     currentStep: 'long-range', revision: 5,
@@ -1488,7 +1489,7 @@ it('commits only the target ship crew boarding choice, reserves teams, then auto
   expect(await commitWolfBoardingDefenceChoice.run(request(payload))).toEqual(committed);
 
   const priorOpenDeadline = ((testState.documents.get('sessions/s1')!.turnPhase as Fields).openAirspaceEndsAt);
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const lockedState = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(lockedState).toMatchObject({ status: 'declared', currentStep: 'boarding', revision: 12,
     boardingLockedDefence: [{ target: 'aegis', lockedRolls: [6, 6] }] });
@@ -1507,7 +1508,7 @@ it('commits only the target ship crew boarding choice, reserves teams, then auto
   await commitWolfBoardingSpecialChoice.run(request({ sessionId: 's1', requestId: 'boarding-pallas-reroll-one',
     expectedTurn: 1, expectedRevision: 13,
     choice: { kind: 'reroll', source: 'pallas', targetShipId: 'aegis', dieIndexes: [0] } }));
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   const session = testState.documents.get('sessions/s1')!;
   expect(state).toMatchObject({ status: 'resolved', currentStep: 'resolved', airspaceLocked: false,
@@ -1519,7 +1520,7 @@ it('commits only the target ship crew boarding choice, reserves teams, then auto
   expect(testState.documents.has('sessions/s1/events/wolf-attack-airspace-reopened-1')).toBe(true);
   const revision = state.revision;
   const drawCount = entropy.randomInt.mock.calls.length;
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')!.revision).toBe(revision);
   expect(entropy.randomInt).toHaveBeenCalledTimes(drawCount);
 });
@@ -1560,7 +1561,7 @@ it('finalizes a source reroll on its own target when another attacked target fol
       targetShipId, securityTeams: 1,
     }, uid));
   }
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const aegisReroll = await getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }, 'xo-1'));
   expect(aegisReroll).toMatchObject({ choice: { kind: 'reroll', source: 'aegis', targetShipId: 'aegis' } });
   await commitWolfBoardingSpecialChoice.run(request({ sessionId: 's1', requestId: 'multi-target-aegis-pass',
@@ -1574,7 +1575,7 @@ it('finalizes a source reroll on its own target when another attacked target fol
     choice: { kind: 'reroll', source: 'pallas', targetShipId: 'aegis', dieIndexes: [] },
   }));
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const state = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(state).toMatchObject({ status: 'resolved', currentStep: 'resolved', airspaceLocked: false,
     calculationReceipt: { boarding: [
@@ -1654,7 +1655,7 @@ it('finalizes the four-target max-team defence with Pallas rerolls at its reloca
   for (const die of [4, 1, 3, 2, 2, 1, 5, 2, 6, 2, 3, 4, 5, 5, 5, 3, 5, 5, 4, 2, 3, 1, 3, 6]) {
     entropy.randomInt.mockReturnValueOnce(die - 1);
   }
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   for (const [source, targetShipId, dieIndexes] of [
     ['aegis', 'aegis', [0, 1, 2]], ['pallas', 'dione', [0, 1]],
   ] as const) {
@@ -1665,7 +1666,7 @@ it('finalizes the four-target max-team defence with Pallas rerolls at its reloca
   }
   expect(await getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' })))
     .toMatchObject({ reason: 'no-special-choice' });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const resolved = testState.documents.get(statePath)!;
   expect(resolved).toMatchObject({ status: 'resolved', currentStep: 'resolved', airspaceLocked: false,
     calculationReceipt: { boarding: [
@@ -1681,7 +1682,7 @@ it('finalizes the four-target max-team defence with Pallas rerolls at its reloca
   expect(resolved).not.toHaveProperty('resolutionBlocker');
   const finalAudit = testState.documents.get(`${statePath}/audit/wolf-finalized-1`);
   const drawCount = entropy.randomInt.mock.calls.length;
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get(`${statePath}/audit/wolf-finalized-1`)).toEqual(finalAudit);
   expect(entropy.randomInt).toHaveBeenCalledTimes(drawCount);
 });
@@ -1692,7 +1693,7 @@ it('keeps boarding pending through disconnect and scopes the projection to the c
   put('sessions/s1/players/xo-1', { ...player, connected: false });
   await expect(getWolfBoardingDefenceChoice.run(request({ sessionId: 's1' })))
     .rejects.toMatchObject({ code: 'permission-denied' });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current'))
     .toMatchObject({ currentStep: 'boarding', revision: 10, boardingDefenceChoices: {} });
   put('sessions/s1/players/xo-1', player);
@@ -1719,7 +1720,7 @@ it('reads casualty alert audiences before any final boarding write under Firesto
   entropy.randomInt.mockReturnValue(0);
   await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'boarding-alert-order',
     expectedTurn: 1, expectedRevision: 10, targetShipId: 'aegis', securityTeams: 0 }));
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   testState.runTransaction.mockImplementationOnce(async (callback: (tx: unknown) => unknown) => {
     let wrote = false;
     return callback({
@@ -1734,7 +1735,7 @@ it('reads casualty alert audiences before any final boarding write under Firesto
     });
   });
 
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   expect(testState.documents.get('sessions/s1/wolfAttackState/current'))
     .toMatchObject({ status: 'resolved', currentStep: 'resolved', airspaceLocked: false });
@@ -1917,7 +1918,7 @@ it.each(['targeting', 'long-range', 'resolved'])('replays a committed Captain ch
   const payload = { sessionId: 's1', requestId: `force-retry-${step}`, expectedTurn: 1,
     expectedRevision: 4, targetShipId: 'aegis' };
   const committed = await commitWolfForceFieldChoice.run(request(payload, 'gorg-1'));
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const progressed = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   put('sessions/s1/wolfAttackState/current', { ...progressed, currentStep: step,
     status: step === 'resolved' ? 'resolved' : 'declared', airspaceLocked: step !== 'resolved' });
@@ -1949,7 +1950,7 @@ it('rolls targeting once after the committed Captain choice and continues from t
   expect(chosen).toMatchObject({ currentStep: 'targeting', revision: 5,
     calculationReceipt: { step: 'pre-target-force-field' },
     forceFieldChoice: { status: 'selected', targetShipId: 'aegis' } });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 
   const targeted = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect(targeted).toMatchObject({ currentStep: 'targeting', revision: 6,
@@ -1957,7 +1958,7 @@ it('rolls targeting once after the committed Captain choice and continues from t
     forceFieldChoice: { status: 'selected', targetShipId: 'aegis' } });
   const targetingReceipt = (targeted.calculationReceipt as Fields).targeting;
   const drawCount = entropy.randomInt.mock.calls.length;
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const afterProgress = testState.documents.get('sessions/s1/wolfAttackState/current')!;
   expect((afterProgress.calculationReceipt as Fields).targeting).toEqual(targetingReceipt);
   expect(entropy.randomInt).toHaveBeenCalledTimes(drawCount);
@@ -2070,7 +2071,7 @@ it('holds an entitled disconnected range-source owner until reconnect and a fres
   });
   const miner = testState.documents.get('sessions/s1/players/miner-1')!;
   put('sessions/s1/players/miner-1', { ...miner, connected: false, activeConsoleRoleId: undefined });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'short-range' });
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')?.rangeDecisions).toBeUndefined();
   await expect(commitWolfRangeSupportActionChoice.run(request({ sessionId: 's1', sourceId: 'highwall', range: 'short-range',
@@ -2165,7 +2166,7 @@ async function finishBoardingNormally(requestIdPrefix: string): Promise<void> {
     await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: `${requestIdPrefix}-defence`,
       expectedTurn: 1, expectedRevision: defenceView.revision, targetShipId: 'aegis', securityTeams: 0 }));
   }
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   if (testState.documents.get('sessions/s1/wolfAttackState/current')?.status === 'resolved') return;
   for (let index = 0; index < 8; index += 1) {
     const view = await getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }));
@@ -2176,7 +2177,7 @@ async function finishBoardingNormally(requestIdPrefix: string): Promise<void> {
       expectedTurn: 1, expectedRevision: view.revision,
       choice: { kind: 'reroll', source: choice.source, targetShipId: choice.targetShipId, dieIndexes: [] } }));
   }
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
 }
 
 it('projects actual support misses after the shared lock and zero-hit assignment', async () => {
@@ -2199,8 +2200,8 @@ it('atomically finalizes boarding and reopens once with actual prior support mis
   put(statePath, { ...testState.documents.get(statePath), memberResults: misses });
   await commitWolfBoardingDefenceChoice.run(request({ sessionId: 's1', requestId: 'miss-boarding-defence',
     expectedTurn: 1, expectedRevision: 10, targetShipId: 'aegis', securityTeams: 0 }));
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   const resolved = testState.documents.get(statePath)!;
   expect(resolved).toMatchObject({ status: 'resolved', currentStep: 'resolved', airspaceLocked: false });
   expect(testState.documents.get('sessions/s1')).toMatchObject({ turnPhase: { airspace: { state: 'lifted' } } });
@@ -2212,7 +2213,7 @@ it('atomically finalizes boarding and reopens once with actual prior support mis
   expect(JSON.stringify(audience)).not.toMatch(/rolls|actorUid|combatRoster|calculationReceipt/);
   const finalAudit = testState.documents.get(`${statePath}/audit/wolf-finalized-1`);
   const draws = entropy.randomInt.mock.calls.length;
-  await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get(`${statePath}/audit/wolf-finalized-1`)).toEqual(finalAudit);
   expect(testState.documents.get('sessions/s1/wolfAttackAudience/current')).toEqual(audience);
   expect(entropy.randomInt).toHaveBeenCalledTimes(draws);
@@ -2451,7 +2452,7 @@ it('rejects a malformed support replay receipt without exposing added fields', a
 it('keeps an offline entitled Executive Officer Enriched Warhead choice pending', async () => {
   enrichedWarheadFixture();
   put('sessions/s1/players/xo-1', { ...testState.documents.get('sessions/s1/players/xo-1')!, connected: false });
-  for (let index = 0; index < 4; index += 1) await advanceWolfAttackLifecycle.run({ params: { sessionId: 's1' } });
+  for (let index = 0; index < 4; index += 1) await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
   expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({ currentStep: 'targeting',
     decisionSummary: { enrichedWarheads: { status: 'pending', actors: [{ uid: 'xo-1', connected: false }] } } });
 });
