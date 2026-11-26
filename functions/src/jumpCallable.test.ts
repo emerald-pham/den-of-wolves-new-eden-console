@@ -3128,6 +3128,23 @@ it('sends and reads ordinary notes only for the current authoritative group, wit
   await expect(calls.sendFleetGroupMessage.run(request({ sessionId: 's1', expectedGroupId: 'fleet-2', text: 'Forbidden' }))).rejects.toThrow(/group/i);
 });
 
+it('refuses an ordinary note, and its retry, to a disconnected member', async () => {
+  const calls = jumpCallables as unknown as { sendFleetGroupMessage: { run: (request: unknown) => Promise<unknown> } };
+  const command = request({ sessionId: 's1', expectedGroupId: 'fleet-1', text: 'Hold at the present system.' });
+  await calls.sendFleetGroupMessage.run(command);
+  mock.commandReceiptRecord = mock.set.mock.calls.find(([path]) => path === 'sessions/s1/commandReceipts/test-jump')?.[1];
+  mock.set.mockClear();
+
+  mock.connected = false;
+  await expect(calls.sendFleetGroupMessage.run(command)).rejects.toMatchObject({
+    code: 'permission-denied', message: 'An active session member is required.',
+  });
+  await expect(calls.sendFleetGroupMessage.run(request({
+    sessionId: 's1', expectedGroupId: 'fleet-1', requestId: 'disconnected-note', text: 'Too late.',
+  }))).rejects.toMatchObject({ code: 'permission-denied', message: 'An active session member is required.' });
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
 it('refuses malformed private note storage and a valid-looking receipt for another group', async () => {
   const calls = jumpCallables as unknown as {
     sendFleetGroupMessage: { run: (request: unknown) => Promise<unknown> };

@@ -127,6 +127,21 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'facilitator responsibility': ['setFacilitatorResponsibility'],
   // #480's loyalty assignment, moved with the other older-receipt actions.
   'loyalty assignment': ['assignLoyalty'],
+  'GM kicks': ['kickPlayer', 'kickGmInstance'],
+  'cycle briefing clear': ['clearTurnAdvanceInterstitial'],
+  'Union craft starting host': ['setUnionCraftStartingHost'],
+  // #480's population alert dismissal and fleet group notes.
+  'population alert dismissal': ['dismissPopulationAlert'],
+  'fleet group notes': ['sendFleetGroupMessage'],
+};
+
+/**
+ * Callables whose export hands the request to a handler factory in a split-out
+ * module; the factory is read as part of the callable.
+ */
+const SPLIT_HANDLERS: Readonly<Record<string, readonly [file: string, factory: string]>> = {
+  clearTurnAdvanceInterstitial: ['turnInterstitialCallable.ts', 'createTurnInterstitialHandler'],
+  setUnionCraftStartingHost: ['unionCraftSetupCallable.ts', 'createUnionCraftStartingHostHandler'],
 };
 
 /**
@@ -145,16 +160,30 @@ const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
   ['receipt reference', /\bcommandReceiptRef\(/],
-  ['receipt replay', /\breplayBoundCommand\(|\bvesselActionReceiptReply\(/],
+  ['receipt replay', /\breplayBoundCommand\(|\bvesselActionReceiptReply\(|\bcommandReceiptDisposition\(/],
   ['legacy request-id check', /\brejectForeignLegacyM1Command(BeforeReplay)?\(|\brejectLegacyEventReplay\(/],
   ['facilitator instance check', /\brequireFacilitatorInstance\(/],
 ];
 
-/** One callable's own source, up to the next top-level declaration. */
+/** One top-level declaration of a file, up to the next one. */
+function declarationBlock(file: string, start: string): string | undefined {
+  return readFileSync(join(__dirname, file), 'utf8')
+    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    .find((block) => block.startsWith(start));
+}
+
+/**
+ * One callable's own source, up to the next top-level declaration, followed by
+ * its split-out handler factory when its export only hands the request over.
+ */
 function callableBlock(name: string): string | undefined {
-  const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
-  return source.split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
-    .find((block) => block.startsWith(`export const ${name} `));
+  const block = declarationBlock('index.ts', `export const ${name} `);
+  const split = SPLIT_HANDLERS[name];
+  if (!block || !split) return block;
+  const [file, factory] = split;
+  if (!block.includes(`${factory}(`)) return undefined;
+  const handler = declarationBlock(file, `export function ${factory}(`);
+  return handler === undefined ? undefined : `${block}\n${handler}`;
 }
 
 /**
