@@ -1570,6 +1570,24 @@ function publishSessionFleetTicker(
   return publishFleetTicker(sessionId, fleetTickerForMutation(sessionId, session, now), input, now);
 }
 
+/**
+ * The ticker for a mutation that lifts airspace. Inside the open window it
+ * announces `open`. Once the window has lapsed, ATC keeps the closed state the
+ * presence heartbeat reads (seeded only on an empty stream), so the lift never
+ * announces an outdated AIRSPACE OPEN.
+ */
+function liftedAirspaceFleetTicker(
+  sessionId: string,
+  session: DocumentSnapshot,
+  liftedPhase: ActiveTurnPhase,
+  open: FleetTickerTransmission,
+  now: string,
+): FleetTickerState {
+  return tickerAirspaceState(liftedPhase, now) === 'lifted'
+    ? publishSessionFleetTicker(sessionId, session, open, now)
+    : fleetTickerBaseline(sessionId, session, fleetTickerForMutation(sessionId, session, now), now);
+}
+
 function publishPressFleetTicker(
   sessionId: string,
   session: DocumentSnapshot,
@@ -22306,8 +22324,8 @@ export const beginOpenAirspacePhase = onCall<{
     }
     // A demo never reaches phase 'active', so no airspace-closure task settles its
     // deadline. A demo whose device slept through the window is lifted here, already
-    // closed, instead of rejecting the handoff its client would retry every 5 s. It
-    // announces like any other lift: the ATC baseline follows the 'lifted' state.
+    // closed, instead of rejecting the handoff its client would retry every 5 s. Its
+    // ticker keeps AIRSPACE CLOSED, as the heartbeat reads a lifted, lapsed window.
     const demoWindowLapsed = publicSinglePlayerDemoState(session.get('singlePlayerDemo')) !== null &&
       phase.airspace.state === 'restricted' && Date.now() >= Date.parse(phase.openAirspaceEndsAt);
     if (!demoWindowLapsed) requireLiveAirspaceWindow(phase);
@@ -22330,7 +22348,7 @@ export const beginOpenAirspacePhase = onCall<{
       airspace: { ...phase.airspace, state: 'lifted' as const, tickerActive: true },
     };
     const turnState = phaseTransitionTurnState(session, turnPhase);
-    const fleetTicker = publishSessionFleetTicker(requestData.sessionId, session, {
+    const fleetTicker = liftedAirspaceFleetTicker(requestData.sessionId, session, turnPhase, {
       source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
       text: FLEET_TICKER_COPY.airspaceOpen, tone: 'normal', gap: 'long',
       sourceId: `airspace:${turnPhase.turn}:lifted`,
