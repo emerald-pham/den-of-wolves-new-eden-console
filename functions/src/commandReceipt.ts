@@ -286,7 +286,9 @@ export type CommandReceiptInput<R> = Readonly<{
   receiptWrite?: 'create';
   /**
    * The action's receipt document, when its receipts never lived at
-   * `sessions/{sessionId}/commandReceipts/{requestId}`.
+   * `sessions/{sessionId}/commandReceipts/{requestId}`: this is the one
+   * receipt the module reads and writes. An action that keeps an older store
+   * beside the shared receipt declares that as `legacyReceipt` instead.
    */
   receiptPath?: string;
   /**
