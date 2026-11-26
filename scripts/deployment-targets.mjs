@@ -45,6 +45,15 @@ const TOOLING_ONLY_FILES = new Set([
   'config/render-performance-baseline.json',
 ]);
 
+// Root repository metadata that no build or deploy step reads: Hosting ships
+// dist/, the Functions deploy packages functions/ under its own ignore list,
+// and no build tool here reads these files. Root paths only; .gitattributes is
+// excluded because its eol and filter rules change the bytes a checkout builds.
+const ROOT_REPOSITORY_METADATA_FILES = new Set([
+  '.gitignore',
+  '.editorconfig',
+]);
+
 const TRACKER_PACKAGE_SCRIPT_ADDITIONS = Object.freeze({
   'prompt-tracker': 'node scripts/github-prompt-tracker.mjs',
   'test:prompt-tracker': 'node --test scripts/prompt-tracker-consumers.test.mjs scripts/github-prompt-tracker.test.mjs scripts/tracker-risk-gate.test.mjs',
@@ -77,6 +86,7 @@ function isTestFile(file) {
 
 function isToolingOnly(file) {
   return TOOLING_ONLY_FILES.has(file) ||
+    ROOT_REPOSITORY_METADATA_FILES.has(file) ||
     file.startsWith('.githooks/') ||
     file.startsWith('.github/') ||
     (file.startsWith('scripts/') && file !== 'scripts/build-casting-companion-core.mjs') ||
