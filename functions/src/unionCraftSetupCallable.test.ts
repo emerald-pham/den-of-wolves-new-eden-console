@@ -1,5 +1,5 @@
 import { beforeEach, expect, it } from 'vitest';
-import type { DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
+import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { craftStartingManifestForSetup, roleOwnedCraftManifestForSetup } from './craftOwnership';
 import { initialShuttleDockingsForRoles, initialShuttleVisitsForDockings } from './shuttlecraft';
@@ -18,15 +18,6 @@ const db = { doc: (path: string) => path, runTransaction: async (fn: (tx: unknow
 }) } as unknown as Firestore;
 const handler = createUnionCraftStartingHostHandler({ db,
   requireUid: auth => { if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in'); return auth.uid; },
-  requireFacilitatorInstance: async (tx: Transaction, sessionId: string, uid: string, instanceId: string) => {
-    const session = await tx.get(db.doc(`sessions/${sessionId}`));
-    const player = await tx.get(db.doc(`sessions/${sessionId}/players/${uid}`));
-    const instance = await tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`));
-    if (!session.exists) throw new HttpsError('not-found', 'No session');
-    if (player.get('role') !== 'gm' || player.get('kickedAt') || instance.get('uid') !== uid || instance.get('connected') !== true)
-      throw new HttpsError('permission-denied', 'Live GM only');
-    return { session, player, instance };
-  },
   requireCastingWindow: session => { if (!['lobby', 'casting'].includes(String(session.get('phase'))) || session.get('configurationLocked'))
     throw new HttpsError('failed-precondition', 'Casting closed'); },
   setupForSession: () => setup, serverTimestamp: () => 'server-time',
@@ -40,8 +31,8 @@ beforeEach(() => {
   docs = {
     'sessions/s1': { phase: 'casting', setupConfirmed: true, setupRevision: 4, currentTurn: 0,
       activeRoleIds: roles, shuttleDockings: dockings, shuttleVisitLog: initialShuttleVisitsForDockings(dockings) },
-    'sessions/s1/players/gm': { role: 'gm' }, 'sessions/s1/players/player': { role: 'player' },
-    'sessions/s1/gmInstances/bridge': { uid: 'gm', connected: true },
+    'sessions/s1/players/gm': { role: 'gm', connected: true }, 'sessions/s1/players/player': { role: 'player', connected: true },
+    'sessions/s1/gmInstances/bridge': { uid: 'gm', connected: true, lastSeenAt: new Date().toISOString() },
     'sessions/s1/craftOwnership/manifest': { ...roleOwnedCraftManifestForSetup(roles, 'core'),
       startingCraft: craftStartingManifestForSetup(roles, 'core', dockings), setupRevision: 4 },
   }; writes = [];
