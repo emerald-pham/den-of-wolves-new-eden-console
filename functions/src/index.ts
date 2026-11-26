@@ -5366,6 +5366,16 @@ function vesselActionEnvelope(
   });
 }
 
+/** A replayed vessel-action reply: a committed one reports `replayed`, any other replays as stored. */
+function replayedCommittedVesselAction(stored: Record<string, unknown>): Record<string, unknown> {
+  return stored.status === 'committed' ? { ...stored, status: 'replayed' } : stored;
+}
+
+/** A replayed vessel-action reply: every reply but a stale one reports `replayed`. */
+function replayedUnlessStaleVesselAction(stored: Record<string, unknown>): Record<string, unknown> {
+  return stored.status === 'stale' ? stored : { ...stored, status: 'replayed' };
+}
+
 function isVesselActionResult(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const result = value as Record<string, unknown>;
@@ -40409,7 +40419,7 @@ export const resolveShipMutiny = onCall<{
       label: 'mutiny recovery',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isVesselActionResult,
-      replayed: (stored) => stored.status === 'committed' ? { ...stored, status: 'replayed' } : stored,
+      replayed: replayedCommittedVesselAction,
       step: async () => ({ kind: 'commit', reply: await recover(), writes: writes.writes }),
     });
     return reply;
@@ -43591,7 +43601,7 @@ function voyage33MaintenanceReceipt(
     label: 'Voyage 33-0 maintenance',
     createdAt: FieldValue.serverTimestamp(),
     isReply: isVesselActionResult,
-    replayed: (stored: Record<string, unknown>) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+    replayed: replayedUnlessStaleVesselAction,
     receiptFields: {
       record,
       replay: (stored: Readonly<{ get(field: string): unknown }>) => {
@@ -43917,7 +43927,7 @@ function vulcanLabourReceipt(
     label: 'Additional Labour',
     createdAt: FieldValue.serverTimestamp(),
     isReply: isVesselActionResult,
-    replayed: (stored: Record<string, unknown>) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+    replayed: replayedUnlessStaleVesselAction,
     receiptFields: {
       record: (reply: Record<string, unknown>) => ({
         ...fingerprint, requestId: data.requestId, actorUid: uid, ...(reply.status === 'stale' ? {} : { eventId }),
@@ -44381,7 +44391,7 @@ function maintenanceReceipt(
     label: 'maintenance',
     createdAt: FieldValue.serverTimestamp(),
     isReply: isVesselActionResult,
-    replayed: (stored: Record<string, unknown>) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+    replayed: replayedUnlessStaleVesselAction,
     receiptFields: {
       record,
       replay: (stored: Readonly<{ get(field: string): unknown }>) => {
@@ -44940,7 +44950,7 @@ export const drawVipCard = onCall<{
     label: 'VIP card draw',
     createdAt: FieldValue.serverTimestamp(),
     isReply: isVesselActionResult,
-    replayed: (stored: Record<string, unknown>) => stored.status === 'committed' ? { ...stored, status: 'replayed' } : stored,
+    replayed: replayedCommittedVesselAction,
   };
 
   // An exact retry replays before any card is selected. A stale revision
@@ -45122,7 +45132,7 @@ export const transferVipCard = onCall<{
       label: 'VIP card transfer',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isVesselActionResult,
-      replayed: (stored) => stored.status === 'committed' ? { ...stored, status: 'replayed' } : stored,
+      replayed: replayedCommittedVesselAction,
       step: (): CommandStepResult<Record<string, unknown>> => {
         const writes = recordCommandWrites();
         const transferred = transferVipCardState(currentDeck(), uid, data.targetUid, data.cardId);
@@ -45259,7 +45269,7 @@ export const rerollVipUnrest = onCall<{
     label: 'VIP unrest reroll',
     createdAt: FieldValue.serverTimestamp(),
     isReply: isVesselActionResult,
-    replayed: (stored: Record<string, unknown>) => stored.status === 'committed' ? { ...stored, status: 'replayed' } : stored,
+    replayed: replayedCommittedVesselAction,
   };
   // An exact retry replays before any die is rolled. A stale revision rolls
   // nothing, and the command transaction stores its stale reply.
@@ -46940,7 +46950,7 @@ function maintenanceRollbackReceipt(
     label: 'maintenance rollback',
     createdAt: FieldValue.serverTimestamp(),
     isReply: isVesselActionResult,
-    replayed: (stored: Record<string, unknown>) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
+    replayed: replayedUnlessStaleVesselAction,
     receiptFields: {
       record: (reply: Record<string, unknown>) => ({
         requestId: change.requestId,
