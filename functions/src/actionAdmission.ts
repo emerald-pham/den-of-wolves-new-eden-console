@@ -2199,6 +2199,9 @@ export const ACTION_ADMISSION = {
     openQuestion: 'No escape-state check and no pursuit emergency window check, unlike ' +
       'advanceEndeavourResearchTrack, buildEndeavourScienceDevice and activateEndeavourEcmDevice, ' +
       'which refuse an escaping Scientist.',
+    handlerAuthorization: 'Before the receipt, as before: no pending replacement, the Shepherd Scientist assignment ' +
+      'and selected console, the Shepherd fleet state (failed-precondition) and fleet group, then the current ' +
+      'cycle of active play (failed-precondition), so a retry in another cycle is refused too.',
   },
   scavengeDestroyedShipStores: {
     actor: [['active-player', 'verified-facilitator']],

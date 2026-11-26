@@ -1,12 +1,13 @@
 import { randomInt } from 'node:crypto';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
-import { admitActor, playerRecordMeets, requireSignedInUid } from './actor';
-import { commandReceiptDisposition } from './commandIdempotency';
+import { playerRecordMeets, requireSignedInUid } from './actor';
+import type { CommandFingerprint } from './commandIdempotency';
+import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import { endeavourResearchTrack } from './endeavourResearch';
 import { requireEndeavourScienceDeviceBuilt } from './endeavourScienceDevices';
-import { reserveWolfAgentDetectorTest } from './endeavourWolfAgentDetector';
+import { parseWolfAgentDetectorState, reserveWolfAgentDetectorTest } from './endeavourWolfAgentDetector';
 import { detectorReportedWolf } from './pc09SpecialistMechanics';
 import { fleetGroupRecord } from './fleetGroups';
 import { turnPhaseState } from './turnZero';
@@ -48,6 +49,62 @@ function isSafeResult(value: unknown, request: ReturnType<typeof validateRequest
     typeof value.reportedWolf === 'boolean';
 }
 
+const DETECTOR_SCIENTIST_DENIAL = 'Only the current Shepherd Scientist can use the detector.';
+const DETECTOR_HOLDER_DENIAL = 'The Scientist must hold the Endeavour.';
+
+/** The module's actor denials in the detector's own wording, each permission-denied as before. */
+const DETECTOR_ADMISSION_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.freeze({
+  'missing-player': DETECTOR_SCIENTIST_DENIAL,
+  kicked: DETECTOR_SCIENTIST_DENIAL,
+  disconnected: DETECTOR_SCIENTIST_DENIAL,
+  'stale-presence': DETECTOR_SCIENTIST_DENIAL,
+  'not-player-role': DETECTOR_SCIENTIST_DENIAL,
+  'not-console-holder': DETECTOR_HOLDER_DENIAL,
+});
+
+/** The uid holding Endeavour under the Scientist's control, the detector's declared console holder. */
+function detectorHolderUid(session: DocumentSnapshot): unknown {
+  const controls = session.get('shuttleControl');
+  const endeavour = record(controls) && record(controls.endeavour) ? controls.endeavour : undefined;
+  return endeavour?.ownerRoleId === 'shepherd-scientist' ? endeavour.holderUid : undefined;
+}
+
+/**
+ * The detector's checks beyond its declared actor path, before the receipt as
+ * before: the Scientist's seat and console, fleet group, and the current cycle,
+ * so a retry in another cycle is refused too.
+ */
+async function requireDetectorScientist(input: Readonly<{
+  tx: Transaction;
+  session: DocumentSnapshot;
+  actor: DocumentSnapshot;
+  sessionId: string;
+  uid: string;
+  expectedCycle: number;
+}>): Promise<void> {
+  const { tx, session, actor, sessionId, uid } = input;
+  if (actor.get('replacementStatus') != null ||
+      actor.get('assignedRoleId') !== 'shepherd-scientist' ||
+      actor.get('activeConsoleRoleId') !== 'shepherd-scientist') {
+    throw new HttpsError('permission-denied', DETECTOR_SCIENTIST_DENIAL);
+  }
+  const groupId = actor.get('fleetGroupId');
+  const activeVessels = session.get('activeVesselIds');
+  if (typeof groupId !== 'string' || !Array.isArray(activeVessels) || !activeVessels.includes('shepherd')) {
+    throw new HttpsError('failed-precondition', 'The current Shepherd fleet state is unavailable.');
+  }
+  const groupSnapshot = await tx.get(getFirestore().doc(`sessions/${sessionId}/fleetGroups/${groupId}`));
+  const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+  if (!group || group.id !== groupId || !group.memberUids.includes(uid) || !group.vesselIds.includes('shepherd')) {
+    throw new HttpsError('permission-denied', 'The Scientist is outside the current Shepherd group.');
+  }
+  const currentTurn = session.get('currentTurn');
+  if (session.get('phase') !== 'active' || !Number.isSafeInteger(currentTurn) ||
+      currentTurn !== input.expectedCycle) {
+    throw new HttpsError('failed-precondition', 'This detector request belongs to another cycle.');
+  }
+}
+
 /**
  * Perform one private, server-randomized detector test. The hidden truth and
  * accuracy roll are recorded in a server-only audit document, separate from
@@ -70,8 +127,7 @@ export const runWolfAgentDetectorTest = onCall<{
   const stateRef = db.doc(`sessions/${command.sessionId}/wolfAgentDetectorStates/${uid}`);
   const reportRef = db.doc(`sessions/${command.sessionId}/wolfAgentDetectorReports/${uid}`);
   const auditRef = db.doc(`sessions/${command.sessionId}/wolfAgentDetectorAudits/${command.requestId}`);
-  const receiptRef = db.doc(`sessions/${command.sessionId}/commandReceipts/${command.requestId}`);
-  const fingerprint = {
+  const fingerprint: CommandFingerprint = {
     action: 'wolf-agent-detector-test', sessionId: command.sessionId, requestId: command.requestId,
     actorUid: uid, instanceId: null, expectedRevision: command.expectedRevision,
     payload: { expectedCycle: command.expectedCycle, targetUid: command.targetUid },
@@ -79,114 +135,123 @@ export const runWolfAgentDetectorTest = onCall<{
   let accuracyRoll: number | undefined;
 
   return db.runTransaction(async (tx) => {
-    const [session, actor, target, secret, research, construction, state, prior] = await Promise.all([
+    const [session, actor, target, secret, research, construction, state] = await Promise.all([
       tx.get(sessionRef), tx.get(actorRef), tx.get(targetRef), tx.get(targetSecretRef),
-      tx.get(researchRef), tx.get(constructionRef), tx.get(stateRef), tx.get(receiptRef),
+      tx.get(researchRef), tx.get(constructionRef), tx.get(stateRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    const now = new Date();
-    if (!admitActor(['active-player', 'player-role'], { uid, player: actor, now }).admitted ||
-        actor.get('replacementStatus') != null ||
-        actor.get('assignedRoleId') !== 'shepherd-scientist' ||
-        actor.get('activeConsoleRoleId') !== 'shepherd-scientist') {
-      throw new HttpsError('permission-denied', 'Only the current Shepherd Scientist can use the detector.');
-    }
-    const controls = session.get('shuttleControl');
-    const endeavour = record(controls) && record(controls.endeavour) ? controls.endeavour : undefined;
-    if (!endeavour || endeavour.ownerRoleId !== 'shepherd-scientist' || endeavour.holderUid !== uid) {
-      throw new HttpsError('permission-denied', 'The Scientist must hold the Endeavour.');
-    }
-    const groupId = actor.get('fleetGroupId');
-    const activeVessels = session.get('activeVesselIds');
-    if (typeof groupId !== 'string' || !Array.isArray(activeVessels) || !activeVessels.includes('shepherd')) {
-      throw new HttpsError('failed-precondition', 'The current Shepherd fleet state is unavailable.');
-    }
-    const groupSnapshot = await tx.get(db.doc(`sessions/${command.sessionId}/fleetGroups/${groupId}`));
-    const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
-    if (!group || group.id !== groupId || !group.memberUids.includes(uid) || !group.vesselIds.includes('shepherd')) {
-      throw new HttpsError('permission-denied', 'The Scientist is outside the current Shepherd group.');
-    }
-    const currentTurn = session.get('currentTurn');
-    if (session.get('phase') !== 'active' || !Number.isSafeInteger(currentTurn) ||
-        currentTurn !== command.expectedCycle) {
-      throw new HttpsError('failed-precondition', 'This detector request belongs to another cycle.');
-    }
-    const priorDisposition = prior.exists
-      ? commandReceiptDisposition(prior.get('fingerprint'), fingerprint) : undefined;
-    if (prior.exists && priorDisposition?.kind !== 'replay') {
-      throw new HttpsError(priorDisposition?.kind === 'foreign-actor' ? 'permission-denied' : 'failed-precondition',
-        'This detector request id is already bound to another command.');
-    }
-    if (prior.exists) {
-      const result = prior.get('result');
-      if (!isSafeResult(result, command, uid)) {
-        throw new HttpsError('failed-precondition', 'This detector request has no safe replay result.');
-      }
-      return result;
-    }
-    try {
-      requireEndeavourScienceDeviceBuilt(construction.exists ? construction.data() : undefined, 'wolf-agent-detector');
-    } catch (cause) {
-      throw new HttpsError('failed-precondition',
-        cause instanceof Error ? cause.message : 'Build the Wolf Agent Detector before testing.');
-    }
+    const currentTurn = session.get('currentTurn') as number;
     const researchProgress = research.exists ? research.data() : {};
-    try {
-      if (!endeavourResearchTrack(researchProgress, 'wolf-agent-detector').complete) {
-        throw new Error('Complete the Wolf Agent Detector research before testing.');
-      }
-    } catch (cause) {
-      throw new HttpsError('failed-precondition', cause instanceof Error ? cause.message : 'Detector research is unavailable.');
-    }
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted' || phase.timerPause ||
-        Date.now() >= Date.parse(phase.teamPhaseEndsAt)) {
-      throw new HttpsError('failed-precondition', 'Detector tests are available only during the current Team Phase.');
-    }
+    const stateData = state.exists ? state.data() : undefined;
     const targetName = target.get('displayName');
     const payload = secret.get('payload');
-    const visibleTo = secret.get('visibleToUids');
-    if (!playerRecordMeets(['active-player'], target, now) || typeof targetName !== 'string' || !targetName.trim() ||
-        targetName.trim().length > 40 || !Array.isArray(visibleTo) || visibleTo.length !== 1 ||
-        visibleTo[0] !== command.targetUid || !record(payload) || payload.type !== 'loyalty' ||
-        typeof payload.kind !== 'string') {
-      throw new HttpsError('failed-precondition', 'That target has no current private loyalty record.');
-    }
-    try {
-      const reservation = reserveWolfAgentDetectorTest({
-        progress: researchProgress,
-        state: state.exists ? state.data() : undefined,
-        expectedRevision: command.expectedRevision,
-        cycle: currentTurn as number,
-      });
-      const actualWolf = payload.kind === 'wolf-agent' || payload.kind === 'wolf-cult';
-      accuracyRoll ??= randomInt(1, 6);
-      const reportedWolf = detectorReportedWolf(actualWolf, accuracyRoll);
-      const result = {
-        status: 'committed' as const,
-        type: 'wolf-agent-detector-test' as const,
-        sessionId: command.sessionId,
-        requestId: command.requestId,
-        cycle: currentTurn as number,
-        revision: reservation.state.revision,
-        investigatorUid: uid,
-        targetUid: command.targetUid,
-        targetDisplayName: targetName.trim(),
-        reportedWolf,
-      };
-      tx.set(stateRef, reservation.state);
-      tx.set(reportRef, { ...result, visibleToUids: [uid], updatedAt: FieldValue.serverTimestamp() });
-      tx.set(auditRef, {
-        type: 'wolf-agent-detector-audit', sessionId: command.sessionId,
-        requestId: command.requestId, cycle: currentTurn, revision: reservation.state.revision,
-        investigatorUid: uid, targetUid: command.targetUid, targetLoyaltyKind: payload.kind,
-        actualWolf, reportedWolf, accuracyRoll, accurate: accuracyRoll <= 4,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    } catch (cause) {
-      throw new HttpsError('failed-precondition', cause instanceof Error ? cause.message : 'Detector test failed.');
-    }
+    const reserve = () => {
+      try {
+        return reserveWolfAgentDetectorTest({
+          progress: researchProgress,
+          state: stateData,
+          expectedRevision: command.expectedRevision,
+          cycle: currentTurn,
+        });
+      } catch (cause) {
+        throw new HttpsError('failed-precondition', cause instanceof Error ? cause.message : 'Detector test failed.');
+      }
+    };
+
+    const outcome = await runCommandReceipt<RecordValue>(tx, db, {
+      admission: {
+        action: 'runWolfAgentDetectorTest',
+        actor: { uid, player: actor, consoleHolderUid: detectorHolderUid(session), now: new Date() },
+        denialWording: DETECTOR_ADMISSION_WORDING,
+        authorize: () => requireDetectorScientist({
+          tx, session, actor, sessionId: command.sessionId, uid, expectedCycle: command.expectedCycle,
+        }),
+        preconditions: () => {
+          try {
+            requireEndeavourScienceDeviceBuilt(construction.exists ? construction.data() : undefined, 'wolf-agent-detector');
+          } catch (cause) {
+            throw new HttpsError('failed-precondition',
+              cause instanceof Error ? cause.message : 'Build the Wolf Agent Detector before testing.');
+          }
+          try {
+            if (!endeavourResearchTrack(researchProgress, 'wolf-agent-detector').complete) {
+              throw new Error('Complete the Wolf Agent Detector research before testing.');
+            }
+          } catch (cause) {
+            throw new HttpsError('failed-precondition',
+              cause instanceof Error ? cause.message : 'Detector research is unavailable.');
+          }
+          const phase = turnPhaseState(session.get('turnPhase'));
+          if (!phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted' || phase.timerPause ||
+              Date.now() >= Date.parse(phase.teamPhaseEndsAt)) {
+            throw new HttpsError('failed-precondition', 'Detector tests are available only during the current Team Phase.');
+          }
+          const visibleTo = secret.get('visibleToUids');
+          if (!playerRecordMeets(['active-player'], target, new Date()) || typeof targetName !== 'string' ||
+              !targetName.trim() || targetName.trim().length > 40 || !Array.isArray(visibleTo) ||
+              visibleTo.length !== 1 || visibleTo[0] !== command.targetUid || !record(payload) ||
+              payload.type !== 'loyalty' || typeof payload.kind !== 'string') {
+            throw new HttpsError('failed-precondition', 'That target has no current private loyalty record.');
+          }
+        },
+        revision: {
+          current: parseWolfAgentDetectorState(stateData)?.revision ?? -1,
+          // The reservation refuses a detector revision that moved on, after its own checks, as before.
+          stale: () => {
+            reserve();
+            throw new Error('A Wolf Agent Detector test reserved at a revision that moved on.');
+          },
+        },
+      },
+      fingerprint,
+      label: 'Wolf Agent Detector test',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is RecordValue => isSafeResult(value, command, uid),
+      step: (): CommandStepResult<RecordValue> => {
+        const reservation = reserve();
+        const loyalty = payload as RecordValue;
+        const actualWolf = loyalty.kind === 'wolf-agent' || loyalty.kind === 'wolf-cult';
+        accuracyRoll ??= randomInt(1, 6);
+        let reportedWolf: boolean;
+        try {
+          reportedWolf = detectorReportedWolf(actualWolf, accuracyRoll);
+        } catch (cause) {
+          throw new HttpsError('failed-precondition', cause instanceof Error ? cause.message : 'Detector test failed.');
+        }
+        const result = {
+          status: 'committed' as const,
+          type: 'wolf-agent-detector-test' as const,
+          sessionId: command.sessionId,
+          requestId: command.requestId,
+          cycle: currentTurn,
+          revision: reservation.state.revision,
+          investigatorUid: uid,
+          targetUid: command.targetUid,
+          targetDisplayName: (targetName as string).trim(),
+          reportedWolf,
+        };
+        return {
+          kind: 'commit',
+          reply: result,
+          writes: [
+            { kind: 'set', reference: stateRef, fields: { ...reservation.state } },
+            {
+              kind: 'set', reference: reportRef,
+              fields: { ...result, visibleToUids: [uid], updatedAt: FieldValue.serverTimestamp() },
+            },
+            {
+              kind: 'set', reference: auditRef, fields: {
+                type: 'wolf-agent-detector-audit', sessionId: command.sessionId,
+                requestId: command.requestId, cycle: currentTurn, revision: reservation.state.revision,
+                investigatorUid: uid, targetUid: command.targetUid, targetLoyaltyKind: loyalty.kind,
+                actualWolf, reportedWolf, accuracyRoll, accurate: accuracyRoll <= 4,
+                createdAt: FieldValue.serverTimestamp(),
+              },
+            },
+          ],
+        };
+      },
+    });
+    return outcome.reply;
   });
 });
