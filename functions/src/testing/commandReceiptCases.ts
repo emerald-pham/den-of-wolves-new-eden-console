@@ -254,6 +254,8 @@ type Advance = Readonly<{
   createMarker?: boolean;
   /** #482: records the action writes beside its receipt. */
   unboundRecords?: readonly string[];
+  /** #483: records the action writes beside its receipt, keyed by the revision it commits. */
+  revisionKeyedUnboundRecords?: readonly string[];
   /** #482: the action refuses a mismatched revision instead of storing a stale reply. */
   refuseStale?: boolean;
   /** #482: the action shapes a replayed reply. */
@@ -313,6 +315,8 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       attack: `sessions/${h.sessionId}/wolfAttackState/current`,
       marker: `sessions/${h.sessionId}/markers/m1`,
       event: `sessions/${h.sessionId}/events/${REQUEST}`,
+      // The event a counter advance from revision 0 would commit, keyed by revision 1.
+      revisionEvent: `sessions/${h.sessionId}/events/counter-1`,
     });
 
     function fingerprint(options: Advance): CommandFingerprint {
@@ -401,6 +405,8 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         }),
         ...(options.legacyAllowedPaths ? { legacyRequestIds: { allowedPaths: options.legacyAllowedPaths } } : {}),
         ...(options.unboundRecords ? { unboundRecords: options.unboundRecords } : {}),
+        ...(options.revisionKeyedUnboundRecords
+          ? { revisionKeyedUnboundRecords: options.revisionKeyedUnboundRecords } : {}),
         ...(options.replayed ? { replayed: options.replayed } : {}),
         ...(options.legacyReceipt ? {
           legacyReceipt: {
@@ -904,6 +910,38 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
       await expect(advance({ legacyAllowedPaths: [], unboundRecords: [paths().event] }))
         .resolves.toEqual({ outcome: 'replayed', reply: committed });
       expect(stepRuns).toBe(0);
+    });
+
+    it('a record keyed by the revision a current command would commit, found without its receipt, is an unbound legacy command', async () => {
+      await h.seed(paths().revisionEvent, { type: 'legacy-event' });
+
+      await expect(advance({ revisionKeyedUnboundRecords: [paths().revisionEvent] })).rejects.toMatchObject({
+        code: 'failed-precondition',
+        message: expect.stringMatching(/legacy unbound receipt\. Refresh or resume the authoritative result/),
+        details: { commandError: 'conflict' },
+      });
+      expect(stepRuns).toBe(0);
+      expect(await h.read(paths().receipt)).toBeUndefined();
+      expect(await h.read(paths().session)).toEqual({ counter: 0, revision: 0 });
+    });
+
+    it('a stale command whose revision-keyed record exists hears its stale reply, not the unbound refusal', async () => {
+      // The session moved to revision 1, committing the event keyed by it; a
+      // request still expecting revision 0 names that event.
+      await h.seed(paths().session, { counter: 1, revision: 1 });
+      await h.seed(paths().revisionEvent, { type: 'counter-advance' });
+
+      await expect(advance({ revisionKeyedUnboundRecords: [paths().revisionEvent] })).resolves.toEqual({
+        outcome: 'stale', reply: { ...committed, status: 'stale', counter: 1, revision: 1 },
+      });
+    });
+
+    it('a call-site precondition refuses before a revision-keyed record is found unbound', async () => {
+      await h.seed(paths().revisionEvent, { type: 'legacy-event' });
+      const closed = () => { throw new Error('The counter is closed.'); };
+
+      await expect(advance({ revisionKeyedUnboundRecords: [paths().revisionEvent], preconditions: closed }))
+        .rejects.toThrow('The counter is closed.');
     });
 
     it('an action that refuses a mismatched revision, instead of storing a stale reply, leaves no receipt', async () => {
