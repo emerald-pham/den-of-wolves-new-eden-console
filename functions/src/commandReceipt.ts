@@ -39,7 +39,8 @@ import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
  * (`actionAdmission.ts`). The actor module answers the actor paths from
  * snapshots the action read inside the same transaction; the existing
  * attack-state predicate stays the one definition of "an attack blocks this";
- * a revision mismatch stores the action's stale reply with no audit. Each
+ * a revision mismatch stores the action's stale reply with no audit (or, for an
+ * action that keeps it unstored, returns it with no write at all). Each
  * failed requirement is refused with one shared denial code and slug; an
  * action may keep the wording its players already see.
  *
@@ -102,6 +103,11 @@ export type CommandStepResult<R> =
   }>
   /** The session moved on: store the stale reply, write no audit. */
   | Readonly<{ kind: 'stale'; reply: R }>
+  /**
+   * The session moved on, and the action answers without storing its stale
+   * reply: write nothing, so a retry reads the current state again.
+   */
+  | Readonly<{ kind: 'stale-unstored'; reply: R }>
   /** Nothing to change: store the reply, write no audit. */
   | Readonly<{ kind: 'no-op'; reply: R }>;
 
@@ -141,6 +147,8 @@ export type CommandAdmission<R> = Readonly<{
      * so its stored receipts still replay.
      */
     expected?: number | null;
+    /** Return the stale reply without storing a receipt, as a `stale-unstored` step result does. */
+    unstored?: true;
   }>;
   /**
    * The action's own attack predicate, required when its row names a Wolf
@@ -359,9 +367,9 @@ function enforceDeclaredRevision<R>(
   if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0) {
     throw admissionDenied('missing-revision');
   }
-  return expected === admission.revision.current
-    ? undefined
-    : { kind: 'stale', reply: admission.revision.stale() };
+  if (expected === admission.revision.current) return undefined;
+  const reply = admission.revision.stale();
+  return { kind: admission.revision.unstored ? 'stale-unstored' : 'stale', reply };
 }
 
 function conflict(message: string) {
@@ -442,7 +450,8 @@ export async function runCommandWithoutReceipt<R>(
     if (result.audit !== undefined) throw new Error(`A ${label} command with no request id cannot carry an audit.`);
     applyWrites(tx, result.writes);
   }
-  return { outcome: result.kind === 'commit' ? 'committed' : result.kind, reply: result.reply };
+  const outcome = result.kind === 'commit' ? 'committed' : result.kind === 'stale-unstored' ? 'stale' : result.kind;
+  return { outcome, reply: result.reply };
 }
 
 /** Run one game action's receipt, replay and audit envelope inside its transaction. */
@@ -510,6 +519,7 @@ export async function runCommandReceipt<R>(
   input.admission.preconditions?.();
   enforceDeclaredHold(row, input.admission, attack, label);
   const result = enforceDeclaredRevision(row, input.admission, fingerprint.expectedRevision) ?? await input.step();
+  if (result.kind === 'stale-unstored') return { outcome: 'stale', reply: result.reply };
   if (result.kind === 'commit') {
     if ((input.audit === undefined) !== (result.audit === undefined)) {
       throw new Error(`A ${label} commit must carry a standardized audit exactly when the action declares one.`);
