@@ -149,6 +149,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'hosted maintenance reroll': ['rerollHostedShipMaintenance'],
   'Boa mission reclamation choice': ['chooseBoaMissionReclamationOpportunity'],
   'ship confetti': ['popShipConfetti'],
+  'scout taxi courier': ['sendScoutTaxiCourier'],
 };
 
 describe('command-receipt module adoption', () => {
