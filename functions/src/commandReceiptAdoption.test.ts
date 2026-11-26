@@ -132,6 +132,7 @@ const MOVED_TO_MODULE: Readonly<Record<string, readonly string[]>> = {
   'Union craft starting host': ['setUnionCraftStartingHost'],
   // #480's population alert dismissal and fleet group notes.
   'population alert dismissal': ['dismissPopulationAlert'],
+  'fleet group notes': ['sendFleetGroupMessage'],
 };
 
 /**
