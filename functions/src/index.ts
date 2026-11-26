@@ -17443,90 +17443,117 @@ export const shareKnownSystemDetails = onCall(async request => {
     requestId: data.requestId, actorUid: uid, instanceId: null,
     expectedRevision: data.expectedNavigationRevision,
     payload: { groupId: data.expectedGroupId, coordinate: data.coordinate, recipientShipIds: data.recipientShipIds } };
-  const receiptRef = commandReceiptRef(data.sessionId, data.requestId);
   const auditRef = db.doc(`sessions/${data.sessionId}/fleetGroupShareAudits/${data.requestId}`);
   return db.runTransaction(async tx => {
-    const [session, actor, storedNavigation, players, groupSnapshots, receipt, audit] = await Promise.all([
+    const [session, actor, storedNavigation, players, groupSnapshots, audit] = await Promise.all([
       tx.get(db.doc(`sessions/${data.sessionId}`)),
       tx.get(db.doc(`sessions/${data.sessionId}/players/${uid}`)),
       tx.get(navigationStateRef(data.sessionId)),
       tx.get(db.collection(`sessions/${data.sessionId}/players`)),
       tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`)),
-      tx.get(receiptRef), tx.get(auditRef),
+      tx.get(auditRef),
     ]);
-    if (!session.exists || !isActivePlayer(actor) || actor.get('role') !== 'player') {
-      throw new HttpsError('permission-denied', 'An active ship player is required to share scanned details.');
-    }
-    requirePlayerShipActionAuthority(actor);
-    requireActiveGameplayPhase(session);
+    const activePlayerRequired = 'An active ship player is required to share scanned details.';
+    if (!session.exists) throw new HttpsError('permission-denied', activePlayerRequired);
     const activeVesselIds = activeVesselIdsForSession(session);
     const groups = movementPursuitFleetGroups(activeVesselIds, groupSnapshots, players);
     const groupId = actor.get('fleetGroupId');
-    if (typeof groupId !== 'string' || groupId !== data.expectedGroupId) {
-      throw new HttpsError('permission-denied', 'The sending ship is no longer in that fleet group.');
-    }
     const group = groups.find(candidate => candidate.id === groupId && candidate.memberUids.includes(uid));
     const senderShipId = group?.memberShipIds?.[uid] ?? playerShipId(actor);
-    if (!group || !senderShipId || !group.vesselIds.includes(senderShipId)) {
-      throw new HttpsError('permission-denied', 'The current sending ship is outside this fleet group.');
+    const currentNavigationRevision = storedNavigation.get('revision');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'shareKnownSystemDetails',
+        actor: { uid, player: actor, now: new Date() },
+        // The phase gate and the sender's fleet group refused a retry too, so
+        // they stay before the receipt, in their original order.
+        authorize: () => {
+          requirePlayerReplacementSettled(actor);
+          requireActiveGameplayPhase(session);
+          if (typeof groupId !== 'string' || groupId !== data.expectedGroupId) {
+            throw new HttpsError('permission-denied', 'The sending ship is no longer in that fleet group.');
+          }
+          if (!group || !senderShipId || !group.vesselIds.includes(senderShipId)) {
+            throw new HttpsError('permission-denied', 'The current sending ship is outside this fleet group.');
+          }
+        },
+        denialWording: {
+          'missing-player': activePlayerRequired,
+          'kicked': activePlayerRequired,
+          'disconnected': activePlayerRequired,
+          'stale-presence': activePlayerRequired,
+          'not-player-role': activePlayerRequired,
+        },
+        preconditions: () => {
+          if (audit.exists) throw new HttpsError('failed-precondition', 'The share audit has no matching replay receipt.');
+        },
+        revision: {
+          current: storedNavigation.exists && Number.isSafeInteger(currentNavigationRevision)
+            ? currentNavigationRevision as number : -1,
+          stale: () => {
+            throw commandError('failed-precondition', 'Navigation changed; refresh scanned systems before sharing.', 'conflict');
+          },
+        },
+      },
+      fingerprint,
+      label: 'known-system share',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isFleetKnownSystemShareReply,
+      step: (): CommandStepResult<FleetKnownSystemShareReply> => {
+        if (typeof groupId !== 'string' || !group || !senderShipId) {
+          throw new Error('The sender fleet group is authorized before the step.');
+        }
+        let navigation: NavigationState;
+        try { navigation = navigationStateForSession(storedNavigation, session, activeVesselIds); }
+        catch { throw new HttpsError('failed-precondition', 'Current chart knowledge is unavailable.'); }
+        let plan;
+        try {
+          const sourceKnowledge = playerDiscoveryProjection(actor, navigation, currentNavigationRevision as number,
+            group.vesselIds, undefined, uid, senderShipId);
+          plan = planKnownSystemSharing({
+            groups, currentGroupId: groupId, senderShipId,
+            knownCoordinates: sourceKnowledge.knownCoordinates,
+            requestedCoordinate: data.coordinate, requestedRecipientShipIds: data.recipientShipIds,
+            scoutedCoordinatesByShip: navigation.scoutedCoordinatesByShip ?? {},
+          });
+        } catch (cause) {
+          throw commandError('permission-denied', cause instanceof Error ? cause.message : 'The selected system is not known to this ship.', 'conflict');
+        }
+        const scoutedCoordinatesByShip = Object.fromEntries(Object.entries({
+          ...(navigation.scoutedCoordinatesByShip ?? {}), ...plan.nextScoutedCoordinatesByShip,
+        }).filter(([, coordinates]) => coordinates.length > 0));
+        const nextNavigation: NavigationState = { ...navigation,
+          ...(Object.keys(scoutedCoordinatesByShip).length ? { scoutedCoordinatesByShip } : { scoutedCoordinatesByShip: undefined }),
+        };
+        const knowledgeChanged = !isDeepStrictEqual(
+          navigation.scoutedCoordinatesByShip ?? {}, scoutedCoordinatesByShip,
+        );
+        const committedNavigationRevision = knowledgeChanged ? (currentNavigationRevision as number) + 1 : currentNavigationRevision as number;
+        const result: FleetKnownSystemShareReply = { status: 'committed', requestId: data.requestId,
+          groupId, coordinate: data.coordinate, recipientShipIds: [...plan.recipientShipIds],
+          navigationRevision: committedNavigationRevision };
+        if (knowledgeChanged) {
+          tx.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(nextNavigation),
+            revision: committedNavigationRevision, updatedAt: FieldValue.serverTimestamp() });
+          publishDiscoveryProjections(tx, data.sessionId, players.docs, nextNavigation,
+            committedNavigationRevision, lockedNavigationChart(session), groups, true,
+            { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs });
+        }
+        tx.create(auditRef, { type: 'fleet-group-known-system-share', sessionId: data.sessionId,
+          requestId: data.requestId, actorUid: uid, senderShipId, groupId, coordinate: data.coordinate,
+          knownSystemFacts: discoverySystemsForCoordinates([data.coordinate]),
+          recipientShipIds: [...plan.recipientShipIds], createdAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    if (outcome !== 'replayed') return reply;
+    const prior = audit.data();
+    if (!audit.exists || !isRecord(prior) || prior.actorUid !== uid || prior.senderShipId !== senderShipId ||
+        prior.groupId !== groupId || prior.coordinate !== data.coordinate ||
+        !isDeepStrictEqual(prior.recipientShipIds, reply.recipientShipIds)) {
+      throw new HttpsError('failed-precondition', 'The prior share audit is incomplete or outside this actor.');
     }
-    const replay = replayBoundCommand(receipt, fingerprint, isFleetKnownSystemShareReply, 'known-system share');
-    if (replay) {
-      const prior = audit.data();
-      if (!audit.exists || !isRecord(prior) || prior.actorUid !== uid || prior.senderShipId !== senderShipId ||
-          prior.groupId !== groupId || prior.coordinate !== data.coordinate ||
-          !isDeepStrictEqual(prior.recipientShipIds, replay.recipientShipIds)) {
-        throw new HttpsError('failed-precondition', 'The prior share audit is incomplete or outside this actor.');
-      }
-      return replay;
-    }
-    if (audit.exists) throw new HttpsError('failed-precondition', 'The share audit has no matching replay receipt.');
-    const navigationRevision = storedNavigation.get('revision');
-    if (!storedNavigation.exists || navigationRevision !== data.expectedNavigationRevision) {
-      throw commandError('failed-precondition', 'Navigation changed; refresh scanned systems before sharing.', 'conflict');
-    }
-    let navigation: NavigationState;
-    try { navigation = navigationStateForSession(storedNavigation, session, activeVesselIds); }
-    catch { throw new HttpsError('failed-precondition', 'Current chart knowledge is unavailable.'); }
-    let plan;
-    try {
-      const sourceKnowledge = playerDiscoveryProjection(actor, navigation, navigationRevision as number,
-        group.vesselIds, undefined, uid, senderShipId);
-      plan = planKnownSystemSharing({
-        groups, currentGroupId: groupId, senderShipId,
-        knownCoordinates: sourceKnowledge.knownCoordinates,
-        requestedCoordinate: data.coordinate, requestedRecipientShipIds: data.recipientShipIds,
-        scoutedCoordinatesByShip: navigation.scoutedCoordinatesByShip ?? {},
-      });
-    } catch (cause) {
-      throw commandError('permission-denied', cause instanceof Error ? cause.message : 'The selected system is not known to this ship.', 'conflict');
-    }
-    const scoutedCoordinatesByShip = Object.fromEntries(Object.entries({
-      ...(navigation.scoutedCoordinatesByShip ?? {}), ...plan.nextScoutedCoordinatesByShip,
-    }).filter(([, coordinates]) => coordinates.length > 0));
-    const nextNavigation: NavigationState = { ...navigation,
-      ...(Object.keys(scoutedCoordinatesByShip).length ? { scoutedCoordinatesByShip } : { scoutedCoordinatesByShip: undefined }),
-    };
-    const knowledgeChanged = !isDeepStrictEqual(
-      navigation.scoutedCoordinatesByShip ?? {}, scoutedCoordinatesByShip,
-    );
-    const committedNavigationRevision = knowledgeChanged ? (navigationRevision as number) + 1 : navigationRevision as number;
-    const result: FleetKnownSystemShareReply = { status: 'committed', requestId: data.requestId,
-      groupId, coordinate: data.coordinate, recipientShipIds: [...plan.recipientShipIds],
-      navigationRevision: committedNavigationRevision };
-    if (knowledgeChanged) {
-      tx.set(navigationStateRef(data.sessionId), { ...navigationProjectionFields(nextNavigation),
-        revision: committedNavigationRevision, updatedAt: FieldValue.serverTimestamp() });
-      publishDiscoveryProjections(tx, data.sessionId, players.docs, nextNavigation,
-        committedNavigationRevision, lockedNavigationChart(session), groups, true,
-        { sessionSnapshot: session, navigationSnapshot: storedNavigation, fleetGroupSnapshots: groupSnapshots.docs });
-    }
-    tx.create(auditRef, { type: 'fleet-group-known-system-share', sessionId: data.sessionId,
-      requestId: data.requestId, actorUid: uid, senderShipId, groupId, coordinate: data.coordinate,
-      knownSystemFacts: discoverySystemsForCoordinates([data.coordinate]),
-      recipientShipIds: [...plan.recipientShipIds], createdAt: FieldValue.serverTimestamp() });
-    tx.create(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return reply;
   });
 });
 
