@@ -1,11 +1,12 @@
-// Rendered 200% text check for the shared console workspace frame (#450).
-// It loads the built app with a prepared, offline session (no authentication,
-// no Firebase traffic) and measures real layout boxes in Chromium.
+// Rendered 200% text check for the shared console workspace frame (#450) and
+// the readability of what it wraps (#546). It loads the built app with a
+// prepared, offline session (no authentication, no Firebase traffic) and
+// measures real layout boxes in Chromium.
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {mkdir} from 'node:fs/promises';
 import {resolve} from 'node:path';
-import test from 'node:test';
+import test, {after, before} from 'node:test';
 import {preview} from 'vite';
 import {chromium} from 'playwright';
 
@@ -13,6 +14,7 @@ const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-
 const STAMP = '2026-01-01T00:00:00.000Z';
 const UID = 'console-text-player';
 const PHONE = {width: 390, height: 844};
+const NARROW_PHONE = {width: 320, height: 844};
 
 function preparedSession(roleId, {shuttleControl} = {}) {
   return {
@@ -98,53 +100,277 @@ async function measureClipping(page) {
   }, WATCHED);
 }
 
-test('console pages keep headings, telemetry and controls inside the workspace frame at 390x844 with 200% text', async () => {
-  assert.ok(existsSync('dist/index.html'), 'Build the web app first (npm run test:console-text:browser builds it).');
-  await mkdir(EVIDENCE, {recursive: true});
-  const server = await preview({logLevel: 'silent', preview: {host: '127.0.0.1', port: 0, strictPort: false}});
-  const address = server.httpServer.address();
-  assert.ok(address && typeof address !== 'string');
-  const origin = `http://127.0.0.1:${address.port}`;
-  const browser = await chromium.launch({headless: true});
-  const failures = [];
-  try {
-    for (const target of PAGES) {
-      const context = await browser.newContext({viewport: PHONE, deviceScaleFactor: 1,
-        serviceWorkers: 'block', reducedMotion: 'reduce'});
-      try {
-        await context.addInitScript((state) => {
-          const now = Date.now();
-          localStorage.setItem('dow-new-eden-session-waiver',
-            JSON.stringify({acknowledgedAt: now, termsVersion: 'code-of-conduct-v1'}));
-          localStorage.setItem('dow-new-eden-motion-safety', JSON.stringify({choice: 'reduce', acknowledgedAt: now}));
-          Object.defineProperty(Navigator.prototype, 'onLine', {configurable: true, get: () => false});
-          localStorage.setItem('dow-new-eden-session', JSON.stringify({state, version: 1}));
-        }, target.state);
-        await context.route('**/*', (route) => new URL(route.request().url()).origin === origin
-          ? route.continue() : route.abort('internetdisconnected'));
-        const page = await context.newPage();
-        const pageErrors = [];
-        page.on('pageerror', (error) => pageErrors.push(error.message));
-        await page.goto(`${origin}/#${target.route}`);
-        await page.locator(target.ready).first().waitFor({state: 'visible', timeout: 15_000});
-        await page.evaluate(async () => {
-          document.documentElement.style.fontSize = '32px';
-          await document.fonts.ready;
-          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-        });
-        assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize), '32px',
-          'the enlarged case must use a 200% root font size');
-        await page.screenshot({path: `${EVIDENCE}/${target.name}-390x844-root32.png`, fullPage: true});
-        const problems = await measureClipping(page);
-        if (problems.length > 0) failures.push(`${target.name}:\n  ${problems.join('\n  ')}`);
-        assert.deepEqual(pageErrors, [], `${target.name} raised page errors`);
-      } finally {
-        await context.close();
+// Words a player reads as one label: jump stage labels, status readouts and table headers.
+const WHOLE_WORD_LABELS = ['.jump-drive__power-scale span', '.jump-drive__telemetry span', 'dt', 'th'].join(',');
+// Headings and buttons may break a word only where a hyphen is shown.
+const HEADINGS_AND_BUTTONS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', '.console-workspace__eyebrow', 'button'].join(',');
+
+// Each word split across lines inside the visible matches of `selector`, with the
+// character positions where a new line starts. A break straight after a written
+// hyphen (or soft hyphen) is a hyphenation point. Any other break counts as one
+// only when the engine still makes it with anywhere-breaking switched off, which
+// leaves hyphenation as its only way into a word.
+async function measureWordBreaks(page, selector) {
+  return page.evaluate((selector) => {
+    const visible = (element) => {
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 2 && box.height > 2;
+    };
+    const lineStarts = (node, start, length) => {
+      const starts = [];
+      let top = null;
+      for (let index = start; index < start + length; index += 1) {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        const rect = range.getClientRects()[0];
+        if (!rect || rect.width === 0) continue;
+        if (top !== null && Math.abs(rect.top - top) > 2) starts.push(index - start);
+        top = rect.top;
+      }
+      return starts;
+    };
+    const splits = [];
+    for (const element of document.querySelectorAll(selector)) {
+      if (!element.closest('.console-workspace') || !visible(element)) continue;
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        for (const match of node.data.matchAll(/\S+/g)) {
+          const breaks = lineStarts(node, match.index, match[0].length);
+          if (breaks.length === 0) continue;
+          const written = breaks.filter((at) => /[-‐­]/.test(match[0][at - 1]));
+          const rest = breaks.filter((at) => !written.includes(at));
+          let hyphenated = [];
+          if (rest.length > 0) {
+            const previous = [element.style.overflowWrap, element.style.wordBreak];
+            element.style.setProperty('overflow-wrap', 'normal', 'important');
+            element.style.setProperty('word-break', 'normal', 'important');
+            const kept = lineStarts(node, match.index, match[0].length);
+            [element.style.overflowWrap, element.style.wordBreak] = previous;
+            hyphenated = rest.filter((at) => kept.includes(at));
+          }
+          const label = element.textContent.trim().replace(/\s+/g, ' ').slice(0, 40);
+          splits.push({word: match[0], label, tag: element.tagName.toLowerCase(),
+            breaks, hyphenationPoints: [...written, ...hyphenated]});
+        }
       }
     }
+    return splits;
+  }, selector);
+}
+
+const shownSplit = ({tag, label, word, breaks}) =>
+  `${tag} "${label}": "${breaks.reduce((text, at, index) => `${text.slice(0, at + index * 3)} / ${text.slice(at + index * 3)}`, word)}"`;
+
+// Width a select needs to show an option as its current choice: the same control,
+// sized to that one option, measured by the engine outside the page layout.
+async function measureSelectChoices(page, {allOptions}) {
+  return page.evaluate((allOptions) => {
+    const results = [];
+    for (const select of document.querySelectorAll('.console-workspace select')) {
+      const box = select.getBoundingClientRect();
+      if (getComputedStyle(select).display === 'none' || box.width <= 2) continue;
+      const style = getComputedStyle(select);
+      const options = allOptions ? [...select.options] : [select.options[select.selectedIndex]].filter(Boolean);
+      for (const option of options) {
+        const probe = document.createElement('select');
+        probe.append(new Option(option.text));
+        for (const property of ['font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch',
+          'font-variant', 'line-height', 'letter-spacing', 'text-transform', 'box-sizing', 'appearance',
+          'padding-left', 'padding-right', 'border-left-width', 'border-right-width', 'border-left-style', 'border-right-style']) {
+          probe.style.setProperty(property, style.getPropertyValue(property));
+        }
+        Object.assign(probe.style, {position: 'absolute', left: '0', top: '0', width: 'auto', minWidth: '0', maxWidth: 'none'});
+        document.body.append(probe);
+        const needed = probe.getBoundingClientRect().width;
+        probe.remove();
+        const name = select.getAttribute('aria-label') ?? (select.labels?.[0]?.firstChild?.textContent.trim() || select.id);
+        results.push({select: name, choice: option.text, needed: Math.round(needed), shown: Math.round(box.width)});
+      }
+    }
+    return results;
+  }, allOptions);
+}
+
+const truncatedChoices = (choices) => choices.filter(({needed, shown}) => needed > shown + 0.5)
+  .map(({select, choice, needed, shown}) => `select "${select}" cuts "${choice}" (${needed}px needed, ${shown}px shown)`);
+
+const scoutTaxiFontSize = (page) => page.evaluate(() => {
+  const button = document.querySelector('.scout-taxi-courier .scout-request__submit');
+  return button ? Number.parseFloat(getComputedStyle(button).fontSize) : null;
+});
+
+// The coordinate digit bank and each stepper inside it stay within the jump drive's content box.
+async function measureDigitBank(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    for (const drive of document.querySelectorAll('.console-workspace .jump-drive')) {
+      const bank = drive.querySelector('.jump-drive__digit-bank');
+      if (!bank) continue;
+      const style = getComputedStyle(drive);
+      const outer = drive.getBoundingClientRect();
+      const left = outer.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+      const right = outer.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+      const span = (box) => `${Math.round(box.left)}-${Math.round(box.right)}`;
+      const content = `${Math.round(left)}-${Math.round(right)}`;
+      const bankBox = bank.getBoundingClientRect();
+      if (bankBox.left < left - 0.5 || bankBox.right > right + 0.5) {
+        problems.push(`digit bank spans ${span(bankBox)} outside the jump drive content ${content}`);
+      }
+      for (const digit of bank.querySelectorAll('.jump-drive__digit')) {
+        const cell = digit.getBoundingClientRect();
+        for (const control of digit.querySelectorAll('button')) {
+          const box = control.getBoundingClientRect();
+          if (box.left < cell.left - 0.5 || box.right > cell.right + 0.5 || box.right > right + 0.5) {
+            problems.push(`digit control "${control.getAttribute('aria-label') ?? control.textContent}" spans ${span(box)} outside its digit ${span(cell)} or the jump drive content ${content}`);
+          }
+        }
+      }
+    }
+    return problems;
+  });
+}
+
+let server;
+let origin;
+let browser;
+
+before(async () => {
+  assert.ok(existsSync('dist/index.html'), 'Build the web app first (npm run test:console-text:browser builds it).');
+  await mkdir(EVIDENCE, {recursive: true});
+  server = await preview({logLevel: 'silent', preview: {host: '127.0.0.1', port: 0, strictPort: false}});
+  const address = server.httpServer.address();
+  assert.ok(address && typeof address !== 'string');
+  origin = `http://127.0.0.1:${address.port}`;
+  browser = await chromium.launch({headless: true});
+});
+
+after(async () => {
+  await browser?.close();
+  if (server) await new Promise((done) => server.httpServer.close(done));
+});
+
+async function setRootFontSize(page, size) {
+  await page.evaluate(async (size) => {
+    document.documentElement.style.fontSize = size;
+    await document.fonts.ready;
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  }, size);
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize), size,
+    `the case must use a ${size} root font size`);
+}
+
+// Opens one prepared console page at a viewport, runs `check`, and fails on page errors.
+async function withConsolePage(target, viewport, check) {
+  const context = await browser.newContext({viewport, deviceScaleFactor: 1,
+    serviceWorkers: 'block', reducedMotion: 'reduce'});
+  try {
+    await context.addInitScript((state) => {
+      const now = Date.now();
+      localStorage.setItem('dow-new-eden-session-waiver',
+        JSON.stringify({acknowledgedAt: now, termsVersion: 'code-of-conduct-v1'}));
+      localStorage.setItem('dow-new-eden-motion-safety', JSON.stringify({choice: 'reduce', acknowledgedAt: now}));
+      Object.defineProperty(Navigator.prototype, 'onLine', {configurable: true, get: () => false});
+      localStorage.setItem('dow-new-eden-session', JSON.stringify({state, version: 1}));
+    }, target.state);
+    await context.route('**/*', (route) => new URL(route.request().url()).origin === origin
+      ? route.continue() : route.abort('internetdisconnected'));
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    await page.goto(`${origin}/#${target.route}`);
+    await page.locator(target.ready).first().waitFor({state: 'visible', timeout: 15_000});
+    await check(page);
+    assert.deepEqual(pageErrors, [], `${target.name} raised page errors`);
   } finally {
-    await browser.close();
-    await new Promise((done) => server.httpServer.close(done));
+    await context.close();
+  }
+}
+
+test('console pages keep headings, telemetry and controls inside the workspace frame at 390x844 with 200% text', async () => {
+  const failures = [];
+  for (const target of PAGES) {
+    await withConsolePage(target, PHONE, async (page) => {
+      await setRootFontSize(page, '32px');
+      await page.screenshot({path: `${EVIDENCE}/${target.name}-390x844-root32.png`, fullPage: true});
+      const problems = await measureClipping(page);
+      if (problems.length > 0) failures.push(`${target.name}:\n  ${problems.join('\n  ')}`);
+    });
   }
   assert.deepEqual(failures, [], `Clipped console content at 390x844, 32px root:\n${failures.join('\n')}`);
+});
+
+test('at 390x844 with 200% text, stage and status labels keep whole words', async () => {
+  const failures = [];
+  for (const target of PAGES) {
+    await withConsolePage(target, PHONE, async (page) => {
+      await setRootFontSize(page, '32px');
+      const split = (await measureWordBreaks(page, WHOLE_WORD_LABELS))
+        .filter(({breaks, hyphenationPoints}) => breaks.some((at) => !hyphenationPoints.includes(at)));
+      if (split.length > 0) failures.push(`${target.name}:\n  ${split.map(shownSplit).join('\n  ')}`);
+    });
+  }
+  assert.deepEqual(failures, [], `Labels split mid-word at 390x844, 32px root:\n${failures.join('\n')}`);
+});
+
+test('at 390x844 with 200% text, headings and buttons break words only at hyphenation points', async () => {
+  const failures = [];
+  for (const target of PAGES) {
+    await withConsolePage(target, PHONE, async (page) => {
+      await setRootFontSize(page, '32px');
+      const split = (await measureWordBreaks(page, HEADINGS_AND_BUTTONS))
+        .filter(({breaks, hyphenationPoints}) => breaks.some((at) => !hyphenationPoints.includes(at)));
+      if (split.length > 0) failures.push(`${target.name}:\n  ${split.map(shownSplit).join('\n  ')}`);
+    });
+  }
+  assert.deepEqual(failures, [], `Headings or buttons split without a hyphen at 390x844, 32px root:\n${failures.join('\n')}`);
+});
+
+test('at 390x844 with 200% text, each select shows its current choice in full', async () => {
+  const failures = [];
+  for (const target of PAGES) {
+    await withConsolePage(target, PHONE, async (page) => {
+      await setRootFontSize(page, '32px');
+      const cut = truncatedChoices(await measureSelectChoices(page, {allOptions: false}));
+      if (cut.length > 0) failures.push(`${target.name}:\n  ${cut.join('\n  ')}`);
+    });
+  }
+  assert.deepEqual(failures, [], `Select choices cut off at 390x844, 32px root:\n${failures.join('\n')}`);
+});
+
+test('at default text on 390 and 320 px phones, no select cuts off any of its choices', async () => {
+  const failures = [];
+  for (const viewport of [PHONE, NARROW_PHONE]) {
+    for (const target of PAGES) {
+      await withConsolePage(target, viewport, async (page) => {
+        await setRootFontSize(page, '16px');
+        const cut = truncatedChoices(await measureSelectChoices(page, {allOptions: true}));
+        if (cut.length > 0) failures.push(`${target.name} ${viewport.width}x${viewport.height}:\n  ${cut.join('\n  ')}`);
+      });
+    }
+  }
+  assert.deepEqual(failures, [], `Select choices cut off at default text:\n${failures.join('\n')}`);
+});
+
+test('the scout-taxi courier button text doubles with a 200% root font', async () => {
+  const hummingbird = PAGES.find(({name}) => name === 'hummingbird-shuttle');
+  await withConsolePage(hummingbird, PHONE, async (page) => {
+    await setRootFontSize(page, '16px');
+    const atDefault = await scoutTaxiFontSize(page);
+    assert.ok(atDefault, 'the held Hummingbird shows the scout-taxi courier button');
+    await setRootFontSize(page, '32px');
+    const enlarged = await scoutTaxiFontSize(page);
+    assert.ok(Math.abs(enlarged - atDefault * 2) < 0.1,
+      `scout-taxi courier button text is ${enlarged}px at a 32px root and ${atDefault}px at 16px; it must double`);
+  });
+});
+
+test('at 320x844 with default text, the coordinate digit bank fits inside the jump drive', async () => {
+  const shepherd = PAGES.find(({name}) => name === 'shepherd-scientist-ship');
+  await withConsolePage(shepherd, NARROW_PHONE, async (page) => {
+    await setRootFontSize(page, '16px');
+    await page.locator('.jump-drive').first().screenshot({path: `${EVIDENCE}/shepherd-jump-drive-320x844-root16.png`});
+    assert.deepEqual(await measureDigitBank(page), [], 'digit bank at 320x844, 16px root');
+  });
 });
