@@ -64,7 +64,7 @@ tracking transition could lose history or claim completion incorrectly. The
 affected-path checks keep the existing CI gates connected to the new tracker
 and its generated views.
 
-The added [deployment selector tests](../../scripts/deployment-targets.test.mjs)
+The added [deployment selector tests](../../src/deploymentSelection.test.ts)
 prevent the generated tracker snapshot and the two exact operator aliases from
 triggering an application deployment. Negative controls retain deployment for
 dependency, build, runtime and other script changes, and fail closed on unknown

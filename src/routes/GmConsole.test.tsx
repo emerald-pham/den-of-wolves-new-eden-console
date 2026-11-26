@@ -1635,7 +1635,7 @@ it('exposes the real Additional Labour consoles in the Vulcan reactor controls',
   await user.click(within(card).getByLabelText('Additional Labour 1'));
   await user.click(within(card).getByRole('button', { name: 'Charge selected consoles' }));
   await waitFor(() => expect(runSmallShipMaintenance).toHaveBeenCalledWith(
-    'vulcan', 'reactor', 4, { consoles: ['additional-labour-1'] },
+    'vulcan', 'reactor', 4, { consoles: ['additional-labour-1'] }, undefined, commandTransport,
   ));
 });
 
@@ -1675,13 +1675,13 @@ it('charges named base Capybara consoles before exposing their production action
   await user.click(within(card).getByRole('checkbox', { name: 'Hydroponics' }));
   await user.click(within(card).getByRole('button', { name: 'Charge selected consoles' }));
   await waitFor(() => expect(runSmallShipMaintenance).toHaveBeenCalledWith(
-    'capybara-small', 'reactor', 4, { consoles: ['water-reclimator', 'hydroponics'] },
+    'capybara-small', 'reactor', 4, { consoles: ['water-reclimator', 'hydroponics'] }, undefined, commandTransport,
   ));
   await waitFor(() => expect(within(card).getByRole('button', { name: /Run Water Reclimator/ })).toBeEnabled());
 
   await user.click(within(card).getByRole('button', { name: /Run Water Reclimator/ }));
   await waitFor(() => expect(runSmallShipMaintenance).toHaveBeenLastCalledWith(
-    'capybara-small', 'production', 5, { productionConsoleId: 'water-reclimator' },
+    'capybara-small', 'production', 5, { productionConsoleId: 'water-reclimator' }, undefined, commandTransport,
   ));
 });
 
@@ -1721,7 +1721,7 @@ it('charges and runs the base Capybara Fuel Processor with an explicit ore amoun
   await user.click(within(card).getByRole('checkbox', { name: 'Water Reclimator' }));
   await user.click(within(card).getByRole('button', { name: 'Charge selected consoles' }));
   await waitFor(() => expect(runSmallShipMaintenance).toHaveBeenCalledWith(
-    'capybara-small', 'reactor', 4, { consoles: ['fuel-processor', 'water-reclimator'] },
+    'capybara-small', 'reactor', 4, { consoles: ['fuel-processor', 'water-reclimator'] }, undefined, commandTransport,
   ));
   await waitFor(() => expect(within(card).getByRole('button', { name: /Run Fuel Processor/ })).toBeEnabled());
 
@@ -1729,7 +1729,7 @@ it('charges and runs the base Capybara Fuel Processor with an explicit ore amoun
   await user.click(within(card).getByRole('button', { name: /Run Fuel Processor/ }));
   await waitFor(() => expect(runSmallShipMaintenance).toHaveBeenLastCalledWith(
     'capybara-small', 'production', 5,
-    { productionConsoleId: 'fuel-processor', productionOreAmount: 4 },
+    { productionConsoleId: 'fuel-processor', productionOreAmount: 4 }, undefined, commandTransport,
   ));
 });
 

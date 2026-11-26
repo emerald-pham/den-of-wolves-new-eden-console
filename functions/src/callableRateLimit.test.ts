@@ -3,10 +3,11 @@ import {
   CALLABLE_RATE_LIMIT_POLICIES,
   callableRateLimitDocumentId,
   evaluateCallableRateLimit,
+  type CallableRateLimitIdentity,
 } from './callableRateLimit';
 
 describe('expensive callable rate limits', () => {
-  const identity = { callableName: 'resumeSession', sessionId: 'session-a', uid: 'uid-a' };
+  const identity: CallableRateLimitIdentity = { callableName: 'resumeSession', sessionId: 'session-a', uid: 'uid-a' };
   const policy = { windowMs: 60_000, maxRequests: 2 };
 
   it('allows a small same-session retry burst and denies requests after the configured limit', () => {

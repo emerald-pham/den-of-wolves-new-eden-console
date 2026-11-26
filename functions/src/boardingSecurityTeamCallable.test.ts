@@ -64,7 +64,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   };
   const db = {
     doc: vi.fn((path: string) => path),
-    runTransaction: vi.fn(async <T>(work: (tx: unknown) => Promise<T>) => work(transaction)),
+    runTransaction: async <T>(work: (tx: unknown) => Promise<T>) => work(transaction),
   };
   const facilitator = vi.fn(async () => ({ session }));
   const callable = createBoardingSecurityTeamCallable({

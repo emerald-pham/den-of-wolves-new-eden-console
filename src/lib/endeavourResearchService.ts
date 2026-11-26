@@ -1,4 +1,5 @@
 import type { ActionSpec, CommandRequest, ReadSpec } from './commandClient';
+import { ClientGuardError } from './clientGuardError';
 import {
   captureSessionAuthority,
   hasFreshSessionAuthority,
@@ -238,7 +239,7 @@ function currentScientistAuthority() {
       !session.activeRoleIds?.includes('shepherd-scientist') ||
       control?.shuttleId !== 'endeavour' || control.ownerRoleId !== 'shepherd-scientist' ||
       control.holderUid !== me.uid || !Number.isSafeInteger(control.revision) || control.revision < 0) {
-    throw new Error('Reconnect as the current Shepherd Scientist holding Endeavour.');
+    throw new ClientGuardError('Reconnect as the current Shepherd Scientist holding Endeavour.');
   }
   return { session, me, control };
 }
@@ -286,7 +287,7 @@ export function createEndeavourResearchAttempt(input: Readonly<{
       input.workspace.researchRevision >= Number.MAX_SAFE_INTEGER ||
       !input.workspace.tracks.some((track) => track.trackId === input.trackId && !track.complete) ||
       (input.funding !== 'standard' && input.funding !== 'shepherd-ore')) {
-    throw new Error('Endeavour research changed. Refresh before choosing.');
+    throw new ClientGuardError('Endeavour research changed. Refresh before choosing.');
   }
   return Object.freeze({
     sessionId: session.id,
@@ -312,9 +313,9 @@ export function createEndeavourScienceDeviceAttempt(input: Readonly<{
       (input.deviceId === 'ecm-device' && devices.ecmUsed) || !isCounter(devices.revision) ||
       devices.revision > 1 || cost === null || cost === undefined || devices.shepherdMaterials < cost) {
     if (devices && cost !== null && cost !== undefined && devices.shepherdMaterials < cost) {
-      throw new Error('Shepherd does not have enough materials for this science device.');
+      throw new ClientGuardError('Shepherd does not have enough materials for this science device.');
     }
-    throw new Error('Endeavour science device state changed or this purchase is unavailable. Refresh before building.');
+    throw new ClientGuardError('Endeavour science device state changed or this purchase is unavailable. Refresh before building.');
   }
   return Object.freeze({
     sessionId: session.id,
@@ -336,7 +337,7 @@ function assertWellFormedScienceDeviceAttempt(
       !isCounter(attempt.expectedDeviceRevision) || attempt.expectedDeviceRevision > 1 ||
       !isCounter(attempt.expectedCycle) || attempt.expectedCycle < 1 ||
       (attempt.deviceId !== 'ecm-device' && attempt.deviceId !== 'wolf-agent-detector')) {
-    throw new Error('Endeavour science device state changed. Refresh before building.');
+    throw new ClientGuardError('Endeavour science device state changed. Refresh before building.');
   }
 }
 
@@ -399,7 +400,7 @@ export function endeavourScienceDeviceAction(
   assertWellFormedScienceDeviceAttempt(attempt, session.id);
   if (attempt.expectedCycle !== session.currentTurn ||
       attempt.expectedControlRevision !== session.shuttleControl?.endeavour?.revision) {
-    throw new Error('Endeavour science device authority changed. Refresh before building.');
+    throw new ClientGuardError('Endeavour science device authority changed. Refresh before building.');
   }
   return scienceDeviceSpec(attempt, me.uid, false);
 }
@@ -504,7 +505,7 @@ function assertWellFormedAttempt(attempt: EndeavourResearchAttempt, sessionId: s
       !isCounter(attempt.expectedControlRevision) || !isCounter(attempt.expectedCycle) ||
       typeof attempt.trackId !== 'string' || !/^[a-z][a-z0-9-]{0,127}$/.test(attempt.trackId) ||
       (attempt.funding !== 'standard' && attempt.funding !== 'shepherd-ore')) {
-    throw new Error('Endeavour research changed. Refresh before choosing.');
+    throw new ClientGuardError('Endeavour research changed. Refresh before choosing.');
   }
 }
 
@@ -545,7 +546,7 @@ export function endeavourResearchAction(
   assertWellFormedAttempt(attempt, session.id);
   if (attempt.expectedCycle !== session.currentTurn ||
       attempt.expectedControlRevision !== session.shuttleControl?.endeavour?.revision) {
-    throw new Error('Endeavour research changed. Refresh before choosing.');
+    throw new ClientGuardError('Endeavour research changed. Refresh before choosing.');
   }
   return researchSpec(attempt, me.uid, false);
 }

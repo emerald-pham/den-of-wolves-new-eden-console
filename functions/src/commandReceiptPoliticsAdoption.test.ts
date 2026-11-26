@@ -1,0 +1,48 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { ACTION_ADMISSION } from './actionAdmission';
+
+/**
+ * #480: the fleet politics actions write their receipts only through the
+ * command-receipt module, under their declared admission rows. The shared
+ * adoption test then holds each of them to having no inline actor, hold or
+ * revision check.
+ */
+const POLITICS_FAMILIES: Readonly<Record<string, readonly string[]>> = {
+  amnesty: ['createWolfAmnestyOffer', 'respondToWolfAmnesty', 'recordWolfAmnestyConsequence'],
+  arrest: ['calculateArrestPosse', 'resolveArrestPosse', 'resolveArrestCaseDisposition'],
+  press: [
+    'publishPressDispatch', 'dismissPressDispatch', 'setPressEnabled', 'relayPdfColonelNews',
+    'publishAdmiralDirectiveCommand',
+  ],
+  election: ['configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection'],
+  'VIP Host visit': ['attestVipHostVisit'],
+  'Wolf Commander address': ['publishWolfCommanderAddress'],
+};
+
+/** Each exported callable in the main callables file, with its source block. */
+function callableBlocks(): ReadonlyMap<string, string> {
+  const source = readFileSync(join(__dirname, 'index.ts'), 'utf8');
+  return new Map(source.split(/\n(?=export const )/)
+    .map((block) => [/^export const (\w+)/.exec(block)?.[1] ?? '?', block] as const));
+}
+
+describe('fleet politics actions on the command-receipt module', () => {
+  const blocks = callableBlocks();
+
+  it.each(Object.entries(POLITICS_FAMILIES))('the %s family is declared and runs through the module', (_family, names) => {
+    const off = names.filter((name) => !(name in ACTION_ADMISSION) ||
+      !/\brunCommandReceipt\(/.test(blocks.get(name) ?? '') ||
+      /\bcommandReceiptRef\(|\breplayBoundCommand\(/.test(blocks.get(name) ?? ''));
+    expect(off).toEqual([]);
+  });
+
+  it('records in its row any authorization a politics action runs beyond its actor paths', () => {
+    // The module then refuses to run such an action without its authorize.
+    const unrecorded = Object.values(POLITICS_FAMILIES).flat().filter((name) =>
+      /\bauthorize:/.test(blocks.get(name) ?? '') &&
+      !('handlerAuthorization' in (ACTION_ADMISSION[name as keyof typeof ACTION_ADMISSION] ?? {})));
+    expect(unrecorded).toEqual([]);
+  });
+});
