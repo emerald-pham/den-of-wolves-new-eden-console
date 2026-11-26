@@ -407,6 +407,16 @@ it('offers the Chepu boarding relocation only to the Colonel holder and commits 
   expect([...testState.documents.values()]).toEqual(afterCommit);
 });
 
+it('refuses a Chepu relocation sent with an out-of-date control revision and changes nothing', async () => {
+  await colonelChepuRelocationFixture();
+  const before = structuredClone([...testState.documents.values()]);
+  await expect(special('colonel-1', { kind: 'relocation', craftId: 'chepu', targetShipId: 'dione',
+    expectedControlRevision: 1 }, 'colonel-chepu-stale-control')).rejects.toMatchObject({
+    code: 'failed-precondition', message: 'The current shuttle holder, host, or revision changed.',
+  });
+  expect([...testState.documents.values()]).toEqual(before);
+});
+
 it('shows only the committing Colonel the committed Chepu relocation and its host for the current attack', async () => {
   await colonelChepuRelocationFixture();
   const committed = await special('colonel-1', { kind: 'relocation', craftId: 'chepu', targetShipId: 'dione',

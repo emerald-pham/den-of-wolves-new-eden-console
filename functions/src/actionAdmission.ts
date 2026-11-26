@@ -220,6 +220,17 @@ export const ACTION_ADMISSION = {
       'decision path (a missing value fails that comparison); phase timer override must be ' +
       'confirmed.',
   },
+  advanceWolfAttackLifecycle: {
+    actor: [],
+    trigger: 'document-write',
+    wolfAttack: { exception: 'It is the attack\'s own continuation: it runs only while an attack is declared ' +
+      'with airspace locked, and does nothing otherwise.' },
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Runs on each write of the session\'s Wolf attack state; re-reads the session and attack in its ' +
+      'transaction and advances a step only while the attack\'s turn and revision match the live session in its ' +
+      'restricted airspace phase with no timer pause, otherwise it changes nothing.',
+  },
   advanceWolfAttackToLongRange: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: { exception: 'Requires a declared attack in its targeting step (reasoned recovery ' +
@@ -402,6 +413,16 @@ export const ACTION_ADMISSION = {
     revisionFields: ['expectedRevision'],
     callSite: 'Any named target must be an active player-role record.',
   },
+  automaticallyResolveScoutRequest: {
+    actor: [],
+    trigger: 'document-write',
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Runs once when a scout request is created; resolves it only while the session is active, the ' +
+      'request\'s committed player receipt matches it exactly and its resolution plan still matches the current ' +
+      'cycle, cadence and fleet groups, otherwise it refuses and retries.',
+  },
   beginOpenAirspacePhase: {
     actor: [['active-player']],
     wolfAttack: 'holds',
@@ -476,6 +497,9 @@ export const ACTION_ADMISSION = {
     openQuestion: 'publicForm and dossier accept unauthenticated callers, which the actor ' +
       'vocabulary cannot express; casting-core payload revisions inside the bundled library were ' +
       'not traced.',
+    ownReceipt: 'It runs the bundled casting library against its casting workspace, not a game session: the ' +
+      'library keeps its own receipts inside the workspace state, and a deactivation keeps its receipt in that ' +
+      'workspace\'s deactivationReceipts. No session command receipt exists to move onto the module (#483).',
   },
   castPresidentialBallot: {
     actor: [['active-player', 'player-role']],
@@ -602,7 +626,7 @@ export const ACTION_ADMISSION = {
     wolfAttack: { exception: 'Requires the declared attack at its boarding step with restricted, ' +
       'unpaused airspace.' },
     revision: 'required',
-    revisionFields: ['expectedRevision'],
+    revisionFields: ['expectedRevision', 'expectedControlRevision'],
     callSite: 'By choice kind: commander needs the Wolf Commander replacement; relocation and ' +
       'Pallas reroll need current Pallas/Chepu custody (holder and control revision); AEGIS reroll ' +
       'needs the EO console aboard AEGIS with no replacement role; militia needs the Rosal Militia ' +
@@ -913,7 +937,7 @@ export const ACTION_ADMISSION = {
       'it or the Dione VIP Host replacement (maintenanceConsoleHolderUid); VIP Lounge charged at ' +
       'maintenance step 5; Maintenance action phase. A replay is answered before any card is ' +
       'selected; a stale revision selects nothing and the command transaction stores its reply.',
-    handlerAuthorization: 'Before the receipt, requireMaintenanceAuthority\'s actor-admitted variant: ' +
+    handlerAuthorization: 'Before the receipt, requireMaintenanceRoleAuthority\'s actor-admitted variant: ' +
       'a pending replacement, the configured role and replacement rules aboard the ship, the console ' +
       'named by consoleRoleId, a usable ship, and a GM\'s scoped Dione write grant.',
   },
@@ -1731,7 +1755,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedRecyclingRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedRecyclingRevision', 'expectedCycle'],
     callSite: 'Assigned Capybara Recycler holding Boa control, fleet group membership, Capybara ' +
       'enabled, live Coordination window; expectedCycle also compared.',
     handlerAuthorization: HANDLER_AUTHORIZATION.REPLACEMENT_SETTLED,
@@ -1823,7 +1847,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Current Blacksmith control holder (no named role checked), fleet group containing ' +
       'the docked host, live Coordination window (airspace lifted, no timer pause, before ' +
       'deadline); expectedCycle and expectedHostShipId also compared.',
@@ -1834,7 +1858,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Refinery 124 Engineer both assigned and on console, holding Chacau control, fleet ' +
       'group containing the docked host, live Coordination window; expectedCycle also compared.',
   },
@@ -1853,7 +1877,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'player-role', 'console-holder']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedRepairRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedRepairRevision', 'expectedCycle'],
     callSite: 'Active Dione Engineer console (activeConsoleRoleId plus bound assignment) holding ' +
       'Philia control, fleet group containing the docked host, live Coordination window; ' +
       'expectedCycle and expectedHostShipId also compared.',
@@ -1962,7 +1986,7 @@ export const ACTION_ADMISSION = {
       'card; unrest-check reroll window at step 4; Maintenance action phase. A replay is answered ' +
       'before any die is rolled; a stale revision rolls nothing and the command transaction stores ' +
       'its reply.',
-    handlerAuthorization: 'Before the receipt, requireMaintenanceAuthority\'s actor-admitted variant ' +
+    handlerAuthorization: 'Before the receipt, requireMaintenanceRoleAuthority\'s actor-admitted variant ' +
       'with mutiny allowed: a pending replacement, the configured role and replacement rules aboard ' +
       'the ship, the console named by consoleRoleId, and a GM\'s scoped ship write grant.',
   },
@@ -2558,9 +2582,9 @@ export const ACTION_ADMISSION = {
     callSite: 'Team Phase only; pending replacement refused (no role resolves); the caller\'s ' +
       'current role must belong to an affected active ship team.',
     openQuestion: 'No escape-state check on this player path.',
-    handlerAuthorization: 'Before the receipt: Team Phase, the Civil Unrest crisis at the expected ' +
-      'crisis revision, and the caller\'s current role on an affected active ship team, so a retry is ' +
-      'refused once any of them has changed.',
+    handlerAuthorization: 'Before the receipt: Team Phase, the Civil Unrest crisis, and the caller\'s ' +
+      'current role on an affected active ship team, so a retry is refused once any of them has changed; ' +
+      'the crisis revision is a declared field the module compares before the receipt too.',
   },
   submitWolfHomingBeacon: {
     actor: [['active-player', 'player-role']],
@@ -2655,7 +2679,7 @@ export const ACTION_ADMISSION = {
     handlerAuthorization: 'Before the receipt, for a facilitator only: Dione is active in the ' +
       'session and the presented GM instance holds a scoped Dione write grant.',
     openQuestion: 'The player path does not refuse escaping players or a pending replacement, ' +
-      'while drawVipCard and rerollVipUnrest (requireMaintenanceAuthority) refuse both; the GM path ' +
+      'while drawVipCard and rerollVipUnrest (requireMaintenanceRoleAuthority) refuse both; the GM path ' +
       'likely cannot succeed because the card owner must be the caller.',
   },
   transitionCrisis: {
@@ -2705,7 +2729,7 @@ export const ACTION_ADMISSION = {
     actor: [['active-player', 'player-role', 'not-escaping']],
     wolfAttack: 'allowed',
     revision: 'required',
-    revisionFields: ['expectedControlRevision', 'expectedUpgradeRevision'],
+    revisionFields: ['expectedControlRevision', 'expectedUpgradeRevision', 'expectedCycle'],
     callSite: 'Shepherd Scientist bound assignment with no replacement role, holding Endeavour ' +
       'control, Endeavour docked in the holder\'s fleet group and targets on ships in that group, ' +
       'live Coordination window.',

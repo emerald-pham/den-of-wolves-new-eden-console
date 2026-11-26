@@ -4,6 +4,7 @@ import {
   runCommandReceipt,
   type CommandReceiptTransaction,
   type CommandStepResult,
+  type CommandWrite,
 } from './commandReceipt';
 import { missionCardForCode } from './missionCards';
 import { laterCycleMissionOpportunityIds, missionOpportunityDocumentPath, missionStartDocumentPaths,
@@ -492,8 +493,12 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
             if (!Number.isSafeInteger(choiceRevision) || choiceRevision >= Number.MAX_SAFE_INTEGER) {
               fail('failed-precondition', 'The Boa selection revision is exhausted.');
             }
-            // The choice store writes its own documents in this transaction.
-            boaChoices.createChoice(rawTransaction as BoaChoiceTransaction, {
+            // The choice store's documents are written by the module, with the receipt.
+            const writes: CommandWrite[] = [];
+            boaChoices.createChoice({
+              set: (reference, fields) => writes.push({ kind: 'set', reference, fields }),
+              update: (reference, fields) => writes.push({ kind: 'update', reference, fields }),
+            }, {
               sessionId: command.sessionId, opportunity, actorUid, taskOpportunityId: task.id,
               controlRevision: current.controlRevision, revision: choiceRevision, requestId: command.requestId,
               timestamp: dependencies.serverTimestamp(),
@@ -504,7 +509,7 @@ export function createChooseBoaMissionReclamationOpportunityCallable(
                 status: 'committed', sessionId: command.sessionId, requestId: command.requestId,
                 missionOpportunityId: opportunity.id, taskOpportunityId: task.id, choiceRevision,
               },
-              writes: [],
+              writes,
             };
           },
         },

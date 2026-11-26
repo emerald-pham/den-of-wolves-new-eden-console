@@ -3,7 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { decideActionAuthorization } from './actionMetadata';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import { REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import {
   ENDEAVOUR_RESEARCH_TRACKS,
   endeavourResearchTrack,
@@ -482,7 +482,7 @@ export const advanceEndeavourResearchTrack = onCall<{
         label: 'Endeavour research',
         createdAt: FieldValue.serverTimestamp(),
         isReply: (value): value is EndeavourResearchWriterReply => isWriterReply(value, fingerprint),
-        legacyRequestIds: { allowedPaths: [] },
+        legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         replayed: (reply) => ({ ...reply as EndeavourResearchWriterReply, status: 'replayed' }),
         step: (): CommandStepResult<EndeavourResearchWriterReply | EndeavourResearchStaleReply> => {
           const { before } = researchChoice();

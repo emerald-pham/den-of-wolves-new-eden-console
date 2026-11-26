@@ -333,15 +333,17 @@ export function createCompleteShuttleArrivalCallable() {
           },
           createdAt: FieldValue.serverTimestamp(),
         });
-        tx.update(sessionRef, {
-          shuttleDockings: arrival.dockings,
-          shuttleVisitLog: arrival.visitLog,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-        tx.delete(transitRef);
-        tx.delete(transitChainRef);
-        tx.create(proposedEventRef, event);
-        return { kind: 'commit', reply: arrived, writes: [] };
+        return { kind: 'commit', reply: arrived, writes: [
+          { kind: 'update', reference: sessionRef, fields: {
+            shuttleDockings: arrival.dockings,
+            shuttleVisitLog: arrival.visitLog,
+            updatedAt: FieldValue.serverTimestamp(),
+          } },
+          { kind: 'delete', reference: transitRef },
+          { kind: 'delete', reference: transitChainRef },
+          // The arrival event keeps its create semantics.
+          { kind: 'create', reference: proposedEventRef, fields: event },
+        ] };
       },
     });
     return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;

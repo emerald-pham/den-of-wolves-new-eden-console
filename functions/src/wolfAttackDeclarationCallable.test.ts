@@ -96,6 +96,7 @@ import { recommendedRoleIds } from './roleConfiguration';
 import { roleOwnedCraftForRoles } from './craftOwnership';
 import { retainShuttlesFromDestroyedHost } from './retainedShuttles';
 import { resolvedWolfAttackForCarryover, wolfWingCarryoverForPreparation } from './wolfAttackCarryover';
+import { REQUEST_RECOVERY_GUIDANCE } from './commandErrors';
 
 const firstTurnCards = [
   ...Array<string>(10).fill('wolf-fighter-wing'),
@@ -441,6 +442,19 @@ it('atomically locks airspace, snapshots parked craft, records a hidden stage re
     'sessions/s1/events/wolf-attack-wolf-declare-1',
   ]);
 });
+
+it.each(['events/wolf-attack-wolf-declare-1', 'wolfAttackState/current/audit/wolf-declare-1'])(
+  'refuses a declaration whose %s record exists without its receipt, changing nothing',
+  async (record) => {
+    put(`sessions/s1/${record}`, { type: 'wolf-attack-declared' });
+    const before = structuredClone([...mock.documents.entries()]);
+    await expect(declareWolfAttack.run(request())).rejects.toMatchObject({
+      code: 'failed-precondition',
+      message: `This Wolf attack declaration request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`,
+    });
+    expect([...mock.documents.entries()]).toEqual(before);
+  },
+);
 
 it('consumes only the finalized prior attack survivors once and preserves its immutable attack audit', async () => {
   const prior = resolvedPriorAttack();

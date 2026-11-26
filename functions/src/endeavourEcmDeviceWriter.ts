@@ -3,7 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import { boundCoreConsoleRole } from './consoleRolePolicy';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import { REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import {
   endeavourControlRevision,
   endeavourScientistAdmissionWording,
@@ -420,10 +420,9 @@ export const activateEndeavourEcmDevice = onCall<{
         label: 'ECM Device',
         createdAt: FieldValue.serverTimestamp(),
         isReply: (value): value is EndeavourEcmDeviceReply => isDeviceReply(value, fingerprint),
-        legacyRequestIds: { allowedPaths: [] },
+        legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         receiptWrite: 'create',
         receiptFields: {
-          record: () => ({}),
           replay: async (_stored, result) => {
             const event = await tx.get(db.doc(groupEventPath(command.sessionId, result.ownerGroupId, command.requestId)));
             if (!event.exists || !matchesDeviceEvent(event.data(), result)) {
@@ -501,20 +500,24 @@ export const activateEndeavourEcmDevice = onCall<{
             pursuitBefore: result.state.pursuitBefore,
             pursuitAfter: result.state.pursuitAfter,
           };
-          // The group event keeps its create semantics, as before; the module writes the rest.
-          tx.create(db.doc(groupEventPath(command.sessionId, result.state.ownerGroupId, command.requestId)), {
-            type: 'endeavour-ecm-device-used',
-            sessionId: command.sessionId,
-            groupId: result.state.ownerGroupId,
-            deviceRevision: 1,
-            pursuitBefore: result.state.pursuitBefore,
-            pursuitAfter: result.state.pursuitAfter,
-            createdAt: FieldValue.serverTimestamp(),
-          });
           return {
             kind: 'commit',
             reply,
             writes: [
+              // The group event keeps its create semantics, as before.
+              {
+                kind: 'create',
+                reference: db.doc(groupEventPath(command.sessionId, result.state.ownerGroupId, command.requestId)),
+                fields: {
+                  type: 'endeavour-ecm-device-used',
+                  sessionId: command.sessionId,
+                  groupId: result.state.ownerGroupId,
+                  deviceRevision: 1,
+                  pursuitBefore: result.state.pursuitBefore,
+                  pursuitAfter: result.state.pursuitAfter,
+                  createdAt: FieldValue.serverTimestamp(),
+                },
+              },
               { kind: 'set', reference: deviceRef, fields: { ...result.state } },
               {
                 kind: 'set', reference: navigationRef, merge: true, fields: {

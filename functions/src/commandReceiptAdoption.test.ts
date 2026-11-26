@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ACTION_ADMISSION } from './actionAdmission';
@@ -27,26 +27,11 @@ const INLINE_ADMISSION_CHECK: ReadonlyArray<readonly [string, RegExp]> = [
 
 /**
  * #483: actions on the module that still compare a further revision field
- * inline, each an open gap until it declares the field to the module:
- * - the audited repairs, Boa recycling, Endeavour upgrades and the hosted
- *   recharge compare every field inside the assessment that also builds their
- *   unstored stale reply;
- * - rerollHostedShipMaintenance compares in its preflight transaction, before
- *   it draws entropy;
- * - advanceTurn compares the pursuit emergency window's navigation revision on
- *   one of its paths;
- * - resolveShipMutiny compares the eligibility of a Captain the step chooses;
- * - submitCivilUnrestGrievance compares its crisis revision before the receipt,
- *   so a retry is refused too, which no declared revision does;
- * - commitWolfBoardingSpecialChoice compares a relocated shuttle's control
- *   revision for one choice kind only.
- * The list may only shrink: a listed action that no longer compares inline
+ * inline, each an open gap until it declares the field to the module. None is
+ * left. The list may only shrink: a listed action that no longer compares inline
  * must leave it.
  */
 const REVISIONS_STILL_INLINE: readonly string[] = [
-  'advanceTurn', 'commitWolfBoardingSpecialChoice', 'rechargeHostConsoleFromShuttle', 'recycleWithBoa',
-  'repairConsolesFromBlacksmith', 'repairConsolesFromChacau', 'repairConsolesFromPhilia', 'rerollHostedShipMaintenance',
-  'resolveShipMutiny', 'submitCivilUnrestGrievance', 'upgradeEndeavourFieldTargets',
 ];
 
 function pendingRevision(name: string): readonly string[] {
@@ -159,6 +144,8 @@ const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
   acceptSameTableTradeOffer: 'sameTableTradeCallable.ts',
   applyPermissionedDismantling: 'permissionedDismantlingCallable.ts',
   attestPlayerHeldTokenBaseline: 'sameTableTradeCallable.ts',
+  // #483: the casting companion keeps its receipts inside its casting workspace.
+  castingCompanionCommand: 'castingCompanionCallable.ts',
   commitAwayMissionLifecycleCommand: 'awayMissionLifecycleCallable.ts',
   consentToPermissionedDismantling: 'permissionedDismantlingCallable.ts',
   createSameTableTradeOffer: 'sameTableTradeCallable.ts',
@@ -170,6 +157,35 @@ const OWN_RECEIPT_EXCEPTIONS: Readonly<Record<string, string | undefined>> = {
   releaseGmInstance: undefined,
   revokePermissionedDismantlingConsent: 'permissionedDismantlingCallable.ts',
 };
+
+/**
+ * #483: a command receipt read, replayed or written by hand, outside the
+ * module. Only the module, its fingerprint comparator, the declared
+ * own-receipt exceptions and the named readers below may do it.
+ */
+const HAND_WRITTEN_RECEIPT = /\/commandReceipts\/|\bcommandReceiptRef\(|\breplayBoundCommand\(|\bcommandReceiptDisposition\(/;
+
+/** Source files that may touch a command receipt by hand, each with why. */
+const RECEIPT_FILES: Readonly<Record<string, string>> = {
+  'commandReceipt.ts': 'the command-receipt module itself',
+  'commandIdempotency.ts': 'the fingerprint comparator the module uses',
+  'scoutResultCallable.ts': 'the automatic scout resolver only reads the receipt requestScout committed, to ' +
+    'confirm the request it resolves; it writes no receipt',
+};
+
+/** Main-file declarations that build a declared exception's receipt path for it. */
+const EXCEPTION_SUPPORT: Readonly<Record<string, string>> = {
+  awayMissionLifecycleCallables: 'commitAwayMissionLifecycleCommand',
+};
+
+/** Each top-level declaration of a source file, by the name it declares. */
+function namedBlocks(file: string): ReadonlyArray<readonly [string, string]> {
+  return readFileSync(join(__dirname, file), 'utf8')
+    .split(/\n(?=(?:export )?(?:const|let|function|async function|type|interface|class) )/)
+    .map((block) => [
+      /^(?:export )?(?:const|let|function|async function|type|interface|class) (\w+)/.exec(block)?.[1] ?? '?', block,
+    ] as const);
+}
 
 const HAND_WRITTEN_ENVELOPE: ReadonlyArray<readonly [string, RegExp]> = [
   ['receipt reference', /\bcommandReceiptRef\(/],
@@ -269,22 +285,51 @@ const HAND_WRITTEN_REPLAY = HAND_WRITTEN_ENVELOPE
   .filter(([check]) => check === 'receipt reference' || check === 'receipt replay');
 
 /**
- * #483: actions whose domain step returns its writes for the command-receipt
+ * #483: every action on the module returns its domain step's writes for the
  * module to apply with the receipt and audit, instead of writing to the
- * transaction itself. The list may only grow.
+ * transaction itself. These still write it directly, or return no writes while
+ * a helper writes for them; each is an open gap. The list may only shrink: a
+ * listed action that no longer does either must leave it.
  */
-const STEP_WRITES_THROUGH_MODULE: readonly string[] = [
-  'setPressEnabled', 'relayPdfColonelNews', 'publishAdmiralDirectiveCommand', 'publishWolfCommanderAddress',
-  'attestVipHostVisit',
-  'configurePresidentialElection', 'castPresidentialBallot', 'resolvePresidentialElection',
-  'addShipDamage', 'applyShipCounterSteps', 'scavengeDestroyedShipStores',
-  'drawVipCard', 'transferVipCard', 'rerollVipUnrest',
-  'recordPresidentActionCommand', 'recordPresidentialVisit', 'updatePoliticalCapital',
-  'consentCommissarPurge', 'applyCommissarPurge',
-  'setFleetRedAlert', 'revealAndroidProof', 'investigateAsIntelligenceAgent',
+const STEP_WRITES_STILL_DIRECT: readonly string[] = [
 ];
 
-const DIRECT_TRANSACTION_WRITE = /\btx\.(set|update|delete)\(/;
+/**
+ * A step that writes the transaction itself (a split-out module may name it
+ * `transaction`), or commits `writes: []` while a helper writes for it. A
+ * commit that genuinely changes nothing returns `NO_DOMAIN_WRITES`.
+ */
+const DIRECT_TRANSACTION_WRITE = /\b(?:tx|transaction)\.(?:set|update|delete|create)\(|\bwrites: \[\]/;
+
+/** Every action on the module: the main file, its split-out modules and its split-out handlers. */
+function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
+  const split = Object.keys(SPLIT_HANDLERS).map((name) => [name, callableBlock(name) ?? ''] as const);
+  return [...moduleCallables(), ...split];
+}
+
+/**
+ * #483: the main-file declarations that still refuse a legacy unbound record
+ * by hand (`rejectLegacyEventReplay`) instead of declaring it to the module
+ * (`unboundRecords`) or its legacy request-id handling. Each is an open gap.
+ * The Admiral directive, President action and political capital events are
+ * keyed by the next revision, not the request id, so an ordinary stale request
+ * meets the event its successor wrote: declared to the module, it would hear
+ * the unbound refusal instead of its stale one, so they stay in the step.
+ * The list may only shrink: a listed declaration that no longer refuses by
+ * hand must leave it.
+ */
+const LEGACY_EVENT_STILL_INLINE: readonly string[] = [
+  'publishAdmiralDirectiveCommand', 'recordPresidentActionCommand', 'updatePoliticalCapital',
+];
+
+const HAND_LEGACY_REFUSAL = /\brejectLegacyEventReplay\(/;
+
+/** Main-file declarations, other than the helper itself, that refuse a legacy record by hand. */
+function handLegacyRefusals(): readonly string[] {
+  return namedBlocks('index.ts')
+    .filter(([name, block]) => name !== 'rejectLegacyEventReplay' && HAND_LEGACY_REFUSAL.test(block))
+    .map(([name]) => name);
+}
 
 describe('command-receipt module adoption', () => {
   it('finds the actions that run through the command-receipt module', () => {
@@ -331,14 +376,36 @@ describe('command-receipt module adoption', () => {
     expect(runsModule.map(([name]) => name)).toEqual([]);
   });
 
-  it('returns the step writes of each listed action to the module, never writing the transaction directly', () => {
-    const offenders = STEP_WRITES_THROUGH_MODULE.flatMap((name) => {
-      const block = callableBlock(name);
-      if (!block) return [`${name}: not exported`];
-      if (!/\brunCommandReceipt\s*[<(]/.test(block)) return [`${name}: does not run the module`];
-      return DIRECT_TRANSACTION_WRITE.test(block) ? [`${name}: writes the transaction directly`] : [];
-    });
+  it('leaves no hand-written command receipt outside the module and its declared exceptions', () => {
+    const exceptionFiles = new Set(Object.values(OWN_RECEIPT_EXCEPTIONS).filter((file) => file !== undefined));
+    const sources = readdirSync(__dirname)
+      .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts') && !(file in RECEIPT_FILES) &&
+        !exceptionFiles.has(file));
+    // Guards the scan: the main callables file must be read.
+    expect(sources).toContain('index.ts');
+    const offenders = sources.flatMap((file) => namedBlocks(file)
+      .filter(([name, block]) => HAND_WRITTEN_RECEIPT.test(block) &&
+        !(file === 'index.ts' && (name in OWN_RECEIPT_EXCEPTIONS || name in EXCEPTION_SUPPORT)))
+      .map(([name]) => `${file}: ${name}`));
     expect(offenders).toEqual([]);
+  });
+
+  it('returns every action\'s step writes to the module, never writing the transaction directly', () => {
+    const offenders = allModuleCallables()
+      .filter(([name, block]) => DIRECT_TRANSACTION_WRITE.test(block) && !STEP_WRITES_STILL_DIRECT.includes(name))
+      .map(([name]) => `${name}: writes the transaction directly`);
+    expect(offenders).toEqual([]);
+  });
+
+  it('keeps on the open step-writes list only actions that still write the transaction directly', () => {
+    const blocks = new Map(allModuleCallables());
+    expect(STEP_WRITES_STILL_DIRECT.filter((name) => !DIRECT_TRANSACTION_WRITE.test(blocks.get(name) ?? ''))).toEqual([]);
+  });
+
+  it('refuses a legacy unbound record by hand only where the open list says so', () => {
+    const found = handLegacyRefusals();
+    expect(found.filter((name) => !LEGACY_EVENT_STILL_INLINE.includes(name))).toEqual([]);
+    expect(LEGACY_EVENT_STILL_INLINE.filter((name) => !found.includes(name))).toEqual([]);
   });
 
   it('answers each listed preflight retry through the module, with no hand-written receipt replay', () => {

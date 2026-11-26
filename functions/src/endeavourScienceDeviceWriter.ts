@@ -10,7 +10,7 @@ import {
   requireEndeavourScientist,
 } from './endeavourScientistAuthority';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type CommandStepResult } from './commandReceipt';
+import { REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type CommandStepResult } from './commandReceipt';
 import { parseEndeavourEcmDeviceState } from './endeavourEcmDevice';
 import { endeavourScienceDeviceBuildCost, parseEndeavourScienceDevicesState,
   resolveEndeavourScienceDeviceBuild, type EndeavourScienceDeviceId } from './endeavourScienceDevices';
@@ -240,10 +240,9 @@ export const buildEndeavourScienceDevice = onCall<Fields>(CALLABLE_RUNTIME_OPTIO
       label: 'science device',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is Fields => safeCommittedResult(value, command),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditPath],
       receiptFields: {
-        record: () => ({}),
         replay: (_stored, result) => {
           if (!audit.exists || audit.get('deviceId') !== command.deviceId ||
               audit.get('requestId') !== command.requestId || audit.get('actorUid') !== uid ||

@@ -387,6 +387,42 @@ it('accepts a team grievance through a server CAS and keeps actor identity in GM
   });
 });
 
+it('refuses a grievance, and an exact retry of a committed one, once the crisis revision moved on', async () => {
+  put('sessions/s1', {
+    phase: 'active', currentTurn: 2, activeVesselIds: ['icebreaker'],
+    turnState: { phase: 'team' },
+  });
+  put('sessions/s1/players/u1', {
+    uid: 'u1', role: 'player', connected: true, assignedRoleId: 'icebreaker-miner',
+    activeConsoleRoleId: 'icebreaker-miner',
+  });
+  put('sessions/s1/crisisState/current', {
+    type: 'crisis-state', sessionId: 's1', crisisKind: 'civil-unrest', crisisId: 'civil-unrest',
+    state: 'delivered', revision: 4, title: 'Civil unrest', details: '',
+  });
+  const grievance = {
+    sessionId: 's1', requestId: 'grievance-1', crisisId: 'civil-unrest',
+    expectedCrisisRevision: 4, expectedGrievanceRevision: 0,
+    affectedShipId: 'icebreaker', visibility: 'private', text: 'The team needs supplies.',
+  };
+  await expect(submitCivilUnrestGrievance.run(request(grievance, 'u1')))
+    .resolves.toMatchObject({ status: 'committed', revision: 1 });
+  const stored = mock.documents.get('sessions/s1/civilUnrestGrievances/icebreaker');
+  put('sessions/s1/crisisState/current', {
+    type: 'crisis-state', sessionId: 's1', crisisKind: 'civil-unrest', crisisId: 'civil-unrest',
+    state: 'debated', revision: 5, title: 'Civil unrest', details: '',
+  });
+  const crisisChanged = {
+    code: 'failed-precondition', message: 'The crisis changed. Refresh before submitting your grievance.',
+  };
+  await expect(submitCivilUnrestGrievance.run(request(grievance, 'u1'))).rejects.toMatchObject(crisisChanged);
+  await expect(submitCivilUnrestGrievance.run(request({
+    ...grievance, requestId: 'grievance-2', expectedGrievanceRevision: 1,
+  }, 'u1'))).rejects.toMatchObject(crisisChanged);
+  expect(mock.documents.get('sessions/s1/civilUnrestGrievances/icebreaker')).toEqual(stored);
+  expect(mock.documents.has('sessions/s1/civilUnrestGrievances/icebreaker/audit/grievance-2')).toBe(false);
+});
+
 it('rejects a stale lifecycle, wrong phase, and arbitrary ship before writing', async () => {
   put('sessions/s1', { phase: 'active', currentTurn: 2, activeVesselIds: ['icebreaker'], turnState: { phase: 'coordination' } });
   put('sessions/s1/players/u1', {

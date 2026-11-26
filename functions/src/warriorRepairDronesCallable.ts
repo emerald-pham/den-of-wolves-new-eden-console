@@ -2,7 +2,7 @@ import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
 import type { CommandFingerprint } from './commandIdempotency';
-import { runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
+import { REFUSE_LEGACY_REQUEST_IDS, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import { isExtraShipAdmitted } from './extraShipAdmission';
 import { buildAuthoritativeEventEnvelope, EventVisibility } from './eventEnvelope';
 import { buildPrivacySafeEventRecord } from './eventRedaction';
@@ -329,7 +329,7 @@ export const repairWarriorWithDrones = onCall<{
       label: 'Warrior Repair Drones',
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is WarriorRepairDronesReply => replyMatchesFingerprint(value, fingerprint),
-      legacyRequestIds: { allowedPaths: [] },
+      legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       receiptFields: {
         record: () => ({ actorRoleId: actorRoleId! }),
         replay: (stored) => requireBoundActorRole(stored),
