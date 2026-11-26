@@ -811,7 +811,7 @@ import {
   type CommandWrite,
 } from './commandReceipt';
 import { replayCommandReceipt } from './commandReceipt';
-import { admitActor, playerRecordMeets, type ActorSnapshots } from './actor';
+import { admitActor, playerRecordMeets, playerRecordMeetsWithTruthyKick, type ActorSnapshots } from './actor';
 import {
   attackViewRevision, readOnce, receiptBoundReplayAudit, unstoredStaleRevision, type UnstoredStaleAssessment,
 } from './commandReceiptAdapters';
@@ -6667,7 +6667,7 @@ export const startGame = onCall<{
           );
         }
         const checkedAt = new Date();
-        const connectedPlayerDocs = players.docs.filter((player) => playerRecordMeets(['active-player'], player, checkedAt));
+        const connectedPlayerDocs = players.docs.filter((player) => playerRecordMeetsWithTruthyKick(['active-player'], player, checkedAt));
         const connectedPlayers = connectedPlayerDocs.map((player) => player.id);
         const activePressHolders = connectedPlayerDocs.filter(isAuthoritativePressHolder);
         const storedPressHolderUid = authority.session.get('pressHolderUid');
@@ -10780,7 +10780,7 @@ export const dealPrivateInitialCards = onCall<{
             const holder = playerDocumentsByUid.get(control.holderUid);
             const holderGroups = canonicalFleetGroups.filter((group) =>
               group.memberUids.includes(control.holderUid));
-            if (!holder || !playerRecordMeets(['active-player'], holder, checkedAt) || holder.get('role') !== 'player' ||
+            if (!holder || !playerRecordMeetsWithTruthyKick(['active-player'], holder, checkedAt) || holder.get('role') !== 'player' ||
                 !activeRoleIds.includes(String(holder.get('assignedRoleId') ?? '')) ||
                 holder.get('fleetGroupId') !== opportunityGroup.id || holderGroups.length !== 1 ||
                 holderGroups[0]!.id !== opportunityGroup.id) return;
@@ -10834,7 +10834,7 @@ export const dealPrivateInitialCards = onCall<{
           const canonicalGroups = canonicalFleetGroups.filter((group) =>
             group.memberUids.includes(participantUid));
           const canonicalGroupId = canonicalGroups.length === 1 ? canonicalGroups[0]!.id : undefined;
-          if (!player || !playerRecordMeets(['active-player'], player, checkedAt) || player.get('role') !== 'player' ||
+          if (!player || !playerRecordMeetsWithTruthyKick(['active-player'], player, checkedAt) || player.get('role') !== 'player' ||
             typeof roleId !== 'string' || !hasCurrentRole ||
             typeof groupId !== 'string' || !/^fleet-[1-9][0-9]*$/.test(groupId) ||
             canonicalGroupId !== groupId || groupId !== opportunity.groupId ||
@@ -10881,7 +10881,7 @@ export const dealPrivateInitialCards = onCall<{
           boaReclamationLapse = boaChoices.lapseReasonAtDeal(boaReclamationSelection, {
             boaControl: shuttleControls?.boa,
             recycler: actorPlayer && {
-              active: playerRecordMeets(['active-player'], actorPlayer, checkedAt), role: actorPlayer.get('role'),
+              active: playerRecordMeetsWithTruthyKick(['active-player'], actorPlayer, checkedAt), role: actorPlayer.get('role'),
               assignedRoleId: actorPlayer.get('assignedRoleId'), replacementStatus: actorPlayer.get('replacementStatus'),
             },
             participantRoleId: participants.find(({ uid: participantUid }) =>
@@ -14382,7 +14382,7 @@ export const grantPdfFighterAcePermission = onCall<{
           throw commandError('failed-precondition', 'A Fighter Ace source has already been authorized for this attack.', 'conflict');
         }
         const aceOwners = currentPdfFighterAceOwners(players.docs);
-        if (aceOwners.length !== 1 || !playerRecordMeets(['active-player'], aceOwners[0]!, new Date())) {
+        if (aceOwners.length !== 1 || !playerRecordMeetsWithTruthyKick(['active-player'], aceOwners[0]!, new Date())) {
           throw commandError('failed-precondition', 'There is no unique current P.D.F. Fighter Ace available.', 'conflict');
         }
         const ace = aceOwners[0]!;
@@ -16932,7 +16932,7 @@ export const authorFacilitatorRuleCall = onCall<{
         }
         if (call.audience === 'selected-player') {
           const target = await tx.get(db.doc(`sessions/${call.sessionId}/players/${call.recipientUid}`));
-          if (!target.exists || !playerRecordMeets(['active-player'], target, new Date()) ||
+          if (!target.exists || !playerRecordMeetsWithTruthyKick(['active-player'], target, new Date()) ||
               target.get('role') !== 'player') {
             throw commandError('failed-precondition', 'The selected recipient is not an active player.', 'conflict');
           }
@@ -36739,7 +36739,7 @@ export const investigateAsIntelligenceAgent = onCall<{
     const targetCard = privateLoyaltyPayload(targetLoyalty, submission.targetUid);
     const targetDisplayName = target.get('displayName');
     const actorFleetGroupId = actor.get('fleetGroupId');
-    if (!playerRecordMeets(['active-player', 'player-role'], target, new Date()) ||
+    if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], target, new Date()) ||
         typeof actorFleetGroupId !== 'string' || actorFleetGroupId.length === 0 ||
         target.get('fleetGroupId') !== actorFleetGroupId ||
         !targetCard || typeof targetDisplayName !== 'string' ||
@@ -38258,7 +38258,7 @@ export const releaseSeat = onCall<{
           const holderUid = seat.get('holderUid') as string;
           const holderRef = db.doc(`sessions/${sessionId}/players/${holderUid}`);
           const holder = await tx.get(holderRef);
-          const staleHolder = !playerRecordMeets(['active-player'], holder, new Date()) ||
+          const staleHolder = !playerRecordMeetsWithTruthyKick(['active-player'], holder, new Date()) ||
             holder.get('seatId') !== seatId;
           if (staleHolder && !intervention) {
             throw commandError('failed-precondition', 'The claimed holder and seat pointer do not agree.', 'unavailable-service');
@@ -44601,7 +44601,7 @@ export const transferVipCard = onCall<{
         },
         denialWording: VIP_TRANSFER_DENIAL_WORDING,
         preconditions: () => {
-          if (!playerRecordMeets(['active-player', 'player-role'], target, new Date())) {
+          if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role'], target, new Date())) {
             throw commandError('failed-precondition', 'The target player is not connected.', 'conflict');
           }
           requireTurnOneForGameplay(snapshot);
@@ -45451,7 +45451,7 @@ function electionRoster(players: readonly DocumentSnapshot[], session: DocumentS
   const activeRoles = sessionActiveRoleIds(session);
   const checkedAt = new Date();
   return players.flatMap(player => {
-    if (!playerRecordMeets(['active-player', 'player-role', 'not-escaping'], player, checkedAt) ||
+    if (!playerRecordMeetsWithTruthyKick(['active-player', 'player-role', 'not-escaping'], player, checkedAt) ||
         player.get('replacementStatus') != null) return [];
     const roleId = boundCoreConsoleRole(player.get('assignedRoleId'), player.get('seatId'));
     if (!roleId || roleId === 'press-officer' || !activeRoles.includes(roleId)) return [];
