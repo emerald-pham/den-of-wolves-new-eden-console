@@ -45544,6 +45544,7 @@ export const configurePresidentialElection = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isElectionCommandReply,
       step: (): CommandStepResult<Record<string, unknown>> => {
+        const writes = recordCommandWrites();
         const voters = electionRoster(players.docs, session);
         const policy = normalizeElectionPolicy(data.policy, voters, sessionTurn(session.get('currentTurn')));
         if (!policy) throw new HttpsError('invalid-argument', 'Choose eligible active players and a complete bounded election procedure.');
@@ -45563,11 +45564,11 @@ export const configurePresidentialElection = onCall<{
         const result = { status: 'committed', ...projection, policy: {
           ...(projection.policy as Record<string, unknown>), eligibleVoterUids: [...policy.eligibleVoterUids],
         } };
-        tx.set(electionRef, { ...stored, createdBy: uid, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
-        tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(auditRef, { type: 'presidential-election-audit', action: 'configure', sessionId: data.sessionId,
+        writes.set(electionRef, { ...stored, createdBy: uid, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+        writes.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
+        writes.set(auditRef, { type: 'presidential-election-audit', action: 'configure', sessionId: data.sessionId,
           requestId: data.requestId, actorUid: uid, revision: 1, policy, createdAt: FieldValue.serverTimestamp() });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -45643,6 +45644,7 @@ export const castPresidentialBallot = onCall<{
       isReply: (value): value is typeof result => isRecord(value) &&
         value.status === 'committed' && value.electionRevision === result.electionRevision && value.requestId === result.requestId,
       step: (): CommandStepResult<typeof result> => {
+        const writes = recordCommandWrites();
     if (!election) throw new Error('A secret ballot passed authorization without its election.');
         const candidateIds = election.candidateIdsByUid;
         const uidForChoice = (choice: string): string | undefined =>
@@ -45656,14 +45658,14 @@ export const castPresidentialBallot = onCall<{
         }
         if (ballot.exists || audit.exists) throw commandError('failed-precondition', 'A secret ballot can be submitted only once.', 'conflict');
         const nextElection: StoredPresidentialElection = { ...election, state: 'open' };
-        tx.set(ballotRef, { type: 'presidential-election-ballot', sessionId: base.sessionId, electionRevision: election.revision,
+        writes.set(ballotRef, { type: 'presidential-election-ballot', sessionId: base.sessionId, electionRevision: election.revision,
           voterUid: uid, ballot: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) }, createdAt: FieldValue.serverTimestamp() });
-        tx.set(auditRef, { type: 'presidential-election-audit', action: 'ballot', sessionId: base.sessionId,
+        writes.set(auditRef, { type: 'presidential-election-audit', action: 'ballot', sessionId: base.sessionId,
           requestId: base.requestId, actorUid: uid, candidateChoices: { presidentUid, ...(vicePresidentUid ? { vicePresidentUid } : {}) },
           createdAt: FieldValue.serverTimestamp() });
-        tx.update(electionRef, { state: 'open', updatedAt: FieldValue.serverTimestamp() });
-        tx.update(sessionRef, { presidentialElection: publicElectionProjection(nextElection), updatedAt: FieldValue.serverTimestamp() });
-        return { kind: 'commit', reply: result, writes: [] };
+        writes.update(electionRef, { state: 'open', updatedAt: FieldValue.serverTimestamp() });
+        writes.update(sessionRef, { presidentialElection: publicElectionProjection(nextElection), updatedAt: FieldValue.serverTimestamp() });
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
@@ -45741,6 +45743,7 @@ export const resolvePresidentialElection = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: isElectionCommandReply,
       step: (): CommandStepResult<Record<string, unknown>> => {
+        const writes = recordCommandWrites();
     if (!election) throw new Error('An election resolution passed authorization without its election.');
         const storedBallots: ElectionBallot[] = ballots.docs.map(document => {
           const value = document.data(), rawBallot = value?.ballot;
@@ -45816,11 +45819,11 @@ export const resolvePresidentialElection = onCall<{
               ? { vicePresidentOutcome: 'runner-up-pending' as const } : {}) };
           const projection = publicElectionProjection(next);
           const result = { status: 'committed', ...projection, tally };
-          tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-          tx.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
-          tx.set(auditRef, { type: 'presidential-election-audit', action: 'tally-tie-pending', sessionId: data.sessionId,
+          writes.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
+          writes.update(sessionRef, { presidentialElection: projection, updatedAt: FieldValue.serverTimestamp() });
+          writes.set(auditRef, { type: 'presidential-election-audit', action: 'tally-tie-pending', sessionId: data.sessionId,
             requestId: data.requestId, actorUid: uid, revision: nextRevision, tally, createdAt: FieldValue.serverTimestamp() });
-          return { kind: 'commit', reply: result, writes: [] };
+          return { kind: 'commit', reply: result, writes: writes.writes };
         }
         if (presidentDecision.status === 'tie-pending' || viceDecision?.status === 'tie-pending') {
           throw commandError('failed-precondition', 'A valid facilitator tie choice is required for each tied office.', 'conflict');
@@ -45877,11 +45880,11 @@ export const resolvePresidentialElection = onCall<{
           decidedCycle: sessionTurn(session.get('currentTurn')),
         });
         if (!pendingTeamAnnouncements) throw commandError('failed-precondition', 'Pending formal Team announcements cannot accept the election outcome.', 'conflict');
-        tx.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
-        tx.update(sessionRef, { presidentialElection: projection,
+        writes.set(electionRef, { ...next, updatedAt: FieldValue.serverTimestamp() });
+        writes.update(sessionRef, { presidentialElection: projection,
           ...(hasPresidentWinner ? { presidentialOffices: officeProjection } : {}),
           pendingTeamAnnouncements, updatedAt: FieldValue.serverTimestamp() });
-        tx.set(auditRef, { type: 'presidential-election-audit', action: 'resolve', sessionId: data.sessionId,
+        writes.set(auditRef, { type: 'presidential-election-audit', action: 'resolve', sessionId: data.sessionId,
           requestId: data.requestId, actorUid: uid, revision: nextRevision, tally,
           presidentDecision, vicePresidentDecision: recordVicePresidentVacancy
             ? { status: 'vacant', reason: 'no-distinct-eligible-vp-ballot-candidate', acknowledgedBy: uid }
@@ -45889,7 +45892,7 @@ export const resolvePresidentialElection = onCall<{
           offices: { presidentUid: presidentUid ?? null, vicePresidentUid: vicePresidentUid ?? null,
             vicePresidentVacant: recordVicePresidentVacancy },
           createdAt: FieldValue.serverTimestamp() });
-        return { kind: 'commit', reply: result, writes: [] };
+        return { kind: 'commit', reply: result, writes: writes.writes };
       },
     });
     return reply;
