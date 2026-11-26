@@ -199,8 +199,12 @@ export default function FleetBroadcast() {
       const cycle = session.currentTurn ?? 0;
       if (entry.sourceId === 'turn-zero-atc') return cycle === 0;
       const match = /^airspace:([1-9]\d*):(restricted|lifted)$/.exec(entry.sourceId ?? '');
-      if (!match) return true;
-      return Number(match[1]) === cycle && (!airspaceState || airspaceState === match[2]);
+      // A Wolf attack's reopened OPEN is the same ATC status as airspace:N:lifted.
+      const reopened = /^wolf-attack-airspace-reopened:([1-9]\d*)$/.exec(entry.sourceId ?? '');
+      const [entryCycle, entryState] = match ? [match[1], match[2]]
+        : reopened ? [reopened[1], 'lifted'] : [];
+      if (!entryCycle) return true;
+      return Number(entryCycle) === cycle && (!airspaceState || airspaceState === entryState);
     };
     const streamMessage = authoritativeTicker.current && isCurrentAirspace(authoritativeTicker.current)
       ? displayFleetTickerMessage(authoritativeTicker.current) : undefined;
