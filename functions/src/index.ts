@@ -22105,6 +22105,46 @@ function isWolfAttackTimerInterventionResult(value: unknown): value is WolfAttac
 }
 
 /** Hold or resume the live turn clock through the GM emergency interlock. */
+/** Every way a caller fails the emergency timer's admission keeps its one refusal. */
+const EMERGENCY_TIMER_GM_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+  (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
+    .map((denial) => [denial, 'This GM instance is no longer active.']),
+);
+
+/**
+ * The emergency timer's declared Wolf-attack exception. A plain pause or
+ * resume is refused while an attack blocks movement; a reasoned intervention
+ * needs a declared, blocking attack whose authority is well formed.
+ */
+function emergencyTimerAttackRule(attackIntervention: boolean): (attack: unknown) => void {
+  return (state) => {
+    const blocking = state !== undefined && wolfAttackBlocksNormalMovement(state);
+    if (!attackIntervention) {
+      if (blocking) {
+        throw new HttpsError(
+          'invalid-argument',
+          'A declared Wolf attack requires a reasoned, revision-bound timer intervention.',
+        );
+      }
+      return;
+    }
+    const attack = (blocking && isRecord(state) ? state : {}) as Record<string, unknown>;
+    if (!blocking || attack.status !== 'declared') {
+      throw commandError(
+        'failed-precondition',
+        'There is no active declared Wolf attack for this clock intervention.',
+        'invalid-phase',
+      );
+    }
+    if (attack.airspaceLocked !== true || attack.parkingReleaseCondition !== WOLF_ATTACK_PARKING_RELEASE ||
+        typeof attack.attackId !== 'string' || attack.attackId.length === 0 ||
+        !Number.isSafeInteger(attack.turn) || !Number.isSafeInteger(attack.revision) ||
+        !WOLF_ATTACK_STEPS.includes(attack.currentStep as typeof WOLF_ATTACK_STEPS[number])) {
+      throw commandError('failed-precondition', 'The current Wolf attack authority is malformed.', 'conflict');
+    }
+  };
+}
+
 export const setEmergencyTimerPaused = onCall<{
   sessionId?: unknown;
   instanceId?: unknown;
@@ -22130,8 +22170,6 @@ export const setEmergencyTimerPaused = onCall<{
   const instanceRef = db.doc(`sessions/${requestData.sessionId}/gmInstances/${requestData.instanceId}`);
   const attackStateRef = db.doc(`sessions/${requestData.sessionId}/wolfAttackState/current`);
   const hasAttackIntervention = requestData.requestId !== undefined;
-  const attackReceiptRef = hasAttackIntervention && requestData.requestId
-    ? commandReceiptRef(requestData.sessionId, requestData.requestId) : undefined;
   const attackAuditRef = hasAttackIntervention && requestData.requestId
     ? db.doc(`sessions/${requestData.sessionId}/wolfAttackState/current/audit/${requestData.requestId}`) : undefined;
   const attackEventId = hasAttackIntervention && requestData.requestId
@@ -22166,317 +22204,316 @@ export const setEmergencyTimerPaused = onCall<{
       tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef), tx.get(attackStateRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isLiveGmInstance(instance, player, uid)) {
-      throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
-    }
-    requireActiveGameplayPhase(session);
-    const attackIsBlocking = attackState.exists && wolfAttackBlocksNormalMovement(attackState.data());
+    const admission = {
+      action: 'setEmergencyTimerPaused' as const,
+      actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+      denialWording: EMERGENCY_TIMER_GM_WORDING,
+      // The active-game check has always run before the receipt, so it
+      // refuses a replay too.
+      authorize: () => requireActiveGameplayPhase(session),
+      wolfAttackException: emergencyTimerAttackRule(hasAttackIntervention),
+    };
     if (hasAttackIntervention) {
-      if (!attackReceiptRef || !attackAuditRef || !attackEventRef || !attackAudienceRef || !attackFingerprint) {
+      if (!attackAuditRef || !attackEventRef || !attackAudienceRef || !attackFingerprint) {
         throw new HttpsError('invalid-argument', 'A complete reasoned attack-clock request is required.');
       }
-      const [receipt, audit, event, audience] = await Promise.all([
-        tx.get(attackReceiptRef), tx.get(attackAuditRef), tx.get(attackEventRef), tx.get(attackAudienceRef),
-      ]);
-      const replay = replayBoundCommand(
-        receipt,
-        attackFingerprint,
-        (value): value is WolfAttackTimerInterventionResult =>
+      const audience = await tx.get(attackAudienceRef);
+      const declaredRevision = attackState.exists ? attackState.get('revision') : undefined;
+      const { reply } = await runCommandReceipt(tx, db, {
+        admission: {
+          ...admission,
+          revision: {
+            current: Number.isSafeInteger(declaredRevision) ? declaredRevision as number : -1,
+            stale: () => {
+              throw commandError(
+                'failed-precondition',
+                'The Wolf attack changed. Refresh the facilitator view before changing its clock.',
+                'stale-revision',
+              );
+            },
+          },
+        },
+        fingerprint: attackFingerprint,
+        label: 'Wolf attack timer intervention',
+        createdAt: FieldValue.serverTimestamp(),
+        isReply: (value): value is WolfAttackTimerInterventionResult =>
           isWolfAttackTimerInterventionResult(value) && value.sessionId === requestData.sessionId &&
           value.requestId === requestData.requestId && value.turn === requestData.expectedTurn &&
           value.revision === (requestData.expectedAttackRevision as number) + 1 &&
           value.action === (requestData.paused ? 'paused' : 'resumed') &&
           value.reason === requestData.reason && value.dangerConfirmed === true &&
           value.delta.from.attackRevision === requestData.expectedAttackRevision,
-        'Wolf attack timer intervention',
-      );
-      if (replay) return replay;
-      if (audit.exists || event.exists) {
-        throw commandError(
-          'failed-precondition',
-          'This attack-clock request id already has an audit or event without a replayable receipt.',
-          'conflict',
-        );
-      }
-      if (!attackState.exists || !attackIsBlocking || attackState.get('status') !== 'declared') {
-        throw commandError(
-          'failed-precondition',
-          'There is no active declared Wolf attack for this clock intervention.',
-          'invalid-phase',
-        );
-      }
-      const attack = attackState.data() as Record<string, unknown>;
-      const attackTurn = attack.turn;
-      const attackRevision = attack.revision;
-      const currentStep = attack.currentStep;
-      if (attack.airspaceLocked !== true || attack.parkingReleaseCondition !== WOLF_ATTACK_PARKING_RELEASE ||
-          typeof attack.attackId !== 'string' || attack.attackId.length === 0 ||
-          !Number.isSafeInteger(attackTurn) || !Number.isSafeInteger(attackRevision) ||
-          !WOLF_ATTACK_STEPS.includes(currentStep as typeof WOLF_ATTACK_STEPS[number])) {
-        throw commandError('failed-precondition', 'The current Wolf attack authority is malformed.', 'conflict');
-      }
-      if (requestData.expectedAttackRevision !== attackRevision) {
-        throw commandError(
-          'failed-precondition',
-          'The Wolf attack changed. Refresh the facilitator view before changing its clock.',
-          'stale-revision',
-        );
-      }
-      const currentTurn = sessionTurn(session.get('currentTurn'));
-      if (requestData.expectedTurn !== currentTurn || attackTurn !== currentTurn) {
-        throw commandError(
-          'failed-precondition',
-          'The cycle changed. Wait for the live attack update and try again.',
-          'stale-revision',
-        );
-      }
-      const phase = turnPhaseState(session.get('turnPhase'));
-      if (!phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted') {
-        throw commandError(
-          'failed-precondition',
-          'The active Wolf attack no longer matches the shared airspace clock.',
-          'invalid-phase',
-        );
-      }
-      if (!isWolfAttackMemberView(audience.exists ? audience.data() : undefined) ||
-          (audience.get('attackId') !== attack.attackId) ||
-          (audience.get('revision') as number) > (attackRevision as number)) {
-        throw commandError(
-          'failed-precondition',
-          'The member-safe Wolf attack projection is missing or ahead of server state.',
-          'conflict',
-        );
-      }
-      if (!requestData.paused && phase.timerPause?.reason !== undefined) {
-        throw commandError(
-          'failed-precondition',
-          'An automatic timer hold must be released by its owning presence or turn-advance authority.',
-          'invalid-phase',
-        );
-      }
-      if (requestData.paused === (phase.timerPause !== undefined)) {
-        throw commandError(
-          'failed-precondition',
-          requestData.paused ? 'The shared attack clock is already paused.' : 'The shared attack clock is not paused.',
-          'stale-revision',
-        );
-      }
+        unboundRecords: [attackAuditRef.path, attackEventRef.path],
+        step: (): CommandStepResult<WolfAttackTimerInterventionResult> => {
+          const attack = attackState.data() as Record<string, unknown>;
+          const attackTurn = attack.turn;
+          const attackRevision = attack.revision as number;
+          const currentStep = attack.currentStep;
+          const currentTurn = sessionTurn(session.get('currentTurn'));
+          if (requestData.expectedTurn !== currentTurn || attackTurn !== currentTurn) {
+            throw commandError(
+              'failed-precondition',
+              'The cycle changed. Wait for the live attack update and try again.',
+              'stale-revision',
+            );
+          }
+          const phase = turnPhaseState(session.get('turnPhase'));
+          if (!phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted') {
+            throw commandError(
+              'failed-precondition',
+              'The active Wolf attack no longer matches the shared airspace clock.',
+              'invalid-phase',
+            );
+          }
+          if (!isWolfAttackMemberView(audience.exists ? audience.data() : undefined) ||
+              (audience.get('attackId') !== attack.attackId) ||
+              (audience.get('revision') as number) > attackRevision) {
+            throw commandError(
+              'failed-precondition',
+              'The member-safe Wolf attack projection is missing or ahead of server state.',
+              'conflict',
+            );
+          }
+          if (!requestData.paused && phase.timerPause?.reason !== undefined) {
+            throw commandError(
+              'failed-precondition',
+              'An automatic timer hold must be released by its owning presence or turn-advance authority.',
+              'invalid-phase',
+            );
+          }
+          if (requestData.paused === (phase.timerPause !== undefined)) {
+            throw commandError(
+              'failed-precondition',
+              requestData.paused ? 'The shared attack clock is already paused.' : 'The shared attack clock is not paused.',
+              'stale-revision',
+            );
+          }
 
-      const transition = requestData.paused
-        ? pauseActiveTurnPhase(phase)
-        : resumePausedTurnPhase(phase);
-      if (!transition) {
-        throw commandError(
-          'failed-precondition',
-          requestData.paused
-            ? 'The live cycle timer has already expired.'
-            : 'The emergency timer is not currently paused.',
-          'stale-revision',
-        );
-      }
-      const turnPhase = preserveWolfAttackAirspaceRestriction(transition, attackState);
-      if (requestData.paused ? turnPhase.timerPause === undefined : turnPhase.timerPause !== undefined) {
-        throw new HttpsError('internal', 'The attack-clock transition did not preserve its requested hold state.');
-      }
-      const window = requestData.paused
-        ? turnPhase.timerPause?.window
-        : phase.timerPause?.window;
-      if (!window) throw new HttpsError('internal', 'The attack-clock transition has no current timer window.');
-      const nextRevision = (attackRevision as number) + 1;
-      if (!Number.isSafeInteger(nextRevision)) {
-        throw commandError('failed-precondition', 'The Wolf attack revision cannot be advanced.', 'conflict');
-      }
-      const nextAttackState = {
-        ...attack,
-        revision: nextRevision,
-        deadlineAt: turnPhase.openAirspaceEndsAt,
-        updatedAt: FieldValue.serverTimestamp(),
-      };
-      const turnState = updatedTurnState(session, turnPhase);
-      const fleetTicker = publishSessionFleetTicker(requestData.sessionId, session, turnPhase.timerPause ? {
-        source: 'automatic', priority: FLEET_TICKER_PRIORITIES.emergency,
-        text: FLEET_TICKER_COPY.emergency, tone: 'danger', gap: 'long',
-        sourceId: `emergency:${currentTurn}:${turnPhase.timerPause.pausedAt}`,
-      } : {
-        source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
-        text: FLEET_TICKER_COPY.airspaceClosed,
-        tone: 'normal', gap: 'long', sourceId: `airspace:${currentTurn}:restricted`,
-      }, transitionServerTime);
-      const pauseSnapshot = (candidate: ActiveTurnPhase['timerPause']) => candidate
-        ? { ...candidate } : null;
-      const delta = {
-        from: {
-          attackRevision: attackRevision as number,
-          currentStep: currentStep as WolfAttackLifecycleStep,
-          teamPhaseEndsAt: phase.teamPhaseEndsAt,
-          openAirspaceEndsAt: phase.openAirspaceEndsAt,
-          timerPause: pauseSnapshot(phase.timerPause),
+          const transition = requestData.paused
+            ? pauseActiveTurnPhase(phase)
+            : resumePausedTurnPhase(phase);
+          if (!transition) {
+            throw commandError(
+              'failed-precondition',
+              requestData.paused
+                ? 'The live cycle timer has already expired.'
+                : 'The emergency timer is not currently paused.',
+              'stale-revision',
+            );
+          }
+          const turnPhase = preserveWolfAttackAirspaceRestriction(transition, attackState);
+          if (requestData.paused ? turnPhase.timerPause === undefined : turnPhase.timerPause !== undefined) {
+            throw new HttpsError('internal', 'The attack-clock transition did not preserve its requested hold state.');
+          }
+          const window = requestData.paused
+            ? turnPhase.timerPause?.window
+            : phase.timerPause?.window;
+          if (!window) throw new HttpsError('internal', 'The attack-clock transition has no current timer window.');
+          const nextRevision = attackRevision + 1;
+          if (!Number.isSafeInteger(nextRevision)) {
+            throw commandError('failed-precondition', 'The Wolf attack revision cannot be advanced.', 'conflict');
+          }
+          const nextAttackState = {
+            ...attack,
+            revision: nextRevision,
+            deadlineAt: turnPhase.openAirspaceEndsAt,
+            updatedAt: FieldValue.serverTimestamp(),
+          };
+          const turnState = updatedTurnState(session, turnPhase);
+          const fleetTicker = publishSessionFleetTicker(requestData.sessionId, session, turnPhase.timerPause ? {
+            source: 'automatic', priority: FLEET_TICKER_PRIORITIES.emergency,
+            text: FLEET_TICKER_COPY.emergency, tone: 'danger', gap: 'long',
+            sourceId: `emergency:${currentTurn}:${turnPhase.timerPause.pausedAt}`,
+          } : {
+            source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
+            text: FLEET_TICKER_COPY.airspaceClosed,
+            tone: 'normal', gap: 'long', sourceId: `airspace:${currentTurn}:restricted`,
+          }, transitionServerTime);
+          const pauseSnapshot = (candidate: ActiveTurnPhase['timerPause']) => candidate
+            ? { ...candidate } : null;
+          const delta = {
+            from: {
+              attackRevision: attackRevision as number,
+              currentStep: currentStep as WolfAttackLifecycleStep,
+              teamPhaseEndsAt: phase.teamPhaseEndsAt,
+              openAirspaceEndsAt: phase.openAirspaceEndsAt,
+              timerPause: pauseSnapshot(phase.timerPause),
+            },
+            to: {
+              attackRevision: nextRevision,
+              currentStep: currentStep as WolfAttackLifecycleStep,
+              teamPhaseEndsAt: turnPhase.teamPhaseEndsAt,
+              openAirspaceEndsAt: turnPhase.openAirspaceEndsAt,
+              timerPause: pauseSnapshot(turnPhase.timerPause),
+            },
+          };
+          const result: WolfAttackTimerInterventionResult = {
+            status: 'committed',
+            type: 'wolf-attack-timer-intervention',
+            sessionId: requestData.sessionId,
+            requestId: requestData.requestId!,
+            turn: currentTurn,
+            revision: nextRevision,
+            action: requestData.paused ? 'paused' : 'resumed',
+            reason: requestData.reason!,
+            dangerConfirmed: true,
+            delta,
+            rollback: { allowed: false },
+            turnPhase,
+            ...(turnState ? { turnState } : {}),
+          };
+          if (!isWolfAttackTimerInterventionResult(result)) {
+            throw new HttpsError('internal', 'The attack-clock intervention result is malformed.');
+          }
+          const eventServerTime = transitionServerTime;
+          const eventRecord = buildPrivacySafeEventRecord({
+            type: 'timer-pause',
+            envelope: buildAuthoritativeEventEnvelope({
+              sessionId: requestData.sessionId,
+              actorUid: uid,
+              actorRoleId: null,
+              turn: currentTurn,
+              phase: 'active',
+              type: 'timer-pause',
+              requestId: requestData.requestId!,
+              revision: nextRevision,
+              serverTime: eventServerTime,
+              visibility: EventVisibility.Member,
+            }),
+            payload: {
+              action: requestData.paused ? 'paused' : 'resumed',
+              turn: currentTurn,
+              window,
+              attackId: attack.attackId,
+              currentStep,
+            },
+            createdAt: FieldValue.serverTimestamp(),
+          });
+          tx.update(sessionRef, {
+            turnPhase,
+            ...(turnState ? { turnState } : {}),
+            fleetTicker,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          tx.update(attackStateRef, nextAttackState);
+          tx.set(attackAudienceRef, projectWolfAttackMemberView({
+            sessionId: requestData.sessionId,
+            state: nextAttackState,
+            serverTime: eventServerTime,
+          }));
+          tx.set(attackAuditRef, {
+            type: 'wolf-attack-timer-intervention',
+            action: requestData.paused ? 'paused' : 'resumed',
+            turn: currentTurn,
+            attackId: attack.attackId,
+            currentStep,
+            revision: nextRevision,
+            actorUid: uid,
+            requestId: requestData.requestId,
+            reason: requestData.reason,
+            dangerConfirmed: true,
+            delta,
+            rollback: { allowed: false },
+            createdAt: FieldValue.serverTimestamp(),
+          });
+          tx.set(attackEventRef, eventRecord);
+          return { kind: 'commit', reply: result, writes: [] };
         },
-        to: {
-          attackRevision: nextRevision,
-          currentStep: currentStep as WolfAttackLifecycleStep,
-          teamPhaseEndsAt: turnPhase.teamPhaseEndsAt,
-          openAirspaceEndsAt: turnPhase.openAirspaceEndsAt,
-          timerPause: pauseSnapshot(turnPhase.timerPause),
-        },
-      };
-      const result: WolfAttackTimerInterventionResult = {
-        status: 'committed',
-        type: 'wolf-attack-timer-intervention',
-        sessionId: requestData.sessionId,
-        requestId: requestData.requestId!,
-        turn: currentTurn,
-        revision: nextRevision,
-        action: requestData.paused ? 'paused' : 'resumed',
-        reason: requestData.reason!,
-        dangerConfirmed: true,
-        delta,
-        rollback: { allowed: false },
-        turnPhase,
-        ...(turnState ? { turnState } : {}),
-      };
-      if (!isWolfAttackTimerInterventionResult(result)) {
-        throw new HttpsError('internal', 'The attack-clock intervention result is malformed.');
-      }
-      const eventServerTime = transitionServerTime;
-      const eventRecord = buildPrivacySafeEventRecord({
-        type: 'timer-pause',
-        envelope: buildAuthoritativeEventEnvelope({
-          sessionId: requestData.sessionId,
-          actorUid: uid,
-          actorRoleId: null,
-          turn: currentTurn,
-          phase: 'active',
-          type: 'timer-pause',
-          requestId: requestData.requestId!,
-          revision: nextRevision,
-          serverTime: eventServerTime,
-          visibility: EventVisibility.Member,
-        }),
-        payload: {
-          action: requestData.paused ? 'paused' : 'resumed',
-          turn: currentTurn,
-          window,
-          attackId: attack.attackId,
-          currentStep,
-        },
-        createdAt: FieldValue.serverTimestamp(),
       });
-      tx.update(sessionRef, {
-        turnPhase,
-        ...(turnState ? { turnState } : {}),
-        fleetTicker,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.update(attackStateRef, nextAttackState);
-      tx.set(attackAudienceRef, projectWolfAttackMemberView({
-        sessionId: requestData.sessionId,
-        state: nextAttackState,
-        serverTime: eventServerTime,
-      }));
-      tx.set(attackAuditRef, {
-        type: 'wolf-attack-timer-intervention',
-        action: requestData.paused ? 'paused' : 'resumed',
-        turn: currentTurn,
-        attackId: attack.attackId,
-        currentStep,
-        revision: nextRevision,
-        actorUid: uid,
-        requestId: requestData.requestId,
-        reason: requestData.reason,
-        dangerConfirmed: true,
-        delta,
-        rollback: { allowed: false },
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.set(attackEventRef, eventRecord);
-      tx.set(attackReceiptRef, {
-        fingerprint: attackFingerprint,
-        result,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-      return result;
-    }
-    if (attackIsBlocking) {
-      throw new HttpsError(
-        'invalid-argument',
-        'A declared Wolf attack requires a reasoned, revision-bound timer intervention.',
-      );
+      return reply;
     }
     const currentTurn = sessionTurn(session.get('currentTurn'));
-    if (currentTurn < 1) {
-      throw commandError('failed-precondition', 'The emergency timer is unavailable during Cycle 0.', 'invalid-phase');
-    }
-    if (currentTurn !== requestData.expectedTurn) {
-      throw commandError('failed-precondition', 'The cycle changed. Wait for the live update and try again.', 'stale-revision');
-    }
-    const phase = turnPhaseState(session.get('turnPhase'));
-    if (!phase || phase.turn !== currentTurn) {
-      throw commandError('failed-precondition', 'No current cycle phase is available.', 'invalid-phase');
-    }
-    if (phase.timerPause?.reason === 'turn-interstitial') {
-      throw commandError('failed-precondition', 'Clear the cycle briefing before changing the timer hold.', 'invalid-phase');
-    }
-    const lockedPhase = preserveWolfAttackAirspaceRestriction(phase, attackState);
-    const currentlyPaused = lockedPhase.timerPause !== undefined;
-    if (currentlyPaused === requestData.paused) {
-      const turnState = sessionTurnState(session, lockedPhase);
-      if (lockedPhase !== phase) {
+    const { reply } = await runCommandWithoutReceipt(tx, db, {
+      admission: {
+        ...admission,
+        preconditions: () => {
+          if (currentTurn < 1) {
+            throw commandError('failed-precondition', 'The emergency timer is unavailable during Cycle 0.', 'invalid-phase');
+          }
+        },
+        revision: {
+          current: currentTurn,
+          stale: () => {
+            throw commandError('failed-precondition', 'The cycle changed. Wait for the live update and try again.', 'stale-revision');
+          },
+        },
+      },
+      command: { sessionId: requestData.sessionId, actorUid: uid, expectedRevision: requestData.expectedTurn },
+      label: 'emergency timer',
+      step: () => {
+        const phase = turnPhaseState(session.get('turnPhase'));
+        if (!phase || phase.turn !== currentTurn) {
+          throw commandError('failed-precondition', 'No current cycle phase is available.', 'invalid-phase');
+        }
+        if (phase.timerPause?.reason === 'turn-interstitial') {
+          throw commandError('failed-precondition', 'Clear the cycle briefing before changing the timer hold.', 'invalid-phase');
+        }
+        const lockedPhase = preserveWolfAttackAirspaceRestriction(phase, attackState);
+        const currentlyPaused = lockedPhase.timerPause !== undefined;
+        if (currentlyPaused === requestData.paused) {
+          const turnState = sessionTurnState(session, lockedPhase);
+          if (lockedPhase !== phase) {
+            tx.update(sessionRef, {
+              turnPhase: lockedPhase,
+              ...(turnState ? { turnState } : {}),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+          return {
+            kind: 'commit' as const, writes: [],
+            reply: { turnPhase: lockedPhase, ...(turnState ? { turnState } : {}) },
+          };
+        }
+
+        const transitionedPhase = requestData.paused
+          ? pauseActiveTurnPhase(lockedPhase)
+          : resumePausedTurnPhase(lockedPhase);
+        if (!transitionedPhase) {
+          throw commandError(
+            'failed-precondition',
+            requestData.paused
+              ? 'The live cycle timer has already expired.'
+              : 'The emergency timer is not currently paused.',
+            'stale-revision',
+          );
+        }
+        const turnPhase = preserveWolfAttackAirspaceRestriction(transitionedPhase, attackState);
+        const window = turnPhase.timerPause?.window ?? phase.timerPause?.window;
+        if (!window) {
+          throw new HttpsError('internal', 'The emergency timer transition had no active window.');
+        }
+        const turnState = updatedTurnState(session, turnPhase);
+        const fleetTicker = publishSessionFleetTicker(requestData.sessionId, session, turnPhase.timerPause ? {
+          source: 'automatic', priority: FLEET_TICKER_PRIORITIES.emergency,
+          text: FLEET_TICKER_COPY.emergency, tone: 'danger', gap: 'long',
+          sourceId: `emergency:${currentTurn}:${turnPhase.timerPause.pausedAt}`,
+        } : {
+          source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
+          text: turnPhase.airspace.state === 'restricted'
+            ? FLEET_TICKER_COPY.airspaceClosed : FLEET_TICKER_COPY.airspaceOpen,
+          tone: 'normal', gap: 'long', sourceId: `airspace:${currentTurn}:${turnPhase.airspace.state}`,
+        }, transitionServerTime);
         tx.update(sessionRef, {
-          turnPhase: lockedPhase,
+          turnPhase,
           ...(turnState ? { turnState } : {}),
+          fleetTicker,
           updatedAt: FieldValue.serverTimestamp(),
         });
-      }
-      return { turnPhase: lockedPhase, ...(turnState ? { turnState } : {}) };
-    }
-
-    const transitionedPhase = requestData.paused
-      ? pauseActiveTurnPhase(lockedPhase)
-      : resumePausedTurnPhase(lockedPhase);
-    if (!transitionedPhase) {
-      throw commandError(
-        'failed-precondition',
-        requestData.paused
-          ? 'The live cycle timer has already expired.'
-          : 'The emergency timer is not currently paused.',
-        'stale-revision',
-      );
-    }
-    const turnPhase = preserveWolfAttackAirspaceRestriction(transitionedPhase, attackState);
-    const window = turnPhase.timerPause?.window ?? phase.timerPause?.window;
-    if (!window) {
-      throw new HttpsError('internal', 'The emergency timer transition had no active window.');
-    }
-    const turnState = updatedTurnState(session, turnPhase);
-    const fleetTicker = publishSessionFleetTicker(requestData.sessionId, session, turnPhase.timerPause ? {
-      source: 'automatic', priority: FLEET_TICKER_PRIORITIES.emergency,
-      text: FLEET_TICKER_COPY.emergency, tone: 'danger', gap: 'long',
-      sourceId: `emergency:${currentTurn}:${turnPhase.timerPause.pausedAt}`,
-    } : {
-      source: 'automatic', priority: FLEET_TICKER_PRIORITIES.airspace, passCount: 1,
-      text: turnPhase.airspace.state === 'restricted'
-        ? FLEET_TICKER_COPY.airspaceClosed : FLEET_TICKER_COPY.airspaceOpen,
-      tone: 'normal', gap: 'long', sourceId: `airspace:${currentTurn}:${turnPhase.airspace.state}`,
-    }, transitionServerTime);
-    tx.update(sessionRef, {
-      turnPhase,
-      ...(turnState ? { turnState } : {}),
-      fleetTicker,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.set(db.doc(`sessions/${requestData.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
-      type: 'timer-pause',
-      payload: {
-        action: requestData.paused ? 'paused' : 'resumed',
-        turn: currentTurn,
-        window,
-        actorName: cleanName(player.get('displayName'), 'GM', 40),
-        byUid: uid,
+        tx.set(db.doc(`sessions/${requestData.sessionId}/events/${eventId}`), buildPrivacySafeEventRecord({
+          type: 'timer-pause',
+          payload: {
+            action: requestData.paused ? 'paused' : 'resumed',
+            turn: currentTurn,
+            window,
+            actorName: cleanName(player.get('displayName'), 'GM', 40),
+            byUid: uid,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+        return { kind: 'commit', reply: { turnPhase, ...(turnState ? { turnState } : {}) }, writes: [] };
       },
-      createdAt: FieldValue.serverTimestamp(),
-    }));
-    return { turnPhase, ...(turnState ? { turnState } : {}) };
+    });
+    return reply;
   });
 });
 
