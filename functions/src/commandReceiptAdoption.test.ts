@@ -338,13 +338,13 @@ function allModuleCallables(): ReadonlyArray<readonly [string, string]> {
  */
 const LEGACY_EVENT_STILL_INLINE: readonly string[] = [
   'attestVipHostVisit', 'commitPdfFighterAceCombat', 'configurePresidentialElection', 'createWolfAmnestyOffer',
-  'deliverWolfCultIntelligence', 'evacuateShuttleSurvivorsCommand', 'grantPdfFighterAcePermission',
+  'evacuateShuttleSurvivorsCommand', 'grantPdfFighterAcePermission',
   'launchAegisFighterWing', 'launchDioneMaliades', 'launchPdfEscortWing', 'publishAdmiralDirectiveCommand',
   'publishWolfCommanderAddress', 'rechargeHostConsoleFromShuttle', 'recordCivilUnrestResolution',
   'recordPresidentActionCommand', 'recordPresidentialVisit', 'recordWolfAmnestyConsequence', 'repairConsolesFromBlacksmith',
   'repairConsolesFromChacau', 'repairConsolesFromMacaw', 'repairConsolesFromPhilia', 'resolveArrestCaseDisposition',
   'resolvePresidentialElection', 'respondToWolfAmnesty', 'revealAndroidProof', 'runHighwallMining', 'setPressEnabled',
-  'updatePoliticalCapital', 'validateWolfAttackDeclaration',
+  'updatePoliticalCapital',
 ];
 
 const HAND_LEGACY_REFUSAL = /\brejectLegacyEventReplay\(/;

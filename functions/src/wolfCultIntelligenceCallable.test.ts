@@ -65,6 +65,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({
 }));
 
 import { deliverWolfCultIntelligence, setLoyaltyCensusEntries } from './index';
+import { REQUEST_RECOVERY_GUIDANCE } from './commandErrors';
 
 const baseData = {
   sessionId: 's1',
@@ -154,6 +155,16 @@ it('replays an exact request without a second private projection write', async (
   });
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.delete).not.toHaveBeenCalled();
+});
+
+it('refuses a request whose private audit exists without its receipt, changing nothing', async () => {
+  put('sessions/s1/wolfCultIntelligence/current/audit/cult-1', { type: 'wolf-cult-intelligence', action: 'deliver' });
+  const before = structuredClone([...mock.documents.entries()]);
+  await expect(deliverWolfCultIntelligence.run(request())).rejects.toMatchObject({
+    code: 'failed-precondition',
+    message: `This Wolf Cult intelligence request has a legacy unbound receipt. ${REQUEST_RECOVERY_GUIDANCE}`,
+  });
+  expect([...mock.documents.entries()]).toEqual(before);
 });
 
 it('rejects non-facilitators, stale revisions, wrong agents, and malformed loyalty before mutation', async () => {
