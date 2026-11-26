@@ -33627,7 +33627,6 @@ export const resolveWolfConsoleSabotage = onCall<{
   const playerNoticeFeedRef = db.doc(
     `sessions/${submission.sessionId}/playerHackingNoticeFeeds/current`,
   );
-  const receiptRef = commandReceiptRef(submission.sessionId, submission.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'resolve-wolf-console-sabotage',
     sessionId: submission.sessionId,
@@ -33645,37 +33644,25 @@ export const resolveWolfConsoleSabotage = onCall<{
   let damageIndex: number | undefined;
   let clueRoll: number | undefined;
   return db.runTransaction(async (tx): Promise<WolfConsoleSabotageResult> => {
-    const [{ session }, visit, census, receipt, existingHackingAlert, existingHistory, existingNoticeFeed] = await Promise.all([
-      requireFacilitatorInstance(tx, submission.sessionId, uid, submission.instanceId),
-      tx.get(visitRef), tx.get(censusRef), tx.get(receiptRef), tx.get(hackingAlertRef),
+    const [authority, visit, census, existingHackingAlert, existingHistory, existingNoticeFeed] = await Promise.all([
+      readFacilitatorActor(tx, submission.sessionId, uid, submission.instanceId),
+      tx.get(visitRef), tx.get(censusRef), tx.get(hackingAlertRef),
       tx.get(suspicionHistoryRef), tx.get(playerNoticeFeedRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, submission.sessionId, submission.requestId, 'Wolf console sabotage', [],
-    );
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is WolfConsoleSabotageResult =>
+    const { session } = authority;
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'resolveWolfConsoleSabotage',
+        actor: facilitatorAdmissionActor(uid, authority),
+        denialWording: politicsActorWording(FACILITATOR_INSTANCE_REQUIRED),
+      },
+      fingerprint,
+      label: 'Wolf console sabotage',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is WolfConsoleSabotageResult =>
         isWolfConsoleSabotageResult(value, submission.sessionId, submission.requestId),
-      'Wolf console sabotage',
-    );
-    if (replay) {
-      const replayNoticeId = existingHackingAlert.get('overlayNoticeId');
-      const replayNotice = existingHackingAlert.get('state') === 'acknowledged' &&
-        typeof replayNoticeId === 'string'
-        ? await tx.get(db.doc(`sessions/${submission.sessionId}/playerHackingNotices/${replayNoticeId}`))
-        : undefined;
-      if (!isStoredWolfHackingAlertConsistent(
-        existingHackingAlert.data(), existingHistory, submission.sessionId, submission.requestId,
-        replayNotice, existingNoticeFeed,
-      )) {
-        throw commandError(
-          'failed-precondition', 'The replayed sabotage alert no longer matches its committed history.',
-          'malformed-input',
-        );
-      }
-      return replay;
-    }
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<WolfConsoleSabotageResult>> => {
     if (existingHackingAlert.exists || existingHistory.exists) {
       throw commandError(
         'failed-precondition', 'Sabotage history or its private alert exists without a replay receipt.',
@@ -33719,19 +33706,7 @@ export const resolveWolfConsoleSabotage = onCall<{
     const [targetPlayer, loyalty, assignment, currentAction] = await Promise.all([
       tx.get(targetPlayerRef), tx.get(loyaltyRef), tx.get(assignmentRef), tx.get(actionRef),
     ]);
-    const authorization = wolfActionAuthorization({
-      actorUid,
-      active: isActivePlayer(targetPlayer),
-      connectedRole: targetPlayer.get('role'),
-      assignedRoleId: targetPlayer.get('assignedRoleId'),
-      activeConsoleRoleId: targetPlayer.get('activeConsoleRoleId'),
-      replacementRoleId: targetPlayer.get('replacementRoleId'),
-      replacementStatus: targetPlayer.get('replacementStatus'),
-      escapeState: targetPlayer.get('escapeState'),
-      loyaltyAudience: loyalty.get('visibleToUids'),
-      loyaltyPayload: loyalty.get('payload'),
-      wolfAssignmentPayload: assignment.get('payload'),
-    });
+    const authorization = wolfPlayerActionAuthorization(actorUid, targetPlayer, loyalty, assignment);
     if (!authorization.allowed || authorization.coverRoleId !== visit.get('coverRoleId')) {
       throw commandError(
         'permission-denied', 'The observed player no longer has live Wolf authority.', 'unauthorized',
@@ -33962,8 +33937,26 @@ export const resolveWolfConsoleSabotage = onCall<{
       resolvedAtMillis,
       resolvedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    if (outcome === 'replayed') {
+      const replayNoticeId = existingHackingAlert.get('overlayNoticeId');
+      const replayNotice = existingHackingAlert.get('state') === 'acknowledged' &&
+        typeof replayNoticeId === 'string'
+        ? await tx.get(db.doc(`sessions/${submission.sessionId}/playerHackingNotices/${replayNoticeId}`))
+        : undefined;
+      if (!isStoredWolfHackingAlertConsistent(
+        existingHackingAlert.data(), existingHistory, submission.sessionId, submission.requestId,
+        replayNotice, existingNoticeFeed,
+      )) {
+        throw commandError(
+          'failed-precondition', 'The replayed sabotage alert no longer matches its committed history.',
+          'malformed-input',
+        );
+      }
+    }
+    return reply;
   });
 });
 
@@ -34041,7 +34034,6 @@ export const submitWolfSupplySabotage = onCall<{
   const auditRef = db.doc(
     `sessions/${submission.sessionId}/wolfActionState/${uid}/audit/${submission.requestId}`,
   );
-  const receiptRef = commandReceiptRef(submission.sessionId, submission.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'submit-wolf-supply-sabotage',
     sessionId: submission.sessionId,
@@ -34053,38 +34045,25 @@ export const submitWolfSupplySabotage = onCall<{
   };
   let clueRoll: number | undefined;
   return db.runTransaction(async (tx): Promise<WolfSupplySabotageResult> => {
-    const [session, player, loyalty, assignment, census, currentAction, receipt, existingHackingAlert, existingHistory, existingNoticeFeed] = await Promise.all([
+    const [session, player, loyalty, assignment, census, currentAction, existingHackingAlert, existingHistory, existingNoticeFeed] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(loyaltyRef), tx.get(assignmentRef),
-      tx.get(censusRef), tx.get(actionRef), tx.get(receiptRef), tx.get(hackingAlertRef),
+      tx.get(censusRef), tx.get(actionRef), tx.get(hackingAlertRef),
       tx.get(suspicionHistoryRef), tx.get(playerNoticeFeedRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, submission.sessionId, submission.requestId, 'Wolf supply sabotage', [],
-    );
-    const replay = replayBoundCommand(
-      receipt,
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const { outcome, reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'submitWolfSupplySabotage',
+        actor: { uid, player, now: new Date() },
+        denialWording: politicsActorWording('Only a live active Wolf in its assigned cover role may use this action.'),
+      },
       fingerprint,
-      (value): value is WolfSupplySabotageResult =>
+      label: 'Wolf supply sabotage',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is WolfSupplySabotageResult =>
         isWolfSupplySabotageResult(value, submission.sessionId, submission.requestId, uid),
-      'Wolf supply sabotage',
-    );
-    if (replay) {
-      const replayNoticeId = existingHackingAlert.get('overlayNoticeId');
-      const replayNotice = existingHackingAlert.get('state') === 'acknowledged' &&
-        typeof replayNoticeId === 'string'
-        ? await tx.get(db.doc(`sessions/${submission.sessionId}/playerHackingNotices/${replayNoticeId}`))
-        : undefined;
-      if (!isStoredWolfHackingAlertConsistent(
-        existingHackingAlert.data(), existingHistory, submission.sessionId, submission.requestId,
-        replayNotice, existingNoticeFeed,
-      )) {
-        throw commandError(
-          'failed-precondition', 'The replayed sabotage alert no longer matches its committed history.',
-          'malformed-input',
-        );
-      }
-      return replay;
-    }
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<WolfSupplySabotageResult>> => {
     if (existingHackingAlert.exists || existingHistory.exists) {
       throw commandError(
         'failed-precondition', 'Sabotage history or its private alert exists without a replay receipt.',
@@ -34101,19 +34080,7 @@ export const submitWolfSupplySabotage = onCall<{
         'stale-revision',
       );
     }
-    const authorization = wolfActionAuthorization({
-      actorUid: uid,
-      active: isActivePlayer(player),
-      connectedRole: player.get('role'),
-      assignedRoleId: player.get('assignedRoleId'),
-      activeConsoleRoleId: player.get('activeConsoleRoleId'),
-      replacementRoleId: player.get('replacementRoleId'),
-      replacementStatus: player.get('replacementStatus'),
-      escapeState: player.get('escapeState'),
-      loyaltyAudience: loyalty.get('visibleToUids'),
-      loyaltyPayload: loyalty.get('payload'),
-      wolfAssignmentPayload: assignment.get('payload'),
-    });
+    const authorization = wolfPlayerActionAuthorization(uid, player, loyalty, assignment);
     if (!authorization.allowed) {
       throw commandError(
         'permission-denied',
@@ -34337,8 +34304,26 @@ export const submitWolfSupplySabotage = onCall<{
     });
     tx.set(actionRef, record);
     tx.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    if (outcome === 'replayed') {
+      const replayNoticeId = existingHackingAlert.get('overlayNoticeId');
+      const replayNotice = existingHackingAlert.get('state') === 'acknowledged' &&
+        typeof replayNoticeId === 'string'
+        ? await tx.get(db.doc(`sessions/${submission.sessionId}/playerHackingNotices/${replayNoticeId}`))
+        : undefined;
+      if (!isStoredWolfHackingAlertConsistent(
+        existingHackingAlert.data(), existingHistory, submission.sessionId, submission.requestId,
+        replayNotice, existingNoticeFeed,
+      )) {
+        throw commandError(
+          'failed-precondition', 'The replayed sabotage alert no longer matches its committed history.',
+          'malformed-input',
+        );
+      }
+    }
+    return reply;
   });
 });
 
@@ -34788,7 +34773,6 @@ export const submitWolfHomingBeacon = onCall<{
   const auditRef = db.doc(
     `sessions/${submission.sessionId}/wolfActionState/${uid}/audit/${submission.requestId}`,
   );
-  const receiptRef = commandReceiptRef(submission.sessionId, submission.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'submit-wolf-homing-beacon',
     sessionId: submission.sessionId,
@@ -34800,23 +34784,25 @@ export const submitWolfHomingBeacon = onCall<{
   };
   let clueRoll: number | undefined;
   return db.runTransaction(async (tx): Promise<WolfHomingBeaconResult> => {
-    const [session, player, loyalty, assignment, census, navigation, currentAction, schedule, receipt] =
+    const [session, player, loyalty, assignment, census, navigation, currentAction, schedule] =
       await Promise.all([
         tx.get(sessionRef), tx.get(playerRef), tx.get(loyaltyRef), tx.get(assignmentRef),
         tx.get(censusRef), tx.get(navigationRef), tx.get(actionRef), tx.get(scheduleRef),
-        tx.get(receiptRef),
       ]);
-    await rejectForeignLegacyM1Command(
-      tx, submission.sessionId, submission.requestId, 'Wolf homing beacon', [],
-    );
-    const replay = replayBoundCommand(
-      receipt,
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'submitWolfHomingBeacon',
+        actor: { uid, player, now: new Date() },
+        denialWording: politicsActorWording('Only a live active Wolf in its assigned cover role may use this action.'),
+      },
       fingerprint,
-      (value): value is WolfHomingBeaconResult =>
+      label: 'Wolf homing beacon',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is WolfHomingBeaconResult =>
         isWolfHomingBeaconResult(value, submission.sessionId, submission.requestId),
-      'Wolf homing beacon',
-    );
-    if (replay) return replay;
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<WolfHomingBeaconResult>> => {
     if (schedule.exists) {
       throw commandError(
         'failed-precondition',
@@ -34834,19 +34820,7 @@ export const submitWolfHomingBeacon = onCall<{
         'stale-revision',
       );
     }
-    const authorization = wolfActionAuthorization({
-      actorUid: uid,
-      active: isActivePlayer(player),
-      connectedRole: player.get('role'),
-      assignedRoleId: player.get('assignedRoleId'),
-      activeConsoleRoleId: player.get('activeConsoleRoleId'),
-      replacementRoleId: player.get('replacementRoleId'),
-      replacementStatus: player.get('replacementStatus'),
-      escapeState: player.get('escapeState'),
-      loyaltyAudience: loyalty.get('visibleToUids'),
-      loyaltyPayload: loyalty.get('payload'),
-      wolfAssignmentPayload: assignment.get('payload'),
-    });
+    const authorization = wolfPlayerActionAuthorization(uid, player, loyalty, assignment);
     if (!authorization.allowed) {
       throw commandError(
         'permission-denied',
@@ -35036,8 +35010,10 @@ export const submitWolfHomingBeacon = onCall<{
     });
     tx.set(actionRef, record);
     tx.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -35090,7 +35066,6 @@ export const submitWolfIntelligence = onCall<{
   const auditRef = db.doc(
     `sessions/${submission.sessionId}/wolfActionState/${uid}/audit/${submission.requestId}`,
   );
-  const receiptRef = commandReceiptRef(submission.sessionId, submission.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'submit-wolf-intelligence', sessionId: submission.sessionId,
     requestId: submission.requestId, actorUid: uid, instanceId: null,
@@ -35098,20 +35073,24 @@ export const submitWolfIntelligence = onCall<{
   };
   let clueRoll: number | undefined;
   return db.runTransaction(async (tx): Promise<WolfIntelligenceResult> => {
-    const [session, player, loyalty, assignment, census, currentAction, receipt] = await Promise.all([
+    const [session, player, loyalty, assignment, census, currentAction] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(loyaltyRef), tx.get(assignmentRef),
-      tx.get(censusRef), tx.get(actionRef), tx.get(receiptRef),
+      tx.get(censusRef), tx.get(actionRef),
     ]);
-    await rejectForeignLegacyM1Command(
-      tx, submission.sessionId, submission.requestId, 'Wolf intelligence', [],
-    );
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is WolfIntelligenceResult =>
+    if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'submitWolfIntelligence',
+        actor: { uid, player, now: new Date() },
+        denialWording: politicsActorWording('Only a live active Wolf in its assigned cover role may use this action.'),
+      },
+      fingerprint,
+      label: 'Wolf intelligence',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is WolfIntelligenceResult =>
         isWolfIntelligenceResult(value, submission.sessionId, submission.requestId),
-      'Wolf intelligence',
-    );
-    if (replay) return replay;
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<WolfIntelligenceResult>> => {
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     requireActiveGameplayPhase(session);
     const cycle = sessionTurn(session.get('currentTurn'));
@@ -35122,19 +35101,7 @@ export const submitWolfIntelligence = onCall<{
         'stale-revision',
       );
     }
-    const authorization = wolfActionAuthorization({
-      actorUid: uid,
-      active: isActivePlayer(player),
-      connectedRole: player.get('role'),
-      assignedRoleId: player.get('assignedRoleId'),
-      activeConsoleRoleId: player.get('activeConsoleRoleId'),
-      replacementRoleId: player.get('replacementRoleId'),
-      replacementStatus: player.get('replacementStatus'),
-      escapeState: player.get('escapeState'),
-      loyaltyAudience: loyalty.get('visibleToUids'),
-      loyaltyPayload: loyalty.get('payload'),
-      wolfAssignmentPayload: assignment.get('payload'),
-    });
+    const authorization = wolfPlayerActionAuthorization(uid, player, loyalty, assignment);
     if (!authorization.allowed) {
       throw commandError(
         'permission-denied',
@@ -35270,8 +35237,10 @@ export const submitWolfIntelligence = onCall<{
     });
     tx.set(actionRef, record);
     tx.set(auditRef, { ...record, createdAt: FieldValue.serverTimestamp() });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
@@ -35345,7 +35314,6 @@ export const investigateAsIntelligenceAgent = onCall<{
   const auditRef = db.doc(
     `sessions/${submission.sessionId}/intelligenceInvestigationAudits/${submission.requestId}`,
   );
-  const receiptRef = commandReceiptRef(submission.sessionId, submission.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'intelligence-investigation', sessionId: submission.sessionId,
     requestId: submission.requestId, actorUid: uid, instanceId: null,
@@ -35353,37 +35321,40 @@ export const investigateAsIntelligenceAgent = onCall<{
   };
   let accuracyRoll: number | undefined;
   return db.runTransaction(async (tx): Promise<IntelligenceInvestigationResult> => {
-    const [session, actor, actorLoyalty, target, targetLoyalty, census, current, receipt] =
+    const [session, actor, actorLoyalty, target, targetLoyalty, census, current] =
       await Promise.all([
         tx.get(sessionRef), tx.get(actorRef), tx.get(actorLoyaltyRef), tx.get(targetRef),
-        tx.get(targetLoyaltyRef), tx.get(censusRef), tx.get(stateRef), tx.get(receiptRef),
+        tx.get(targetLoyaltyRef), tx.get(censusRef), tx.get(stateRef),
       ]);
-    await rejectForeignLegacyM1Command(
-      tx, submission.sessionId, submission.requestId, 'Intelligence Agent investigation', [],
-    );
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const actorCard = privateLoyaltyPayload(actorLoyalty, uid);
-    if (!isActivePlayer(actor) || actor.get('role') !== 'player' ||
-        actor.get('replacementStatus') != null ||
-        actorCard?.kind !== 'intelligence-agent') {
-      throw commandError(
-        'permission-denied',
-        'Only the live Intelligence Agent may investigate a player.',
-        'unauthorized',
-      );
-    }
-    const replay = replayBoundCommand(
-      receipt, fingerprint,
-      (value): value is IntelligenceInvestigationResult =>
+    const notIntelligenceAgent = 'Only the live Intelligence Agent may investigate a player.';
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'investigateAsIntelligenceAgent',
+        actor: { uid, player: actor, now: new Date() },
+        // Before the receipt, as before: only the live Intelligence Agent may
+        // read back a report. An exact retry stays available to that
+        // investigator after the target disconnects or changes loyalty: the
+        // committed report is already sanitized, so revalidating the target
+        // would make transport retries unreliable without protecting any
+        // additional private truth.
+        authorize: () => {
+          if (actor.get('replacementStatus') != null || actorCard?.kind !== 'intelligence-agent') {
+            throw commandError('permission-denied', notIntelligenceAgent, 'unauthorized');
+          }
+        },
+        denialWording: politicsActorWording(notIntelligenceAgent),
+      },
+      fingerprint,
+      label: 'Intelligence Agent investigation',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: (value): value is IntelligenceInvestigationResult =>
         isIntelligenceInvestigationResult(value, submission.sessionId, submission.requestId) &&
         value.investigatorUid === uid,
-      'Intelligence Agent investigation',
-    );
-    // An exact retry remains available to the still-authorized investigator
-    // after the target disconnects or changes loyalty. The committed report is
-    // already sanitized, so revalidating the target would make transport
-    // retries unreliable without protecting any additional private truth.
-    if (replay) return replay;
+      legacyRequestIds: { allowedPaths: [] },
+      step: (): CommandStepResult<IntelligenceInvestigationResult> => {
+    if (actorCard?.kind !== 'intelligence-agent') throw new Error('An investigation passed authorization without its card.');
     const oldSuspicion = actorCard.suspicion;
     const censusEntries = storedLoyaltyCensusEntries(census);
     const censusRevision = census.get('revision');
@@ -35416,7 +35387,7 @@ export const investigateAsIntelligenceAgent = onCall<{
     const targetCard = privateLoyaltyPayload(targetLoyalty, submission.targetUid);
     const targetDisplayName = target.get('displayName');
     const actorFleetGroupId = actor.get('fleetGroupId');
-    if (!isActivePlayer(target) || target.get('role') !== 'player' ||
+    if (!playerRecordMeets(['active-player', 'player-role'], target, new Date()) ||
         typeof actorFleetGroupId !== 'string' || actorFleetGroupId.length === 0 ||
         target.get('fleetGroupId') !== actorFleetGroupId ||
         !targetCard || typeof targetDisplayName !== 'string' ||
@@ -35483,8 +35454,10 @@ export const investigateAsIntelligenceAgent = onCall<{
       oldSuspicion, suspicionIncrement: 2, newSuspicion,
       createdAt: FieldValue.serverTimestamp(),
     });
-    tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-    return result;
+    return { kind: 'commit', reply: result, writes: [] };
+      },
+    });
+    return reply;
   });
 });
 
