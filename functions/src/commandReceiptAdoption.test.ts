@@ -34,6 +34,7 @@ const DOMAIN_READS: Readonly<Record<string, readonly string[]>> = {
 const SPLIT_MODULE_FILES: readonly string[] = [
   'allyRepairCallable.ts', 'warriorRepairDronesCallable.ts', 'gorgoneionRepairDronesCallable.ts',
   'maliadesCallable.ts', 'baseCapybaraCargoTransferCallable.ts', 'shuttleArrivalCallable.ts',
+  'boaMissionReclamationCallable.ts',
 ];
 
 /**
@@ -146,6 +147,7 @@ const SHIP_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   'Endeavour field upgrades': ['upgradeEndeavourFieldTargets'],
   'scout taxi transfer': ['sendScoutTaxiTransfer'],
   'hosted maintenance reroll': ['rerollHostedShipMaintenance'],
+  'Boa mission reclamation choice': ['chooseBoaMissionReclamationOpportunity'],
 };
 
 describe('command-receipt module adoption', () => {
