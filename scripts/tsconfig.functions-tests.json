@@ -17,9 +17,6 @@
   "include": ["../functions/src"],
   // Pre-existing failures (#529). This list only shrinks: follow-up tickets clear it.
   "exclude": [
-    "../functions/src/gameSetup.test.ts",
-    "../functions/src/maintenanceCallable.test.ts",
-    "../functions/src/wolfAttackDeclarationCallable.test.ts",
-    "../functions/src/wolfAttackRangeCallable.test.ts",
+    "../functions/src/gameSetup.test.ts"
   ]
 }
