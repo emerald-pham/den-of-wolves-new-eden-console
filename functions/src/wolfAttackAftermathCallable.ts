@@ -395,7 +395,7 @@ export const resolveWolfAttackAftermath = onCall<{
       },
       fingerprint: identity,
       storedFingerprint: { value: fingerprint, disposition: (stored) => aftermathDisposition(stored, fingerprint) },
-      receiptFields: { record: () => ({ actorRoleId }), replay: () => undefined },
+      receiptFields: { record: () => ({ actorRoleId }) },
       label: 'aftermath',
       createdAt: FieldValue.serverTimestamp(),
       isReply: isAftermathReply,

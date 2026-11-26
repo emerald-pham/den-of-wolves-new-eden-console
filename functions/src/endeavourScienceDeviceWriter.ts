@@ -243,7 +243,6 @@ export const buildEndeavourScienceDevice = onCall<Fields>(CALLABLE_RUNTIME_OPTIO
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       unboundRecords: [auditPath],
       receiptFields: {
-        record: () => ({}),
         replay: (_stored, result) => {
           if (!audit.exists || audit.get('deviceId') !== command.deviceId ||
               audit.get('requestId') !== command.requestId || audit.get('actorUid') !== uid ||

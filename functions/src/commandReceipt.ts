@@ -271,15 +271,16 @@ export type CommandReceiptInput<R> = Readonly<{
     disposition(stored: unknown): CommandReceiptDisposition;
   }>;
   /**
-   * Fields the action stores on its receipt beside `fingerprint`, `result`
-   * and `createdAt`, such as the role or event a command was bound to, and
-   * checks when a retry replays that receipt.
+   * The action's own receipt rules, each optional: fields it stores on its
+   * receipt beside `fingerprint`, `result` and `createdAt`, such as the role
+   * or event a command was bound to, and a check when a retry replays that
+   * receipt.
    */
   receiptFields?: Readonly<{
     /** The fields stored with this reply, for every stored reply. */
-    record(reply: R): Fields;
+    record?(reply: R): Fields;
     /** Check the stored receipt of a replay, after its reply is recognised; throw to refuse. */
-    replay(stored: CommandReceiptSnapshot, reply: R): void | Promise<void>;
+    replay?(stored: CommandReceiptSnapshot, reply: R): void | Promise<void>;
   }>;
   /** `create`: never overwrite a receipt another writer stored after this transaction read it. */
   receiptWrite?: 'create';
@@ -708,7 +709,7 @@ async function runEnvelope<R>(
     }
     const reply = receipt.get(input.resultField ?? 'result');
     if (!input.isReply(reply)) throw conflict(`This ${label} request has no replayable result.`);
-    await input.receiptFields?.replay(receipt, reply);
+    await input.receiptFields?.replay?.(receipt, reply);
     if (audited && audit && !replayAudit(writer, auditRef, audit, bound, audited, label, reply, input.createdAt)) {
       return undefined;
     }
@@ -764,7 +765,7 @@ function writeReceipt<R>(
   input: CommandReceiptInput<R>,
   reply: R,
 ): void {
-  const own = input.receiptFields?.record(reply) ?? {};
+  const own = input.receiptFields?.record?.(reply) ?? {};
   const resultField = input.resultField ?? 'result';
   const wireFields = ['fingerprint', 'result', resultField, 'createdAt'];
   if (Object.keys(own).some((field) => wireFields.includes(field))) {

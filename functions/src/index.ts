@@ -18329,7 +18329,6 @@ export const sendScoutTaxiCourier = onCall(async request => {
       receiptWrite: 'create',
       // A replay is confirmed against the current state and its saved visit, as before.
       receiptFields: {
-        record: () => ({}),
         replay: async () => {
           const cadence = currentCadence();
           const savedIndex = savedIndexIn(cadence);
@@ -18560,7 +18559,6 @@ export const sendScoutTaxiTransfer = onCall(async request => {
       receiptWrite: 'create',
       // The taxi's own audit, written with its receipt, must still bind this actor and request.
       receiptFields: {
-        record: () => ({}),
         replay: () => {
           const prior = audit.data();
           if (!audit.exists || !isRecord(prior) || prior.actorUid !== uid || prior.requestId !== data.requestId) {
@@ -41273,7 +41271,7 @@ export const setFighterWingCount = onCall<{
             ? { kind: 'foreign-actor' } : { kind: 'collision' };
         },
       },
-      receiptFields: { record: () => ({ ...fingerprint }), replay: () => undefined },
+      receiptFields: { record: () => ({ ...fingerprint }) },
       replayed: (stored) => stored.status === 'stale' ? stored : { ...stored, status: 'replayed' },
       audit: {
         action: 'fighter-wing-count',
@@ -41964,7 +41962,6 @@ export const runHighwallMining = onCall<{
       legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
       receiptFields: {
         record: () => ({ serverRolls: [...rolls!] }),
-        replay: () => undefined,
       },
       unboundRecords: [eventRef.path],
       step: (): CommandStepResult<HighwallMiningResult> => {
@@ -46959,7 +46956,6 @@ function maintenanceRollbackReceipt(
         actorUid: uid,
         ...(reply.status === 'stale' ? {} : { eventId }),
       }),
-      replay: () => undefined,
     },
   };
 }

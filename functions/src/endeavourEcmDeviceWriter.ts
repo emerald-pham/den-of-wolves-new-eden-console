@@ -423,7 +423,6 @@ export const activateEndeavourEcmDevice = onCall<{
         legacyRequestIds: REFUSE_LEGACY_REQUEST_IDS,
         receiptWrite: 'create',
         receiptFields: {
-          record: () => ({}),
           replay: async (_stored, result) => {
             const event = await tx.get(db.doc(groupEventPath(command.sessionId, result.ownerGroupId, command.requestId)));
             if (!event.exists || !matchesDeviceEvent(event.data(), result)) {
