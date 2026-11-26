@@ -280,6 +280,8 @@ type Advance = Readonly<{
   createReceipt?: boolean;
   /** #481: the action's receipts live at this document instead of commandReceipts/{requestId}. */
   receiptPath?: string;
+  /** #481: the action's receipts keep their reply under this field instead of `result`. */
+  resultField?: 'reply';
   /** #481: the transaction reads this document as absent, as if another writer stored it after the read. */
   unseen?: string;
   /** #482: replay before the transaction with plain reads only. */
@@ -351,6 +353,7 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         } : {}),
         ...(options.createReceipt ? { receiptWrite: 'create' as const } : {}),
         ...(options.receiptPath ? { receiptPath: options.receiptPath } : {}),
+        ...(options.resultField ? { resultField: options.resultField } : {}),
         label: 'counter advance',
         admission: {
           action: options.action ?? actionWithPaths(CONSOLE_OR_FACILITATOR),
@@ -1010,6 +1013,33 @@ export function commandReceiptCaseTable(name: string, harness: () => Promise<Com
         code: 'failed-precondition', details: { commandError: 'conflict' },
       });
       expect(stepRuns).toBe(0);
+    });
+
+    it('an action whose receipts keep their reply under its own field stores and replays it there', async () => {
+      await expect(advance({ resultField: 'reply' })).resolves.toEqual({ outcome: 'committed', reply: committed });
+      const stored = await h.read(paths().receipt);
+      expect(stored).toEqual({ fingerprint: expect.anything(), reply: committed, createdAt: expect.anything() });
+      stepRuns = 0;
+
+      await expect(advance({ resultField: 'reply' })).resolves.toEqual({ outcome: 'replayed', reply: committed });
+      await expect(advance({ resultField: 'reply', step: 2 })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+      });
+      // A receipt whose reply is stored only under the shared field is not this action's reply.
+      await h.seed(paths().receipt, { fingerprint: stored?.fingerprint, result: committed, createdAt: 'earlier' });
+      await expect(advance({ resultField: 'reply' })).rejects.toMatchObject({
+        code: 'failed-precondition', details: { commandError: 'conflict' },
+        message: expect.stringMatching(/no replayable result/),
+      });
+      expect(stepRuns).toBe(0);
+
+      // A stored stale reply keeps the action's field too.
+      await h.remove(paths().receipt);
+      await h.remove(paths().audit);
+      await expect(advance({ resultField: 'reply', expectedRevision: 4 })).resolves.toMatchObject({ outcome: 'stale' });
+      expect(await h.read(paths().receipt)).toEqual({
+        fingerprint: expect.anything(), reply: expect.objectContaining({ status: 'stale' }), createdAt: expect.anything(),
+      });
     });
 
     // #479: the declared actor paths are enforced before the receipt is read.
