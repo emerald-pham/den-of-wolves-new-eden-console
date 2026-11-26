@@ -21497,8 +21497,6 @@ export const advanceTurn = onCall<{
   const sessionRef = db.doc(`sessions/${advance.sessionId}`);
   const playerRef = db.doc(`sessions/${advance.sessionId}/players/${uid}`);
   const instanceRef = db.doc(`sessions/${advance.sessionId}/gmInstances/${advance.instanceId}`);
-  const attackStateRef = db.doc(`sessions/${advance.sessionId}/wolfAttackState/current`);
-  const receiptRef = commandReceiptRef(advance.sessionId, advance.requestId);
   const fingerprint: CommandFingerprint = {
     action: 'advance-turn',
     sessionId: advance.sessionId,
@@ -21516,218 +21514,220 @@ export const advanceTurn = onCall<{
   const transitionServerTime = new Date().toISOString();
 
   return db.runTransaction(async (tx) => {
-    const [session, player, instance, attackState, receipt] = await Promise.all([
+    const [session, player, instance] = await Promise.all([
       tx.get(sessionRef), tx.get(playerRef), tx.get(instanceRef),
-      tx.get(attackStateRef), tx.get(receiptRef),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-    if (!isLiveGmInstance(instance, player, uid)) {
-      throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
-    }
-    await rejectForeignLegacyM1Command(
-      tx, advance.sessionId, advance.requestId, 'cycle advance', [],
-    );
-    const replay = replayBoundCommand(receipt, fingerprint, isTurnAdvanceResult, 'cycle advance');
-    if (replay) return replay;
-    if (attackState.exists && wolfAttackBlocksNormalMovement(attackState.data())) {
-      throw commandError(
-        'failed-precondition',
-        'Cycle advancement and skip controls remain server-controlled while the Wolf attack resolves automatically.',
-        'invalid-phase',
-      );
-    }
     const demoState = session.get('singlePlayerDemo');
-    if (demoState !== undefined && demoState !== null) {
-      if (sessionTurn(session.get('currentTurn')) !== advance.expectedTurn) {
-        throw commandError('failed-precondition', 'The cycle changed. Wait for the live update and try again.', 'stale-revision');
-      }
-      const completion = getSinglePlayerDemoAdvanceBoundary(true, session.get('currentTurn'));
-      if (completion) {
-        const marker = { status: 'complete' as const, finalCycle: 1 as const };
-        const existing = demoState as Record<string, unknown>;
-        if (existing.status !== marker.status || existing.finalCycle !== marker.finalCycle) {
+    const isDemo = demoState !== undefined && demoState !== null;
+    const decidesEmergency = advance.pursuitEmergencyDecision !== undefined;
+    const committed = (result: TurnAdvanceResult): CommandStepResult<TurnAdvanceResult> =>
+      ({ kind: 'commit', reply: result, writes: [] });
+    const { reply } = await runCommandReceipt(tx, db, {
+      admission: {
+        action: 'advanceTurn',
+        actor: { uid, player, facilitatorInstance: instance, now: new Date() },
+        denialWording: {
+          ...LIVE_GM_INSTANCE_WORDING,
+          'wolf-attack-hold':
+            'Cycle advancement and skip controls remain server-controlled while the Wolf attack resolves automatically.',
+        },
+        revision: {
+          current: sessionTurn(session.get('currentTurn')),
+          stale: () => {
+            throw commandError(
+              'failed-precondition',
+              decidesEmergency && !isDemo
+                ? 'The pursuit emergency cycle changed; refresh before deciding.'
+                : 'The cycle changed. Wait for the live update and try again.',
+              'stale-revision',
+            );
+          },
+        },
+      },
+      fingerprint,
+      label: 'cycle advance',
+      createdAt: FieldValue.serverTimestamp(),
+      isReply: isTurnAdvanceResult,
+      legacyRequestIds: { allowedPaths: [] },
+      step: async (): Promise<CommandStepResult<TurnAdvanceResult>> => {
+        if (isDemo) {
+          const completion = getSinglePlayerDemoAdvanceBoundary(true, session.get('currentTurn'));
+          if (completion) {
+            const marker = { status: 'complete' as const, finalCycle: 1 as const };
+            const existing = demoState as Record<string, unknown>;
+            if (existing.status !== marker.status || existing.finalCycle !== marker.finalCycle) {
+              tx.update(sessionRef, {
+                singlePlayerDemo: marker,
+                updatedAt: FieldValue.serverTimestamp(),
+              });
+            }
+            const result: TurnAdvanceResult = {
+              ...completion,
+              currentTurn: sessionTurn(session.get('currentTurn')),
+              singlePlayerDemo: marker,
+            };
+            return committed(result);
+          }
+        }
+        const emergencyMarker = pursuitEmergencyWindowMarker(session);
+        if (decidesEmergency) {
+          if (!emergencyMarker) {
+            throw commandError('failed-precondition', 'There is no current pursuit emergency decision to resolve.', 'conflict');
+          }
+          if (session.get('phase') !== undefined && session.get('phase') !== 'active') {
+            throw commandError('failed-precondition', 'The pursuit emergency decision is no longer active.', 'invalid-phase');
+          }
+          if (emergencyMarker.cycle !== advance.expectedTurn) {
+            throw commandError('failed-precondition', 'The pursuit emergency cycle changed; refresh before deciding.', 'stale-revision');
+          }
+          const authority = await readTurnPursuitAuthority(tx, advance.sessionId, session);
+          if (!authority) {
+            throw commandError('failed-precondition', 'Pursuit changed; refresh before deciding.', 'stale-revision');
+          }
+          const existingEmergencyWindow = pursuitEmergencyWindowState(session, authority.navigationSnapshot);
+          if (!existingEmergencyWindow) {
+            throw commandError('failed-precondition', 'There is no current pursuit emergency decision to resolve.', 'conflict');
+          }
+          if (advance.expectedPursuitNavigationRevision !== existingEmergencyWindow.navigationRevision ||
+              authority.navigationRevision !== existingEmergencyWindow.navigationRevision) {
+            throw commandError('failed-precondition', 'Pursuit changed; refresh before deciding.', 'stale-revision');
+          }
+          const currentGroupIds = pursuitEmergencyGroupIds(authority.navigation, authority.fleetGroups);
+          if (currentGroupIds.length === 0 ||
+              currentGroupIds.join('\u0000') !== [...existingEmergencyWindow.groupIds].sort().join('\u0000')) {
+            throw commandError('failed-precondition', 'The pursuit emergency window no longer matches the live groups.', 'stale-revision');
+          }
+          const occurredAt = transitionServerTime;
+          const finishAsFailure = (): TurnAdvanceResult => {
+            const gameOutcome: PursuitFailureOutcome = {
+              type: 'game-outcome', result: 'failure', cause: 'pursuit-limit',
+              cycle: existingEmergencyWindow.cycle,
+              navigationRevision: existingEmergencyWindow.navigationRevision,
+              occurredAt,
+            };
+            tx.update(sessionRef, {
+              phase: 'failure', gameOutcome,
+              survivorOutcome: survivorOutcomeForSession(
+                advance.sessionId, session, shipDamage(session.get('shipDamage')),
+                gameOutcome.cycle, occurredAt,
+              ),
+              turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
+              turnStartAnnouncement: FieldValue.delete(),
+              pursuitEmergencyWindow: FieldValue.delete(),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            const clearedWindow = { pursuitEmergencyWindow: FieldValue.delete() };
+            tx.set(navigationStateRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+            tx.set(gmDiscoveryProjectionRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+            const result: TurnAdvanceResult = {
+              currentTurn: existingEmergencyWindow.cycle, phase: 'failure', gameOutcome,
+            };
+            return result;
+          };
+          if (advance.pursuitEmergencyDecision === 'decline') return committed(finishAsFailure());
+          if (existingEmergencyWindow.status !== 'awaiting-gm-decision') {
+            throw commandError('failed-precondition', 'The facilitator has already resolved this pursuit emergency offer.', 'conflict');
+          }
+          if (pursuitEmergencyEligibleVessels(
+            session, authority.navigation, authority.fleetGroups, existingEmergencyWindow.cycle,
+          ).length === 0) return committed(finishAsFailure());
+          const offeredWindow: PursuitEmergencyWindow = { ...existingEmergencyWindow, status: 'offered' };
+          const publicOfferedWindow = publicPursuitEmergencyWindow(offeredWindow);
           tx.update(sessionRef, {
-            singlePlayerDemo: marker,
+            pursuitEmergencyWindow: publicOfferedWindow,
             updatedAt: FieldValue.serverTimestamp(),
           });
+          const protectedWindow = { pursuitEmergencyWindow: offeredWindow };
+          tx.set(navigationStateRef(advance.sessionId), protectedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+          tx.set(gmDiscoveryProjectionRef(advance.sessionId), protectedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
+          const activePhase = turnPhaseState(session.get('turnPhase'));
+          if (!activePhase || activePhase.turn !== existingEmergencyWindow.cycle) {
+            throw commandError('failed-precondition', 'No valid current server phase is available for the emergency decision.', 'invalid-phase');
+          }
+          const result: TurnAdvanceResult = {
+            currentTurn: existingEmergencyWindow.cycle, turnPhase: activePhase,
+            pursuitEmergencyWindow: publicOfferedWindow,
+          };
+          return committed(result);
         }
-        const result: TurnAdvanceResult = {
-          ...completion,
-          currentTurn: sessionTurn(session.get('currentTurn')),
-          singlePlayerDemo: marker,
-        };
-        tx.set(receiptRef, {
-          fingerprint,
-          result,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-        return result;
-      }
-    }
-    const emergencyMarker = pursuitEmergencyWindowMarker(session);
-    if (advance.pursuitEmergencyDecision !== undefined) {
-      if (!emergencyMarker) {
-        throw commandError('failed-precondition', 'There is no current pursuit emergency decision to resolve.', 'conflict');
-      }
-      if (session.get('phase') !== undefined && session.get('phase') !== 'active') {
-        throw commandError('failed-precondition', 'The pursuit emergency decision is no longer active.', 'invalid-phase');
-      }
-      if (sessionTurn(session.get('currentTurn')) !== advance.expectedTurn ||
-          emergencyMarker.cycle !== advance.expectedTurn) {
-        throw commandError('failed-precondition', 'The pursuit emergency cycle changed; refresh before deciding.', 'stale-revision');
-      }
-      const authority = await readTurnPursuitAuthority(tx, advance.sessionId, session);
-      if (!authority) {
-        throw commandError('failed-precondition', 'Pursuit changed; refresh before deciding.', 'stale-revision');
-      }
-      const existingEmergencyWindow = pursuitEmergencyWindowState(session, authority.navigationSnapshot);
-      if (!existingEmergencyWindow) {
-        throw commandError('failed-precondition', 'There is no current pursuit emergency decision to resolve.', 'conflict');
-      }
-      if (advance.expectedPursuitNavigationRevision !== existingEmergencyWindow.navigationRevision ||
-          authority.navigationRevision !== existingEmergencyWindow.navigationRevision) {
-        throw commandError('failed-precondition', 'Pursuit changed; refresh before deciding.', 'stale-revision');
-      }
-      const currentGroupIds = pursuitEmergencyGroupIds(authority.navigation, authority.fleetGroups);
-      if (currentGroupIds.length === 0 ||
-          currentGroupIds.join('\u0000') !== [...existingEmergencyWindow.groupIds].sort().join('\u0000')) {
-        throw commandError('failed-precondition', 'The pursuit emergency window no longer matches the live groups.', 'stale-revision');
-      }
-      const occurredAt = transitionServerTime;
-      const finishAsFailure = (): TurnAdvanceResult => {
-        const gameOutcome: PursuitFailureOutcome = {
-          type: 'game-outcome', result: 'failure', cause: 'pursuit-limit',
-          cycle: existingEmergencyWindow.cycle,
-          navigationRevision: existingEmergencyWindow.navigationRevision,
-          occurredAt,
-        };
-        tx.update(sessionRef, {
-          phase: 'failure', gameOutcome,
-          survivorOutcome: survivorOutcomeForSession(
-            advance.sessionId, session, shipDamage(session.get('shipDamage')),
-            gameOutcome.cycle, occurredAt,
-          ),
-          turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
-          turnStartAnnouncement: FieldValue.delete(),
-          pursuitEmergencyWindow: FieldValue.delete(),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-        const clearedWindow = { pursuitEmergencyWindow: FieldValue.delete() };
-        tx.set(navigationStateRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
-        tx.set(gmDiscoveryProjectionRef(advance.sessionId), clearedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
-        const result: TurnAdvanceResult = {
-          currentTurn: existingEmergencyWindow.cycle, phase: 'failure', gameOutcome,
-        };
-        tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-        return result;
-      };
-      if (advance.pursuitEmergencyDecision === 'decline') return finishAsFailure();
-      if (existingEmergencyWindow.status !== 'awaiting-gm-decision') {
-        throw commandError('failed-precondition', 'The facilitator has already resolved this pursuit emergency offer.', 'conflict');
-      }
-      if (pursuitEmergencyEligibleVessels(
-        session, authority.navigation, authority.fleetGroups, existingEmergencyWindow.cycle,
-      ).length === 0) return finishAsFailure();
-      const offeredWindow: PursuitEmergencyWindow = { ...existingEmergencyWindow, status: 'offered' };
-      const publicOfferedWindow = publicPursuitEmergencyWindow(offeredWindow);
-      tx.update(sessionRef, {
-        pursuitEmergencyWindow: publicOfferedWindow,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      const protectedWindow = { pursuitEmergencyWindow: offeredWindow };
-      tx.set(navigationStateRef(advance.sessionId), protectedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
-      tx.set(gmDiscoveryProjectionRef(advance.sessionId), protectedWindow, { mergeFields: ['pursuitEmergencyWindow'] });
-      const activePhase = turnPhaseState(session.get('turnPhase'));
-      if (!activePhase || activePhase.turn !== existingEmergencyWindow.cycle) {
-        throw commandError('failed-precondition', 'No valid current server phase is available for the emergency decision.', 'invalid-phase');
-      }
-      const result: TurnAdvanceResult = {
-        currentTurn: existingEmergencyWindow.cycle, turnPhase: activePhase,
-        pursuitEmergencyWindow: publicOfferedWindow,
-      };
-      tx.set(receiptRef, { fingerprint, result, createdAt: FieldValue.serverTimestamp() });
-      return result;
-    }
-    requireActiveGameplayPhase(session);
-    if (session.get('phase') !== undefined && session.get('phase') !== 'active') {
-      throw commandError(
-        'failed-precondition',
-        'The final cycle is already complete; endgame evaluation is in progress.',
-        'invalid-phase',
-      );
-    }
-    const currentTurn = sessionTurn(session.get('currentTurn'));
-    if (currentTurn !== advance.expectedTurn) {
-      throw commandError('failed-precondition', 'The cycle changed. Wait for the live update and try again.', 'stale-revision');
-    }
-    const activePhase = turnPhaseState(session.get('turnPhase'));
-    if (currentTurn === 0) {
-      throw commandError(
-        'failed-precondition',
-        'Cycle 0 is for setup. Start the game before advancing cycles.',
-        'invalid-phase',
-      );
-    }
-    if (!activePhase || activePhase.turn !== currentTurn) {
-      throw commandError(
-        'failed-precondition',
-        'No valid current server phase is available for cycle advancement.',
-        'invalid-phase',
-      );
-    }
-    if (
-      !advance.overridePhaseTimer &&
-      (activePhase.airspace.state !== 'lifted' || isTurnPhaseTimerActive(activePhase))
-    ) {
-      throw commandError(
-        'failed-precondition',
-        activePhase.airspace.state !== 'lifted'
-          ? 'Advance is available only after the current Team Phase opens Coordination.'
-          : 'A cycle phase timer is still active. Confirm the override to advance early.',
-        'invalid-phase',
-      );
-    }
-    const pursuitAuthority = await readTurnPursuitAuthority(
-      tx,
-      advance.sessionId,
-      session,
-    );
-    const ordinaryAirspaceClosed = ordinaryAirspaceClosureWindow(activePhase) &&
-      activePhase.timerPause === undefined &&
-      (!attackState.exists || !wolfAttackBlocksNormalMovement(attackState.data())) &&
-      Date.now() >= Date.parse(activePhase.openAirspaceEndsAt);
-    if (ordinaryAirspaceClosed) {
-      await parkAtOrdinaryAirspaceDeadline(
-        tx,
-        sessionRef,
-        session,
-        activePhase.openAirspaceEndsAt,
-        `sessions/${advance.sessionId}`,
-      );
-    }
-    const result = advanceTurnInTransaction(
-      tx,
-      sessionRef,
-      advance.sessionId,
-      session,
-      advance.skipTurnStartAnnouncement === true,
-      {},
-      {
-        actorUid: uid,
-        transitionServerTime,
-        reason: advance.overridePhaseTimer === true ? 'override' : 'expiry',
+        requireActiveGameplayPhase(session);
+        if (session.get('phase') !== undefined && session.get('phase') !== 'active') {
+          throw commandError(
+            'failed-precondition',
+            'The final cycle is already complete; endgame evaluation is in progress.',
+            'invalid-phase',
+          );
+        }
+        const currentTurn = sessionTurn(session.get('currentTurn'));
+        const activePhase = turnPhaseState(session.get('turnPhase'));
+        if (currentTurn === 0) {
+          throw commandError(
+            'failed-precondition',
+            'Cycle 0 is for setup. Start the game before advancing cycles.',
+            'invalid-phase',
+          );
+        }
+        if (!activePhase || activePhase.turn !== currentTurn) {
+          throw commandError(
+            'failed-precondition',
+            'No valid current server phase is available for cycle advancement.',
+            'invalid-phase',
+          );
+        }
+        if (
+          !advance.overridePhaseTimer &&
+          (activePhase.airspace.state !== 'lifted' || isTurnPhaseTimerActive(activePhase))
+        ) {
+          throw commandError(
+            'failed-precondition',
+            activePhase.airspace.state !== 'lifted'
+              ? 'Advance is available only after the current Team Phase opens Coordination.'
+              : 'A cycle phase timer is still active. Confirm the override to advance early.',
+            'invalid-phase',
+          );
+        }
+        const pursuitAuthority = await readTurnPursuitAuthority(
+          tx,
+          advance.sessionId,
+          session,
+        );
+        // The declared hold has already refused an attack that blocks movement.
+        const ordinaryAirspaceClosed = ordinaryAirspaceClosureWindow(activePhase) &&
+          activePhase.timerPause === undefined &&
+          Date.now() >= Date.parse(activePhase.openAirspaceEndsAt);
+        if (ordinaryAirspaceClosed) {
+          await parkAtOrdinaryAirspaceDeadline(
+            tx,
+            sessionRef,
+            session,
+            activePhase.openAirspaceEndsAt,
+            `sessions/${advance.sessionId}`,
+          );
+        }
+        const result = advanceTurnInTransaction(
+          tx,
+          sessionRef,
+          advance.sessionId,
+          session,
+          advance.skipTurnStartAnnouncement === true,
+          {},
+          {
+            actorUid: uid,
+            transitionServerTime,
+            reason: advance.overridePhaseTimer === true ? 'override' : 'expiry',
+          },
+          pursuitAuthority,
+          ordinaryAirspaceClosed,
+        );
+        // An ordinary advance has always kept no receipt; only a final, failed or
+        // emergency-window result is replayed.
+        const terminal = result.status === 'complete' || result.phase === 'debrief' || result.phase === 'failure' ||
+          result.pursuitEmergencyWindow;
+        return terminal ? committed(result) : { kind: 'commit', reply: result, writes: [], receipt: 'none' };
       },
-      pursuitAuthority,
-      ordinaryAirspaceClosed,
-    );
-    if (result.status === 'complete' || result.phase === 'debrief' || result.phase === 'failure' || result.pursuitEmergencyWindow) {
-      tx.set(receiptRef, {
-        fingerprint,
-        result,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    }
-    return result;
+    });
+    return reply;
   });
 });
 
@@ -22046,8 +22046,8 @@ function isWolfAttackTimerInterventionResult(value: unknown): value is WolfAttac
 }
 
 /** Hold or resume the live turn clock through the GM emergency interlock. */
-/** Every way a caller fails the emergency timer's admission keeps its one refusal. */
-const EMERGENCY_TIMER_GM_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
+/** The emergency timer and cycle advance keep one refusal for every way a caller fails admission. */
+const LIVE_GM_INSTANCE_WORDING: Readonly<Partial<Record<AdmissionDenial, string>>> = Object.fromEntries(
   (['missing-player', 'kicked', 'disconnected', 'stale-presence', 'not-gm-role', 'not-verified-facilitator'] as const)
     .map((denial) => [denial, 'This GM instance is no longer active.']),
 );
@@ -22148,7 +22148,7 @@ export const setEmergencyTimerPaused = onCall<{
     const admission = {
       action: 'setEmergencyTimerPaused' as const,
       actor: { uid, player, facilitatorInstance: instance, now: new Date() },
-      denialWording: EMERGENCY_TIMER_GM_WORDING,
+      denialWording: LIVE_GM_INSTANCE_WORDING,
       // The active-game check has always run before the receipt, so it
       // refuses a replay too.
       authorize: () => requireActiveGameplayPhase(session),
