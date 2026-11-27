@@ -179,12 +179,24 @@ behavior before reporting production success.
 Functions deploy by name. `scripts/deployment-targets.mjs` reads the sources
 at both ends of the range and selects each Function that uses, through
 top-level declarations and imports, something the range changes. It also
-selects an added or removed export, so the deploy creates or deletes it, and
-every Function when a statement run at start-up changes. A new callable or
+selects an added export, so the deploy creates it, and every Function when a
+statement run at start-up changes. An export the range removes is printed as
+`delete_functions`, never named for deployment: the pinned Firebase CLI refuses
+to deploy a name source no longer has. Deploy deletes those Functions by name
+before its named batches, and an owner's manual full deployment deletes every
+Firebase-deployed Function that source no longer exports. A new callable or
 shared module needs no deployment edit, and a release needs no consumer audit.
-A source shape it cannot attribute, such as a dynamic `import()`, stops the run
-with an explanation. The pull request `deploy-targets` dry run prints why each
-Function was chosen.
+A source shape it cannot attribute, such as a dynamic `import()` or an
+entrypoint that writes `exports` directly, stops the run with an explanation;
+that includes a manual full deployment. The pull request `deploy-targets` dry
+run prints why each Function was chosen.
+
+Deletion comes first, so the live web release can still call a removed callable
+until the release finishes: stop calling a callable one release before removing
+it. If a Deploy run fails after its log shows `Deleting deployed Functions gone
+from source`, re-run it, or dispatch a manual full deployment, before reverting
+that removal. A later release does not re-create a Function whose source never
+changed across its range.
 
 The [deployment setup handoff](docs/ci-deploy-setup.md) owns Workload Identity
 Federation and repository variables. GitHub Actions uses short-lived
@@ -289,11 +301,14 @@ Stop there unless the range holds only the urgent non-player-facing repair, the
 output says `has_targets=true` and `unknown_files=[]`, and you have run the
 repair's focused checks. Then deploy and verify exactly the printed selection.
 `deploy-firebase-surfaces.mjs` uses the pinned Firebase CLI, named Functions and
-at most ten Functions per batch:
+at most ten Functions per batch. It first deletes the printed `delete_functions`,
+which needs an authenticated `gcloud` for the project. Keep that argument:
+without it a removed callable stays live and verification still passes:
 
 ```bash
 value() { sed -n "s/^$1=//p" ../dow-manual-targets.txt; }
 targets=$(value targets); deploy_only=$(value deploy_only); function_names=$(value function_names)
+delete_functions=$(value delete_functions)
 npm ci && npm ci --prefix functions
 export VITE_USE_EMULATORS=0 VITE_CASTING_ENABLED=1
 if [[ ",$targets," == *,hosting,* ]]; then npm run build; fi
@@ -304,7 +319,8 @@ if [[ -n "$function_names" ]]; then
     --project dow-new-eden-console --output ../dow-manual-functions.json
   verify_args+=(--function-names "$function_names" --function-revisions-file ../dow-manual-functions.json)
 fi
-node scripts/deploy-firebase-surfaces.mjs dow-new-eden-console "$deploy_only"
+node scripts/deploy-firebase-surfaces.mjs dow-new-eden-console "$deploy_only" \
+  ${delete_functions:+--delete-functions "$delete_functions"}
 node scripts/verify-deployment.mjs "${verify_args[@]}"
 ```
 

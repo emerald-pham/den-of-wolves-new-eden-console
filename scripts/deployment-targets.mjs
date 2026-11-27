@@ -271,7 +271,7 @@ export function classifyDeploymentRange({
     const classified = classifyChangedFiles([], { manual: true });
     return {
       ...classified,
-      deployOnly: classified.targets.join(','),
+      deployOnly: everyFunctionSelector({ after, targets: classified.targets, cwd, sourceAtRevision }),
       currentTip: true,
       staleRun: false,
       baselineAncestry: true,
@@ -337,15 +337,16 @@ export function classifyDeploymentRange({
   if (classification.targets.includes('functions') && !classification.targets.includes('hosting')) {
     classification.targets = ['hosting', ...classification.targets];
   }
-  const deployOnly = deploymentSelector({
+  const { deployOnly, deleteFunctions } = deploymentPlan({
     before, after, files, targets: classification.targets, cwd, firebaseJsonChange, sourceAtRevision, explain,
   });
-  if (!deployOnly.split(',').some(target => target.startsWith('functions:'))) {
+  if (!deleteFunctions.length && !deployOnly.split(',').some(target => target.startsWith('functions:'))) {
     classification.targets = classification.targets.filter(target => target !== 'functions');
   }
   return {
     ...classification,
     deployOnly,
+    deleteFunctions,
     currentTip: true,
     staleRun: false,
     baselineAncestry: true,
@@ -877,6 +878,10 @@ function parseModule(source, file) {
     const keyword = tokensOfStatement[index]?.type === 'word' ? tokensOfStatement[index].value : null;
     let kind = null;
     let names = [];
+    if (keyword === 'module' && tokensOfStatement[index + 1]?.value === '.' &&
+        tokensOfStatement[index + 2]?.value === 'exports') {
+      throw unattributable(file, 'it writes exports directly');
+    }
     if (keyword === 'function') {
       kind = 'function';
       const nameIndex = tokensOfStatement[index + 1]?.value === '*' ? index + 2 : index + 1;
@@ -1259,6 +1264,12 @@ function entrypointFunctions(graph) {
   if (index.starExports.some(star => !star.typeOnly)) {
     throw unattributable(FUNCTIONS_ENTRYPOINT, 'an export * hides which Functions it deploys');
   }
+  // `exports.x = ...`, `Object.assign(exports, ...)` and `module.exports` add
+  // Functions this analysis cannot name, and deletion trusts it to name every one.
+  // Any reference to `module` can reach its exports, e.g. `(module).exports` or an alias.
+  if (index.statements.some(statement => statement.refs.has('exports') || statement.refs.has('module'))) {
+    throw unattributable(FUNCTIONS_ENTRYPOINT, 'it writes exports directly');
+  }
   const add = (name, node) => {
     if (functions.has(name)) throw unattributable(FUNCTIONS_ENTRYPOINT, `it exports ${name} twice`);
     functions.set(name, node);
@@ -1372,6 +1383,12 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   const read = functionsSourceReader(cwd, sourceAtRevision);
   const previous = analyzeFunctionsAt(before, read);
   const current = analyzeFunctionsAt(after, read);
+  // A missing, renamed or emptied entrypoint would otherwise read as removing
+  // every Function, and Deploy deletes removed Functions.
+  if (previous.functions.size && !current.functions.size) {
+    throw unattributable(FUNCTIONS_ENTRYPOINT, `it exports no Function at ${after}, while ${before} exported ` +
+      `${previous.functions.size}`);
+  }
   const analyses = [previous, current];
   const normalized = [...new Set(files.map(normalizeFile).filter(Boolean))].sort();
   const changedFiles = normalized.filter(file => analyses.some(analysis => analysis.graph.modules.has(file)));
@@ -1430,7 +1447,8 @@ function callablesChangedInRange({ before, after, files, cwd, sourceAtRevision, 
   }
   const names = [...reasons.keys()].sort();
   if (explain) for (const name of names) for (const reason of [...reasons.get(name)].sort()) explain(name, reason);
-  return { names, unreached };
+  const removed = [...previousFunctions.keys()].filter(name => !currentFunctions.has(name)).sort();
+  return { names, unreached, removed };
 }
 
 function firebaseJsonFromSources(before, after, cwd, sourceAtRevision) {
@@ -1441,8 +1459,17 @@ function firebaseJsonFromSources(before, after, cwd, sourceAtRevision) {
   return { beforeFirebase: parse(before), afterFirebase: parse(after) };
 }
 
-export function deploymentSelector({ before, after, files, targets, cwd = process.cwd(), manual = false, sourceAtRevision = null, isAncestor = (ancestor, descendant) => revisionIsAncestor(ancestor, descendant, cwd), filesSinceBaseline, firebaseJsonChange, explain = null } = {}) {
-  if (!targets?.includes('functions')) return (targets ?? []).join(',');
+export function deploymentSelector(options = {}) {
+  return deploymentPlan(options).deployOnly;
+}
+
+/**
+ * The Firebase selector for a range, and the Functions it removed from the
+ * entrypoint. The pinned CLI refuses `--only functions:<name>` for a Function
+ * gone from source, so a removed Function is never named: Deploy deletes it.
+ */
+export function deploymentPlan({ before, after, files, targets, cwd = process.cwd(), manual = false, sourceAtRevision = null, isAncestor = (ancestor, descendant) => revisionIsAncestor(ancestor, descendant, cwd), filesSinceBaseline, firebaseJsonChange, explain = null } = {}) {
+  if (!targets?.includes('functions')) return { deployOnly: (targets ?? []).join(','), deleteFunctions: [] };
   if (manual) throw new Error('Manual deployment with Functions requires an audited named-function selector.');
   if (!before || !after) throw new Error('Functions deployment requires a known successful deployment baseline.');
   const everyFunctionInputs = [];
@@ -1465,7 +1492,7 @@ export function deploymentSelector({ before, after, files, targets, cwd = proces
     break;
   }
   const rangeFiles = callableBaseline === before ? files : filesSinceBaseline ?? filesFromGit(callableBaseline, after, cwd);
-  const { names: selected, unreached } = callablesChangedInRange({
+  const { names: selected, unreached, removed } = callablesChangedInRange({
     before: callableBaseline, after, files: rangeFiles, cwd, sourceAtRevision, everyFunctionInputs, explain,
   });
   const deployTargets = (targets ?? []).filter((target) => target !== 'functions');
@@ -1479,8 +1506,21 @@ export function deploymentSelector({ before, after, files, targets, cwd = proces
     }
   }
   if (!deployTargets.includes('hosting')) deployTargets.unshift('hosting');
-  deployTargets.push(...selected.map((name) => `functions:${name}`));
-  return deployTargets.join(',');
+  deployTargets.push(...selected.filter((name) => !removed.includes(name)).map((name) => `functions:${name}`));
+  return { deployOnly: deployTargets.join(','), deleteFunctions: removed };
+}
+
+/**
+ * An owner's manual full deployment: every surface, with every Function the
+ * entrypoint exports at this commit named, so the deploy helper can check the
+ * Hosting dist and deploy the Functions in batches like any other release.
+ */
+function everyFunctionSelector({ after, targets, cwd, sourceAtRevision }) {
+  const surfaces = targets.filter((target) => target !== 'functions');
+  if (surfaces.length === targets.length) return surfaces.join(',');
+  const names = [...analyzeFunctionsAt(after, functionsSourceReader(cwd, sourceAtRevision)).functions.keys()].sort();
+  if (!names.length) throw new Error(`Manual deployment found no exported Functions at ${after}.`);
+  return [...surfaces, ...names.map((name) => `functions:${name}`)].join(',');
 }
 
 export function formatGitHubOutputs(result) {
@@ -1488,6 +1528,7 @@ export function formatGitHubOutputs(result) {
     `targets=${result.targets.join(',')}`,
     `deploy_only=${result.deployOnly ?? result.targets.join(',')}`,
     `function_names=${(result.deployOnly ?? '').split(',').filter((target) => target.startsWith('functions:')).map((target) => target.slice('functions:'.length)).join(',')}`,
+    `delete_functions=${(result.deleteFunctions ?? []).join(',')}`,
     `has_targets=${result.targets.length > 0}`,
     `unknown_files=${JSON.stringify(result.unknownFiles)}`,
     `ignored_files=${JSON.stringify(result.ignoredFiles)}`,

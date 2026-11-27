@@ -112,6 +112,7 @@ function successfulCommand(command) {
     'test:pc10-base-proofs',
     'test:pc10-base-proofs:browser',
     'test:site-access:browser',
+    'test:console-notices:browser',
   ]);
   if ((command.program === process.execPath && command.args[0] === '--test') || nodeTestScripts.has(npmScript)) {
     return {
@@ -301,6 +302,8 @@ test('the local plan keeps DoW path-scope selection aligned with the workflow', 
       'Computed-style typography gate',
       'Production-built cycle briefing typography',
       'Site access browser gate',
+      'Console large-text rendered check',
+      'Console notices rendered check',
       'Browser ticker smoke',
       'Render-performance baselines',
       'Check web bundle size',

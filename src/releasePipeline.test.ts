@@ -1106,8 +1106,9 @@ it('tests Firestore rules before a main-branch deployment', () => {
   expect(ci).toContain("if: steps.change_scope.outputs.firestore == 'true'");
   expect(deploy).toContain('uses: ./.github/workflows/ci.yml');
   expect(deploy).toContain('needs: [determine-targets, verify]');
+  // #521: Deploy's only route to the CLI is the batching helper.
   expect(deploy.indexOf('needs: [determine-targets, verify]'))
-    .toBeLessThan(deploy.indexOf(`${FIREBASE_CLI} deploy`));
+    .toBeLessThan(deploy.indexOf('node scripts/deploy-firebase-surfaces.mjs'));
 });
 
 it('verifies risk-bearing main changes even when they select no Firebase surface', () => {
@@ -1259,7 +1260,7 @@ it('preflights deploy runtime dependencies and scopes deployment credentials', (
 
 it('deploys only the Firebase surfaces affected by a push', () => {
   expect(deploy).toContain('scripts/deployment-targets.mjs');
-  expect(deploy).toContain('--only "$DEPLOY_ONLY"');
+  expect(deploy).toContain('node scripts/deploy-firebase-surfaces.mjs "$FIREBASE_PROJECT_ID" "$DEPLOY_ONLY"');
   expect(deploy).toContain('targets: ${{ steps.targets.outputs.targets }}');
   expect(deploy).toContain('deploy_only: ${{ steps.targets.outputs.deploy_only }}');
   expect(deploy).toContain('needs.determine-targets.outputs.function_names');
@@ -1294,7 +1295,8 @@ it('uses a version-pinned Firebase CLI throughout CI and deployment', () => {
   expect(emulatorCommand).toContain(FIREBASE_CLI);
   expect(ci).toContain('npm run test:rules');
   expect(ci).toContain('npm run test:rules');
-  expect(deploy).toContain(FIREBASE_CLI);
+  // #521: Deploy reaches the CLI only through the batching helper, which pins it.
+  expect(readFileSync('scripts/deploy-firebase-surfaces.mjs', 'utf8')).toContain(FIREBASE_CLI);
   expect(ci).not.toContain('firebase-tools@latest');
   expect(deploy).not.toContain('firebase-tools@latest');
   expect(emulatorCommand).not.toContain('firebase-tools@latest');
@@ -1360,11 +1362,13 @@ it('records configured slots in the shared worktree coordination file', () => {
   expect(configureEmulatorCommand).toContain('releaseConfiguredEmulatorSlot');
 });
 
-it('removes retired Cloud Functions during non-interactive deployment', () => {
-  const deployment = deploy.slice(deploy.indexOf(`${FIREBASE_CLI} deploy`));
+it('deploys named batches non-interactively with --force through the pinned CLI', () => {
+  // #521: Deploy's only route to the CLI is the batching helper.
+  const helper = readFileSync('scripts/deploy-firebase-surfaces.mjs', 'utf8');
+  const deployment = helper.slice(helper.indexOf(`'${FIREBASE_CLI}', 'deploy'`));
 
-  expect(deployment).toContain('--non-interactive');
-  expect(deployment).toContain('--force');
+  expect(deployment).toContain("'--non-interactive'");
+  expect(deployment).toContain("'--force'");
 });
 
 it('keeps local Functions predeploy compilation while verifying CI artifacts', () => {

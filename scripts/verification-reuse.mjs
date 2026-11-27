@@ -75,6 +75,8 @@ const GATED = [
   ['typography', 'Computed-style typography gate'],
   ['typography', 'Production-built cycle briefing typography'],
   ['typography', 'Site access browser gate'],
+  ['typography', 'Console large-text rendered check'],
+  ['typography', 'Console notices rendered check'],
   ['ticker', 'Browser ticker smoke'],
   ['render', 'Render-performance baselines'],
   ['bundle', 'Check web bundle size'],

@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BUILD_TARGET_FILE } from './production-build-guard.mjs';
+import { listDefaultCodebaseFunctions } from './verify-deployment.mjs';
 
 // Firebase recommends at most ten named Functions per deployment to avoid
 // mutation-rate and startup-capacity quotas. Keep the audited selector intact.
@@ -15,7 +16,8 @@ export function deploymentBatches(deployOnly) {
   const targets = deployOnly.split(',').map(target => target.trim());
   if (new Set(targets).size !== targets.length || targets.some(target =>
     target !== 'hosting' && target !== 'firestore' &&
-    !/^functions:[A-Za-z][A-Za-z0-9_]*$/.test(target))) {
+    // The CLI reads `functions:default` as the whole default codebase.
+    (!/^functions:[A-Za-z][A-Za-z0-9_]*$/.test(target) || target === 'functions:default'))) {
     throw new Error('Only unique Hosting, Firestore, and named Function targets are permitted.');
   }
   const functions = targets.filter(target => target.startsWith('functions:'));
@@ -86,8 +88,62 @@ function runCommand(command, args) {
   });
 }
 
+const FUNCTIONS_REGION = 'us-central1';
+export const DELETE_FUNCTIONS_MISSING_FROM_SOURCE = '--delete-functions-missing-from-source';
+export const DELETE_FUNCTIONS = '--delete-functions';
+const FUNCTION_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+// functions:delete reads a bare `default` as the whole default codebase.
+const isPlainFunctionName = name => FUNCTION_NAME.test(name) && name !== 'default';
+
+// The pinned CLI refuses `--only functions:<name>` once that Function is gone
+// from source ("No function matches the filter"), so Functions that source no
+// longer has are deleted by name before any named batch: for an owner's manual
+// full deployment, every deployed one it does not name; for an automatic
+// release, the ones its range removed from the entrypoint. Only default-codebase
+// Functions the Firebase CLI deployed are deleted, as its own unnamed deploy
+// would. functions:delete also deletes every `<name>-*` Function, so a name that
+// prefixes another deployed Function is refused, and each name is qualified.
+async function deleteFunctionsGoneFromSource(batches, { project, run, log, listDeployedFunctions,
+  missingFromSource, requested }) {
+  const named = new Set(batches.flat().filter(target => target.startsWith('functions:'))
+    .map(target => target.slice('functions:'.length)));
+  if (missingFromSource && !named.size) {
+    throw new Error('Refusing to delete Functions missing from source: the deployment names no Function from source.');
+  }
+  const planned = missingFromSource ? [] : [...new Set(requested)];
+  if (!missingFromSource) {
+    if (!planned.length) throw new Error('Refusing to delete Functions: the deletion plan names no Function.');
+    const unsafe = planned.filter(name => !isPlainFunctionName(name));
+    if (unsafe.length) throw new Error('Refusing to delete Functions with unexpected names: ' + unsafe.join(', ') + '.');
+    const deployedToo = planned.filter(name => named.has(name));
+    if (deployedToo.length) {
+      throw new Error('Refusing to delete Functions this release also deploys: ' + deployedToo.join(', ') + '.');
+    }
+  }
+  const inventory = await listDeployedFunctions({ projectId: project, region: FUNCTIONS_REGION });
+  const ids = inventory.map(entry => entry.name);
+  const managed = [...new Set(inventory.filter(entry => entry.firebaseManaged).map(entry => entry.name))];
+  const doomed = (missingFromSource ? managed.filter(name => !named.has(name)) : planned.filter(name => managed.includes(name)))
+    .sort();
+  const absent = planned.filter(name => !managed.includes(name));
+  if (absent.length) log('Removed from source but not deployed by the Firebase CLI, so nothing to delete: ' + absent.join(','));
+  const unsafe = doomed.filter(name => !isPlainFunctionName(name));
+  if (unsafe.length) throw new Error('Refusing to delete deployed Functions with unexpected names: ' + unsafe.join(', ') + '.');
+  const overlapping = doomed.flatMap(name => ids.filter(id => id.startsWith(name + '-')));
+  if (overlapping.length) {
+    throw new Error('Refusing to delete Functions whose names prefix other deployed Functions: ' + overlapping.join(', ') + '.');
+  }
+  for (let index = 0; index < doomed.length; index += FUNCTIONS_PER_BATCH) {
+    const batch = doomed.slice(index, index + FUNCTIONS_PER_BATCH);
+    log('Deleting deployed Functions gone from source: ' + batch.join(','));
+    await run('npx', ['--yes', 'firebase-tools@15.29.0', 'functions:delete', ...batch.map(name => 'default:' + name),
+      '--region', FUNCTIONS_REGION, '--project', project, '--force']);
+  }
+}
+
 export async function deployFirebaseSurfaces({ project, deployOnly, distDirectory, run = runCommand,
-  log = console.log } = {}) {
+  log = console.log, deleteFunctionsMissingFromSource = false, deleteFunctions,
+  listDeployedFunctions = listDefaultCodebaseFunctions } = {}) {
   if (typeof project !== 'string' || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project)) {
     throw new Error('A valid explicit Firebase project ID is required.');
   }
@@ -95,6 +151,13 @@ export async function deployFirebaseSurfaces({ project, deployOnly, distDirector
   if (distDirectory !== undefined && batches.flat().includes('hosting')) {
     const refusal = builtCastingRefusal(distDirectory) ?? builtTargetRefusal(distDirectory, project);
     if (refusal) throw new Error(refusal);
+  }
+  if (deleteFunctionsMissingFromSource && deleteFunctions !== undefined) {
+    throw new Error('A deployment deletes either every Function missing from source or a named list, not both.');
+  }
+  if (deleteFunctionsMissingFromSource || deleteFunctions !== undefined) {
+    await deleteFunctionsGoneFromSource(batches, { project, run, log, listDeployedFunctions,
+      missingFromSource: deleteFunctionsMissingFromSource, requested: deleteFunctions ?? [] });
   }
   for (const [index, targets] of batches.entries()) {
     log('Deploying Firebase batch ' + (index + 1) + '/' + batches.length + ': ' + targets.join(','));
@@ -104,8 +167,20 @@ export async function deployFirebaseSurfaces({ project, deployOnly, distDirector
   return { batches: batches.length };
 }
 
+function deployOptions(options) {
+  if (!options.length) return {};
+  if (options.length === 1 && options[0] === DELETE_FUNCTIONS_MISSING_FROM_SOURCE) {
+    return { deleteFunctionsMissingFromSource: true };
+  }
+  if (options.length === 2 && options[0] === DELETE_FUNCTIONS) {
+    return { deleteFunctions: options[1].split(',').map(name => name.trim()).filter(Boolean) };
+  }
+  throw new Error('Unknown deploy options: ' + options.join(' '));
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  deployFirebaseSurfaces({ project: process.argv[2], deployOnly: process.argv[3], distDirectory: 'dist' }).catch(error => {
+  Promise.resolve().then(() => deployFirebaseSurfaces({ project: process.argv[2], deployOnly: process.argv[3], distDirectory: 'dist',
+    ...deployOptions(process.argv.slice(4)) })).catch(error => {
     console.error(error.message);
     process.exitCode = 1;
   });

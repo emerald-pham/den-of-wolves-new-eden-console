@@ -7,6 +7,7 @@ export type DeploymentTarget = (typeof ALL_DEPLOYMENT_TARGETS)[number];
 export interface DeploymentTargetClassification {
   readonly targets: readonly DeploymentTarget[];
   readonly deployOnly?: string;
+  readonly deleteFunctions?: readonly string[];
   readonly unknownFiles: readonly string[];
   readonly ignoredFiles: readonly string[];
   readonly riskGates: RiskGateProfile;
@@ -18,6 +19,7 @@ export interface DeploymentRangeClassification extends DeploymentTargetClassific
   readonly baselineAncestry: boolean;
   readonly verificationBaselineAncestry: boolean;
   readonly deployOnly?: string;
+  readonly deleteFunctions?: readonly string[];
 }
 
 export function classifyChangedFiles(
@@ -49,6 +51,12 @@ export function classifyDeploymentRange(options: {
   /** Receives each selected Function with one reason it was selected. */
   readonly explain?: (functionName: string, reason: string) => void;
 }): DeploymentRangeClassification;
+
+export function deploymentPlan(options: Parameters<typeof deploymentSelector>[0]): {
+  readonly deployOnly: string;
+  /** Functions the range removed from the entrypoint; Deploy deletes them by name. */
+  readonly deleteFunctions: readonly string[];
+};
 
 export function deploymentSelector(options: {
   readonly before?: string;

@@ -373,20 +373,38 @@ test('Deploy treats an automerge dispatch like a push to main, not a manual full
 
   const deployStep = deploy.jobs.deploy.steps.find((candidate) => candidate.name === 'Deploy affected Firebase surfaces');
   // A baseline that is not an ancestor of main makes the selector emit every
-  // surface; only an owner dispatch may then take the forced full deployment.
-  const deployCommands = (manual) => runWithStubs(deployStep.run, {
-    env: { MANUAL_DEPLOY: String(manual), DEPLOY_ONLY: 'hosting,firestore,functions', FIREBASE_PROJECT_ID: 'project' },
+  // surface; the batching helper then refuses its broad Functions selector.
+  const deployCommands = (manual, deployOnly = 'hosting,firestore,functions') => runWithStubs(deployStep.run, {
+    env: { MANUAL_DEPLOY: String(manual), DEPLOY_ONLY: deployOnly, FIREBASE_PROJECT_ID: 'project' },
     stubs: ['npx', 'node'],
   }).calls;
   await t.test('an automerge dispatch never reaches the forced full deployment', () => {
     const calls = deployCommands(false);
     assert.ok(calls.every((call) => !call.includes('--force')));
     assert.deepEqual(calls.map((call) => call.slice(0, 2)), [['node', 'scripts/deploy-firebase-surfaces.mjs']]);
+    // #551: only an owner's full deployment deletes Functions missing from source.
+    assert.ok(calls.every((call) => !call.includes('--delete-functions-missing-from-source')));
   });
-  await t.test('an owner dispatch keeps the forced full deployment', () => {
-    const calls = deployCommands(true);
-    assert.deepEqual(calls.map((call) => call[0]), ['npx']);
-    assert.ok(calls[0].includes('--force'));
+  // #553: an automerge release whose range removed a Function deletes it by name.
+  await t.test('an automerge dispatch deletes the Functions its range removed, and only those', () => {
+    assert.equal(deploy.jobs['determine-targets'].outputs.delete_functions, '${{ steps.targets.outputs.delete_functions }}');
+    assert.equal(deployStep.env.DELETE_FUNCTIONS, '${{ needs.determine-targets.outputs.delete_functions }}');
+    const run = (manual, deleteFunctions) => runWithStubs(deployStep.run, {
+      env: { MANUAL_DEPLOY: String(manual), DEPLOY_ONLY: 'hosting', DELETE_FUNCTIONS: deleteFunctions, FIREBASE_PROJECT_ID: 'project' },
+      stubs: ['npx', 'node'],
+    }).calls;
+    assert.deepEqual(run(false, 'retiredCallable'),
+      [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', 'hosting', '--delete-functions', 'retiredCallable']]);
+    assert.deepEqual(run(false, ''), [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', 'hosting']]);
+  });
+  // #521: an owner's full deployment takes the helper's Hosting dist checks
+  // and ten-Function batches too; no direct CLI call goes around them.
+  await t.test('an owner dispatch deploys through the batching helper, never the CLI directly', () => {
+    const named = 'hosting,firestore,functions:loadCargo,functions:rollDice';
+    // #551: it also deletes Functions still deployed but gone from source.
+    const prune = '--delete-functions-missing-from-source';
+    assert.deepEqual(deployCommands(true, named), [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', named, prune]]);
+    assert.deepEqual(deployCommands(true), [['node', 'scripts/deploy-firebase-surfaces.mjs', 'project', 'hosting,firestore,functions', prune]]);
   });
 });
 
@@ -427,6 +445,45 @@ test('CI checks the site access gate on the same built web candidate as the typo
   assert.equal(gate.if, steps[index('Computed-style typography gate')].if, 'it runs whenever the typography gate runs');
   assert.ok(steps.indexOf(gate) > index('Build web'), 'it runs against the dist this job built');
   assert.ok(steps.indexOf(gate) > index('Install rendered typography browser'), 'Chromium is installed first');
+});
+
+// #547: #450's rendered check loads console pages at 390x844 with a 32 px root
+// font and fails on clipped headings, telemetry or controls.
+test('CI runs the console large-text check on its built candidate whenever a range can affect styles or console components', async (t) => {
+  const { classifyRiskGates, formatRiskGateOutputs } = await import('./risk-gates.mjs');
+  const steps = verifySteps();
+  const index = (name) => steps.findIndex((step) => step.name === name);
+  const check = steps.find((step) => /scripts\/console-large-text\.browser\.test\.mjs/.test(step.run ?? ''));
+  assert.ok(check, 'the verify job runs the console large-text check');
+  const changeScope = (files) => ({ change_scope: { outputs: Object.fromEntries(
+    formatRiskGateOutputs(classifyRiskGates(files)).split('\n').map((line) => line.split('='))) } });
+  for (const [label, files, expected] of [
+    ['a global stylesheet change', ['src/index.css'], true],
+    ['a console component change', ['src/components/SmallShipJumpPanel.tsx'], true],
+    ['a Functions-only change', ['functions/src/index.ts'], false],
+    ['a documentation-only change', ['docs/AESTHETICS.md'], false],
+  ]) {
+    await t.test(label, () => assert.equal(jobRuns(check.if, {}, { steps: changeScope(files) }), expected));
+  }
+  assert.ok(steps.indexOf(check) > index('Build web'), 'it runs against the dist this job built');
+  assert.ok(steps.indexOf(check) > index('Install rendered typography browser'), 'Chromium is installed first');
+  // npm run test:console-text:browser rebuilds dist without VITE_CASTING_ENABLED,
+  // which would replace the candidate this job uploads for Deploy.
+  assert.doesNotMatch(check.run, /npm run (?:build|test:console-text:browser)\b/, 'it does not rebuild the uploaded dist');
+});
+
+// #547 (scope addition): #550's rendered check that the connection-error and
+// airspace notices stack without overlapping at phone, desktop and short landscape.
+test('CI runs the console notices check whenever it runs the console large-text check', () => {
+  const packageScripts = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).scripts;
+  // It serves source through Vite, so it neither needs nor rebuilds the uploaded dist.
+  assert.equal(packageScripts['test:console-notices:browser'], 'node --test scripts/console-notices.browser.test.mjs');
+  const steps = verifySteps();
+  const index = (name) => steps.findIndex((step) => step.name === name);
+  const check = steps.find((step) => step.run === 'npm run test:console-notices:browser');
+  assert.ok(check, 'the verify job runs the console notices check');
+  assert.equal(check.if, steps[index('Console large-text rendered check')].if, 'it runs whenever the large-text check runs');
+  assert.ok(steps.indexOf(check) > index('Install rendered typography browser'), 'Chromium is installed first');
 });
 
 // Deploy may reuse a passed pull request verification of the identical tree

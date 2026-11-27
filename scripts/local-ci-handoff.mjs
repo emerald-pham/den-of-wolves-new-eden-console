@@ -76,7 +76,7 @@ const CHROMIUM_INSTALL_ARGS = Object.freeze({
 
 // Updated only alongside a reviewed workflow/scope/command contract change,
 // with `npm run ci:fingerprint -- --write`.
-const SUPPORTED_CI_FINGERPRINT = 'a45861cec24a3ae28fa05366e0c9f119a15fc1d4b7cd165df4df1804d6a76ab2';
+const SUPPORTED_CI_FINGERPRINT = '864113573edea3ed4603eaacb8a74bc23ce9b1c894cbc447a5556e400eb5c9e6';
 
 function fail(message) {
   throw new Error(message);
@@ -397,6 +397,13 @@ function buildCohort(profile, platform = process.platform) {
       CYCLE_RENDER_EVIDENCE: '/tmp/pc04-typography/cycle-briefing',
     }));
     steps.push(step('Site access browser gate', 'npm', ['run', 'test:site-access:browser']));
+    // The dist built above; npm run test:console-text:browser would rebuild it without Casting.
+    steps.push(step('Console large-text rendered check', process.execPath, ['--test', 'scripts/console-large-text.browser.test.mjs'], {
+      CONSOLE_TEXT_EVIDENCE_DIR: '/tmp/pc04-typography/console-large-text',
+    }));
+    steps.push(step('Console notices rendered check', 'npm', ['run', 'test:console-notices:browser'], {
+      CONSOLE_NOTICES_EVIDENCE_DIR: '/tmp/pc04-typography/console-notices',
+    }));
   }
   if ((profile.ticker || profile.render) && !profile.typography) {
     steps.push(step('Install ticker smoke browser', 'npx', chromiumInstallArgs(platform)));
@@ -421,6 +428,7 @@ const TAP_NPM_SCRIPTS = new Set([
   'test:pc10-base-proofs',
   'test:pc10-base-proofs:browser',
   'test:site-access:browser',
+  'test:console-notices:browser',
 ]);
 const VITEST_NPM_SCRIPTS = new Set([
   'test:unit',

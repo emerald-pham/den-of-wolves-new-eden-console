@@ -323,6 +323,25 @@ function revisionFromService(service) {
   return revision;
 }
 
+/**
+ * The default-codebase Functions deployed in one region, each with whether the
+ * Firebase CLI deployed it (its deployment-tool label). The CLI's own unnamed
+ * deploy deletes only those; the rest are listed so a deletion by name can be
+ * refused when it would also match them. Other codebases are left out.
+ */
+export async function listDefaultCodebaseFunctions({ projectId, region = 'us-central1', runCommand = defaultRunCommand } = {}) {
+  const functions = parseJson(await runCommand('gcloud', [
+    'functions', 'list', '--v2', `--project=${projectId}`, `--regions=${region}`, '--format=json',
+  ]), 'gcloud functions list');
+  if (!Array.isArray(functions)) throw new Error('gcloud functions list returned an invalid response.');
+  return functions
+    .map((record) => ({ name: listedFunctionName(record, projectId, region), labels: record.labels ?? {} }))
+    .filter(({ labels }) => (labels['firebase-functions-codebase'] ?? 'default') === 'default')
+    .map(({ name, labels }) => ({
+      name, firebaseManaged: String(labels['deployment-tool'] ?? '').startsWith('cli-firebase'),
+    }));
+}
+
 export async function captureFunctionRevisions({ functionNames, projectId, region = 'us-central1', runCommand = defaultRunCommand } = {}) {
   const names = [...new Set(String(functionNames ?? '').split(',').map((name) => name.trim()).filter(Boolean))];
   if (!names.length) throw new Error('At least one named Function is required for revision capture.');
