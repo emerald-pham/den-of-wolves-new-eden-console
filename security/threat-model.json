@@ -404,6 +404,12 @@
           ]
         },
         {
+          "file": "functions/src/joinSessionCallable.test.ts",
+          "contains": [
+            "refuses an unauthenticated join before spending a join-code attempt or writing anything"
+          ]
+        },
+        {
           "file": "tests/rules/firestore.rules.test.ts",
           "contains": [
             "cannot self-register without redeeming a join code through the callable"

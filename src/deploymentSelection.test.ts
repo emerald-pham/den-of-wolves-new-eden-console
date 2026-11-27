@@ -401,6 +401,15 @@ describe('root repository metadata', () => {
     }
   });
 
+  it('selects no deploy for a range that changes only the threat model and a Functions test', () => {
+    // security/threat-model.json is read only by CI's threat-model validator;
+    // no deployed surface loads it.
+    const result = classifyRange(['security/threat-model.json', 'functions/src/joinSessionCallable.test.ts']);
+    expect(result.targets).toEqual([]);
+    expect(result.deployOnly).toBe('');
+    expect(result.unknownFiles).toEqual([]);
+  });
+
   it('still fails closed for a root file whose role it does not know, including .gitattributes', () => {
     // .gitattributes can rewrite the bytes a checkout builds from (eol, filters),
     // and a root .npmrc changes what npm ci installs for the web build.

@@ -656,6 +656,24 @@ it('rejects an unsupported code shape without spending a limiter attempt', async
   expect(mock.get).not.toHaveBeenCalled();
 });
 
+it('refuses an unauthenticated join before spending a join-code attempt or writing anything', async () => {
+  // A permissive fixture: if the sign-in check were skipped, the limiter and code lookup would proceed.
+  mock.get.mockImplementation(() => snapshot({}, false));
+  const unauthenticated = { data: { joinCode: '482109' } } as CallableRequest<{ joinCode: string }>;
+
+  await expect(joinSession.run(unauthenticated)).rejects.toMatchObject({
+    code: 'unauthenticated',
+    message: 'Sign in before joining a session.',
+    details: { commandError: 'unauthenticated' },
+  });
+
+  expect(mock.get).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.delete).not.toHaveBeenCalled();
+  expect(mock.committedWrites.size).toBe(0);
+});
+
 it('replaces a stale membership lock when the same identity joins its remembered table', async () => {
   let playerReads = 0;
   mock.get.mockImplementation(({ path }: { path: string }) => {

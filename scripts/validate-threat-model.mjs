@@ -51,7 +51,7 @@ const KNOWN_PROPERTIES = [...REQUIRED_PROPERTIES, ...REQUIRED_RISK_PROPERTIES];
 // anchors, and focused test anchors. Contributors may update the manifest and
 // this contract together through review; accidental relabeling cannot pass.
 const CONTROL_EVIDENCE_CONTRACT_SHA256 =
-  '769d0629008f09f9b092bcf4f63f92f96488c7657a4d06332a895f490f659a03';
+  '41d5d35abe2814d3b11a5a8feb60f0aa671ccafe810922ad200f5acc795b8d7c';
 
 const GOVERNANCE_WORKFLOW_TRIGGERS = [
   'CLAUDE.md',
