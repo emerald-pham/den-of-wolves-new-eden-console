@@ -44,6 +44,8 @@ const TOOLING_ONLY_FILES = new Set([
   'scripts/tracker-risk-gate.test.mjs',
   ...GENERATED_ROADMAP_FILES,
   'config/render-performance-baseline.json',
+  // Read only by CI's threat-model validator; no deployed surface loads it.
+  'security/threat-model.json',
 ]);
 
 const TRACKER_PACKAGE_SCRIPT_ADDITIONS = Object.freeze({
