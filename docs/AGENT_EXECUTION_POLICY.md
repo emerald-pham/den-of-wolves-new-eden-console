@@ -422,8 +422,9 @@ so a green merge and deploy wake nobody. Once a PR the label will land carries
 `automerge`, schedule one wake-up of this session for the expected CI plus
 deploy time, about 75 minutes:
 
-- Pull request `verify` runs past 30 minutes on private runners and stops at
-  60 ([Actions minutes](../README.md#when-actions-minutes-run-out)).
+- Pull request `verify` ran past 30 minutes on the smaller private runners and
+  stops at 60; it has not yet been timed on the larger public runners
+  ([Actions minutes](../README.md#when-actions-minutes-run-out)).
 - Deploy then reuses that verification for an identical tree or runs it again,
   and its Firebase step took about 12 minutes for 129 Functions
   ([PC04 baseline](CHECKPOINT_RELEASE_LEARNINGS.md#pc04-measured-baseline)).

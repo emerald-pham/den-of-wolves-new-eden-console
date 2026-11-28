@@ -213,9 +213,12 @@ at the emulators.
 
 ### Merging a pull request
 
-The repository runs on the GitHub Free plan. On a private repository that plan
-offers no native auto-merge and does not enforce the `main` ruleset. The ruleset
-stays in place and is enforced again automatically if the plan is upgraded.
+The repository is public, on the GitHub Free plan, which enforces repository
+rulesets on public repositories. The `main` ruleset requires passing `verify`,
+`closing-keywords` and `deploy-targets` checks. It refuses any push to `main`
+from anyone but the repository administrator, whose role bypasses it. Native
+auto-merge is available on a public repository, and the repository setting
+allows it.
 
 To land a pull request into `main`, add its `automerge` label. Agents use the
 label and never turn on native auto-merge. The Automerge workflow merges the
@@ -226,7 +229,7 @@ finishes, so the label can go on before or after the checks. It skips drafts
 and any pull request with a failed, pending or missing required check.
 
 Before opening a pull request or editing its text, run `npm run pr:preflight -- --title TEXT --body-file PATH --base origin/BASE`, which applies the `closing-keywords` rules to the title, body file and branch commits.
-Before opening a pull request or rerunning CI, run `npm run ci:minutes` for the Actions minutes left this month.
+While the repository is private, run `npm run ci:minutes` before opening a pull request or rerunning CI, for the Actions minutes left this month.
 
 The label is only for pull requests into `main`, and it never merges the pull
 requests below. Once their checks pass, the owner merges them in the GitHub web
@@ -241,9 +244,14 @@ workflow files:
 - a pull request that adds, changes or removes a file under `.github/workflows/`,
   because the workflow token cannot be given the Workflows permission.
 
-Never land a change by pushing to `main` directly. On GitHub Free a private
-repository, as this one is, enforces no required checks, so
-the label and an owner merge are the only landing paths.
+Because the ruleset is enforced, a pull request into `main` that has no
+`verify` check never meets it, and only the administrator's bypass can merge
+it. On a pull request into `main` that is still missing a required check,
+`gh pr merge --merge` turns on native auto-merge instead of merging.
+
+Never land a change by pushing to `main` directly. The ruleset refuses such a
+push from anyone but the administrator, and the label and an owner merge are
+the only landing paths.
 
 A merge made by the workflow's token starts no push workflows, so Automerge then
 dispatches Deploy with `after_automerge`. That run deploys like a push to `main`,
@@ -252,25 +260,31 @@ still a manual full deployment, and an owner's own push to `main` still starts
 Deploy directly.
 
 The plan also gives 500 MB of Actions artifact storage per account, shared by
-all of the owner's private repositories. Once it is full every upload fails, which breaks both pull request `verify` and
+the owner's private repositories. GitHub's documentation does not say whether a
+public repository's artifacts count against it. Once it is full every upload fails, which breaks both pull request `verify` and
 Deploy, so CI keeps the large rendered typography evidence only from failed
 runs, for one day.
 
 ### When Actions minutes run out
 
-The plan includes 2,000 Actions minutes a month for a private repository. The
-Actions spending limit stays at the default $0, so Actions pauses instead of
-billing when the minutes run out. A private repository also gets smaller hosted
-runners than a public one, so pull request `verify` can run past 30 minutes and
-has a 60-minute limit. Deploy skips its own verification of the merged commit
+Standard GitHub-hosted runners are free and unlimited on a public repository,
+so while this repository is public its runs use none of the plan's included
+Actions minutes. The minutes matter only if it becomes private again. The
+Actions spending limit stays at the default $0, so Actions would then pause
+instead of billing when the minutes run out. The typography gate is mandatory
+for every player-facing deployment and a local run cannot replace it, so
+player-facing releases would then wait for the monthly reset.
+
+A public repository also gets larger hosted runners than a private one: 4 CPUs
+and 16 GB of memory on Linux, against 2 CPUs and 8 GB. On the private runners,
+pull request `verify` ran past 30 minutes; it has a 60-minute limit and has not
+yet been timed on the public ones. Deploy skips its own verification of the merged commit
 only when the pull request's CI run tested the identical tree and passed every
 gate the release needs (`scripts/verification-reuse.mjs`; the log names the
 reused run); otherwise, as after a manual dispatch or when `main` moved, each
-merged pull request spends verification minutes twice. The typography gate is mandatory for every
-player-facing deployment and a local run cannot replace it, so player-facing
-releases wait for the monthly reset.
+merged pull request runs verification twice.
 
-Before opening a pull request or rerunning CI, `npm run ci:minutes` reports the minutes used and left this month; without the token's `user` scope it names the owner's `gh auth refresh -h github.com -s user` step instead.
+While the repository is private, run `npm run ci:minutes` before opening a pull request or rerunning CI. It reports the minutes used and left this month; without the token's `user` scope it names the owner's `gh auth refresh -h github.com -s user` step instead.
 
 Only an urgent repair that changes nothing players see may be deployed by hand
 in the meantime, and only the surfaces it touches. The owner works from a clean
