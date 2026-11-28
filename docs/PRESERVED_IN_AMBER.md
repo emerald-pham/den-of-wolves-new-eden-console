@@ -31,8 +31,15 @@ report that neither rulesets nor classic branch protection will be enforced on
 this private repository until it is moved to a GitHub Team or Enterprise
 organization account. No non-enforcing rule was created.
 
-Until the repository is eligible for enforced protection and an administrator
-installs the rule, this file is the repository policy rather than technical
+Since 2026-11-28 the repository has been public, and GitHub Free enforces
+repository rulesets on public repositories, as the active `main` ruleset shows.
+A ruleset could now protect this branch, but on 2026-11-28 `git ls-remote
+origin` listed no `preserved-in-amber` ref. The anchor commit is still on
+GitHub by its SHA, and its tree holds no PDF files. Restoring the ref and
+protecting it are owner decisions.
+
+Until an administrator restores the ref and installs the rule, this file is
+the repository policy rather than technical
 enforcement. To turn the policy into a gate, protect the exact
 `preserved-in-amber` branch with at least:
 
