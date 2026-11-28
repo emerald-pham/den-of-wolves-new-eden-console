@@ -5,6 +5,11 @@ provides shared sessions, player stations, GM controls, ship and shuttle
 consoles, and a live fleet display backed by server-authoritative Firebase state.
 
 > Unofficial and unaffiliated. Fan project.
+>
+> **You need the original game first.** Before running a session with this
+> console as GM, you must own a copy of *Den of Wolves: New Eden* by John
+> Keyworth (Kiwi Game Design). The console is a companion to the published
+> game, not a replacement for it.
 
 Live deployment: [dow-new-eden-console.web.app](https://dow-new-eden-console.web.app/)
 
