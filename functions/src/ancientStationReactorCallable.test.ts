@@ -167,3 +167,44 @@ it('refuses every ineligible or unentitled Reactor contribution without a write'
     crew('dione-crew', 'dione-engineer');
   }
 });
+
+it('activates New Eden Station once when committed Reactor charge reaches the printed 18', async () => {
+  const prior = (capacity: number, requestId: string, actorUid: string) => ({
+    capacity, requestId, actorUid, cycle: 2, committedAt: '2026-12-01T12:05:00.000Z' });
+  put(stationPath, { ...liberatedStation, revision: 4, reactors: {
+    aegis: prior(5, 'reactor-aegis', 'aegis-crew'), icebreaker: prior(4, 'reactor-ice', 'ice-crew'),
+    shepherd: prior(3, 'reactor-shepherd', 'shepherd-crew'), quellon: prior(3, 'reactor-quellon', 'quellon-crew'),
+  } });
+  const activating = { ...command, requestId: 'reactor-dione-final', expectedRevision: 4 };
+
+  const reply = await contribute().run(request(activating));
+  expect(reply).toMatchObject({ status: 'committed', shipId: 'dione', capacity: 4, chargeCapacity: 19,
+    requiredCapacity: 18, revision: 5, activated: true });
+  expect(mock.documents.get(stationPath)).toMatchObject({ revision: 5, activation: {
+    requestId: 'reactor-dione-final', actorUid: 'dione-crew', cycle: 2, chargeCapacity: 19,
+    activatedAt: expect.any(String) } });
+  const session = mock.documents.get('sessions/s1')!;
+  expect(session).toMatchObject({ phase: 'success', gameOutcome: {
+    type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P', cycle: 2,
+    groupId: 'fleet-1', requestId: 'reactor-dione-final', actorUid: 'dione-crew', occurredAt: expect.any(String),
+  } });
+  expect(session.survivorOutcome).toMatchObject({ cycle: 2 });
+
+  // The lost acknowledgement replays the same activation; nothing changes.
+  const committedSession = structuredClone(session);
+  await expect(contribute().run(request(activating))).resolves.toEqual({ ...reply, status: 'replayed' });
+  expect(mock.documents.get('sessions/s1')).toEqual(committedSession);
+
+  // The ending is terminal: no later Reactor can be committed.
+  crew('refinery-crew', 'refinery-124-engineer');
+  await expect(contribute().run(request({ ...command, requestId: 'reactor-late', expectedRevision: 5,
+    shipId: 'refinery-124' }, 'refinery-crew'))).rejects.toBeTruthy();
+  expect(mock.documents.get('sessions/s1')).toEqual(committedSession);
+});
+
+it('does not end the game while committed Reactor charge is below 18', async () => {
+  await contribute().run(request(command));
+  expect(mock.documents.get('sessions/s1')).toMatchObject({ phase: 'active' });
+  expect(mock.documents.get('sessions/s1')).not.toHaveProperty('gameOutcome');
+  expect(mock.documents.get(stationPath)).not.toHaveProperty('activation');
+});
