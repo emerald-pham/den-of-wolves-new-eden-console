@@ -527,9 +527,9 @@ import { CapybaraDamageDeckExhaustedError, SHIP_DAMAGE_DECKS, drawShipDamage, sh
 import { destructionTransition, escapePodCapacityForShip } from './shipDestruction';
 import { totalFleetLossOutcome } from './totalFleetLoss';
 import {
-  NEBULA_CODE, NEBULA_THRESHOLD, nebulaFleetSettlement, nebulaPriorLosses, nebulaScoutModifier, parseNebulaJumpState,
-  resolveNebulaRoll,
-  type NebulaAttempt, type NebulaJumpState,
+  NEBULA_CODE, NEBULA_EDITION_RULES, nebulaFleetSettlement, nebulaPriorLosses, nebulaScoutModifier,
+  parseNebulaJumpState, resolveNebulaRoll,
+  type NebulaAttempt, type NebulaEdition, type NebulaJumpState,
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
 import {
@@ -21672,6 +21672,14 @@ function groupDiscoveredNebula(navigation: DocumentSnapshot, vesselIds: readonly
   });
 }
 
+/** The session's N/O rules edition; Home when none was selected. A malformed record fails closed. */
+function nebulaEditionForSession(candidates: DocumentSnapshot): NebulaEdition {
+  const edition = candidates.exists ? candidates.get('edition') : undefined;
+  if (edition === undefined || edition === 'home') return 'home';
+  if (edition === 'deluxe') return 'deluxe';
+  throw commandError('failed-precondition', 'The N/O rules edition record is malformed.', 'malformed-input');
+}
+
 function parseStoredNebulaJumps(snapshot: DocumentSnapshot): NebulaJumpState {
   try {
     return parseNebulaJumpState(snapshot.exists ? snapshot.data() : undefined);
@@ -21700,7 +21708,7 @@ export const getNebulaJumpWorkspace = onCall<{
   const sessionId = raw.sessionId;
   const instanceId = raw.instanceId as string | undefined;
   return db.runTransaction(async (tx: Transaction) => {
-    const [session, player, instance, groups, navigation, stored, markers] = await Promise.all([
+    const [session, player, instance, groups, navigation, stored, markers, candidates] = await Promise.all([
       tx.get(db.doc(`sessions/${sessionId}`)),
       tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
       instanceId ? tx.get(db.doc(`sessions/${sessionId}/gmInstances/${instanceId}`)) : Promise.resolve(undefined),
@@ -21708,6 +21716,7 @@ export const getNebulaJumpWorkspace = onCall<{
       tx.get(navigationStateRef(sessionId)),
       tx.get(nebulaJumpStateRef(sessionId)),
       tx.get(db.collection(`sessions/${sessionId}/deepNebulaScans`)),
+      tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)),
     ]);
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
     const facilitator = player.get('role') === 'gm';
@@ -21725,7 +21734,10 @@ export const getNebulaJumpWorkspace = onCall<{
     const coordinate = nebulaCoordinateForSession(session);
     const activeVesselIds = activeVesselIdsForSession(session);
     const vesselIds = group.vesselIds.filter((shipId) => activeVesselIds.includes(shipId));
-    const base = { type: 'nebula-jump-workspace' as const, sessionId, groupId: group.id, cycle };
+    const edition = nebulaEditionForSession(candidates);
+    const rule = NEBULA_EDITION_RULES[edition];
+    // The edition is public game configuration; the crew panel names its printed threshold.
+    const base = { type: 'nebula-jump-workspace' as const, sessionId, groupId: group.id, cycle, edition };
     if (!groupDiscoveredNebula(navigation, vesselIds, coordinate)) return { ...base, coordinate: null, ships: [] };
     const state = parseStoredNebulaJumps(stored);
     const damage = shipDamage(session.get('shipDamage'));
@@ -21751,8 +21763,8 @@ export const getNebulaJumpWorkspace = onCall<{
       ...(facilitator ? { private: {
         scoutModifier: nebulaScoutModifier(markers.docs.map((marker) => ({ id: marker.id, data: marker.data() })),
           { sessionId, coordinate, cycle }),
-        priorLosses: nebulaPriorLosses(state, coordinate),
-        threshold: NEBULA_THRESHOLD,
+        priorLosses: rule.lossesAdd ? nebulaPriorLosses(state, coordinate) : 0,
+        threshold: rule.threshold,
         attempts: vesselIds.flatMap((shipId) => state.attempts[shipId] ? [state.attempts[shipId]] : []),
       } } : {}),
     };
@@ -21829,12 +21841,13 @@ export const attemptNebulaJump = onCall<{
   return db.runTransaction(async (tx) => {
     const actor = await readShipCounterCommand(tx, sessionId, uid, shipId, instanceId);
     const { session, player } = actor;
-    const [navigation, groups, players, stored, markers] = await Promise.all([
+    const [navigation, groups, players, stored, markers, candidates] = await Promise.all([
       tx.get(navigationStateRef(sessionId)),
       tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)),
       tx.get(db.collection(`sessions/${sessionId}/players`)),
       tx.get(nebulaJumpStateRef(sessionId)),
       tx.get(db.collection(`sessions/${sessionId}/deepNebulaScans`)),
+      tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)),
     ]);
     const currentRevision = vesselActionRevision(session, shipId);
     const { reply } = await runCommandReceipt(tx, db, {
@@ -21891,14 +21904,16 @@ export const attemptNebulaJump = onCall<{
         die ??= randomInt(1, 7);
         const scoutModifier = nebulaScoutModifier(markers.docs.map((marker) => ({ id: marker.id, data: marker.data() })),
           { sessionId, coordinate, cycle });
-        const priorLosses = nebulaPriorLosses(state, coordinate);
-        const roll = resolveNebulaRoll({ die, scoutModifier, priorLosses });
+        // The facilitator's selected edition, read on the server for every attempt.
+        const rule = NEBULA_EDITION_RULES[nebulaEditionForSession(candidates)];
+        const priorLosses = rule.lossesAdd ? nebulaPriorLosses(state, coordinate) : 0;
+        const roll = resolveNebulaRoll({ die, scoutModifier, priorLosses, threshold: rule.threshold });
         const remainingFuel = readiness.fuel - readiness.fuelCost;
         const revision = currentRevision + 1;
         const occurredAt = now.toISOString();
         const attempt: NebulaAttempt = {
           shipId, groupId: group.id, coordinate, requestId, actorUid: uid, cycle, outcome: roll.outcome, die,
-          scoutModifier, priorLosses, total: roll.total, threshold: NEBULA_THRESHOLD,
+          scoutModifier, priorLosses, total: roll.total, threshold: rule.threshold,
           fuelSpent: readiness.fuelCost, remainingFuel, committedAt: occurredAt,
         };
         const cycles = session.get('maintenanceCycles');
