@@ -687,3 +687,21 @@ describe('R2.3 #223 ending through the wired debrief commit', () => {
     expect([...documents.entries()]).toEqual(ended);
   });
 });
+
+describe('#585 true refusal reason for a crossed ship', () => {
+  it('refuses a crossed ship\'s fresh contribution because it has already crossed, not as lost or destroyed', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    // The crossed ship's group record is reopened for materials, so only the ship's own state refuses it.
+    const site = structuredClone((documents.get('sessions/s1/serverState/candidates')!.sites as Record<string, Fields>)[RING]!);
+    delete site.repairedAt;
+    put('sessions/s1/serverState/candidates', { ...documents.get('sessions/s1/serverState/candidates')!,
+      sites: { [RING]: { ...site, materials: 2 } } });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('crossed-materials', 4,
+      { action: 'contribute-materials', shipId: 'aegis', amount: 1 })))).rejects.toMatchObject({
+      code: 'failed-precondition', message: 'This ship has already crossed the Ring. Its original result is retained.' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+});
