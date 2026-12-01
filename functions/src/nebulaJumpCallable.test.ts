@@ -108,6 +108,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({
 }));
 
 import { attemptNebulaJump, getNebulaJumpWorkspace, jumpShip } from './index';
+import { sessionDebriefProjection } from './sessionDebrief';
 
 const NEBULA = '0408'; // Chart A Deep Nebula (O).
 
@@ -340,7 +341,7 @@ describe('Deep Nebula threshold and fleet success (N2.1)', () => {
     });
     const committed = session();
     expect(committed).toMatchObject({
-      phase: 'success',
+      phase: 'debrief',
       gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'O', cycle: 4 },
       survivorOutcome: {
         type: 'survivor-outcome', cycle: 4, survivingShipIds: ['dione'], lostOrDestroyedShipIds: ['aegis'],
@@ -370,7 +371,7 @@ describe('Deep Nebula threshold and fleet success (N2.1)', () => {
     await attempt('admiral-1');
     await attemptDione();
     expect(session()).toMatchObject({
-      phase: 'failure',
+      phase: 'debrief',
       gameOutcome: { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: 4 },
       survivorOutcome: { survivingShipIds: [], lostOrDestroyedShipIds: ['aegis', 'dione'], finalSurvivors: 0 },
     });
@@ -494,7 +495,7 @@ describe('Deep Nebula recovery after reconnect (Y2)', () => {
     mock.randomInt.mockImplementation(() => 6);
     await attempt('admiral-1');
     const committed = await attemptDione();
-    expect(session()).toMatchObject({ phase: 'success' });
+    expect(session()).toMatchObject({ phase: 'debrief' });
     reconnect('dione-1');
     mock.randomInt.mockClear();
     const sessionBefore = structuredClone(session());
@@ -552,7 +553,7 @@ describe('A ship lost in the Nebula is counted truthfully (#581)', () => {
     await attemptDione();
 
     expect(session()).toMatchObject({
-      phase: 'success',
+      phase: 'debrief',
       survivorOutcome: {
         fleetShipPopulation: 93_000, survivingShipPopulation: 90_000, evacuatedPopulation: 0,
         escapePodCapacity: 0, lostPopulation: 3_000, finalSurvivors: 90_000,
@@ -567,7 +568,7 @@ describe('A ship lost in the Nebula is counted truthfully (#581)', () => {
     await attemptDione();
 
     expect(session()).toMatchObject({
-      phase: 'failure',
+      phase: 'debrief',
       survivorOutcome: { fleetShipPopulation: 93_000, lostPopulation: 93_000, evacuatedPopulation: 0, finalSurvivors: 0 },
     });
   });
@@ -617,5 +618,48 @@ describe('The Deep Nebula follows the selected Deluxe edition (#586)', () => {
 
   it('keeps the edition a server choice that an attempt cannot carry', async () => {
     await expect(attempt('admiral-1', { edition: 'deluxe' })).rejects.toMatchObject({ code: 'invalid-argument' });
+  });
+});
+
+describe('A Nebula ending freezes the explained debrief (E1 consumer)', () => {
+  it('commits the success through the terminal debrief with each ship\'s long jump for its entitled readers', async () => {
+    scoutMarker('scan-1');
+    scoutMarker('scan-2');
+    mock.randomInt.mockImplementation(() => 2);
+    await attempt('admiral-1');
+    mock.randomInt.mockImplementation(() => 6);
+    await attemptDione();
+
+    const committed = session();
+    expect(committed).toMatchObject({ phase: 'debrief', debriefSnapshot: { source: 'candidate', result: 'success' } });
+    const member = sessionDebriefProjection(committed.debriefSnapshot, { groupId: 'fleet-1', vesselIds: ['aegis', 'dione'] });
+    expect(member).toMatchObject({ candidate: { code: 'O', groups: [{
+      requirements: [{ id: 'O-requirements', status: 'met' }],
+      rolls: [{ id: 'aegis', result: 'failure' }, { id: 'dione', result: 'success' }],
+      losses: [{ shipId: 'aegis', reason: 'lost-in-nebula' }],
+      path: [
+        { action: 'nebula-jump', result: 'lost', shipId: 'aegis', fuelSpent: 6 },
+        { action: 'nebula-jump', result: 'reached', shipId: 'dione', fuelSpent: 8 },
+      ],
+    }] } });
+    expect(JSON.stringify(member)).not.toMatch(/face|scout|modifier|threshold|total/i);
+    const gm = sessionDebriefProjection(committed.debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true });
+    expect(gm).toMatchObject({ candidate: { groups: [{ groupId: 'fleet-1', rolls: expect.arrayContaining([
+      { id: 'aegis-die', face: 2, result: 'failure', audience: 'gm' },
+      { id: 'dione-die', face: 6, result: 'success', audience: 'gm' },
+    ]) }] } });
+    expect(sessionDebriefProjection(committed.debriefSnapshot, { groupId: 'fleet-2', vesselIds: [] })?.candidate)
+      .toEqual({ code: 'O', groups: [] });
+  });
+
+  it('commits an all-lost Nebula fleet as the explained total fleet loss', async () => {
+    mock.randomInt.mockImplementation(() => 1);
+    await attempt('admiral-1');
+    await attemptDione();
+
+    expect(session()).toMatchObject({ phase: 'debrief', debriefSnapshot: { source: 'candidate', result: 'failure',
+      cause: 'total-fleet-loss', candidate: { code: 'O', groups: [{ losses: [
+        { shipId: 'aegis', reason: 'lost-in-nebula' }, { shipId: 'dione', reason: 'lost-in-nebula' },
+      ] }] } } });
   });
 });
