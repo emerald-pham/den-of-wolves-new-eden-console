@@ -929,20 +929,20 @@ test('at 320x844 with 200% text, the Commissar target-ship choice keeps the page
 // mounted for real through Vite (scripts/large-text-panels-harness.tsx) with
 // the candidate service replaced by a fixed workspace.
 const CANDIDATE_SERVICE_STUB = `
-const path = (code) => ({ code, coordinate: code === 'N' ? '6798' : '4888',
-  title: code === 'N' ? 'Ancient Jump Ring' : 'Ancient Space Station', blockers: [],
+// #620 release 1: the client reads no Station (P) candidate data, so the stub
+// returns the Ring path in the client's own shape.
+const path = () => ({ code: 'N', coordinate: '6798', title: 'Ancient Jump Ring', blockers: [],
   nextActor: 'Each ship crew chooses its next action.', materials: 10, materialsRequired: 10, researchCount: 5,
-  researchRequired: 5, shuttleCommitted: true, repaired: true, liberated: code === 'P', chargeCapacity: 12,
-  requiredCapacity: 18, reactorShipIds: code === 'P' ? ['icebreaker'] : [], activated: false, sabotaged: false,
+  researchRequired: 5, shuttleCommitted: true, repaired: true, sabotaged: false,
   completed: false, canSabotage: false, researchChoices: [], engineeringShuttles: [],
   ships: [
-    { shipId: 'aegis', result: 'awaiting-choice', fuelCost: code === 'N' ? 5 : 0, reactorCapacity: code === 'P' ? 5 : 0, canAct: true, blocker: '' },
-    { shipId: 'refinery-124', result: code === 'N' ? 'crossed' : 'awaiting-choice', fuelCost: 5, reactorCapacity: 4, canAct: false,
+    { shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' },
+    { shipId: 'refinery-124', result: 'crossed', fuelCost: 5, canAct: false,
       blocker: 'Refinery-124 is short of fuel for the passage.' },
   ] });
 export async function readCandidateWorkspace() {
   return { type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6, revision: 3,
-    edition: 'home', editionLocked: true, paths: [path('N'), path('P')] };
+    edition: 'home', editionLocked: true, paths: [path()] };
 }
 export async function executeCandidateAttempt() { return { status: 'committed', summary: 'Committed.' }; }
 export function createCandidateAttempt(choice) { return { sessionId: 's1', requestId: 'r', ...choice }; }
