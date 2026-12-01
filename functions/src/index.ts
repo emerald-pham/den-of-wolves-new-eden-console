@@ -1158,14 +1158,23 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
         navigation.shipGalacticCoordinates[shipId] === missionCoordinate);
     }
     if (commandType === 'facilitatorDropOff') {
-      // #598: when every ship the Mission Leader could choose at resolution has
-      // left the fleet's play, the facilitator may finish the mission at any
-      // active ship still in play. Otherwise the leader's own route stands and
-      // the facilitator has no choice (an empty list is refused).
+      // #598, #605: when the Mission Leader has no legal drop-off ship left, the
+      // facilitator may finish the mission at any active ship still in play.
+      // The leader has none when the mission froze no ship at resolution, or
+      // when every frozen ship has left the fleet's play or is no longer at the
+      // mission's system. Otherwise the leader's own route stands and the
+      // facilitator has no choice (an empty list is refused).
       const closures = session.get('shipActionClosures');
       const damage = shipDamage(session.get('shipDamage'));
-      const leaderStranded = record.legalDropOffShipIds.length > 0 &&
-        record.legalDropOffShipIds.every((shipId) => shipOutOfPlay(closures, shipId));
+      const missionCoordinate = mission.get('coordinate');
+      const navigationSnapshot = record.legalDropOffShipIds.length > 0
+        ? await (transaction as Transaction).get(navigationStateRef(record.sessionId)) : undefined;
+      const rawCoordinates = navigationSnapshot?.exists ? navigationSnapshot.get('shipGalacticCoordinates') : undefined;
+      if (navigationSnapshot && (!isRecord(rawCoordinates) || typeof missionCoordinate !== 'string')) {
+        throw new HttpsError('failed-precondition', 'Current mission-group ship locations are unavailable.');
+      }
+      const leaderStranded = record.legalDropOffShipIds.every((shipId) => shipOutOfPlay(closures, shipId) ||
+        (isRecord(rawCoordinates) && rawCoordinates[shipId] !== missionCoordinate));
       legalDropOffShipIds = leaderStranded
         ? activeVesselIdsForSession(session).filter((shipId) =>
           !shipOutOfPlay(closures, shipId) && damage[shipId]?.destroyed !== true)
