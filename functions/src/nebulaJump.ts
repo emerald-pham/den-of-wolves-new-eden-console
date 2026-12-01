@@ -141,21 +141,3 @@ export function resolveNebulaRoll(input: NebulaRollInput): Readonly<{ total: num
   const total = input.die + input.scoutModifier + input.priorLosses;
   return { total, outcome: total >= threshold ? 'reached' : 'lost' };
 }
-
-export type NebulaFleetSettlement = 'open' | 'success' | 'failure';
-
-/**
- * The recorded fleet-success policy: play closes only once every active fleet
- * vessel has a committed Nebula result or was already destroyed. It is a
- * success when at least one ship reached New Eden; an all-lost fleet is a
- * total fleet loss. A vessel elsewhere keeps play open.
- */
-export function nebulaFleetSettlement(
-  attempts: Readonly<Record<string, NebulaAttempt>>,
-  activeVesselIds: readonly string[],
-  destroyed: (shipId: string) => boolean,
-): NebulaFleetSettlement {
-  if (activeVesselIds.length === 0 ||
-      activeVesselIds.some((shipId) => !attempts[shipId] && !destroyed(shipId))) return 'open';
-  return activeVesselIds.some((shipId) => attempts[shipId]?.outcome === 'reached') ? 'success' : 'failure';
-}

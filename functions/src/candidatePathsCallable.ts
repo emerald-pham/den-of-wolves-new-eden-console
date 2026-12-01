@@ -22,6 +22,7 @@ import { admitActor, requireSignedInUid } from './actor';
 import { organiserSitesForChart } from './starChartLookup';
 import { parseNebulaJumpState } from './nebulaJump';
 import { shipActionClosureRefusal } from './shipActionClosures';
+import { fleetSettlement } from './fleetSettlement';
 import { parseCandidateStationLiberations } from './candidateStationLiberation';
 import { CANDIDATE_ENGINEERING_SHUTTLES, parseCandidateCraftReservations,
   reserveCandidateEngineeringCraft } from './candidateAvailability';
@@ -433,12 +434,16 @@ export function createCandidateCallables(d: Dependencies) {
           }
           if (dispositionShips.size) patch.candidateVesselOutcomes = outcomes;
           const damage = shipDamage(world.session.get('shipDamage'));
-          const globallySettled = plan.groupOutcome && world.activeIds.every(ship => outcomes[ship] || damage[ship]?.destroyed);
-          if (globallySettled) {
+          const closures = { ...(record(world.session.get('shipActionClosures')) ? world.session.get('shipActionClosures') : {}),
+            ...Object.fromEntries(Object.entries(patch).filter(([path]) => path.startsWith('shipActionClosures.'))
+              .map(([path, closure]) => [path.slice('shipActionClosures.'.length), closure])) };
+          // One settlement rule for every route (server review 1): a ship that reached New Eden by the
+          // Nebula, or gave its Reactor to the Station, is settled here as a Ring outcome is.
+          const settlement = plan.groupOutcome ? fleetSettlement({ activeVesselIds: world.activeIds, closures,
+            candidateOutcomes: outcomes, destroyed: ship => damage[ship]?.destroyed === true }) : 'open';
+          if (settlement !== 'open') {
             if (!d.commitTerminal) return precondition('The ending transaction handler is unavailable; preserve the candidate choices and retry after recovery.');
-            const successfulShipIds = world.activeIds.filter(ship => record(outcomes[ship]) &&
-              ['crossed', 'reached', 'cannibalised', 'settled'].includes(String(outcomes[ship].outcome)));
-            const outcome = successfulShipIds.length ? { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
+            const outcome = settlement === 'success' ? { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
               candidateCode: command.code, cycle: a.cycle, occurredAt: a.now } :
               { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: a.cycle, occurredAt: a.now };
             const committedSession = mergedSession(world.session, patch);
