@@ -27,6 +27,10 @@
   /* Faction markings. Sampled from the supplied flag artwork and confined to
      ship identity and friendly contact returns. */
   --cic-faction-icn: #0009ff;
+  /* ICN blue reads at about 2.4:1 on the dark panels; as text or a glyph it
+     is lifted halfway to ink, which keeps the faction hue above 4.5:1
+     (tickets 612 and 621). */
+  --cic-faction-icn-text: color-mix(in srgb, var(--cic-faction-icn) 50%, var(--cic-ink));
   --cic-faction-fas: #5b92e5;
   --cic-faction-cpa: #ef2900;
   --cic-faction-san: #fed018;

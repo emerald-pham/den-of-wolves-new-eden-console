@@ -3068,9 +3068,8 @@ body {
 
 .fleet-card--aegis {
   --ship-accent: var(--cic-faction-icn);
-  /* ICN blue reads at about 2.4:1 on the dark panel; its nation line is lifted
-     halfway to ink, which keeps the faction hue above 4.5:1 (ticket 612). */
-  --ship-accent-text: color-mix(in srgb, var(--cic-faction-icn) 50%, var(--cic-ink));
+  /* The nation line uses the faction's text shade (ticket 612). */
+  --ship-accent-text: var(--cic-faction-icn-text);
 }
 .fleet-card--dione { --ship-accent: var(--cic-faction-fas); }
 .fleet-card--icebreaker { --ship-accent: var(--cic-faction-cpa); }
@@ -3215,6 +3214,11 @@ body {
   padding: clamp(6rem, 13vh, 9rem) clamp(1rem, 5vw, 4rem) 2rem;
 }
 
+/* Text and glyphs painted in the ship accent use its text shade where the
+   faction colour itself is too dark to read (ticket 621); borders, glows and
+   tints keep the faction colour. */
+.ship-console--aegis { --ship-accent-text: var(--cic-faction-icn-text); }
+
 .shuttle-console--snn {
   --ship-accent: var(--cic-cyan);
   --ship-secondary: var(--cic-ink);
@@ -3290,7 +3294,7 @@ body {
 .ship-console__back::before {
   content: "←";
   margin-right: 0.55rem;
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
 }
 
 .ship-console__sections {
@@ -3313,7 +3317,7 @@ body {
 
 .ship-console__nation {
   margin: 0 0 0.45rem;
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
 }
 
 /* The title shrinks until its longest word fits the identity panel, so a ship
@@ -3612,7 +3616,7 @@ body {
   line-height: 1.45;
 }
 
-.jump-drive__eyebrow { margin: 0; color: var(--ship-accent); }
+.jump-drive__eyebrow { margin: 0; color: var(--ship-accent-text, var(--ship-accent)); }
 .jump-drive__mode { color: var(--cic-cyan-hot); font-size: 0.56rem; text-align: right; }
 .jump-drive__readout { flex: 1 1 7rem; min-width: 6rem; }
 .jump-drive__label { display: block; }
@@ -3649,7 +3653,7 @@ body {
   min-height: 36px;
   border: 0;
   background: transparent;
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
   font: 700 1.1rem/1 var(--cic-mono);
   cursor: pointer;
 }
@@ -3901,7 +3905,7 @@ body {
 
 .ship-resources__eyebrow {
   margin: 0;
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
   font-size: 0.58rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -4223,7 +4227,7 @@ body {
 }
 
 .pursuit-tracker__eyebrow {
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
   font-size: 0.55rem;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -4404,7 +4408,7 @@ body {
 
 .ship-shuttlebay__eyebrow {
   margin-top: 1rem;
-  color: var(--ship-accent);
+  color: var(--ship-accent-text, var(--ship-accent));
   font-size: 0.58rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -4418,7 +4422,7 @@ body {
 
 .ship-shuttlebay ol { margin: 0.65rem 0 0; padding: 0; list-style: none; }
 .ship-shuttlebay li { display: grid; gap: 0.2rem; color: var(--cic-muted); font-size: 0.62rem; }
-.ship-shuttlebay li strong { color: var(--ship-accent); }
+.ship-shuttlebay li strong { color: var(--ship-accent-text, var(--ship-accent)); }
 .ship-shuttlebay__log li { grid-template-columns: 1fr auto; border-top: 1px solid var(--cic-rule); padding: 0.45rem 0; }
 .ship-shuttlebay__log time { grid-column: 1 / -1; }
 
@@ -6533,6 +6537,14 @@ body {
   /* Its target choice (ICEBREAKER) stays whole in the closed select, as the maintenance selects do. */
   .commissar-purge__target select { padding-inline: min(0.65rem, 10.4px); font-size: min(1rem, 6vw); }
   .commissar-purge .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 5vw); }
+  /* A ship console on a 320px phone at 200% text (ticket 621): the workspace
+     header's inset stops at its default-text size, so telemetry readouts
+     (4 CONSOLES) keep their width, and maintenance headings (MAINTENANCE)
+     stop growing where the whole word fits. 10vw is above the default 1.2rem
+     on any phone 192px or wider, so default text is unchanged. */
+  .console-workspace__header { padding: min(1rem, 16px); }
+  .maintenance-systems__cycle > h3,
+  .maintenance-systems__other > section > h3 { font-size: min(1.2rem, 10vw); }
   /* The Roles screen on a 320px phone at 200% text: its gutters and the fleet
      cards' insets stop at their default-text size, and the title (CONSOLES)
      stops growing where the whole word still fits. */

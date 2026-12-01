@@ -219,6 +219,12 @@ They do not replace amber structure, cyan instrumentation or red threat state
 elsewhere. This makes faction color informational rather than ornamental.
 Shepherd is the deliberate contact-color exception: its DRADIS return is white
 while its joined-ship identity remains Rosal red.
+A faction color too dark to read as text keeps its hue for borders, glows and
+tints, and paints text and glyphs in a text shade instead: ICN blue reads at
+about 2.4:1 on the panels, so `--cic-faction-icn-text` lifts it halfway to ink
+(above 4.5:1). Rules that paint a ship accent on text use
+`var(--ship-accent-text, var(--ship-accent))`, and the AEGIS fleet card and
+ship console set `--ship-accent-text` to that shade (tickets 612 and 621).
 
 On every joined ship console, keep the fleet origin, nation and abbreviation on
 one identity line: `OLD NATIONS OF EARTH // [nation] // [abbreviation]` or
