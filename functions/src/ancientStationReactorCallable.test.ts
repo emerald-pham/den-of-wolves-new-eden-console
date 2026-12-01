@@ -296,3 +296,15 @@ it('refuses a Reactor contribution while a pursuit emergency decision is open, c
     code: 'failed-precondition', message: expect.stringMatching(/decides whether to offer an emergency jump/) });
   expect([...mock.documents.entries()]).toEqual(before);
 });
+
+it.each([
+  ['in mutiny', { shipUnrest: { dione: 8 } }, /mutiny/],
+  ['already out of play', { shipActionClosures: { dione: { reason: 'reached-new-eden', via: 'ring', cycle: 2 } } },
+    /reached New Eden/],
+])('refuses the Reactor of a ship %s on the shared ship guard, changing nothing (server review 4)', async (_label, fields, message) => {
+  put('sessions/s1', { ...mock.documents.get('sessions/s1')!, ...fields });
+  const before = structuredClone([...mock.documents.entries()]);
+
+  await expect(contribute().run(request(command))).rejects.toMatchObject({ code: 'failed-precondition', message });
+  expect([...mock.documents.entries()]).toEqual(before);
+});
