@@ -5900,8 +5900,11 @@ body {
   white-space: normal;
 }
 
+/* Page tabs keep whole words: a tab never shrinks below its longest word, and
+   tabs that no longer fit side by side move to another row. */
 .console-workspace__nav {
   display: flex;
+  flex-wrap: wrap;
   border-top: 1px solid var(--cic-rule);
   border-bottom: 1px solid var(--cic-rule);
 }
@@ -5909,6 +5912,7 @@ body {
 .console-workspace__nav button {
   min-height: 44px;
   flex: 1 1 0;
+  overflow-wrap: normal;
   border: 0;
   border-right: 1px solid var(--cic-rule);
   border-radius: var(--cic-radius);
@@ -6530,6 +6534,11 @@ body {
   /* Maintenance action words (REFUELLING, RECLAMATION) stay whole on a 320px
      phone: the button text stops growing at 6vw, above its default size. */
   .maintenance-controls .cic-action-button { font-size: min(0.72rem, 6vw); }
+  /* Ship-system conditions (OPERATIONAL) and maintenance choice labels
+     (CONSTRUCTION BAY, WATER RECLAMATION) stop at 7.5vw, where a 12-letter word
+     still fits a 320px phone in the widest monospace face (SF Mono). */
+  .aegis-system__condition dd,
+  .maintenance-controls label { font-size: min(0.875rem, 7.5vw); }
   .aegis-ration-table th { overflow-wrap: normal; }
   /* In the AEGIS console on a 320px phone at 200% text, the jump drive title
      (CONTROL), its coordinate readout and the Commissar purge action
