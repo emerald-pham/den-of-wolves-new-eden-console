@@ -23074,8 +23074,14 @@ export const adjudicateFailedJump = onCall<{
           pursuitFleetGroups, shipId, move.destination, chart,
           currentNavigation.shipGalacticCoordinates[shipId] ?? '0000',
         );
+        // The left-play rule reads the ship as this jump's damage leaves it
+        // (b2fix4 finding 6): a group whose last ship in play the hit destroyed
+        // never fails on pursuit.
+        const sessionAfterDamage = sessionWithFields(sessionAfterJumpHit(session, shipId, damageConsequences), {
+          shipDamage: { ...shipDamage(session.get('shipDamage')), [shipId]: nextDamage },
+        });
         const movementDecision = pursuitEmergencyDecisionAfterMovement(
-          session, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
+          sessionAfterDamage, nextNavigation, pursuitFleetGroups, currentTurn, navigationRevision,
           occurredAt, undefined,
         );
         // Any ending the damage committed (a total fleet loss, or a settled fleet's frozen debrief) is final:
