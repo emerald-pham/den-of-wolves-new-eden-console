@@ -128,3 +128,93 @@ describe('R1.1 current Ring repair readiness', () => {
     expect([...documents.entries()]).toEqual(before);
   });
 });
+
+/** Ordinary Ring repair crew: Admiral (AEGIS), Shepherd Scientist holding Endeavour, Philia holder. */
+function seedRingRepairCrew(research: Fields = Object.fromEntries(FIVE_TRACKS.map(track => [track, 4]))) {
+  const session = documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session, activeRoleIds: ['admiral', 'shepherd-scientist', 'dione-engineer'],
+    shuttleControl: {
+      endeavour: { shuttleId: 'endeavour', ownerRoleId: 'shepherd-scientist', ownerUid: 'scientist', holderUid: 'scientist', revision: 0 },
+      philia: { shuttleId: 'philia', ownerRoleId: 'dione-engineer', ownerUid: 'engineer', holderUid: 'engineer', revision: 0 },
+    },
+    shuttleDockings: [{ shuttleId: 'philia', shipId: 'aegis' }, { shuttleId: 'endeavour', shipId: 'shepherd' }] });
+  put('sessions/s1/players/scientist', { role: 'player', connected: true, assignedRoleId: 'shepherd-scientist',
+    seatId: 'shepherd-scientist', fleetGroupId: 'fleet-1' });
+  put('sessions/s1/players/engineer', { role: 'player', connected: true, assignedRoleId: 'dione-engineer',
+    seatId: 'dione-engineer', fleetGroupId: 'fleet-1' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1', vesselIds: ['aegis', 'shepherd'],
+    memberUids: ['admiral', 'captain', 'scientist', 'engineer', 'gm'] });
+  put('sessions/s1/serverState/endeavourResearch', research);
+}
+const ringAction = (requestId: string, expectedRevision: number, choice: Fields) => ({ sessionId: 's1', requestId,
+  expectedRevision, expectedGroupId: 'fleet-1', code: 'N', coordinate: RING, ...choice });
+const allPaths = () => [...documents.keys()];
+
+describe('R1.2 ordinary Ring repair transaction', () => {
+  it('repairs the Ring through each entitled actor, charging materials once and permanently consuming the shuttle', async () => {
+    seedRingRepairCrew();
+
+    const materials = await handlers.execute(request(ringAction('ring-materials', 0,
+      { action: 'contribute-materials', shipId: 'aegis', amount: 10 })));
+    const research = await handlers.execute(request(ringAction('ring-research', 1,
+      { action: 'contribute-research', trackIds: FIVE_TRACKS }), 'scientist'));
+    const shuttle = await handlers.execute(request(ringAction('ring-shuttle', 2,
+      { action: 'commit-engineering-shuttle', shuttleId: 'philia' }), 'engineer'));
+
+    expect(materials).toMatchObject({ status: 'committed', revision: 1, summary: '10/10 Ring materials committed.' });
+    expect(research).toMatchObject({ status: 'committed', revision: 2, summary: '5/5 distinct Ring research tracks committed.' });
+    expect(shuttle).toMatchObject({ status: 'committed', revision: 3,
+      summary: expect.stringMatching(/permanently consumed.*Ancient Jump Ring repaired/) });
+    expect(documents.get('sessions/s1/serverState/candidates')).toMatchObject({ revision: 3, edition: 'home',
+      sites: { [RING]: { materials: 10, researchIds: FIVE_TRACKS, shuttleId: 'philia', repairedAt: '2026-10-05T12:00:00.000Z' } } });
+    const session = documents.get('sessions/s1')!;
+    expect((session.shipResources as Record<string, Fields>).aegis).toMatchObject({ materials: 0, fuel: 20 });
+    expect((session.shipResources as Record<string, Fields>).shepherd).toMatchObject({ materials: 10 });
+    expect(session.candidateCraftReservations).toEqual({ philia: { code: 'N', groupId: 'fleet-1', coordinate: RING,
+      sourceId: 'ring-shuttle', cycle: 6 } });
+    expect(session.shuttleDockings).toEqual([{ shuttleId: 'endeavour', shipId: 'shepherd' }]);
+    expect(documents.get('sessions/s1/serverState/endeavourResearch'))
+      .toEqual(Object.fromEntries(FIVE_TRACKS.map(track => [track, 4])));
+    expect(allPaths().filter(path => path.startsWith('sessions/s1/candidateCalculationAudits/'))).toHaveLength(3);
+
+    const crew = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }));
+    expect(ringPath(crew)).toMatchObject({ repaired: true, blockers: [], shuttleCommitted: true,
+      nextActor: 'Each ship chooses passage; the GM may choose opposite-side sabotage.' });
+    expect((ringPath(crew)!.ships as Fields[]).find(ship => ship.shipId === 'aegis'))
+      .toMatchObject({ canAct: true, fuelCost: 5, blocker: '' });
+  });
+
+  it('refuses each repair contribution from an actor without its current authority and changes nothing', async () => {
+    seedRingRepairCrew();
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(ringAction('captain-research', 0,
+      { action: 'contribute-research', trackIds: ['reactor'] }), 'captain')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'Current Endeavour Scientist authority is required.' });
+    await expect(handlers.execute(request(ringAction('admiral-shuttle', 0,
+      { action: 'commit-engineering-shuttle', shuttleId: 'philia' }))))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'Current Engineering Shuttle holder authority is required.' });
+    await expect(handlers.execute(request(ringAction('foreign-ship-materials', 0,
+      { action: 'contribute-materials', shipId: 'shepherd', amount: 2 }))))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'Current ship authority is required.' });
+    await expect(handlers.execute(request(ringAction('below-four-crosses', 0,
+      { action: 'contribute-research', trackIds: ['ram-scoop'] }), 'scientist')))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: 'Each lab track requires at least four crosses.' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+
+  it('replays an exact repair retry without another debit and refuses a changed or foreign retry', async () => {
+    seedRingRepairCrew();
+    const choice = ringAction('ring-materials-retry', 0, { action: 'contribute-materials', shipId: 'aegis', amount: 4 });
+    const first = await handlers.execute(request(choice));
+    const committed = structuredClone([...documents.entries()]);
+
+    await expect(handlers.execute(request(choice))).resolves.toEqual({ ...first, status: 'replayed' });
+    expect([...documents.entries()]).toEqual(committed);
+    await expect(handlers.execute(request({ ...choice, amount: 5 })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    await expect(handlers.execute(request(choice, 'captain'))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect([...documents.entries()]).toEqual(committed);
+    expect((documents.get('sessions/s1')!.shipResources as Record<string, Fields>).aegis).toMatchObject({ materials: 6 });
+  });
+});
