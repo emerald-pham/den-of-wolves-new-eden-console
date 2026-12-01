@@ -933,3 +933,15 @@ describe('A mixed-route Ring ending explains every route and names the first arr
         rolls: expect.arrayContaining([{ id: 'gemini-die', face: 5, result: 'success', audience: 'gm' }]) })]) } });
   });
 });
+
+describe('The candidate path keeps no dead Station P authority (#613)', () => {
+  it('reads no Station liberation record for a workspace read or a candidate action', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    // The Station keeps its own Reactor path (contributeAncientStationReactor), so the candidate path never
+    // builds a Station site and needs no liberation authority.
+    expect(transactionReads).not.toContain('sessions/s1/serverState/candidateStationLiberations');
+  });
+});
