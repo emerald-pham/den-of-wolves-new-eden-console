@@ -479,16 +479,17 @@ describe('simplified coordination registry', () => {
       });
       await runnerReady;
 
-      const reservation = await Promise.race([
-        reserveConfiguredEmulatorSlot({
-          filePath,
-          slot: 0,
-          worktree: repositoryDirectory,
-          ports: [5600],
-          portCheck: async () => true,
-        }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('coordination lock remained held')), 500)),
-      ]) as Awaited<ReturnType<typeof reserveConfiguredEmulatorSlot>>;
+      // While the runner works, no coordination lock file exists, so another
+      // command reserves at once. This reads the lock itself rather than racing
+      // the reservation against a wall-clock budget, which load could exhaust.
+      await expect(readFile(`${filePath}.lock`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      const reservation = await reserveConfiguredEmulatorSlot({
+        filePath,
+        slot: 0,
+        worktree: repositoryDirectory,
+        ports: [5600],
+        portCheck: async () => true,
+      });
       await releaseConfiguredEmulatorSlot(reservation, filePath);
       releaseRunner();
       const completed = await validation;
