@@ -5709,3 +5709,12 @@ it('E1.1 keeps facilitator audience markers when the GM reads the raw session do
   expect(value.debriefSnapshot?.candidate?.groups).toEqual([{ groupId: 'fleet-1', requirements: [], rolls: [], losses: [],
     humanCalls: [{ id: 'station-ruling', cycle: 4, audience: 'gm' }] }]);
 });
+
+it('E1.2 parses a success-review debrief frozen from a committed candidate success', () => {
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+    cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z' };
+  const value = sessionFrom('success-review', { phase: 'debrief', debriefSnapshot: { type: 'session-debrief', version: 1,
+    source: 'success-review', result: 'success', cause: 'candidate-complete', cycle: 2,
+    occurredAt: outcome.occurredAt, committedAt: '2026-12-01T12:01:00.000Z', outcome } });
+  expect(value.debriefSnapshot).toMatchObject({ source: 'success-review', result: 'success', outcome });
+});

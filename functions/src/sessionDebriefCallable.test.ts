@@ -192,3 +192,31 @@ describe('E2.1 close the session authoritatively', () => {
     expect(store.get('sessions/s1')!.phase).toBe('closed');
   });
 });
+
+describe('E1.2 enter debrief once from a committed candidate success', () => {
+  const stationEnding = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+    cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z' };
+
+  it('freezes the committed success once under competing GMs and can then close it', async () => {
+    store.set('sessions/s1', { phase: 'success', activeVesselIds: ['aegis'], gameOutcome: stationEnding });
+    const [a, b] = await Promise.all([
+      commands.begin(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'success-a' }, 'u1')),
+      commands.begin(call({ sessionId: 's1', instanceId: 'cic', requestId: 'success-b' }, 'u2')),
+    ]);
+    expect([a.committed, b.committed].sort()).toEqual([false, true]);
+    expect(a).toMatchObject({ phase: 'debrief', cycle: 2, result: 'success' });
+    expect(store.get('sessions/s1')).toMatchObject({ phase: 'debrief', debriefSnapshot: {
+      source: 'success-review', result: 'success', cause: 'candidate-complete', cycle: 2, outcome: stationEnding } });
+    expect(await commands.close(call({ sessionId: 's1', instanceId: 'bridge', requestId: 'success-close' })))
+      .toEqual({ phase: 'closed', committed: true, cycle: 2, result: 'success' });
+  });
+
+  it('refuses to freeze a success phase whose committed outcome is not a valid candidate success', async () => {
+    for (const gameOutcome of [undefined, { ...stationEnding, candidateCode: 'Q' }, { ...stationEnding, result: 'failure' }]) {
+      store.set('sessions/s1', { phase: 'success', activeVesselIds: ['aegis'], gameOutcome });
+      await expect(commands.begin(call({ sessionId: 's1', instanceId: 'bridge', requestId: `bad-${String(gameOutcome?.candidateCode)}-${String(gameOutcome?.result)}` })))
+        .rejects.toMatchObject({ code: 'failed-precondition' });
+      expect(store.get('sessions/s1')!.phase).toBe('success');
+    }
+  });
+});

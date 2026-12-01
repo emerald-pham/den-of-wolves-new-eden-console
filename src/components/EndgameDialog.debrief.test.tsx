@@ -132,3 +132,15 @@ it('E2.1 offers members no close control and shows the retained result after clo
   expect(dialog).toHaveTextContent('Server result // Completed // Cycle 6');
   expect(screen.queryByRole('button', { name: /Close session|Freeze failure/ })).not.toBeInTheDocument();
 });
+
+it('E1.2 lets a live GM freeze a committed candidate success into debrief', async () => {
+  const user = userEvent.setup();
+  lifecycle.begin.mockResolvedValue({ phase: 'debrief', committed: true, cycle: 2, result: 'success' });
+  seatLiveGm({ phase: 'success', gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
+    candidateCode: 'P', cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z' } });
+  render(<main><EndgameDialog /></main>);
+
+  await user.click(screen.getByRole('button', { name: 'Freeze ending into debrief' }));
+  expect(lifecycle.begin).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole('status')).toHaveTextContent('The ending debrief is frozen.');
+});
