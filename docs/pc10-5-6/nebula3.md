@@ -151,12 +151,24 @@ integration tip before reporting. Tickets #589, #588 and #587, in that order.
 - `npm run lint`: 0 errors, with 23 existing warnings.
 - These pass: `npm run typecheck` (with functions tests),
   `npm run build --prefix functions`, `npm run build`,
-  `node scripts/check-bundle-size.mjs` (session runtime 510,822 B) and
+  `node scripts/check-bundle-size.mjs` and
   `npm run test:copy-consistency`.
-- `npm test`: 710 files, 10,025 pass. The 5 failures are all in
-  `src/config/implementationProgress.test.ts` (changelog and ledger counts from
-  the tracker refresh). They are inherited, and this lane changes none of
-  their inputs.
+- `npm test` before the final merge: 710 files, 10,025 pass. The 5
+  failures are all in `src/config/implementationProgress.test.ts` (changelog
+  and ledger counts from the tracker refresh). They are inherited, and this
+  lane changes none of their inputs.
+- The final merge with the integration tip (ring2's shared receipts) had
+  conflicts in `candidatePathsCallable.ts` and its test. They were resolved
+  onto ring2's `runCommandReceipt` step, with this lane's closure refusal and
+  Ring closure write placed inside it. Ring2's #585 refusal still wins for a
+  crossed ship.
+- After that merge:
+  - The 9 focused server files pass (480 tests).
+  - Final `npm test`: 714 files, 10,043 pass. The same 5 inherited failures
+    remain. `WolfCommanderRangeTargetDialPanel.test.tsx` also failed once under
+    full-suite load and passed 3/3 when run alone. That client test is
+    untouched by this lane.
+  - Session runtime is 511,335 B of 512,000 B, after ring2's additions.
 - These also pass: `npm run test:ticker:browser` (smoke shards and the normal
   and reduced lifecycle proofs), `src/repositoryGuidance.test.ts` (44),
   `node scripts/validate-repository-guidance.mjs` and `git diff --check`.
