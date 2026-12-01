@@ -943,8 +943,10 @@ it.each(['resolved', 'complete'] as const)('redacts a pre-redaction K pointer of
   await expect(readAwayMissionSecretRoll(secretRollRequest('gm'))).resolves.toEqual(reply);
   expect(store.committedWrites).toHaveLength(cleaned);
 
-  // The cleaned mission still replays and finishes drop-off.
-  await expect(commit(resolution)).resolves.toEqual({ ...resolved, status: 'replayed' });
+  // The cleaned mission still replays (with its current redacted state) and finishes drop-off.
+  const replay = await commit(resolution);
+  expect(replay).toMatchObject({ status: 'replayed', requestId: resolved.requestId,
+    publicState: { outcomes: [expect.objectContaining({ difficulty: null, criticalThreshold: null })] } });
   const delivered = await commit(dropOff);
   expect(delivered.status).toBe(stage === 'complete' ? 'replayed' : 'committed');
   expect(JSON.stringify(delivered)).not.toMatch(/"difficulty":30|"criticalThreshold":40/);
