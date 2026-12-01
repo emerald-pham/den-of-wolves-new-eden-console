@@ -34,6 +34,7 @@ import type {
   CommissarPurgeAuthority,
   CandidateReveal,
   CandidatePlanCheckpoint,
+  NewEdenCandidateCode,
   DamageDraw,
   FacilitatorRuleCall,
   GameSession,
@@ -3406,7 +3407,22 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
       occurredAt: rawOutcome.occurredAt,
     }
     : undefined;
-  const gameOutcome = pursuitFailureOutcome ?? totalFleetLossOutcome;
+  const candidateSuccessOutcome = rawOutcome && typeof rawOutcome === 'object' && !Array.isArray(rawOutcome) &&
+    rawOutcome.type === 'game-outcome' && rawOutcome.result === 'success' &&
+    rawOutcome.cause === 'candidate-complete' &&
+    (rawOutcome.candidateCode === 'N' || rawOutcome.candidateCode === 'O' || rawOutcome.candidateCode === 'P') &&
+    Number.isSafeInteger(rawOutcome.cycle) && rawOutcome.cycle >= 1 && typeof rawOutcome.occurredAt === 'string' &&
+    Object.keys(rawOutcome).every((key) => ['type', 'result', 'cause', 'candidateCode', 'cycle', 'occurredAt'].includes(key))
+    ? {
+      type: 'game-outcome' as const,
+      result: 'success' as const,
+      cause: 'candidate-complete' as const,
+      candidateCode: rawOutcome.candidateCode as NewEdenCandidateCode,
+      cycle: rawOutcome.cycle as number,
+      occurredAt: rawOutcome.occurredAt,
+    }
+    : undefined;
+  const gameOutcome = pursuitFailureOutcome ?? totalFleetLossOutcome ?? candidateSuccessOutcome;
   const rawSurvivors = data.survivorOutcome;
   const survivorKeys = [
     'type', 'cycle', 'occurredAt', 'fleetShipPopulation', 'survivingShipPopulation',

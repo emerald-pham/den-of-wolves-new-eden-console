@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clearAncientStationArrivalPressure,
   parseWolfArrivalPressure,
   parseWolfArrivalPressureState,
   wolfArrivalPressureBlocksMissions,
@@ -50,6 +51,29 @@ describe('Wolf base arrival pressure', () => {
     });
     expect(wolfArrivalPressureBlocksMissions(transition.state, 'fleet-1')).toBe(true);
     expect(parseWolfArrivalPressureState(transition.state, 'B')).toEqual(transition.state);
+  });
+
+  it('does not re-arm a liberated Ancient Space Station when its group returns', () => {
+    const arrived = wolfArrivalPressureForMovement({
+      chart: 'B', group, coordinates: { aegis: '1964', dione: '0000' },
+      movedShipId: 'aegis', destination: '1964', sourceTransitionId: 'jump-station-1', cycle: 3,
+    }).state!;
+    const liberated = clearAncientStationArrivalPressure(arrived, 'jump-station-1');
+    expect(parseWolfArrivalPressureState(liberated, 'B')).toEqual(liberated);
+    expect(wolfArrivalPressureBlocksMissions(liberated, 'fleet-1')).toBe(false);
+    const away = wolfArrivalPressureForMovement({
+      chart: 'B', group, coordinates: { aegis: '0000', dione: '0000' },
+      movedShipId: 'aegis', destination: '0000', sourceTransitionId: 'jump-away', cycle: 4, current: liberated,
+    });
+    const back = wolfArrivalPressureForMovement({
+      chart: 'B', group, coordinates: { aegis: '1964', dione: '0000' },
+      movedShipId: 'aegis', destination: '1964', sourceTransitionId: 'jump-return', cycle: 5,
+      current: away.state ?? liberated,
+    });
+    expect(back.scheduled).toBeUndefined();
+    expect(back.state?.entries).toEqual([expect.objectContaining({
+      coordinate: '1964', status: 'cleared', endedBy: 'allWolfForcesDestroyed', sourceTransitionId: 'jump-station-1',
+    })]);
   });
 
   it('does not schedule ordinary systems or duplicate an operational group arrival', () => {

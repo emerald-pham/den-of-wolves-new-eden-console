@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { memberSessionProjection, memberSessionScope } from './memberSession';
+import { memberSessionProjection, memberSessionScope, parsedMemberSessionDetails } from './memberSession';
 import { emptySmallShipState } from './smallShip';
 import { emptyVoyage33MaintenanceState } from './voyage33Maintenance';
 import { VOYAGE_33_COMMITMENTS } from './voyageAdmission';
@@ -199,3 +199,30 @@ describe('current member session privacy', () => {
 });
 
 function recordScope(value: Record<string, unknown>) { return value.memberSessionScope as { vesselIds: string[] }; }
+
+describe('the member reader\'s committed Station ending', () => {
+  const stationEnding = {
+    type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+    cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z',
+  };
+
+  it('carries the committed candidate success to an entitled member without facilitator detail', () => {
+    const value = parsedMemberSessionDetails({ ...root, phase: 'success', gameOutcome: {
+      ...stationEnding, groupId: 'fleet-1', requestId: 'station-reactor-original', actorUid: 'crew',
+    } }, root.activeVesselIds);
+
+    expect(value.gameOutcome).toEqual(stationEnding);
+  });
+
+  it('withholds a malformed candidate success rather than inferring an ending', () => {
+    for (const malformed of [
+      { ...stationEnding, candidateCode: 'Q' },
+      { ...stationEnding, cycle: 0 },
+      { ...stationEnding, result: 'failure' },
+      { ...stationEnding, occurredAt: undefined },
+    ]) {
+      expect(parsedMemberSessionDetails({ ...root, phase: 'success', gameOutcome: malformed },
+        root.activeVesselIds)).not.toHaveProperty('gameOutcome');
+    }
+  });
+});
