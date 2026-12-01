@@ -535,7 +535,7 @@ import {
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
 import {
-  publicShipActionClosures, shipActionClosureRefusal, shipClosedSinceCycle, shipOutOfPlay,
+  fleetGroupLeftPlay, publicShipActionClosures, shipActionClosureRefusal, shipClosedSinceCycle, shipOutOfPlay,
   type ShipActionClosureReason,
 } from './shipActionClosures';
 import {
@@ -2895,10 +2895,14 @@ function writeTurnPursuitState(
   let navigation = authority.navigation;
   try {
     if (advance) {
+      const closures = authority.sessionSnapshot.get('shipActionClosures');
       navigation = advancePursuitForCycle(
         authority.navigation,
         authority.fleetGroups,
         authority.chart,
+        new Set(authority.fleetGroups
+          .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds))
+          .map((group) => group.id)),
       );
     }
   } catch (cause) {
@@ -4433,6 +4437,23 @@ function pursuitEmergencyGroupIds(
     .sort();
 }
 
+/**
+ * The at-limit groups that still threaten the fleet: a group whose ships have
+ * all left play never causes a pursuit failure or an emergency decision (#604).
+ * The emergency window keeps `pursuitEmergencyGroupIds` as its identity.
+ */
+function pursuitThreatGroupIds(
+  session: Pick<DocumentSnapshot, 'get'>,
+  navigation: NavigationState,
+  fleetGroups: readonly FleetGroupRecord[],
+): string[] {
+  const closures = session.get('shipActionClosures');
+  const leftPlay = new Set(fleetGroups
+    .filter((group) => fleetGroupLeftPlay(closures, group.vesselIds))
+    .map((group) => group.id));
+  return pursuitEmergencyGroupIds(navigation, fleetGroups).filter((groupId) => !leftPlay.has(groupId));
+}
+
 function pursuitEmergencyEligibleVessels(
   session: DocumentSnapshot,
   navigation: NavigationState,
@@ -4470,7 +4491,9 @@ function pursuitEmergencyDecisionAfterMovement(
   existingWindow?: PursuitEmergencyWindow,
 ): { readonly window?: PursuitEmergencyWindow; readonly terminal: boolean; readonly cleared: boolean } {
   const groupIds = pursuitEmergencyGroupIds(navigation, fleetGroups);
-  if (groupIds.length === 0) return { terminal: false, cleared: existingWindow !== undefined };
+  if (pursuitThreatGroupIds(session, navigation, fleetGroups).length === 0) {
+    return { terminal: false, cleared: existingWindow !== undefined };
+  }
   const eligible = pursuitEmergencyEligibleVessels(
     session, navigation, fleetGroups, cycle, movedShipId,
   );
@@ -4739,8 +4762,8 @@ function advanceTurnInTransaction(
     };
   }
   const pursuitWrite = writeTurnPursuitState(tx, sessionId, pursuitAuthority, true);
-  const pursuitFailed = pursuitWrite !== undefined &&
-    Object.values(pursuitWrite.navigation.pursuitGroups).some((value) => value >= 10);
+  const pursuitFailed = pursuitWrite !== undefined && pursuitAuthority !== undefined &&
+    pursuitThreatGroupIds(session, pursuitWrite.navigation, pursuitAuthority.fleetGroups).length > 0;
   const atRiskGroupIds = pursuitWrite && pursuitAuthority
     ? pursuitEmergencyGroupIds(pursuitWrite.navigation, pursuitAuthority.fleetGroups)
     : [];
