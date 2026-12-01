@@ -11,6 +11,7 @@ import { parseWolfAgentDetectorState, reserveWolfAgentDetectorTest } from './end
 import { detectorReportedWolf } from './pc09SpecialistMechanics';
 import { fleetGroupRecord } from './fleetGroups';
 import { turnPhaseState } from './turnZero';
+import { CALLABLE_RUNTIME_OPTIONS } from './runtimeOptions';
 
 type RecordValue = Record<string, unknown>;
 
@@ -110,10 +111,12 @@ async function requireDetectorScientist(input: Readonly<{
  * accuracy roll are recorded in a server-only audit document, separate from
  * the private report projection returned to the current Scientist.
  */
+// Built at module load, before index.ts calls setGlobalOptions: the shared
+// instance cap and App Check enforcement are passed explicitly (server review 12).
 export const runWolfAgentDetectorTest = onCall<{
   sessionId?: unknown; requestId?: unknown; expectedCycle?: unknown;
   expectedRevision?: unknown; targetUid?: unknown;
-}>(async (request) => {
+}>(CALLABLE_RUNTIME_OPTIONS, async (request) => {
   const uid = commandCallerUid(request.auth, 'Sign in before testing the Wolf Agent Detector.');
   const command = validateRequest(request.data);
   if (command.targetUid === uid) throw new HttpsError('invalid-argument', 'Choose another player to test.');
