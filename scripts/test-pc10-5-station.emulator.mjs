@@ -157,6 +157,25 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     }
     record('AEGIS cycle-1 maintenance charged its weapons');
 
+    // #608: Refinery 124 charges its Fighter Bay (10♦/8♦ Fighter Bay) this cycle so the
+    // P.D.F. Escort Wing can launch. The facilitator runs it, as for the AEGIS.
+    let refineryRevision = (await session.get()).get('maintenanceCycles')?.['refinery-124']?.revision ?? 0;
+    const refineryStores = (await session.get()).get('shipResources')?.['refinery-124'] ?? {};
+    const refineryRations = [3, 2, 1].find((level) => (refineryStores.food ?? 0) >= level * 2 && (refineryStores.water ?? 0) >= level * 2) ?? 0;
+    for (const action of ['begin', 'storage', 'rations', 'unrest', 'riot', 'reactor', 'bays', 'end']) {
+      await grant('refinery-124');
+      const result = await accepted(gm, 'runMaintenance', {
+        instanceId, shipId: 'refinery-124', action, expectedRevision: refineryRevision, requestId: randomUUID(),
+        ...(action === 'rations' ? { foodLevel: refineryRations, waterLevel: refineryRations } : {}),
+        ...(action === 'reactor' ? { consoles: ['fighter-bay'] } : {}),
+        ...(action === 'bays' ? { refuels: {} } : {}),
+      });
+      refineryRevision = result.cycle.revision;
+    }
+    evidence.checks.refineryFighterBayCharged = ((await session.get()).get('maintenanceCycles')?.['refinery-124']?.charges ?? [])
+      .includes('fighter-bay');
+    record('Refinery 124 cycle-1 maintenance', { fighterBayCharged: evidence.checks.refineryFighterBayCharged });
+
     // The team phase runs its ordinary clock; open airspace begins when it ends.
     const phase = (await session.get()).get('turnPhase');
     const wait = Date.parse(phase.teamPhaseEndsAt) - Date.now();
@@ -187,6 +206,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     // ---- Combat: the arrival attack, then same-cycle repeats until no Wolf survives.
     const eo = byRole('executive-officer');
     const wingCommander = byRole('wing-commander');
+    const pdfColonel = byRole('refinery-124-pdf-colonel');
     const runAttack = async (number) => {
       const attack = { number };
       if (number === 1) {
@@ -249,11 +269,23 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       }
       await chooseFresh(eo, 'getAegisCommandAndControl', {}, (cnc) => ['passAegisCommandAndControl',
         { requestId: randomUUID(), expectedTurn: 1, expectedRevision: cnc.revision }]);
-      for (const wingId of ['fighter-wing-alpha', 'fighter-wing-bravo']) {
-        await chooseFresh(wingCommander, 'getAegisFighterWingLaunch', { wingId }, (launch) => ['passWolfFighterLaunchChoice',
-          { requestId: randomUUID(), sourceId: wingId, expectedTurn: launch.turn, expectedRevision: launch.revision,
-            expectedWingRevision: launch.wingRevision }]);
-      }
+      // #608: Fighter Wing Alpha and the P.D.F. Escort Wing launch whenever they are
+      // eligible; Bravo is passed. Each launch is then flown in Medium and Short Range.
+      attack.launches = [];
+      await chooseFresh(wingCommander, 'getAegisFighterWingLaunch', { wingId: 'fighter-wing-alpha' }, (launch) => {
+        attack.launches.push('fighter-wing-alpha');
+        return ['launchAegisFighterWing', { requestId: randomUUID(), wingId: 'fighter-wing-alpha', expectedTurn: launch.turn,
+          expectedRevision: launch.revision, expectedWingRevision: launch.wingRevision }];
+      });
+      await chooseFresh(wingCommander, 'getAegisFighterWingLaunch', { wingId: 'fighter-wing-bravo' }, (launch) => ['passWolfFighterLaunchChoice',
+        { requestId: randomUUID(), sourceId: 'fighter-wing-bravo', expectedTurn: launch.turn, expectedRevision: launch.revision,
+          expectedWingRevision: launch.wingRevision }]);
+      await chooseFresh(pdfColonel, 'getPdfEscortWingLaunch', {}, (launch) => {
+        attack.launches.push('pdf-escort-fighter-wing');
+        return ['launchPdfEscortWing', { requestId: randomUUID(), expectedTurn: launch.turn,
+          expectedRevision: launch.revision, expectedWingRevision: launch.wingRevision }];
+      });
+      attack.launches = [...new Set(attack.launches)];
 
       // Each range: the Executive Officer fires every available AEGIS weapon and
       // assigns its server-locked hits to the first live legal contacts.
@@ -261,6 +293,27 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       for (const range of ['long-range', 'medium-range', 'short-range']) {
         await waitForAttack((state) => state?.currentStep === range || state?.status === 'resolved', `${range} ${number}`);
         if ((await attackState()).status === 'resolved') break;
+        if (range !== 'long-range') {
+          const launched = (await attackState()).launchedCraftIds ?? [];
+          for (const [sourceId, actor, read, commit] of [
+            ['fighter-wing-alpha', wingCommander, 'getWolfFighterRangeActionChoice', 'commitWolfFighterRangeActionChoice'],
+            ['pdf-escort-fighter-wing', pdfColonel, 'getWolfEscortRangeActionChoice', 'commitWolfEscortRangeActionChoice'],
+          ]) {
+            if (!launched.includes(sourceId)) continue;
+            const view = await accepted(actor, read, { sourceId, range });
+            const fighters = (view.fighters ?? []).map(({ fighterIndex }) => fighterIndex);
+            const target = (view.targets ?? []).find((candidate) => candidate.available !== false);
+            const committed = await call(actor, commit, { sourceId, range, requestId: randomUUID(),
+              expectedTurn: view.turn, expectedRevision: view.revision,
+              ...(range === 'medium-range'
+                ? { actions: fighters.length > 0 && target
+                  ? [{ fighterIndex: fighters[0], kind: 'attack', targetContactId: target.instanceId }] : [] }
+                : { fighterIndexes: fighters }) });
+            (attack.flights ??= []).push({ range, sourceId, fighters: fighters.length, status: committed.status,
+              ...(committed.error ? { error: committed.error.message } : {}) });
+            assert.equal(committed.status, 200, `${sourceId} ${range}: ${committed.error?.message}`);
+          }
+        }
         const choice = await accepted(eo, 'getWolfRangeActionChoice', {});
         const actionIds = choice.eligibleActions.map(({ actionId }) => actionId);
         const committed = await accepted(eo, 'commitWolfRangeActionChoice', { requestId: randomUUID(),
@@ -321,6 +374,12 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     evidence.checks.a21LiberatedNatively = { attacks: evidence.attacks.length };
     evidence.checks.issue599DamageCarried = evidence.attacks.slice(1).some(({ carriedIn }) => (carriedIn ?? []).some(Boolean));
     evidence.checks.issue601NoStaleRefresh = evidence.attacks.every(({ staleRefreshes }) => !staleRefreshes);
+    // #608: at least one AEGIS fighter wing and the P.D.F. wing launched and flew their ranges.
+    const launchedSources = new Set(evidence.attacks.flatMap(({ launches }) => launches ?? []));
+    evidence.checks.issue608Launches = { sources: [...launchedSources],
+      flights: evidence.attacks.flatMap(({ number, flights }) => (flights ?? []).map((flight) => ({ attack: number, ...flight }))) };
+    assert.ok(launchedSources.has('fighter-wing-alpha'), 'Fighter Wing Alpha launched at the Station.');
+    assert.ok(launchedSources.has('pdf-escort-fighter-wing'), 'The P.D.F. Escort Wing launched at the Station.');
     assert.equal(liberated.groupId, 'fleet-1');
     assert.equal(liberated.coordinate, STATION);
     assert.equal(liberated.liberation.cycle, 1);
