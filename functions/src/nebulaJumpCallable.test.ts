@@ -274,3 +274,45 @@ describe('Deep Nebula jump attempt (N1.2)', () => {
     expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
   });
 });
+
+describe('Deep Nebula ship loss (N1.3)', () => {
+  it('loses the ship once, closes its crew\'s console and gives the next ship the loss bonus', async () => {
+    mock.randomInt.mockImplementation(() => 2);
+
+    const reply = await attempt('admiral-1');
+
+    expect(reply).toMatchObject({ status: 'committed', shipId: 'aegis', outcome: 'lost', fuelSpent: 6, remainingFuel: 4 });
+    expect(JSON.stringify(reply)).not.toMatch(/scout|modifier|threshold|die|total|priorLoss/i);
+    expect(session()).toMatchObject({
+      phase: 'active',
+      shipDamage: { aegis: { destroyed: true } },
+      shipSurvivors: { aegis: 0, dione: 90_000 },
+      shipResources: { aegis: { fuel: 4 } },
+    });
+    expect(mock.documents.get('sessions/s1/players/admiral-1')).toMatchObject({
+      activeConsoleRoleId: null, escapeState: { status: 'pending', shipId: 'aegis' },
+    });
+    expect(mock.documents.get('sessions/s1/players/dione-1')).toMatchObject({ activeConsoleRoleId: 'dione-captain' });
+    expect(mock.documents.get('sessions/s1/players/dione-1')).not.toHaveProperty('escapeState');
+
+    // The lost ship's former crew cannot open another attempt.
+    await expect(attempt('admiral-1', { requestId: 'nebula-aegis-2', expectedRevision: 3 }))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+
+    const gm = await getNebulaJumpWorkspace.run(call(
+      { sessionId: 's1', instanceId: 'gm-bridge', groupId: 'fleet-1' }, 'gm-1'));
+    expect(gm).toMatchObject({ private: { priorLosses: 1 }, ships: [
+      { shipId: 'aegis', status: 'lost', result: { outcome: 'lost', fuelSpent: 6, cycle: 4 } },
+      { shipId: 'dione', status: 'awaiting', canAttempt: true },
+    ] });
+
+    // Die 6 + 0 scouting + 1 earlier loss = 7: the bonus counts, but once.
+    mock.randomInt.mockImplementation(() => 6);
+    await attemptNebulaJump.run(call({
+      sessionId: 's1', shipId: 'dione', requestId: 'nebula-dione-1', expectedRevision: 5,
+    }, 'dione-1'));
+    expect(mock.documents.get('sessions/s1/serverState/nebulaJumps')).toMatchObject({
+      attempts: { dione: { die: 6, scoutModifier: 0, priorLosses: 1, total: 7, outcome: 'lost' } },
+    });
+  });
+});
