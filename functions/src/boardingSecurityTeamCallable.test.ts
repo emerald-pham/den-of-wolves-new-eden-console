@@ -161,3 +161,36 @@ describe('authenticated boarding-security location read', () => {
     expect(transaction.get).not.toHaveBeenCalled();
   });
 });
+
+describe('security-team locations after the Ring repair consumed a shuttle (#603)', () => {
+  const philia = dockings.find((entry) => entry.shuttleId === 'philia')!;
+  const consumed = { philia: { code: 'N', groupId: 'fleet-1', coordinate: '0412', sourceId: 'ring-shuttle', cycle: 4 } };
+
+  it('reads the remaining locations and lists no location for the consumed shuttle', async () => {
+    const { callable } = fixture({
+      shuttleDockings: dockings.filter((entry) => entry.shuttleId !== philia.shuttleId),
+      candidateCraftReservations: consumed,
+    });
+
+    const result = await callable({ auth: { uid: actorUid }, data: { sessionId, instanceId } });
+
+    expect(result.status).toBe('ready');
+    expect(result.shuttles.map((shuttle) => shuttle.shuttleId)).toEqual(shuttleIds.filter((id) => id !== 'philia'));
+    expect(result.shuttles.find((shuttle) => shuttle.shuttleId === loadedShuttle.shuttleId))
+      .toMatchObject({ securityTeams: 3, location: 'docked', currentHostShipId: loadedShuttle.shipId });
+    expect(result.totals.shuttleCount).toBe(shuttleIds.length - 1);
+  });
+
+  it('fails closed when a consumed shuttle still has a dock, or the consumed record is malformed', async () => {
+    const docked = fixture({ candidateCraftReservations: consumed });
+    await expect(docked.callable({ auth: { uid: actorUid }, data: { sessionId, instanceId } }))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+
+    const malformed = fixture({
+      shuttleDockings: dockings.filter((entry) => entry.shuttleId !== philia.shuttleId),
+      candidateCraftReservations: { philia: { code: 'N' } },
+    });
+    await expect(malformed.callable({ auth: { uid: actorUid }, data: { sessionId, instanceId } }))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+  });
+});
