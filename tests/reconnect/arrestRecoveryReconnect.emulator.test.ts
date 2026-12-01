@@ -129,7 +129,7 @@ describe('F3 arrest and deadline recovery', () => {
     expect(advanced).toMatchObject({ ok: true, result: { currentTurn: 4,
       turnPhase: { turn: 4, airspace: { state: 'restricted' }, timerPause: { reason: 'turn-interstitial' } } } });
     // The cycle briefing holds the timer; clearing it starts the deadline Team Phase.
-    const pausedAt = (advanced as { result: { turnPhase: { timerPause: { pausedAt: string } } } }).result.turnPhase.timerPause.pausedAt;
+    const pausedAt = (advanced as unknown as { result: { turnPhase: { timerPause: { pausedAt: string } } } }).result.turnPhase.timerPause.pausedAt;
     expect(await callAsMember('clearTurnAdvanceInterstitial', { sessionId, requestId: 'clear-cycle-4',
       expectedCycle: 4, expectedPausedAt: pausedAt })).toMatchObject({ ok: true, result: { status: 'cleared', cycle: 4 } });
     const deadlineCycle = await until(() => fixtureRead(path),
