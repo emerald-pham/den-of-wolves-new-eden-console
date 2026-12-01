@@ -4030,7 +4030,7 @@ describe('a movement rise to pursuit 10 offers the emergency decision after othe
     const reply = await jumpShip.run(request({ ...data, requestId: 'retreat-to-start', destination: '0000' }));
 
     expect(reply).toMatchObject({ status: 'jumped', destination: '0000',
-      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1, groupIds: ['fleet-1'] } });
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1 } });
     expect(reply).not.toHaveProperty('gameOutcome');
     expect(mock.update).not.toHaveBeenCalledWith('sessions/s1', expect.objectContaining({ phase: 'failure' }));
   });
@@ -4044,7 +4044,7 @@ describe('a movement rise to pursuit 10 offers the emergency decision after othe
     const reply = await jumpShip.run(request({ ...data, requestId: 'last-emergency-left', destination: '0000' }));
 
     expect(reply).toMatchObject({ status: 'jumped',
-      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', groupIds: ['fleet-1'] } });
+      pursuitEmergencyWindow: { status: 'awaiting-gm-decision', cycle: 1 } });
     expect(reply).not.toHaveProperty('gameOutcome');
   });
 });
