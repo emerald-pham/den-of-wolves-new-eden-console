@@ -786,3 +786,17 @@ describe('No ship leaves play while a pursuit emergency decision is open (server
     expect(mock.randomInt).not.toHaveBeenCalled();
   });
 });
+
+describe('Only a ship\'s own Nebula result answers a closed ship (server review 7)', () => {
+  it('refuses a Ring-crossed ship\'s long jump with no roll, fuel or second closure', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3']) scoutMarker(id);
+    patchSession({ shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 3 } } });
+    const before = structuredClone(session());
+
+    await expect(attempt('admiral-1')).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect(session()).toEqual(before);
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
+  });
+});
