@@ -16,7 +16,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { recommendedRoleIds } from '@/data/rolePresets';
 import { acceptCallableSessionAuthority } from '@/lib/sessionSnapshotAuthority';
@@ -237,4 +237,38 @@ it('does not put a stale claim\'s station-loss notice back after the player join
 
   expect(useSessionStore.getState().communicationError?.kind).not.toBe('station-selection-required');
   expect(stationLossServer.callsTo('claimSeat')).toHaveLength(1);
+}, 30_000);
+
+// Batch-2 client review finding 3: leaving a console route cancels only the
+// entry that route started. The Press Officer's station opens from two
+// routes, /press and /shuttles/snn-press-shuttle; moving from one to the
+// other unmounts one console and mounts another in the same commit, and the
+// new console's entry for the same role must survive the old one's cancel.
+it('keeps the Press station entry a newly mounted console started when the other Press route unmounts in the same commit', async () => {
+  const press = stations[1]!;
+  seat(press, 'cache');
+  let navigateTo: NavigateFunction | undefined;
+  function CaptureNavigate() {
+    navigateTo = useNavigate();
+    return null;
+  }
+  render(
+    <StrictMode>
+      <MemoryRouter initialEntries={['/press']}>
+        <CaptureNavigate />
+        <Routes>
+          <Route path="/press" element={<SessionMode mode="press" />} />
+          <Route path="/shuttles/:shuttleId" element={<ShuttleConsole />} />
+        </Routes>
+      </MemoryRouter>
+    </StrictMode>,
+  );
+
+  act(() => { void navigateTo!(press.path); });
+  // Let the unmounted console's deferred cancel run before live state returns.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  liveStateReturns();
+
+  await waitFor(() => expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe(press.roleId), slow);
+  expect(stationClaims(press.roleId)).toHaveLength(1);
 }, 30_000);
