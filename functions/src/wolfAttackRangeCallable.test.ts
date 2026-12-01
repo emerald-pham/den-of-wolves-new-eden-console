@@ -998,6 +998,66 @@ it('keeps an assigned offline Wing Commander choice pending and accepts a reconn
   });
 });
 
+function wingCommanderWithOnlyAlphaCharged(): void {
+  const session = testState.documents.get('sessions/s1')!;
+  put('sessions/s1', { ...session,
+    activeRoleIds: ['executive-officer', 'wing-commander'],
+    maintenanceCycles: { ...(session.maintenanceCycles as Fields), aegis: {
+      turn: 1, step: 7, revision: 3, results: { '5': 'Reactor powered up.' },
+      charges: ['missile-launchers', 'point-defence-lasers', 'fighter-bay-alpha'], refuelled: [],
+    } },
+    shipDamage: { aegis: { damagedSystemIds: [], destroyed: false } },
+    fighterWingCounts: initialFighterWingCounts(),
+  });
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, currentStep: 'targeting', revision: 4 });
+  put('sessions/s1/players/wc-1', { uid: 'wc-1', role: 'player', connected: true,
+    assignedRoleId: 'wing-commander', seatId: 'wing-commander', activeConsoleRoleId: 'wing-commander',
+    fleetGroupId: 'fleet-1' });
+  put('sessions/s1/fleetGroups/fleet-1', { id: 'fleet-1',
+    vesselIds: ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'],
+    memberUids: ['xo-1', 'wc-1'], memberShipIds: { 'xo-1': 'aegis', 'wc-1': 'aegis' } });
+}
+
+it('accepts a fighter launch read just before the server made another source\'s automatic choice (#601)', async () => {
+  wingCommanderWithOnlyAlphaCharged();
+  const view = await getAegisFighterWingLaunch.run(request({ sessionId: 's1', wingId: 'fighter-wing-alpha' }, 'wc-1'));
+  expect(view).toMatchObject({ eligible: true, revision: 4 });
+
+  // The uncharged Bravo bay cannot launch, so the server records its choice
+  // automatically. Nothing the Wing Commander was shown about Alpha changed.
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  expect(testState.documents.get('sessions/s1/wolfAttackState/current')).toMatchObject({
+    revision: 5, fighterLaunchChoices: { 'fighter-wing-bravo': { status: 'unavailable', actorUid: 'server' } },
+  });
+
+  const payload = { sessionId: 's1', requestId: 'alpha-after-auto-bravo', expectedTurn: 1,
+    expectedRevision: 4, expectedWingRevision: view.wingRevision, wingId: 'fighter-wing-alpha' };
+  await expect(launchAegisFighterWing.run(request(payload, 'wc-1'))).resolves.toMatchObject({
+    status: 'committed', choiceStatus: 'launched', revision: 6,
+  });
+  // The exact retry is still a replay of that one launch.
+  await expect(launchAegisFighterWing.run(request(payload, 'wc-1'))).resolves.toMatchObject({
+    status: 'replayed', choiceStatus: 'launched',
+  });
+});
+
+it('still refuses a fighter choice when its own source or another player changed the attack (#601)', async () => {
+  wingCommanderWithOnlyAlphaCharged();
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+  // Bravo itself was decided automatically: a pass composed before that is stale.
+  await expect(passWolfFighterLaunchChoice.run(request({ sessionId: 's1', requestId: 'bravo-pass-after-auto',
+    sourceId: 'fighter-wing-bravo', expectedTurn: 1, expectedRevision: 4, expectedWingRevision: 0 }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/stale.*refresh/i) });
+
+  // A revision a player committed is never treated as an automatic choice.
+  const attack = testState.documents.get('sessions/s1/wolfAttackState/current')!;
+  put('sessions/s1/wolfAttackState/current', { ...attack, revision: 6 });
+  await expect(launchAegisFighterWing.run(request({ sessionId: 's1', requestId: 'alpha-after-player-change',
+    expectedTurn: 1, expectedRevision: 5, expectedWingRevision: 0, wingId: 'fighter-wing-alpha' }, 'wc-1')))
+    .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/stale.*refresh/i) });
+});
+
 it('locks the selected Short fighter subset with the EO range pass and applies losses once', async () => {
   const session = testState.documents.get('sessions/s1')!;
   put('sessions/s1', { ...session, activeRoleIds: ['executive-officer', 'wing-commander'],
