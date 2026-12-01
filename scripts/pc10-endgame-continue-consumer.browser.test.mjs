@@ -364,3 +364,81 @@ test('at 844x390 with 200% text, Continue stays in view and leaves half the scre
     assert.equal(await inViewport(continueButton), true, 'Continue stays visible while reading.');
   }, { stopBuild: stop, timeoutMs: 30_000 });
 });
+
+// Typography recheck of 0.5.89, finding R1: with 200% text, every numbered route
+// step keeps its whole number painted. Chromium exposes no box for a list marker,
+// so its painted extent is its rendered marker string ("7. ") measured in the
+// marker's own computed font: an outside marker ends where the step's line
+// starts, and an inside marker begins there. The number must lie within every
+// ancestor that clips it and within the route section's border.
+const ROUTE_NUMBER_SIZES = [
+  { name: '320x844 with 200% text', width: 320, height: 844 },
+  { name: '390x844 with 200% text', width: 390, height: 844 },
+  { name: '1440x900 with 200% text', width: 1440, height: 900 },
+  { name: '844x390 with 200% text', width: 844, height: 390 },
+];
+
+test('with 200% text, each numbered route step shows its whole number inside the debrief and the route border', async () => {
+  await withProofBrowserCleanup(async resources => {
+    const [script, stylesheet] = await Promise.all([componentScript(), applicationStylesheet()]);
+    if (browserOverride) assert.ok(isAbsolute(browserOverride), 'PROOF_BROWSER_EXECUTABLE must be an absolute path.');
+    resources.browserServer = await chromium.launchServer({
+      headless: true, ...(browserOverride ? { executablePath: browserOverride } : {}),
+    });
+    resources.browser = await chromium.connect(resources.browserServer.wsEndpoint());
+    resources.context = await resources.browser.newContext({ locale: 'en-US', reducedMotion: 'reduce' });
+    await resources.context.route('**/*', route => route.abort());
+    const page = await resources.context.newPage();
+    page.setDefaultTimeout(5000);
+    const failures = [];
+
+    for (const viewport of ROUTE_NUMBER_SIZES) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await mount(page, script, stylesheet);
+      await page.evaluate(() => { document.documentElement.style.fontSize = '32px'; });
+      await publish(page, { id: 'station-session', phase: 'debrief', currentTurn: 6,
+        gameOutcome: ledgerDebrief.outcome, debriefSnapshot: ledgerDebrief });
+      const dialog = page.getByRole('dialog', { name: 'Endgame evaluation', exact: true });
+      await dialog.waitFor();
+      const route = dialog.getByRole('region', { name: 'New Eden Station route', exact: true });
+      const steps = route.getByRole('region', { name: 'Candidate path', exact: true }).getByRole('listitem');
+      assert.equal(await steps.count(), 7, `${viewport.name}: all seven route steps are listed.`);
+      const clipped = await route.evaluate(section => {
+        const context = document.createElement('canvas').getContext('2d');
+        const sectionBox = section.getBoundingClientRect();
+        const sectionStyle = getComputedStyle(section);
+        const borderLeft = sectionBox.left + parseFloat(sectionStyle.borderLeftWidth);
+        const clips = [];
+        for (let element = section.parentElement; element; element = element.parentElement) {
+          const style = getComputedStyle(element);
+          if (style.overflowX !== 'visible') {
+            clips.push({ name: element.className || element.tagName.toLowerCase(),
+              left: element.getBoundingClientRect().left + parseFloat(style.borderLeftWidth) });
+          }
+        }
+        const problems = [];
+        section.querySelectorAll('ol').forEach(list => [...list.children].forEach((item, index) => {
+          const number = list.start + index;
+          const marker = getComputedStyle(item, '::marker');
+          const itemStyle = getComputedStyle(item);
+          context.font = `${marker.fontStyle} ${marker.fontWeight} ${marker.fontSize} ${marker.fontFamily}`;
+          const width = context.measureText(`${number}. `).width;
+          const lineStart = item.getBoundingClientRect().left + parseFloat(itemStyle.borderLeftWidth) +
+            parseFloat(itemStyle.paddingLeft);
+          const numberLeft = itemStyle.listStylePosition === 'inside' ? lineStart : lineStart - width;
+          if (numberLeft < borderLeft - 0.5) {
+            problems.push(`step ${number} starts ${(borderLeft - numberLeft).toFixed(1)}px outside the route border`);
+          }
+          for (const clip of clips) {
+            if (numberLeft < clip.left - 0.5) {
+              problems.push(`step ${number} is cut ${(clip.left - numberLeft).toFixed(1)}px by ${clip.name}`);
+            }
+          }
+        }));
+        return problems;
+      });
+      if (clipped.length > 0) failures.push(`${viewport.name}: ${clipped.join('; ')}`);
+    }
+    assert.deepEqual(failures, [], `Route step numbers are clipped with 200% text:\n${failures.join('\n')}`);
+  }, { stopBuild: stop, timeoutMs: 30_000 });
+});
