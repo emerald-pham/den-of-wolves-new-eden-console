@@ -194,6 +194,9 @@ export function createCandidateCallables(d: Dependencies) {
         if (!record(found) || Object.keys(found).length !== 5 || !sites[coordinate]?.candidate ||
             found.code !== sites[coordinate]?.code || found.title !== sites[coordinate]?.name ||
             !['arrival', 'scout'].includes(String(found.source))) continue;
+        // The Ancient Space Station (P) has its own liberation and Reactor path
+        // (serverState/ancientStation); a second candidate-path store would count twice.
+        if (found.code === 'P') continue;
         discovered.set(coordinate, { coordinate, code: found.code as CandidateCode });
       }
     }
