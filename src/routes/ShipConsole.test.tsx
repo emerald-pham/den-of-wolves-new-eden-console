@@ -387,7 +387,7 @@ it('reopens the fleet crew listener after an expired member’s listener is deni
   });
   const open = () => listeners.filter((listener) => !listener.ended);
   const bob = { ...current, uid: 'u2', displayName: 'Bob', connected: true, assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer' };
-  const carol = { ...current, uid: 'u3', displayName: 'Carol', connected: true, assignedRoleId: 'comms-officer', activeConsoleRoleId: 'comms-officer' };
+  const carol = { ...current, uid: 'u3', displayName: 'Carol', connected: true, assignedRoleId: 'dione-engineer', replacementRoleId: 'comms-officer', replacementStatus: null, activeConsoleRoleId: null };
 
   render(<MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}><Routes>
     <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
