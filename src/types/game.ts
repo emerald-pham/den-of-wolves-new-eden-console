@@ -2395,7 +2395,7 @@ export interface Seat {
 
 export type PlayerRole = 'player' | 'gm' | 'observer';
 
-export type ShipActionClosureReason = 'reached-new-eden' | 'lost-in-nebula';
+export type ShipActionClosureReason = 'reached-new-eden' | 'lost-in-nebula' | 'reactor-given-to-station';
 
 /** Why a ship takes no further fleet action, and from which cycle. */
 export interface ShipActionClosure {

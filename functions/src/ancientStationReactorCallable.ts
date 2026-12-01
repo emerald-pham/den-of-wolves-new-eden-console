@@ -193,20 +193,13 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
           };
           const stationWrite = { kind: 'set' as const, reference: stationRef,
             fields: { ...transition.state, updatedAt: FieldValue.serverTimestamp() } };
-          // From this moment the ship is cannibalised: every ship action refuses it
-          // (requireUsableShip reads the shared per-vessel candidate disposition
-          // record, which the Ring path also writes, on the GM-only session root).
-          const disposition = (shipId: string, contribution: { requestId: string; cycle: number }) => ({
-            code: 'P', groupId: current.groupId, shipId, sourceId: contribution.requestId,
-            cycle: contribution.cycle, outcome: 'cannibalised',
-          });
+          // From this moment the ship is cannibalised: its fleet actions close
+          // through the shared per-ship closure record (requireUsableShip).
+          const closure = { [`shipActionClosures.${command.shipId}`]: {
+            reason: 'reactor-given-to-station', cycle: cycle as number } };
           if (!transition.activated) {
             return { kind: 'commit', reply: committed, writes: [stationWrite, { kind: 'update', reference: sessionRef,
-              fields: {
-                [`candidateVesselOutcomes.${command.shipId}`]: disposition(command.shipId,
-                  { requestId: command.requestId, cycle: cycle as number }),
-                updatedAt: FieldValue.serverTimestamp(),
-              } }] };
+              fields: { ...closure, updatedAt: FieldValue.serverTimestamp() } }] };
           }
           // New Eden Station's defences come online: the candidate succeeds. The
           // ending and its explanation are frozen by the one terminal commit.
@@ -217,18 +210,11 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
           const contributions = Object.entries(ancientStationReactors(transition.state))
             .sort(([leftShip, left], [rightShip, right]) =>
               left.committedAt.localeCompare(right.committedAt) || leftShip.localeCompare(rightShip));
-          const priorOutcomes: unknown = session.get('candidateVesselOutcomes');
-          const candidateVesselOutcomes = {
-            ...(record(priorOutcomes) ? priorOutcomes : {}),
-            ...Object.fromEntries(contributions.map(([shipId, contribution]) =>
-              [shipId, disposition(shipId, contribution)])),
-          };
           const terminalWrites: CommandWrite[] = [];
           commitTerminal({ update: (reference, fields) => { terminalWrites.push({ kind: 'update', reference, fields }); } },
             sessionRef, session, {
               source: 'candidate', committedAt, outcome: gameOutcome,
               survivorOutcome: dependencies.survivorOutcome(session, gameOutcome.cycle, committedAt),
-              sessionPatch: { candidateVesselOutcomes },
               candidate: { code: 'P', groups: [{
                 groupId: current.groupId,
                 requirements: [{ id: 'P-liberation', status: 'met' }, { id: 'P-reactor-charge-18', status: 'met' }],
@@ -244,6 +230,7 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
             });
           return { kind: 'commit', reply: committed, writes: [stationWrite, ...terminalWrites,
             { kind: 'update', reference: sessionRef, fields: {
+              ...closure,
               turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
               turnStartAnnouncement: FieldValue.delete(), pendingTeamAnnouncements: FieldValue.delete(),
               updatedAt: FieldValue.serverTimestamp(),

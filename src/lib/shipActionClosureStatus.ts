@@ -6,6 +6,8 @@ const CREW_STATUS: Readonly<Record<ShipActionClosureReason, (shipName: string, c
     `${shipName} reached New Eden in Cycle ${cycle} // Its fleet actions are closed while the rest of the fleet plays on.`,
   'lost-in-nebula': (shipName, cycle) =>
     `${shipName} was lost in the Deep Nebula in Cycle ${cycle} // Its fleet actions are closed.`,
+  'reactor-given-to-station': (shipName, cycle) =>
+    `${shipName} gave its Reactor to the Ancient Space Station in Cycle ${cycle} // Its fleet actions are closed.`,
 };
 
 /** The plain player-facing reason a ship's fleet actions closed. */
