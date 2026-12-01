@@ -72,7 +72,7 @@ export async function resolveArrestCaseDisposition(
       message: 'The facilitator authority changed before the prisoner ruling arrived.' });
   }
   if (observedSetupRevision !== expectedSetupRevisionAfter && current.session) {
-    dispatchSessionEvent({ type: 'feature-reply', basis: current.session, session: { ...current.session, setupRevision: expectedSetupRevisionAfter } });
+    dispatchSessionEvent({ type: 'feature-reply', basis: session, session: { ...current.session, setupRevision: expectedSetupRevisionAfter } });
   }
   return reply;
 

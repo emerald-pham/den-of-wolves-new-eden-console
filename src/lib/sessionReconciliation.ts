@@ -81,7 +81,7 @@ export type SessionReconciliationEvent =
   /** Freshness or identity changed in the store outside this listener. */
   | { readonly type: 'authority-changed'; readonly previous: AuthorityFacts }
   /** A command's reply, direct or replayed from the outbox, applied to `basis`. */
-  | { readonly type: 'command-result'; readonly basis: GameSession; readonly session: GameSession }
+  | { readonly type: 'command-result'; readonly basis: GameSession | null; readonly session: GameSession }
   /** A feature module's reply, applied to `basis`. */
   | { readonly type: 'feature-reply'; readonly basis: GameSession; readonly session: GameSession }
   /** A join or resume reply the server authority cursor accepted for `player`. */
@@ -523,15 +523,13 @@ function receiveListenerError(draft: Draft): void {
  * A reply was built from `basis`. While `basis` is still shown, the reply
  * becomes the session; otherwise it is dropped.
  *
- * This drop is a backstop for a basis that changed between being read and
- * being dispatched. Callers read `basis` from the store after the callable
- * returns, right before dispatch, so it does not catch a newer snapshot that
- * landed while the callable was in flight. Each writer's authority checkpoint
- * (`isCurrentSessionAuthority`, which compares the snapshot authority version
- * captured before the call) is what keeps a stale reply off the session.
- * Capturing `basis` before the callable is tracked on #461.
+ * Session-module callers pass as `basis` the session shown when the request
+ * left (#461), so a reply is dropped whenever any newer session landed while
+ * it was in flight, including one that did not advance the snapshot
+ * authority version. Each writer's authority checkpoint still guards
+ * everything else the reply touches.
  */
-function receiveReply(draft: Draft, basis: GameSession, result: GameSession): void {
+function receiveReply(draft: Draft, basis: GameSession | null, result: GameSession): void {
   // A caller that read the session after disconnect may pass a null basis.
   if (!basis || draft.session !== basis || result.id !== basis.id) return;
   draft.session = result;

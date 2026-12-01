@@ -786,6 +786,8 @@ async function executeCommand(command: PendingCommand): Promise<unknown> {
 function applyCommandResult(
   command: PendingCommand,
   result: unknown,
+  /** The session shown when the request left: its reply is dropped if another is shown now (#461). */
+  sent: GameSession | null,
   checkpoint?: SessionAuthorityCheckpoint,
   allowConnecting = false,
   claimContext?: GmClaimApplyContext,
@@ -873,7 +875,7 @@ function applyCommandResult(
       ...(canonicalRoleIds ? { activeRoleIds: canonicalRoleIds } : {}),
       ...(canonicalVesselIds ? { activeVesselIds: canonicalVesselIds } : {}),
     } as GameSession;
-    dispatchSessionEvent({ type: 'command-result', basis: store.session, session: nextSession });
+    dispatchSessionEvent({ type: 'command-result', basis: sent, session: nextSession });
   }
   if (
     command.kind === 'fleeDestroyedShip' &&
@@ -883,7 +885,7 @@ function applyCommandResult(
     const reply = result as Record<string, unknown>;
     const nextRevision = reply.setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
+      dispatchSessionPatch(sent, { setupRevision: nextRevision });
     }
     const escapeState = reply.escapeState;
     if (
@@ -916,7 +918,7 @@ function applyCommandResult(
     const reply = result as Record<string, unknown>;
     const nextRevision = reply.setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
+      dispatchSessionPatch(sent, { setupRevision: nextRevision });
     }
     if (reply.seatId === command.payload.seatId) {
       const me = store.me;
@@ -944,7 +946,7 @@ function applyCommandResult(
   ) {
     const nextRevision = (result as Record<string, unknown>).setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
+      dispatchSessionPatch(sent, { setupRevision: nextRevision });
     }
   }
   if (
@@ -955,7 +957,7 @@ function applyCommandResult(
     const reply = result as Record<string, unknown>;
     const nextRevision = reply.setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
+      dispatchSessionPatch(sent, { setupRevision: nextRevision });
     }
     if (Array.isArray(reply.responsibilities) && store.gmInstance?.id === command.payload.instanceId) {
       const responsibilities = reply.responsibilities.filter(
@@ -1028,7 +1030,7 @@ function applyCommandResult(
         ? result.capybaraEnabled
         : undefined;
     if (enabled !== undefined) {
-      dispatchSessionPatch(store.session, { capybaraEnabled: enabled });
+      dispatchSessionPatch(sent, { capybaraEnabled: enabled });
     }
   }
   if (command.kind === 'setDioneEnabled' && store.session?.id === command.payload.sessionId) {
@@ -1038,7 +1040,7 @@ function applyCommandResult(
         ? result.dioneEnabled
         : undefined;
     if (enabled !== undefined) {
-      dispatchSessionPatch(store.session, { dioneEnabled: enabled });
+      dispatchSessionPatch(sent, { dioneEnabled: enabled });
     }
   }
   if (command.kind === 'setPressEnabled' && store.session?.id === command.payload.sessionId) {
@@ -1053,7 +1055,7 @@ function applyCommandResult(
         ? result.revision
         : undefined;
     if (enabled !== undefined && revision !== undefined) {
-      dispatchSessionPatch(store.session, {
+      dispatchSessionPatch(sent, {
         pressEnabled: enabled,
         pressAvailabilityRevision: revision,
       });
@@ -1069,7 +1071,7 @@ function applyCommandResult(
         ? result.gmControlsLocked
         : undefined;
     if (locked !== undefined) {
-      dispatchSessionPatch(store.session, { gmControlsLocked: locked });
+      dispatchSessionPatch(sent, { gmControlsLocked: locked });
     }
   }
   if (command.kind === 'setDebriefMode' && store.session?.id === command.payload.sessionId) {
@@ -1082,7 +1084,7 @@ function applyCommandResult(
       Number.isSafeInteger(result.debriefMode.revision) && result.debriefMode.revision >= 0
         ? { active: result.debriefMode.active, revision: result.debriefMode.revision }
         : undefined;
-    if (mode) dispatchSessionPatch(store.session, { debriefMode: mode });
+    if (mode) dispatchSessionPatch(sent, { debriefMode: mode });
   }
   if (
     (
@@ -1097,7 +1099,7 @@ function applyCommandResult(
       Array.isArray(result.activeRoleIds)
         ? result.activeRoleIds.filter((roleId): roleId is string => typeof roleId === 'string')
         : undefined;
-    if (roleIds) dispatchSessionPatch(store.session, { activeRoleIds: roleIds });
+    if (roleIds) dispatchSessionPatch(sent, { activeRoleIds: roleIds });
   }
   if (command.kind === 'popShipConfetti' && store.session?.id === command.payload.sessionId) {
     if (
@@ -1107,7 +1109,7 @@ function applyCommandResult(
     if (command.payload.shipId === 'snn-press-shuttle') return;
     const used = store.session.confettiUsedShipIds ?? [];
     if (!used.includes(command.payload.shipId)) {
-      dispatchSessionPatch(store.session, {
+      dispatchSessionPatch(sent, {
         confettiUsedShipIds: [...used, command.payload.shipId],
       });
     }
@@ -1160,7 +1162,7 @@ function applyCommandResult(
       new Date(reply.checkedAt).toISOString() === reply.checkedAt &&
       Number.isSafeInteger(reply.revision) && (reply.revision as number) >= 1
     ) {
-      dispatchSessionPatch(store.session, {
+      dispatchSessionPatch(sent, {
         candidatePlanCheckpoint: {
           cycle: 6,
           planExists: command.payload.planExists,
@@ -1260,13 +1262,14 @@ async function sendOrQueue(
       : commandAuthorityCheckpoint(command, store);
     const claimContext = gmClaimApplyContext(command, store);
     await ensureSignedIn();
+    const sent = useSessionStore.getState().session;
     const result = await executeCommand(command);
     onResult?.(result);
     if (isStaleAuthorityReply(command, result)) {
       recordStaleAuthorityReply();
       return 'stale';
     }
-    applyCommandResult(command, result, checkpoint, false, claimContext);
+    applyCommandResult(command, result, sent, checkpoint, false, claimContext);
     if (
       command.kind === 'popShipConfetti' && typeof result === 'object' && result !== null &&
       'status' in result && result.status === 'awaiting-officer'
@@ -1429,9 +1432,10 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
         ? undefined
         : commandAuthorityCheckpoint(command, store);
       const claimContext = gmClaimApplyContext(command, useSessionStore.getState());
+      const sent = useSessionStore.getState().session;
       const result = await executeCommand(command);
       if (isStaleAuthorityReply(command, result)) reportQueuedCommandProblem(recordStaleAuthorityReply);
-      else applyCommandResult(command, result, checkpoint, true, claimContext);
+      else applyCommandResult(command, result, sent, checkpoint, true, claimContext);
       store.removeCommand(command.id);
     } catch (cause) {
       if (isTransientCommandError(cause)) return false;
@@ -1814,7 +1818,7 @@ export async function applyShipCounterSteps(
     if (target.counter === 'resource') {
       const inventory = current.shipResources?.[shipId];
       if (!inventory) return reply;
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         shipResources: {
           ...current.shipResources,
           [shipId]: { ...inventory, [target.resourceId]: reply.amount },
@@ -1827,7 +1831,7 @@ export async function applyShipCounterSteps(
       return reply;
     }
     if (target.counter === 'unrest') {
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         shipUnrest: { ...current.shipUnrest, [shipId]: reply.amount },
         vesselActionRevisions: {
           ...(current.vesselActionRevisions ?? {}),
@@ -1836,7 +1840,7 @@ export async function applyShipCounterSteps(
       });
       return reply;
     }
-    dispatchSessionPatch(current, {
+    dispatchSessionPatch(store.session, {
       shipSurvivors: { ...current.shipSurvivors, [shipId]: reply.amount },
       vesselActionRevisions: {
         ...(current.vesselActionRevisions ?? {}),
@@ -1984,7 +1988,7 @@ export async function setFighterWingCount(
         : reply.capacity === AEGIS_FIGHTER_WING_CAPACITY.upgraded
           ? [...aegisUpgrades, 'construction-bay']
           : aegisUpgrades.filter((upgrade) => upgrade !== 'construction-bay');
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         fighterWingCounts: {
           ...current.fighterWingCounts,
           [wingId]: { count: reply.count, revision: reply.currentRevision },
@@ -1998,7 +2002,7 @@ export async function setFighterWingCount(
     if (!current || current.id !== sessionId || !authorityCheckpointIsCurrent(checkpoint) ||
       !stillSameGm || reply.count === undefined || reply.revision === undefined ||
       currentWingRevision >= reply.revision) return reply;
-    dispatchSessionPatch(current, {
+    dispatchSessionPatch(store.session, {
       fighterWingCounts: {
         ...current.fighterWingCounts,
         [wingId]: { count: reply.count, revision: reply.revision },
@@ -2101,7 +2105,7 @@ export async function buildFighter(wingId: string): Promise<FighterBuildResult |
     const aegisRevision = reply.revision;
     const aegisIsNewer = aegisRevision === undefined || (current.vesselActionRevisions?.aegis ?? -1) >= aegisRevision;
     if (wingIsNewer && aegisIsNewer) return reply;
-    dispatchSessionPatch(current, {
+    dispatchSessionPatch(store.session, {
       ...(wingIsNewer ? {} : {
         fighterWingCounts: {
           ...current.fighterWingCounts,
@@ -2230,7 +2234,7 @@ export async function exchangeFighterWings(
     const newer = (['fighter-wing-alpha', 'fighter-wing-bravo'] as const).some((wingId) =>
       (current.fighterWingCounts?.[wingId]?.revision ?? -1) >= reply.counts[wingId].revision);
     if (!newer) {
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         fighterWingCounts: { ...current.fighterWingCounts, ...reply.counts },
       });
     }
@@ -2426,7 +2430,7 @@ async function sendCommissarPurgeCommand(
         reply.status === 'stale') return reply;
     if (name === 'applyCommissarPurge' && reply.population !== undefined &&
       reply.unrest !== undefined && reply.revision !== undefined) {
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(before.session, {
         shipSurvivors: { ...(current.shipSurvivors ?? {}), [shipId]: reply.population },
         shipUnrest: { ...(current.shipUnrest ?? {}), [shipId]: reply.unrest },
         vesselActionRevisions: {
@@ -3840,7 +3844,7 @@ export async function scavengeDestroyedShipStores(
     if (reply.status === 'stale') {
       const localRevision = current.vesselActionRevisions?.[sourceShipId] ?? 0;
       if (reply.currentRevision >= localRevision) {
-        dispatchSessionPatch(current, {
+        dispatchSessionPatch(store.session, {
           vesselActionRevisions: {
             ...(current.vesselActionRevisions ?? {}),
             [sourceShipId]: reply.currentRevision,
@@ -3850,7 +3854,7 @@ export async function scavengeDestroyedShipStores(
       recordStaleAuthorityReply();
       return reply;
     }
-    dispatchSessionPatch(current, {
+    dispatchSessionPatch(store.session, {
       shipResources: { ...(current.shipResources ?? {}), ...reply.inventories },
       vesselActionRevisions: { ...(current.vesselActionRevisions ?? {}), ...reply.revisions },
     });
@@ -3908,7 +3912,7 @@ export async function moveShipToLocation(
       if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
         const localRevision = current.vesselActionRevisions?.[shipId] ?? 0;
         if (reply.currentRevision >= localRevision) {
-          dispatchSessionPatch(current, {
+          dispatchSessionPatch(store.session, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [shipId]: reply.currentRevision,
@@ -3921,7 +3925,7 @@ export async function moveShipToLocation(
     }
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         shipGalacticCoordinates: {
           ...current.shipGalacticCoordinates,
           [shipId]: reply.destination,
@@ -3968,7 +3972,7 @@ export async function setShipConsoleLock(
       if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
         const localRevision = current.vesselActionRevisions?.[shipId] ?? 0;
         if (reply.currentRevision >= localRevision) {
-          dispatchSessionPatch(current, {
+          dispatchSessionPatch(store.session, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [shipId]: reply.currentRevision,
@@ -3984,7 +3988,7 @@ export async function setShipConsoleLock(
     }
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         shipConsoleLocks: {
           ...current.shipConsoleLocks,
           [reply.shipId]: reply.locked,
@@ -4248,7 +4252,7 @@ export async function adjudicateFailedJump(
         const localRevision = current.vesselActionRevisions?.[attempt.shipId] ?? 0;
         const currentRevision = reply.currentRevision ?? reply.revision;
         if (currentRevision !== undefined && currentRevision >= localRevision) {
-          dispatchSessionPatch(current, {
+          dispatchSessionPatch(store.session, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [attempt.shipId]: currentRevision,
@@ -4300,9 +4304,9 @@ export async function adjudicateFailedJump(
         delete terminalSession.turnPhase;
         delete terminalSession.turnState;
         delete terminalSession.turnStartAnnouncement;
-        dispatchSessionEvent({ type: 'command-result', basis: current, session: terminalSession });
+        dispatchSessionEvent({ type: 'command-result', basis: store.session, session: terminalSession });
       } else {
-        dispatchSessionEvent({ type: 'command-result', basis: current, session: projectedSession });
+        dispatchSessionEvent({ type: 'command-result', basis: store.session, session: projectedSession });
       }
     }
     return reply;
@@ -4339,7 +4343,7 @@ export async function jumpShip(attempt: JumpShipAttempt): Promise<JumpShipReply>
         const localRevision = current.vesselActionRevisions?.[attempt.shipId] ?? 0;
         const currentRevision = reply.currentRevision ?? reply.revision;
         if (currentRevision !== undefined && currentRevision >= localRevision) {
-          dispatchSessionPatch(current, {
+          dispatchSessionPatch(store.session, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [attempt.shipId]: currentRevision,
@@ -4405,9 +4409,9 @@ export async function jumpShip(attempt: JumpShipAttempt): Promise<JumpShipReply>
         delete terminalSession.turnPhase;
         delete terminalSession.turnState;
         delete terminalSession.turnStartAnnouncement;
-        dispatchSessionEvent({ type: 'command-result', basis: current, session: terminalSession });
+        dispatchSessionEvent({ type: 'command-result', basis: store.session, session: terminalSession });
       } else {
-        dispatchSessionEvent({ type: 'command-result', basis: current, session: projectedSession });
+        dispatchSessionEvent({ type: 'command-result', basis: store.session, session: projectedSession });
       }
     }
     return reply;
@@ -4803,9 +4807,12 @@ export async function startGame(options: StartGameOptions = {}): Promise<StartGa
     }
     if (reply.status === 'stale') return reply;
     if (!authorityCheckpointIsCurrent(checkpoint)) return reply;
-    applyTurnAdvanceReply(store.session.id, reply, false, checkpoint);
+    // The reply applies only to the session shown when it left (#461); its
+    // second patch builds on the first one's result.
+    const replyBasisShown = useSessionStore.getState().session === store.session;
+    applyTurnAdvanceReply(store.session.id, store.session, reply, false, checkpoint);
     const current = useSessionStore.getState().session;
-    if (current?.id === store.session.id && authorityCheckpointIsCurrent(checkpoint)) {
+    if (replyBasisShown && current?.id === store.session.id && authorityCheckpointIsCurrent(checkpoint)) {
       dispatchSessionPatch(current, {
         phase: 'active',
         configurationLocked: true,
@@ -4838,6 +4845,8 @@ export async function startGame(options: StartGameOptions = {}): Promise<StartGa
 
 function applyTurnAdvanceReply(
   sessionId: string,
+  /** The session shown when the request left: its reply is dropped if another is shown now (#461). */
+  sent: GameSession | null,
   reply: TurnAdvanceReply,
   skipTurnStartAnnouncement: boolean,
   checkpoint: SessionAuthorityCheckpoint | undefined,
@@ -4861,7 +4870,7 @@ function applyTurnAdvanceReply(
       reply.singlePlayerDemo?.status === 'complete' && reply.singlePlayerDemo.finalCycle === 1 &&
       activeSession.currentTurn === reply.currentTurn
     ) {
-      dispatchSessionPatch(activeSession, {
+      dispatchSessionPatch(sent, {
         singlePlayerDemo: reply.singlePlayerDemo,
       });
     }
@@ -4892,7 +4901,7 @@ function applyTurnAdvanceReply(
     delete terminalSession.turnPhase;
     delete terminalSession.turnState;
     delete terminalSession.turnStartAnnouncement;
-    dispatchSessionEvent({ type: 'command-result', basis: activeSession, session: withoutPursuitEmergencyWindow(terminalSession) as GameSession });
+    dispatchSessionEvent({ type: 'command-result', basis: sent, session: withoutPursuitEmergencyWindow(terminalSession) as GameSession });
     return;
   }
   const turnState = turnStateForPhaseContext(
@@ -4926,7 +4935,7 @@ function applyTurnAdvanceReply(
     : nextSession;
   dispatchSessionEvent({
     type: 'command-result',
-    basis: activeSession,
+    basis: sent,
     session: phaseClock ? replaceTurnStateOnPhase(projectedSession, phaseClock, turnState) : projectedSession,
   });
 }
@@ -4980,7 +4989,7 @@ export async function advanceTurn({
       ...(pursuitEmergencyDecision ? { pursuitEmergencyDecision } : {}),
       ...(expectedPursuitNavigationRevision === undefined ? {} : { expectedPursuitNavigationRevision }),
     });
-    applyTurnAdvanceReply(store.session.id, reply.data, skipTurnStartAnnouncement, checkpoint);
+    applyTurnAdvanceReply(store.session.id, store.session, reply.data, skipTurnStartAnnouncement, checkpoint);
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
     throw cause;
@@ -5001,7 +5010,7 @@ export async function startSinglePlayerDemo(): Promise<void> {
   );
   try {
     const reply = await call({ sessionId: store.session.id });
-    applyTurnAdvanceReply(store.session.id, reply.data, false, checkpoint);
+    applyTurnAdvanceReply(store.session.id, store.session, reply.data, false, checkpoint);
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
     throw cause;
@@ -5047,7 +5056,7 @@ export async function replayTurnStartAnnouncement(audience: TurnStartReplayAudie
       isTurnStartAnnouncement(announcement) &&
       authorityCheckpointIsCurrent(checkpoint)
     ) {
-      dispatchSessionPatch(activeSession, {
+      dispatchSessionPatch(store.session, {
         turnStartAnnouncement: announcement,
       });
     }
@@ -5079,7 +5088,7 @@ export async function beginOpenAirspacePhase(expectedTurn: number): Promise<void
         activeSession.currentTurn,
         turnLimitForSession(activeSession),
       );
-      dispatchSessionEvent({ type: 'command-result', basis: activeSession, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
+      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
     }
   } catch (cause) {
     // A concurrent GM advance intentionally makes an already-scheduled handoff stale.
@@ -5129,7 +5138,7 @@ export async function extendAirspaceWindow(window: AirspaceWindow): Promise<void
         activeSession.currentTurn,
         turnLimitForSession(activeSession),
       );
-      dispatchSessionEvent({ type: 'command-result', basis: activeSession, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
+      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
     }
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -5189,7 +5198,7 @@ export async function setEmergencyTimerPaused(
         activeSession.currentTurn,
         turnLimitForSession(activeSession),
       );
-      dispatchSessionEvent({ type: 'command-result', basis: activeSession, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
+      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
     }
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -8329,8 +8338,7 @@ export async function triggerDradisContact(): Promise<void> {
       instanceId: store.gmInstance.id,
     });
     if (authorityCheckpointIsCurrent(checkpoint)) {
-      const current = useSessionStore.getState().session!;
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         dradisContactTriggeredAt: reply.data.triggeredAt,
       });
     }

@@ -50,7 +50,7 @@ export async function unlockPressAirspace(
       activeSession.currentTurn,
       turnLimitForSession(activeSession),
     );
-    dispatchSessionEvent({ type: 'feature-reply', basis: activeSession, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
+    dispatchSessionEvent({ type: 'feature-reply', basis: store.session, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
   }
   return outcome;
 }
