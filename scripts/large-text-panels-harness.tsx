@@ -37,7 +37,8 @@ function candidateScene(): React.ReactElement {
   return (
     <main className="ship-console ship-console--aegis ship-console--gameplay">
       <section className="ship-console__identity" aria-labelledby="ship-name">
-        <h1 className="ship-console__name" id="ship-name">AEGIS</h1>
+        <h1 className="ship-console__name" id="ship-name"
+          style={{ '--ship-name-longest-word': 5 } as React.CSSProperties}>AEGIS</h1>
         <CandidateRevealPanel session={session as never} player={player as never} sessionSnapshotFreshness="server" />
       </section>
     </main>
