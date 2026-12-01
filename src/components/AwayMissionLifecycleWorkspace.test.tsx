@@ -285,7 +285,7 @@ describe('AwayMissionLifecycleWorkspace', () => {
         requestCounts: [], legalDropOffShipIds: ['aegis', 'icebreaker'],
       };
       publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never },
-        resolvedPublic);
+        resolvedPublic as never);
       const user = userEvent.setup();
       render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
 
@@ -305,7 +305,7 @@ describe('AwayMissionLifecycleWorkspace', () => {
     publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never }, {
       ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
       requestCounts: [], legalDropOffShipIds: ['aegis', 'icebreaker'],
-    });
+    } as never);
     render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
 
     const choices = screen.getByRole('combobox', { name: 'Ship for reward drop-off' });
