@@ -409,7 +409,10 @@ import {
   type ShuttleTransitState,
 } from './shuttleTransit';
 import { createCompleteShuttleArrivalCallable } from './shuttleArrivalCallable';
-import { createContributeAncientStationReactorCallable } from './ancientStationReactorCallable';
+import {
+  createContributeAncientStationReactorCallable,
+  createReadAncientStationReactorViewCallable,
+} from './ancientStationReactorCallable';
 import {
   shuttleMovementConflictDetails,
   shuttleMovementConflictForCurrentState,
@@ -10503,6 +10506,9 @@ export const contributeAncientStationReactor = createContributeAncientStationRea
   survivorOutcome: (session, cycle, occurredAt) =>
     survivorOutcomeForSession(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt),
 });
+
+/** The caller's own ship Reactor and the liberated Station charge, for that ship's crew. */
+export const getAncientStationReactorView = createReadAncientStationReactorViewCallable();
 
 type AwayMissionDealReply = Readonly<{
   status: 'committed' | 'replayed' | 'stale';

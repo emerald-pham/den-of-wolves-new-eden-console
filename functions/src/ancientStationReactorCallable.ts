@@ -6,6 +6,8 @@ import type { CommandFingerprint } from './commandIdempotency';
 import { commandCallerUid, runCommandReceipt, type AdmissionDenial, type CommandStepResult } from './commandReceipt';
 import {
   ANCIENT_STATION_REQUIRED_CAPACITY,
+  ancientStationChargeCapacity,
+  ancientStationReactors,
   commitAncientStationReactor,
   parseAncientStationState,
   reactorChargeCapacity,
@@ -211,6 +213,79 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
         },
       });
       return outcome === 'replayed' ? { ...reply, status: 'replayed' as const } : reply;
+    });
+  });
+}
+
+export type AncientStationReactorView = Readonly<{
+  type: 'ancient-station-reactor-view';
+  sessionId: string;
+  status: 'unavailable';
+}> | Readonly<{
+  type: 'ancient-station-reactor-view';
+  sessionId: string;
+  status: 'liberated' | 'active';
+  revision: number;
+  chargeCapacity: number;
+  requiredCapacity: number;
+  shipId: string;
+  shipAtStation: boolean;
+  shipCommitted: boolean;
+  shipCapacity: number;
+}>;
+
+/**
+ * The caller's own ship Reactor and the Station charge, for the current core
+ * crew of a ship in the liberating fleet group. Everyone else, and everyone
+ * before liberation, reads the same unavailable view.
+ */
+export function createReadAncientStationReactorViewCallable() {
+  return onCall<Record<string, unknown>>(async (request) => {
+    const uid = commandCallerUid(request.auth, 'Sign in before reading the Station.');
+    const raw = request.data;
+    if (!record(raw) || Object.keys(raw).length !== 1 || !identifier(raw.sessionId)) {
+      throw new HttpsError('invalid-argument', 'Choose a current session.');
+    }
+    const sessionId = raw.sessionId;
+    const db = getFirestore();
+    const unavailable: AncientStationReactorView = { type: 'ancient-station-reactor-view', sessionId, status: 'unavailable' };
+    return db.runTransaction(async (tx) => {
+      const [session, actor, stationSnapshot, navigation] = await Promise.all([
+        tx.get(db.doc(`sessions/${sessionId}`)), tx.get(db.doc(`sessions/${sessionId}/players/${uid}`)),
+        tx.get(db.doc(`sessions/${sessionId}/serverState/ancientStation`)),
+        tx.get(db.doc(`sessions/${sessionId}/serverState/navigation`)),
+      ]);
+      const station = stationSnapshot.exists ? parseAncientStationState(stationSnapshot.data(), sessionId) : undefined;
+      const role = actor.exists ? boundCoreConsoleRole(actor.get('assignedRoleId'), actor.get('seatId')) : undefined;
+      const shipId = role ? shipForRole(role) : undefined;
+      if (!session.exists || !station || !actor.exists || actor.get('role') !== 'player' ||
+          actor.get('kickedAt') != null || actor.get('escapeState') != null ||
+          actor.get('replacementStatus') != null || actor.get('replacementRoleId') != null ||
+          actor.get('fleetGroupId') !== station.groupId || !shipId || !Object.hasOwn(MAINTENANCE_RULES, shipId)) {
+        return unavailable;
+      }
+      const groupSnapshot = await tx.get(db.doc(`sessions/${sessionId}/fleetGroups/${station.groupId}`));
+      const group = groupSnapshot.exists ? fleetGroupRecord(groupSnapshot.data()) : undefined;
+      const upgrades = serviceRechargeUpgradeState(session.get('shipUpgrades'), shipId);
+      if (!group || group.id !== station.groupId || !group.vesselIds.includes(shipId) || !upgrades) return unavailable;
+      let reactors: ReturnType<typeof ancientStationReactors>;
+      try { reactors = ancientStationReactors(station); } catch { return unavailable; }
+      const damage = shipDamage(session.get('shipDamage'))[shipId];
+      const rules = MAINTENANCE_RULES[shipId]!;
+      const coordinates = navigation.exists ? navigation.get('shipGalacticCoordinates') : undefined;
+      const view: AncientStationReactorView = {
+        type: 'ancient-station-reactor-view', sessionId,
+        status: station.activation ? 'active' : 'liberated', revision: station.revision,
+        chargeCapacity: ancientStationChargeCapacity(station), requiredCapacity: ANCIENT_STATION_REQUIRED_CAPACITY,
+        shipId,
+        shipAtStation: record(coordinates) && coordinates[shipId] === station.coordinate && damage?.destroyed !== true,
+        shipCommitted: Object.hasOwn(reactors, shipId),
+        shipCapacity: reactorChargeCapacity({
+          printedReactor: rules.reactor, damagedPenalty: rules.damagedPenalty,
+          upgraded: upgrades.includes('reactor'), damaged: damage?.damagedSystemIds.includes('reactor') === true,
+        }),
+      };
+      return view;
     });
   });
 }

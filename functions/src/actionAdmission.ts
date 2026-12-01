@@ -1174,6 +1174,15 @@ export const ACTION_ADMISSION = {
       'the offer; everyone else gets offer null.',
     openQuestion: 'The GM visibility branch uses role gm without verifying a live GM instance.',
   },
+  getAncientStationReactorView: {
+    actor: [['player-role']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Read-only: returns the same unavailable view to anyone who is not an unreplaced, non-escaping ' +
+      'core crew member of a ship in the liberated Station\'s fleet group, and before liberation.',
+    handlerAuthorization: 'The caller must hold a core console of a ship in the Station\'s liberating fleet group.',
+  },
   getWolfAttackThreatWindowOptions: {
     actor: [['active-player', 'verified-facilitator']],
     wolfAttack: 'allowed',
