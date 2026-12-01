@@ -6501,6 +6501,8 @@ body {
   .jump-drive__readout { min-width: min(6rem, 96px); }
   .jump-drive__value { font-size: min(clamp(2rem, 8vw, 3.4rem), 10vw); }
   .commissar-purge { padding: min(0.85rem, 13.6px); }
+  /* Its target choice (ICEBREAKER) stays whole in the closed select, as the maintenance selects do. */
+  .commissar-purge__target select { padding-inline: min(0.65rem, 10.4px); font-size: min(1rem, 6vw); }
   .commissar-purge .cic-action-button { padding-inline: min(1rem, 16px); font-size: min(1rem, 5vw); }
   /* The Roles screen on a 320px phone at 200% text: its gutters and the fleet
      cards' insets stop at their default-text size, and the title (CONSOLES)
