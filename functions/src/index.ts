@@ -4426,6 +4426,9 @@ function pursuitEmergencyEligibleVessels(
     if (state.emergencyJumpUsed === true || state.lastJumpTurn === cycle || damage[shipId]?.destroyed === true) {
       return false;
     }
+    // A ship whose fleet actions are closed (it reached New Eden, was lost in
+    // the Nebula or gave its Reactor to the Station) cannot take the jump.
+    if (shipActionClosureRefusal(session.get('shipActionClosures'), shipId)) return false;
     return !isShipInMutiny(shipMutinyForSession(session, shipId), unrest[shipId] ?? 0);
   });
 }
