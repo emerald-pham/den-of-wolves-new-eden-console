@@ -3,6 +3,7 @@ import { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { GameSession, GmInstance, Player, WolfAttackMemberView } from '@/types/game';
 import { caughtErrorMessage } from '@/lib/commandClient';
+import { sessionSnapshotAuthorityFor, sessionSnapshotAuthorityVersion } from '@/lib/sessionSnapshotAuthority';
 
 export type WolfAttackChoiceActor =
   | 'gorgoneion-captain' | 'wolf-commander' | 'executive-officer' | 'wing-commander' | 'ship-crew' | 'facilitator';
@@ -115,6 +116,17 @@ export function wolfAttackChoiceAuthorityIsCurrent(
   return authority.ready && authority.key === authorityKey;
 }
 
+/** Re-reads allowed when a newer accepted session snapshot raced a failed read. */
+const SNAPSHOT_RACE_RETRIES = 2;
+const SNAPSHOT_RACE_RETRY_MS = 200;
+
+/** The accepted server session snapshot version for the current identity. */
+function acceptedSnapshotVersion(sessionId: string): number | undefined {
+  const { me, gmInstance } = useSessionStore.getState();
+  const uid = me?.uid ?? gmInstance?.uid;
+  return uid ? sessionSnapshotAuthorityVersion(sessionSnapshotAuthorityFor(sessionId, uid)) : undefined;
+}
+
 function memberCheckpoint(member: WolfAttackMemberView): string {
   return JSON.stringify([
     member.sessionId, member.attackId, member.turn, member.revision, member.status,
@@ -191,6 +203,9 @@ export function useWolfAttackChoiceController<T>({
     let latestRequest = 0;
     let reading = false;
     let queuedMember: WolfAttackMemberView | null = null;
+    // A read discarded because a newer session snapshot arrived while it was in
+    // flight is repeated with fresh state, within a small per-step budget.
+    let raceRetries = { checkpoint: '', count: 0 };
     const key = authority.key;
     const sessionId = authority.sessionId;
     const canContinue = () => live && activeAuthorityRef.current === key &&
@@ -203,6 +218,9 @@ export function useWolfAttackChoiceController<T>({
         const requestedMember = queuedMember;
         queuedMember = null;
         const requestNumber = latestRequest;
+        const requestedCheckpoint = memberCheckpoint(requestedMember);
+        if (raceRetries.checkpoint !== requestedCheckpoint) raceRetries = { checkpoint: requestedCheckpoint, count: 0 };
+        const snapshotVersion = acceptedSnapshotVersion(sessionId);
         try {
           const value = await read();
           if (!canContinue() || requestNumber !== latestRequest || (!refreshAfterMutation && mutationInFlightRef.current) ||
@@ -226,6 +244,13 @@ export function useWolfAttackChoiceController<T>({
           const currentMember = memberRef.current;
           if (!currentMember || currentMember.authorityKey !== key ||
               memberCheckpoint(currentMember.member) !== memberCheckpoint(requestedMember)) continue;
+          if (!queuedMember && raceRetries.count < SNAPSHOT_RACE_RETRIES &&
+              acceptedSnapshotVersion(sessionId) !== snapshotVersion) {
+            raceRetries = { checkpoint: requestedCheckpoint, count: raceRetries.count + 1 };
+            await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_RACE_RETRY_MS * raceRetries.count));
+            if (canContinue() && requestNumber === latestRequest && !queuedMember) queuedMember = requestedMember;
+            continue;
+          }
           readRef.current = null;
           setReadState(null);
           setErrorState({
