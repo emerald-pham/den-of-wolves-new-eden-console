@@ -81,7 +81,8 @@ const cases: readonly Case[] = [
     reveal: () => {
       const state = useSessionStore.getState();
       state.setMe({ ...state.me!, role: 'gm' });
-      state.setGmInstance({ id: 'gm-1', sessionId: 's1', uid: 'u1', name: 'GM', deviceLabel: 'Tablet' });
+      state.setGmInstance({ id: 'gm-1', sessionId: 's1', uid: 'u1', name: 'GM', deviceLabel: 'Tablet',
+        claimedAt: '2026-09-12T00:00:00.000Z' });
     },
   },
 ];
