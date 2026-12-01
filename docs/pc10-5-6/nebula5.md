@@ -2,7 +2,7 @@
 
 Lane `nebula5`, branch `lane/nebula5-20261201`. It was built on
 `integration/pc10-5-6-20261201` at `746332b38`. Before reporting it merged
-the integration tip again, at `7f01121a6`. Ticket #595.
+the integration tip again, at `7f01121a6` and then at `82e4c9d1b`. Ticket #595.
 
 ## #595 Views stop offering drop-offs and consents for a ship that reached New Eden
 
@@ -125,8 +125,11 @@ entry.
   session-runtime chunk is 514,683 B against a 512,000 B limit. The integration
   tip fails in the same way without this lane: its client alone builds the same
   514,683 B chunk, with the same hash. The growth comes from the integration
-  merge (the session lane's #461 work), not from #595. Lane `bundle` (#593) is
-  splitting that chunk.
+  merge (the session lane's #461 work), not from #595.
+- After the bundle split (#593) landed, the lane merged the tip `82e4c9d1b`
+  and ran the check again. It passes: the session-runtime chunk is 203,001 B.
+  The focused unit and Functions tests, `npm run build`, `npm run lint` and
+  `git diff --check` were rerun on that merge and pass.
 
 ### Rendered inspection
 
