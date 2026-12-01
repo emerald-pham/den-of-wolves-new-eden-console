@@ -107,7 +107,7 @@ vi.mock('firebase-functions/v2/scheduler', () => ({
   onSchedule: (_schedule: string, handler: (event: unknown) => unknown) => ({ run: handler }),
 }));
 
-import { getNebulaJumpWorkspace } from './index';
+import { attemptNebulaJump, getNebulaJumpWorkspace } from './index';
 
 const NEBULA = '0408'; // Chart A Deep Nebula (O).
 
@@ -193,5 +193,84 @@ describe('Deep Nebula scouting (N1.1)', () => {
     expect(player).toMatchObject({ type: 'nebula-jump-workspace', coordinate: NEBULA, groupId: 'fleet-1' });
     expect(player).not.toHaveProperty('private');
     expect(JSON.stringify(player)).not.toMatch(/scout|modifier|threshold|die|total/i);
+  });
+});
+
+function attempt(uid: string, fields: Fields = {}) {
+  return attemptNebulaJump.run(call({
+    sessionId: 's1', shipId: 'aegis', requestId: 'nebula-aegis-1', expectedRevision: 2, ...fields,
+  }, uid));
+}
+
+function session(): Fields {
+  return mock.documents.get('sessions/s1')!;
+}
+
+function patchSession(fields: Fields): void {
+  put('sessions/s1', { ...session(), ...fields });
+}
+
+describe('Deep Nebula jump attempt (N1.2)', () => {
+  it('spends the long-jump fuel and charge, rolls on the server and shows the crew only the outcome', async () => {
+    for (const id of ['scan-1', 'scan-2', 'scan-3', 'scan-4', 'scan-5']) scoutMarker(id);
+    mock.randomInt.mockImplementation(() => 4);
+
+    const reply = await attempt('admiral-1');
+
+    expect(mock.randomInt).toHaveBeenCalledWith(1, 7);
+    expect(reply).toMatchObject({
+      status: 'committed', sessionId: 's1', requestId: 'nebula-aegis-1', shipId: 'aegis',
+      outcome: 'reached', fuelSpent: 6, remainingFuel: 4, cycle: 4,
+    });
+    expect(JSON.stringify(reply)).not.toMatch(/scout|modifier|threshold|die|total|priorLoss/i);
+    expect(session()).toMatchObject({
+      shipResources: { aegis: { fuel: 4 } },
+      maintenanceCycles: { aegis: { charges: [] } },
+      shipJumpStates: { aegis: { lastJumpTurn: 4 } },
+      vesselActionRevisions: { aegis: 3 },
+    });
+    expect(mock.documents.get('sessions/s1/serverState/nebulaJumps')).toMatchObject({
+      attempts: { aegis: {
+        shipId: 'aegis', groupId: 'fleet-1', coordinate: NEBULA, requestId: 'nebula-aegis-1', actorUid: 'admiral-1',
+        cycle: 4, outcome: 'reached', die: 4, scoutModifier: 5, priorLosses: 0, total: 9, threshold: 9,
+        fuelSpent: 6, remainingFuel: 4,
+      } },
+    });
+    const player = await getNebulaJumpWorkspace.run(call({ sessionId: 's1' }, 'dione-1'));
+    expect(player).toMatchObject({ ships: [
+      { shipId: 'aegis', status: 'reached', result: { outcome: 'reached', fuelSpent: 6, cycle: 4 } },
+      { shipId: 'dione', status: 'awaiting', canAttempt: true, fuelCost: 8, revision: 5 },
+    ] });
+    expect(session().phase).toBe('active');
+  });
+
+  it.each([
+    ['another ship\'s crew', 'dione-1', () => undefined, 'permission-denied'],
+    ['a Team Phase attempt', 'admiral-1', () => patchSession({
+      turnPhase: { turn: 4, airspace: { state: 'restricted', tickerActive: false, pressAccess: false } },
+    }), 'failed-precondition'],
+    ['a ship away from the Nebula', 'admiral-1', () => put('sessions/s1/serverState/navigation', {
+      ...mock.documents.get('sessions/s1/serverState/navigation'),
+      shipGalacticCoordinates: { aegis: '1964', dione: NEBULA },
+    }), 'failed-precondition'],
+    ['an uncharged Jump Drive', 'admiral-1', () => patchSession({
+      maintenanceCycles: { aegis: { turn: 4, step: 0, charges: [], results: {} } },
+    }), 'failed-precondition'],
+    ['a damaged Jump Drive', 'admiral-1', () => patchSession({
+      shipDamage: { aegis: { damagedSystemIds: ['jump-drive'], destroyed: false } },
+    }), 'failed-precondition'],
+    ['too little fuel for the long jump', 'admiral-1', () => patchSession({
+      shipResources: { aegis: { ore: 0, fuel: 5, food: 8, water: 6, materials: 1, securityTeams: 9 } },
+    }), 'failed-precondition'],
+    ['a ship that already jumped this cycle', 'admiral-1', () => patchSession({
+      shipJumpStates: { aegis: { lastJumpTurn: 4 } },
+    }), 'failed-precondition'],
+  ])('refuses %s without rolling or spending', async (_label, uid, arrange, code) => {
+    arrange();
+    const before = structuredClone(session());
+    await expect(attempt(uid)).rejects.toMatchObject({ code });
+    expect(mock.randomInt).not.toHaveBeenCalled();
+    expect(session()).toEqual(before);
+    expect(mock.documents.has('sessions/s1/serverState/nebulaJumps')).toBe(false);
   });
 });
