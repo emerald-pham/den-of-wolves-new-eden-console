@@ -1592,3 +1592,41 @@ test('the Roles screen AEGIS card\'s ICN-blue console status and action arrow ha
   }
   assert.deepEqual(failures, [], `AEGIS card blue text below ${MIN_TEXT_CONTRAST}:1:\n${failures.join('\n')}`);
 });
+
+// Typography review 0.5.90, finding 3: the jump drive's coordinate readout (0000) stays
+// inside its readout and clear of the digit steppers, on a desktop at 200% text.
+async function measureCoordinateReadout(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const span = (box) => `${Math.round(box.left)}-${Math.round(box.right)}x${Math.round(box.top)}-${Math.round(box.bottom)}`;
+    for (const drive of document.querySelectorAll('.console-workspace .jump-drive')) {
+      const value = drive.querySelector('.jump-drive__value');
+      if (!value) continue;
+      const range = document.createRange();
+      range.selectNodeContents(value);
+      const text = range.getBoundingClientRect();
+      const readout = value.closest('.jump-drive__readout').getBoundingClientRect();
+      if (text.left < readout.left - 0.5 || text.right > readout.right + 0.5) {
+        problems.push(`"${value.textContent.trim()}" spans ${span(text)} outside its readout ${span(readout)}`);
+      }
+      for (const digit of drive.querySelectorAll('.jump-drive__digit')) {
+        const box = digit.getBoundingClientRect();
+        if (text.right > box.left + 0.5 && text.left < box.right - 0.5 && text.bottom > box.top + 0.5 && text.top < box.bottom - 0.5) {
+          problems.push(`"${value.textContent.trim()}" ${span(text)} overlaps a digit stepper ${span(box)}`);
+        }
+      }
+    }
+    return problems;
+  });
+}
+
+test('at 1440x900 with 200% text, the AEGIS jump drive coordinate readout stays clear of the digit steppers', async () => {
+  let problems = [];
+  for (const sfMonoWidth of [false, true]) {
+    await withConsolePage(AEGIS_CONSOLE, DESKTOP, async (page) => {
+      await page.locator('.jump-drive').first().screenshot({path: `${EVIDENCE}/admiral-jump-drive-1440x900-root32${sfMonoWidth ? '-sf-mono' : ''}.png`});
+      problems.push(...(await measureCoordinateReadout(page)).map((problem) => `${sfMonoWidth ? 'SF Mono width: ' : ''}${problem}`));
+    }, {rootFontSize: '32px', sfMonoWidth});
+  }
+  assert.deepEqual(problems, [], `AEGIS coordinate readout at 1440x900, 32px root:\n${problems.join('\n')}`);
+});
