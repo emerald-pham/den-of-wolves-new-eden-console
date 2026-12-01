@@ -459,3 +459,27 @@ describe('Station P stays on its own Reactor path', () => {
     expect([...documents.entries()]).toEqual(before);
   });
 });
+
+describe('Deep Nebula O stays on its own long-jump path', () => {
+  it('offers no candidate-path Nebula view or long jump for a legal, discovered Deep Nebula', async () => {
+    const NEBULA = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'O')![0];
+    const navigation = structuredClone(documents.get('sessions/s1/serverState/navigation')!);
+    (navigation.shipGalacticCoordinates as Fields).aegis = NEBULA;
+    (navigation.systemHistory as Record<string, Fields>).aegis = { [NEBULA]: { coordinate: NEBULA, candidateDiscovery: {
+      id: 'aegis-nebula-arrival', occurredAt: '2026-10-05T10:00:00.000Z', code: 'O',
+      title: organiserSitesForChart('A')[NEBULA]!.name, source: 'arrival' } } };
+    put('sessions/s1/serverState/navigation', navigation);
+    // A charged, undamaged, fuelled AEGIS at the Nebula: without the exclusion
+    // the candidate callable would offer and commit a second Nebula jump path.
+    update({ path: 'sessions/s1' }, { maintenanceCycles: { aegis: { turn: 6, step: 0, revision: 1,
+      charges: ['jump-drive'], refuelled: [], results: {} } } });
+    const before = structuredClone([...documents.entries()]);
+
+    const workspace = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }));
+    expect(workspace.paths.map(path => path.code)).toEqual([]);
+    await expect(handlers.execute(request({ sessionId: 's1', requestId: 'candidate-nebula', expectedRevision: 0,
+      expectedGroupId: 'fleet-1', code: 'O', coordinate: NEBULA, action: 'nebula-jump', shipId: 'aegis' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...documents.entries()]).toEqual(before);
+  });
+});
