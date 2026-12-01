@@ -605,7 +605,8 @@ it.each([
   mock.documents.set('sessions/s1/players/dione-1', { ...mock.documents.get('sessions/s1/players/dione-1')!,
     fleetGroupId: 'fleet-1' });
   const sessionFields = mock.documents.get('sessions/s1')!;
-  const { dione: _current, ...otherCycles } = sessionFields.maintenanceCycles as Fields;
+  const otherCycles = { ...(sessionFields.maintenanceCycles as Fields) };
+  delete otherCycles.dione;
   mock.documents.set('sessions/s1', { ...sessionFields,
     maintenanceCycles: dione === undefined ? otherCycles : { ...otherCycles, dione } });
   await passAegisCommandAndControl.run(request({
