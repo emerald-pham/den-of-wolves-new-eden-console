@@ -3218,6 +3218,33 @@ describe('Ancient Space Station repeat hold', () => {
   });
 });
 
+// Follow-up review 1: a fleet that settled before every settling site applied the
+// shared rule (one part crossed the Ring, the other gave its Reactors to a Station that
+// never reached 18) ends on the next advance.
+it('ends a fully settled fleet with its Ring success on the next cycle advance, not the turn limit (follow-up review 1)', async () => {
+  const crossed = { reason: 'reached-new-eden', via: 'ring', cycle: 1 };
+  const reactorGiven = { reason: 'reactor-given-to-station', cycle: 1 };
+  session({ shipActionClosures: { aegis: crossed, dione: crossed, icebreaker: crossed,
+    quellon: reactorGiven, shepherd: reactorGiven, 'refinery-124': reactorGiven },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-1', icebreaker: 'fleet-1',
+      quellon: 'fleet-2', shepherd: 'fleet-2', 'refinery-124': 'fleet-2' },
+    shuttleDockings: initialShuttleDockingsForRoles(activeRoleIds) });
+  gm();
+  navigation({ pursuitGroups: { 'fleet-1': 4, 'fleet-2': 4 } });
+  splitFleet();
+
+  await expect(advanceTurn.run(request({ sessionId: 's1', instanceId: 'gm-1', requestId: 'advance-settled-fleet',
+    expectedTurn: 1, overridePhaseTimer: true, skipTurnStartAnnouncement: true })))
+    .resolves.toMatchObject({ currentTurn: 1, phase: 'debrief' });
+
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N', cycle: 1 };
+  const stored = mock.documents.get('sessions/s1')!;
+  expect(stored).toMatchObject({ phase: 'debrief', currentTurn: 1, gameOutcome: outcome,
+    debriefSnapshot: { source: 'candidate', result: 'success', candidate: { code: 'N' } },
+    survivorOutcome: { cycle: 1 } });
+  expect(stored.turnPhase).toBe('field-delete');
+});
+
 // #591: repairing the Ring consumes a standard Engineering Shuttle. It leaves
 // the docking ledger and never returns, but its earlier visits stay in the log.
 it('declares in a multi-group game after the Ring consumed an Engineering Shuttle, leaving that shuttle where it is', async () => {

@@ -46,7 +46,8 @@ const entropy = vi.hoisted(() => ({ randomInt: vi.fn() }));
 vi.mock('node:crypto', async (importOriginal) => ({ ...await importOriginal(), ...entropy }));
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({ getFirestore: () => testState.db,
-  FieldValue: { serverTimestamp: () => 'server-time' }, Timestamp: { now: () => ({ toMillis: () => Date.now() }) } }));
+  FieldValue: { serverTimestamp: () => 'server-time', delete: () => 'field-delete' },
+  Timestamp: { now: () => ({ toMillis: () => Date.now() }) } }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
   HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string) { super(message); } },
@@ -847,4 +848,40 @@ it('shows the facilitator a malformed carried-damage roster instead of an undama
 
   expect((testState.documents.get(statePath)!.decisionSummary as Fields).boarding)
     .toEqual({ status: 'pending', reason: 'malformed-combat-roster', targets: [] });
+});
+
+it('ends the game as a Nebula success when Wolf finalization destroys the last open ship (follow-up review 1)', async () => {
+  // As #596: one Wolf Fighter Wing targets Dione, everything else the AEGIS.
+  let die = 0;
+  const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
+  const dioneRoster = wolfCombatRoster(dioneTargeting);
+  patch(attackPath, { calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1,
+    step: 'targeting', targeting: dioneTargeting }, combatRoster: dioneRoster,
+    rangeReceipts: (fields(attackPath).rangeReceipts as Fields[]).map((range) => ({ ...range,
+      targetSnapshot: dioneRoster.map(({ instanceId, target }) => ({ instanceId, target })) })) });
+  await commitSpecialFixture('commander-ruling');
+  const dioneDeck = SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  // The AEGIS reached New Eden by the Nebula this cycle (it stays in the declared ring) and
+  // every other ship but the Dione was destroyed earlier, so the Dione is the last ship in play.
+  const destroyed = { damagedSystemIds: [], destroyed: true };
+  patch(sessionPath, {
+    shipDamage: { ...damage, dione: { damagedSystemIds: dioneDeck, destroyed: false },
+      icebreaker: destroyed, quellon: destroyed, shepherd: destroyed, 'refinery-124': destroyed },
+    shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'nebula', cycle: 1 } },
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', icebreaker: 'fleet-2', quellon: 'fleet-2',
+      shepherd: 'fleet-2', 'refinery-124': 'fleet-2' },
+  });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  const session = fields(sessionPath);
+  expect((session.shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: true });
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'O', cycle: 1 };
+  expect(session).toMatchObject({ phase: 'debrief', gameOutcome: outcome,
+    debriefSnapshot: { source: 'candidate', result: 'success', candidate: { code: 'O' } },
+    survivorOutcome: { survivingShipIds: ['aegis'],
+      lostOrDestroyedShipIds: ['dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd'] } });
+  expect(session.turnPhase).toBe('field-delete');
 });
