@@ -26681,6 +26681,41 @@ type AutoWolfFighterLaunchDecision = Readonly<{
   reason?: string;
 }>;
 
+/**
+ * The server records the launch choice of a source that cannot act (no current
+ * role holder, or an ineligible bay) automatically, and that advances the
+ * attack revision. A choice for a different source, composed against the
+ * revision just before, was made against everything its player could see, so
+ * it is checked against that revision instead. Any other change in between,
+ * including an automatic choice for the same source, keeps it stale (#601).
+ */
+function wolfLaunchRevisionAcrossAutomaticChoices(
+  attack: DocumentSnapshot,
+  sourceId: string,
+  expectedRevision: number,
+  currentRevision: number,
+): number {
+  if (!Number.isSafeInteger(expectedRevision) || !Number.isSafeInteger(currentRevision) ||
+      expectedRevision >= currentRevision) return currentRevision;
+  const raw = attack.get('fighterLaunchChoices');
+  const attackId = attack.get('attackId');
+  if (!isRecord(raw) || typeof attackId !== 'string') return currentRevision;
+  const automaticRevisions = new Set<number>();
+  for (const [id, choice] of Object.entries(raw)) {
+    if (!isRecord(choice) || !Number.isSafeInteger(choice.revision)) continue;
+    const revision = choice.revision as number;
+    if (revision <= expectedRevision || revision > currentRevision) continue;
+    if (id === sourceId || choice.actorUid !== 'server' || choice.sourceId !== id || choice.attackId !== attackId) {
+      return currentRevision;
+    }
+    automaticRevisions.add(revision);
+  }
+  for (let revision = expectedRevision + 1; revision <= currentRevision; revision += 1) {
+    if (!automaticRevisions.has(revision)) return currentRevision;
+  }
+  return expectedRevision;
+}
+
 function wolfFighterLaunchGateState(input: Readonly<{
   session: DocumentSnapshot;
   attack: DocumentSnapshot;
@@ -31332,7 +31367,8 @@ export const launchAegisFighterWing = onCall<{
         // The view reads the current attack; the step refuses a launch no
         // attack is accepting once the stale-view checks have passed.
         wolfAttackException: () => { launchView(); },
-        revision: attackViewRevision(() => launchView().revision, staleView, {
+        revision: attackViewRevision(() => wolfLaunchRevisionAcrossAutomaticChoices(
+          attack, wingId, expectedRevision, launchView().revision), staleView, {
           expectedWingRevision: { expected: expectedWingRevision, get current() { return launchView().wingRevision; } },
         }),
       },
@@ -35133,7 +35169,8 @@ export const launchDioneMaliades = onCall<{
         // The view reads the current attack; the step refuses a launch no
         // attack is accepting once the stale-view checks have passed.
         wolfAttackException: () => { launchView(); },
-        revision: attackViewRevision(() => launchView().revision, staleView),
+        revision: attackViewRevision(() => wolfLaunchRevisionAcrossAutomaticChoices(
+          state, 'maliades', expectedRevision, launchView().revision), staleView),
       },
       fingerprint,
       label: 'Maliades launch',
@@ -35454,7 +35491,8 @@ export const launchPdfEscortWing = onCall<{
         // The view reads the current attack; the step refuses a launch no
         // attack is accepting once the stale-view checks have passed.
         wolfAttackException: () => { launchView(); },
-        revision: attackViewRevision(() => launchView().revision, staleView, {
+        revision: attackViewRevision(() => wolfLaunchRevisionAcrossAutomaticChoices(
+          attack, 'pdf-escort-fighter-wing', expectedRevision, launchView().revision), staleView, {
           expectedWingRevision: { expected: expectedWingRevision, get current() { return launchView().wingRevision; } },
         }),
       },
@@ -35667,7 +35705,9 @@ export const passWolfFighterLaunchChoice = onCall<{
           choices = wolfFighterLaunchChoiceMap(attack, expectedTurn, attackId);
         },
         revision: {
-          get current() { return launchView!.revision; },
+          get current() {
+            return wolfLaunchRevisionAcrossAutomaticChoices(attack, sourceId, expectedRevision, launchView!.revision);
+          },
           stale: (): never => { throw staleChoice(); },
           // The wing revision is a further revision field when the client sends one.
           ...(expectedWingRevision === undefined ? {} : {
