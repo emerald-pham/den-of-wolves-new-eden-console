@@ -1769,6 +1769,8 @@ export interface GameSession {
   /** Per-ship unrest ranges from 0–10; the physical-style dial fails above 7. */
   readonly shipUnrest?: Readonly<Record<string, number>>;
   readonly shipMutinies?: Readonly<Record<string, ShipMutinyState>>;
+  /** Server-owned closure of a ship's fleet actions, such as a ship that reached New Eden. */
+  readonly shipActionClosures?: Readonly<Record<string, ShipActionClosure>>;
   /** Threshold alerts awaiting acknowledgement by the GM instances active when triggered. */
   readonly unrestAlerts?: Readonly<Record<string, UnrestAlert>>;
   /** Locks subsequent GM claims while at least one GM remains present. */
@@ -2343,6 +2345,14 @@ export interface Seat {
 }
 
 export type PlayerRole = 'player' | 'gm' | 'observer';
+
+export type ShipActionClosureReason = 'reached-new-eden';
+
+/** Why a ship takes no further fleet action, and from which cycle. */
+export interface ShipActionClosure {
+  readonly reason: ShipActionClosureReason;
+  readonly cycle: number;
+}
 
 export type PlayerEscapeStatus = 'pending' | 'fled';
 
