@@ -2253,3 +2253,27 @@ describe('#597 open-seat rule: facilitators and pending escapes', () => {
     expect(read('sessions/s1/players/u1')).toMatchObject({ seatId: null });
   });
 });
+
+// #615: a closed session is retained history. The client sends no heartbeat
+// for it (client review finding 2); an older client still could during a
+// staggered deploy, so the server writes nothing for one either.
+describe('refreshPresence on a closed session', () => {
+  beforeEach(() => {
+    session({ phase: 'closed', activeRoleIds: ['admiral'] });
+    player({ assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral' });
+    put('sessions/s1/seats/admiral', { roleId: 'admiral', status: 'claimed', holderUid: 'u1' });
+    put('activeMemberships/u1', { sessionId: 's1' });
+  });
+  const writes = () => [...mock.update.mock.calls, ...mock.set.mock.calls, ...mock.remove.mock.calls];
+
+  it('writes nothing for a heartbeat', async () => {
+    await expect(refreshPresence.run(request({ sessionId: 's1' }))).resolves.toEqual({ sessionId: 's1' });
+    expect(writes()).toEqual([]);
+  });
+
+  it('refuses a station claim and writes nothing', async () => {
+    await expect(refreshPresence.run(request({ sessionId: 's1', activeConsoleRoleId: 'admiral' })))
+      .rejects.toMatchObject({ code: 'failed-precondition', details: { commandError: 'terminal-session' } });
+    expect(writes()).toEqual([]);
+  });
+});
