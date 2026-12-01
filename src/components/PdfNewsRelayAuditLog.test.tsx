@@ -50,3 +50,32 @@ it('reopens after an expired facilitator’s listener is denied and shows the re
   expect(within(log).getByRole('listitem')).toHaveTextContent('Relay sent while the facilitator was away.');
   expect(within(log).queryByRole('status')).not.toBeInTheDocument();
 });
+
+it('retries a record the facilitator is not entitled to at most once per accepted resume', () => {
+  useSessionStore.getState().reset();
+  useSessionStore.setState({
+    session: { id: 's1', updatedAt: '2026-11-05T20:00:00.000Z' } as never,
+    me: { uid: 'gm', sessionId: 's1', role: 'gm', displayName: 'Facilitator', connectionGeneration: 2 } as never,
+  });
+  // A fake listener the rules always deny: each read attempt reports the record unavailable and ends.
+  const attempts: string[] = [];
+  const subscribe = (sessionId: string, push: (audits: readonly PdfNewsRelayAudit[] | null) => void) => {
+    attempts.push(sessionId);
+    push(null);
+    return () => undefined;
+  };
+  render(<PdfNewsRelayAuditLog sessionId="s1" subscribe={subscribe} />);
+  expect(screen.getByRole('status')).toHaveTextContent(/unavailable/i);
+
+  // Ordinary session and facilitator updates do not retry the denied read.
+  act(() => useSessionStore.setState((state) => ({
+    session: { ...state.session!, updatedAt: '2026-11-05T20:05:00.000Z' },
+    me: { ...state.me!, displayName: 'Renamed facilitator' },
+  })));
+  expect(attempts).toEqual(['s1']);
+
+  // The next accepted resume retries it once.
+  act(() => useSessionStore.setState((state) => ({ me: { ...state.me!, connectionGeneration: 3 } as never })));
+  expect(attempts).toEqual(['s1', 's1']);
+  expect(screen.getByRole('status')).toHaveTextContent(/unavailable/i);
+});
