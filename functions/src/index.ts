@@ -4441,10 +4441,11 @@ async function reconcileReturningSeat(
       stationSelectionRequired: true,
     };
   }
-  if (!seat.exists && canonicalSeatIds.includes(storedSeatId)) {
+  if (!seat.exists && canonicalSeatIds.includes(storedSeatId) && player.get('role') === 'player') {
     // Canonical setup hydration may be repairing this role-keyed seat in the
     // same transaction. Preserve a validated pointer and apply its claim only
-    // after hydration has materialized the missing document.
+    // after hydration has materialized the missing document. Only an ordinary
+    // player reclaims, as in the shared #597 rule (#618 item 4).
     return {
       seatId: storedSeatId, clearPointer: false, claimSeat: true,
       clearActiveConsoleRole: false, stationSelectionRequired: false,
@@ -21433,6 +21434,25 @@ async function jumpDamageConsequences(input: {
   };
 }
 
+/**
+ * The session as a jump's own damage write leaves it, for a pursuit-limit
+ * failure ledger recorded in the same write: the jumping ship counts at its
+ * population after the hit (#618 item 2), as a fleet ending's ledger does
+ * (srvfix3 finding 4).
+ */
+function sessionAfterJumpHit(
+  session: DocumentSnapshot,
+  shipId: string,
+  damageConsequences: Readonly<Record<string, unknown>>,
+): DocumentSnapshot {
+  const population = damageConsequences[`shipSurvivors.${shipId}`];
+  if (typeof population !== 'number') return session;
+  const stored = session.get('shipSurvivors');
+  return sessionWithFields(session, {
+    shipSurvivors: { ...(isRecord(stored) ? stored : {}), [shipId]: population },
+  });
+}
+
 /** Resolve one shipboard, coordinate-locked FTL jump. */
 export const jumpShip = onCall<{
   sessionId?: string;
@@ -21794,7 +21814,7 @@ export const jumpShip = onCall<{
             const terminalWindowPatch = pursuitFailure ? {
               phase: 'failure', gameOutcome: pursuitFailure,
               survivorOutcome: survivorOutcomeForSession(
-                change.sessionId, session,
+                change.sessionId, sessionAfterJumpHit(session, change.shipId, damageConsequences),
                 { ...shipDamage(session.get('shipDamage')), [change.shipId]: emergencyDamage },
                 currentTurn, now.toISOString(),
               ),
@@ -22917,7 +22937,7 @@ export const adjudicateFailedJump = onCall<{
         const terminalWindowPatch = pursuitFailure ? {
           phase: 'failure', gameOutcome: pursuitFailure,
           survivorOutcome: survivorOutcomeForSession(
-            change.sessionId, session,
+            change.sessionId, sessionAfterJumpHit(session, shipId, damageConsequences),
             { ...shipDamage(session.get('shipDamage')), [shipId]: nextDamage },
             currentTurn, occurredAt,
           ),
@@ -38980,6 +39000,14 @@ export const refreshPresence = onCall<{
       throw new HttpsError('permission-denied', 'Reconnect to the session first.');
     }
     if (!session.exists) throw new HttpsError('not-found', 'No such session.');
+    if (session.get('phase') === 'closed') {
+      // Retained history (#615): an older client's heartbeat renews nothing,
+      // and no station is granted on it.
+      if (activeConsoleRoleId !== undefined) {
+        throw commandError('failed-precondition', 'This session is closed.', 'terminal-session');
+      }
+      return false;
+    }
     if (instanceId && (!instance || !isLiveGmInstance(instance, player, uid))) {
       throw new HttpsError('permission-denied', 'This GM instance is no longer active.');
     }
@@ -39951,7 +39979,10 @@ export const releaseSeat = onCall<{
             reply: committed,
             writes: [
               { kind: 'update', reference: seatRef, fields: { status: 'open', holderUid: null, claimedAt: null } },
-              ...(!staleHolder && shouldClearSeatPointer(holder.get('seatId'), seatId)
+              // A release clears the holder's pointer to this seat whether or not
+              // their presence lapsed: under the #597 rule a kept pointer to an
+              // open seat is reclaimed on return, undoing the release (#615).
+              ...(holder.exists && shouldClearSeatPointer(holder.get('seatId'), seatId)
                 ? [{ kind: 'update' as const, reference: holderRef, fields: { seatId: null } }]
                 : []),
               { kind: 'update', reference: sessionRef, fields: {

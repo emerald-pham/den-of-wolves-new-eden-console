@@ -708,3 +708,39 @@ describe('releaseSeat', () => {
     }))).rejects.toMatchObject({ code: 'permission-denied' });
   });
 });
+
+// #615: a facilitator release clears the released holder's seat pointer even
+// when that holder's presence has lapsed. Under the #597 rule a pointer to an
+// open seat is reclaimed on return, so a kept pointer would undo the release.
+describe('a facilitator release of a stale holder', () => {
+  it('clears the holder\'s pointer to the released seat, and only that pointer', async () => {
+    put('sessions/s1', {
+      phase: 'lobby', currentTurn: 0, setupRevision: 0, configurationLocked: false,
+      activeRoleIds: ['admiral', 'seat-1', 'seat-2'],
+    });
+    player('u1', { role: 'gm' });
+    put('sessions/s1/gmInstances/bridge', {
+      uid: 'u1', connected: true,
+      claimedAt: Timestamp.fromMillis(Date.now()), lastSeenAt: Timestamp.fromMillis(Date.now()),
+    });
+    // u2 went away holding seat 1; u3 went away holding seat 2 but points elsewhere.
+    player('u2', { seatId: 'seat-1', connected: false, lastSeenAt: Timestamp.fromMillis(Date.now() - 120_000) });
+    seat('seat-1', { status: 'claimed', holderUid: 'u2' });
+    player('u3', { seatId: 'admiral', connected: false, lastSeenAt: Timestamp.fromMillis(Date.now() - 120_000) });
+    seat('seat-2', { status: 'claimed', holderUid: 'u3' });
+
+    await releaseSeat.run(request({
+      sessionId: 's1', seatId: 'seat-1', requestId: 'release-stale-holder', expectedSetupRevision: 0,
+      instanceId: 'bridge', reason: 'Holder went away',
+    }, 'u1'));
+    await releaseSeat.run(request({
+      sessionId: 's1', seatId: 'seat-2', requestId: 'release-stale-other-pointer', expectedSetupRevision: 1,
+      instanceId: 'bridge', reason: 'Holder went away',
+    }, 'u1'));
+
+    expect(read('sessions/s1/seats/seat-1')).toMatchObject({ status: 'open', holderUid: null });
+    expect(read('sessions/s1/players/u2')).toMatchObject({ seatId: null });
+    expect(read('sessions/s1/seats/seat-2')).toMatchObject({ status: 'open', holderUid: null });
+    expect(read('sessions/s1/players/u3')).toMatchObject({ seatId: 'admiral' });
+  });
+});

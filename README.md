@@ -159,10 +159,18 @@ and response guidance are in the [abuse-protection handoff](docs/ABUSE_PROTECTIO
 - One server rule decides whether an open seat is still a returning player's,
   for `resumeSession`, `joinSession` (rejoin by code) and `refreshPresence`
   alike: the seat their own pointer names is reclaimed when it is open with no
-  holder and bound to their console. A seat another player took is never
-  reclaimed, and a seat the facilitator released from a live player (which
-  clears the pointer) is not reclaimed; either sends the player to station
-  select.
+  holder and bound to their console, and only for an ordinary player (never a
+  facilitator or a player escaping a destroyed ship). A seat another player
+  took is never reclaimed, and a seat the facilitator released is not
+  reclaimed, because a facilitator release clears the holder's pointer whether
+  or not their presence had lapsed; either sends the player to station select.
+- A closed session is retained history: the client sends it no heartbeat, and
+  the server's `refreshPresence` writes nothing for one and refuses a station
+  claim on it.
+- A console route's station entry ends when the route is left, but not on a
+  React StrictMode remount (the dev server and browser proofs), which keeps
+  the entry the first mount started. While a station-loss notice is up, only a
+  station link chosen on the chooser for that notice is a deliberate reselect.
 - GM and Console are device modes, not freely selectable Firestore roles. Only
   a server-authorized `gm` may enter GM mode; Console is available to session
   members; GM Observer is read-only until its explicit write control is used.

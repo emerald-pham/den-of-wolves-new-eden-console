@@ -18,6 +18,11 @@ export function stationEntryIsCurrent(entry: number): boolean {
   return entry === generation;
 }
 
+/** The latest entry's generation, so a console route can tell whether its own entry is still current. */
+export function latestStationEntry(): number {
+  return generation;
+}
+
 /** End whatever entry is current (a station release). */
 export function supersedeStationEntry(): void {
   generation += 1;

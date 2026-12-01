@@ -3774,6 +3774,85 @@ describe('a settled-fleet ledger counts the destroyed ship at its population aft
   });
 });
 
+describe('a pursuit-limit failure ledger counts the ship at its population after the jump hit (#618 item 2)', () => {
+  it('counts the AEGIS after the casualty its adjudicated damage took on the jump that ended the game', async () => {
+    // The AEGIS, the fleet's only ship, is at pursuit 10 with no emergency jump left. Its adjudicated
+    // jump arrives at the Level 5 Survivable Planet, where pursuit does not fall, so the game fails;
+    // one damage card hits Storage first.
+    mock.activeVesselIds = ['aegis'];
+    mock.activeRoleIds = ['admiral'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] }];
+    mock.players = [{ id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } }];
+    mock.pursuitGroups = { 'fleet-1': 10 };
+    mock.survivors = { aegis: 2_500 };
+    mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage'), destroyed: false } };
+    mock.coordinate = '4454';
+    mock.fuel = 1;
+    mock.jumpStates = { aegis: { lastFailureRequestId: 'limit-failure', emergencyJumpUsed: true } };
+    mock.jumpFailures = {
+      'limit-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'limit-failure', shipId: 'aegis', origin: '4454', destination: '6964',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+    mock.randomInt.mockReturnValue(1);
+
+    await adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'limit-adjudication',
+      expectedRevision: 0, failureRequestId: 'limit-failure', destination: '6964', consequence: 'full-d6-damage',
+    }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    // The Storage hit moved the AEGIS from 2,500 to 2,000 people before the pursuit failure was recorded.
+    expect(session).toMatchObject({
+      'shipSurvivors.aegis': 2_000,
+      'shipDamage.aegis': expect.objectContaining({ destroyed: false }),
+      phase: 'failure',
+      gameOutcome: expect.objectContaining({ result: 'failure', cause: 'pursuit-limit' }),
+      survivorOutcome: expect.objectContaining({ fleetShipPopulation: 2_000, finalSurvivors: 2_000 }),
+    });
+  });
+
+  it('counts the AEGIS after its emergency jump damage when another group at the limit then fails the game', async () => {
+    // Both groups are at pursuit 10. The AEGIS takes fleet 1's emergency jump; fleet 2's Shepherd has
+    // already spent its own, so the game fails. The jump damages the Jump Drive and Storage, the AEGIS's
+    // last undamaged systems: 2,500 people become 1,500.
+    mock.activeVesselIds = ['aegis', 'shepherd'];
+    mock.activeRoleIds = ['admiral', 'shepherd-captain'];
+    mock.fleetGroups = [
+      { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+      { id: 'fleet-2', vesselIds: ['shepherd'], memberUids: ['u2'] },
+    ];
+    mock.players = [
+      { id: 'u1', fields: { role: 'gm', connected: true, fleetGroupId: 'fleet-1' } },
+      { id: 'u2', fields: { role: 'player', connected: true, fleetGroupId: 'fleet-2' } },
+    ];
+    mock.charges = [];
+    mock.fuel = 0;
+    mock.pursuitGroups = { 'fleet-1': 10, 'fleet-2': 10 };
+    mock.pursuitEmergencyWindow = {
+      type: 'pursuit-emergency-window', status: 'offered', cycle: 1,
+      navigationRevision: 0, groupIds: ['fleet-1', 'fleet-2'], openedAt: '2026-09-06T12:10:07.000Z',
+    };
+    mock.jumpStates = { shepherd: { emergencyJumpUsed: true } };
+    mock.survivors = { aegis: 2_500, shepherd: 40_000 };
+    mock.damage = { aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage' && systemId !== 'jump-drive'), destroyed: false } };
+
+    await jumpShip.run(request({ ...data, requestId: 'emergency-then-limit', destination: '5143', emergency: true }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({
+      'shipSurvivors.aegis': 1_500,
+      phase: 'failure',
+      gameOutcome: expect.objectContaining({ result: 'failure', cause: 'pursuit-limit' }),
+      survivorOutcome: expect.objectContaining({ fleetShipPopulation: 41_500, finalSurvivors: 41_500 }),
+    });
+  });
+});
+
 describe('#611 jump damage handles a craft nobody holds as the Wolf attack does', () => {
   it('parks the SNN Press shuttle on a living ship at the destination when jump damage destroys Dione', async () => {
     // An 18-player roster without the optional Press Officer: the Press shuttle
