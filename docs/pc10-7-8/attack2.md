@@ -1,8 +1,9 @@
 # PC10.7 + PC10.8 lane `attack2`: the reconnected Executive Officer's hit slots, natively
 
 Lane branch `lane/attack2-20261201`, worktree `../dow-worktrees/lane-attack2`,
-cut from `integration/pc10-7-8-20261201` at `99a1df047`, fast-forwarded to the
-integration tip `676d654e8` (#622 port isolation) before the counted series.
+cut from `integration/pc10-7-8-20261201` at `99a1df047`. It was fast-forwarded
+to the integration tip `676d654e8` (#622 port isolation) before the counted
+series, and then to `e9af5d791` before the confirmation series.
 No product code changed in this lane: the counted series found no failure, so
 no repair (and no test) was needed. This file is the only change.
 
@@ -70,6 +71,20 @@ fix, the three PC10.5 failures stayed empty for the full 30 s. This matches the
 diagnosed mechanism: the member-view listener ends and is now reopened about
 1 s later.
 
+### Confirmation on the later integration tip: 10 of 10
+
+The integration tip moved to `e9af5d791` while the series ran. It changed
+server boarding and attack-resolution code (b2srvfix findings 1, 2, 6, 7) and
+`getCurrentMemberSession` (#622), but not the client reconnect path
+(`src/lib/firestore.ts`, the store, `App.tsx`, the Wolf panels and the choice
+controller). I merged it and ran 10 more consecutive runs at `bce0660a5`, which
+is that tip plus this file and is product-identical to it. Same row 7, accounts,
+browsers and Node. All 10 passed: 91-123 s each, load 6.4-18.1, EO reconnect
+438-2412 ms, legends `["Missile launchers // 1 hits"]`, no missing-legend dump,
+every teardown step `ok`, Vite stopped in 14-63 ms. Runs 8 and 9 had the same
+brief empty read (573 and 826 ms, then 842 ms after the heal), and the legends
+appeared within the wait.
+
 ### Pre-merge runs (not counted)
 
 Four passes on `99a1df047` (row 4; Eventarc and Cloud Tasks still on the
@@ -105,7 +120,7 @@ the L2.2 blocker. All blockers are now resolved:
 |---|---|---|
 | L1.4 #242 | met, 10 of 10 on the merged tip | sessfix.md, station-loss batch 3 |
 | L2.1 #243 | closed | PC10.5 + PC10.6 record |
-| L2.2 #244 | met, 20 of 20 | this file |
+| L2.2 #244 | met, 20 of 20, plus 10 of 10 on the later tip | this file |
 | L2.3 #245, L2.4 #246 | met | PC10.5 + PC10.6 record |
 
 Limits are unchanged from sessfix: the P.D.F., cargo and union cases are jsdom
@@ -128,5 +143,7 @@ hits this refusal.
 
 ## Validation
 
-- 20-run series above. `git diff --check` is clean. This is a
-  documentation-only change, so no application suite or build was run for it.
+- The 20-run series and the 10-run confirmation above.
+- On the merged tip: `git diff --check` is clean, `npm run coordination:docs`
+  passed, `npm run lint` had 0 errors (23 existing warnings) and `npm run build`
+  passed. Functions are unchanged by this lane, but every proof run built them.
