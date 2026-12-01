@@ -7391,6 +7391,9 @@ export const transferShuttleControlCommand = onCall<{
             'conflict',
           );
         }
+        // A handoff or reclaim never docks the shuttle at a ship that left the
+        // fleet's play (#598); one already there may still leave it.
+        if (docking.hostShipId !== docking.previousHostShipId) requireShipInPlay(session, docking.hostShipId);
         const reply: ShuttleControlReply = {
           status: 'committed',
           sessionId: data.sessionId,
@@ -10106,6 +10109,8 @@ export const requestShuttleDeparture = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ShuttleDepartureReply => isShuttleDepartureReply(value, data.sessionId),
       step: (): CommandStepResult<ShuttleDepartureReply> => {
+        // A shuttle never sets out for a ship that left the fleet's play (#598).
+        requireShipInPlay(session, data.destinationShipId);
         let result: ShuttleDepartureRequestState;
         try {
           result = authorizeShuttleDeparture({
@@ -10326,6 +10331,8 @@ export const beginShuttleTransit = onCall<{
       createdAt: FieldValue.serverTimestamp(),
       isReply: (value): value is ShuttleTransitReply => isShuttleTransitReply(value, data.sessionId),
       step: (): CommandStepResult<ShuttleTransitReply> => {
+        // The requested destination may have left the fleet's play since the request (#598).
+        requireShipInPlay(session, departures![data.shuttleId]!.destinationShipId);
         let result: ReturnType<typeof enterShuttleTransit>;
         try {
           result = enterShuttleTransit({
@@ -10536,6 +10543,7 @@ export const retargetShuttleTransit = onCall<{
             phase.turn !== currentCycle) {
           throw commandError('failed-precondition', 'The authoritative shuttle retarget state is unavailable.', 'conflict');
         }
+        requireShipInPlay(session, data.destinationShipId);
         let result: ShuttleTransitState;
         try {
           result = retargetTransitState({
