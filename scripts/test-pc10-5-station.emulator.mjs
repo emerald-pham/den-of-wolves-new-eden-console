@@ -88,6 +88,14 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       assert.equal(reply.status, 200, `${name}: ${reply.error?.message ?? 'denied'}`);
       return reply.result;
     }
+    // The browser account's own Auth token over the callable HTTP protocol (the
+    // r4 attempt's in-page SDK call returned an undecodable 'internal' reply).
+    async function asBrowser(member, name, data) {
+      const reply = await f.call(await member.token(), name, data);
+      calls.push({ name, status: reply.status, actor: member.label, ...(reply.error ? { error: reply.error.status } : {}) });
+      return reply.status === 200 ? { ok: true, result: reply.result }
+        : { ok: false, code: reply.error?.status, message: reply.error?.message };
+    }
     const stateRef = db.doc(`sessions/${sessionId}/wolfAttackState/current`);
     const stationRef = db.doc(`sessions/${sessionId}/serverState/ancientStation`);
     async function waitFor(read, predicate, label, timeout = 90_000) {
@@ -381,7 +389,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     assert.equal(await panel.getByRole('button').count(), 0, 'No second commitment is offered after the reload.');
     const storedAfterReload = await shepherd.page.evaluate((key) => sessionStorage.getItem(key), Object.keys(stored)[0]);
     assert.equal(storedAfterReload, original.requestId);
-    const replay = await shepherd.callable('contributeAncientStationReactor', { ...original, requestId: storedAfterReload });
+    const replay = await asBrowser(shepherd, 'contributeAncientStationReactor', { ...original, requestId: storedAfterReload });
     assert.equal(replay.ok, true, replay.message);
     assert.deepEqual(replay.result, { ...lostAck.serverBody.result, status: 'replayed' });
     assert.equal(await stationRevision(), icebreaker.revision + 1, 'The replay spent no second charge.');
@@ -442,7 +450,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     await admiral.reload();
     await admiral.page.getByRole('dialog', { name: 'Endgame evaluation' }).getByText(ending).waitFor({ timeout: 60_000 });
     assert.equal(await admiral.page.getByRole('region', { name: 'Ancient Space Station Reactor' }).count(), 0);
-    const activation = await admiral.callable('contributeAncientStationReactor', activationRequests[0]);
+    const activation = await asBrowser(admiral, 'contributeAncientStationReactor', activationRequests[0]);
     assert.equal(activation.ok, true, activation.message);
     assert.equal(activation.result.status, 'replayed');
     assert.equal(activation.result.activated, true);
@@ -478,7 +486,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
     const closedDialog = shepherd.page.getByRole('dialog', { name: 'Endgame evaluation' });
     await closedDialog.getByText('Session closed after Cycle 1', { exact: false }).waitFor({ timeout: 60_000 });
     await closedDialog.getByText(/Station activation/).first().waitFor();
-    const memberHistory = await shepherd.callable('getCurrentMemberSession', { sessionId });
+    const memberHistory = await asBrowser(shepherd, 'getCurrentMemberSession', { sessionId });
     assert.equal(memberHistory.ok, true, memberHistory.message);
     const memberSnapshot = (memberHistory.result.session ?? memberHistory.result).debriefSnapshot;
     assert.equal(memberSnapshot.candidate.code, 'P');
