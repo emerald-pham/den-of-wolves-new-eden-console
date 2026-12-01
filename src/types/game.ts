@@ -2346,12 +2346,14 @@ export interface Seat {
 
 export type PlayerRole = 'player' | 'gm' | 'observer';
 
-export type ShipActionClosureReason = 'reached-new-eden';
+export type ShipActionClosureReason = 'reached-new-eden' | 'lost-in-nebula';
 
 /** Why a ship takes no further fleet action, and from which cycle. */
 export interface ShipActionClosure {
   readonly reason: ShipActionClosureReason;
   readonly cycle: number;
+  /** `lost-in-nebula` only: the people aboard when the ship was lost. */
+  readonly populationLost?: number;
 }
 
 export type PlayerEscapeStatus = 'pending' | 'fled';
