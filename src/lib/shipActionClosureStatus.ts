@@ -1,0 +1,14 @@
+import type { ShipActionClosure, ShipActionClosureReason } from '@/types/game';
+
+/** Crew status line for each server closure reason; a new reason is one more row. */
+const CREW_STATUS: Readonly<Record<ShipActionClosureReason, (shipName: string, cycle: number) => string>> = {
+  'reached-new-eden': (shipName, cycle) =>
+    `${shipName} reached New Eden in Cycle ${cycle} // Its fleet actions are closed while the rest of the fleet plays on.`,
+  'lost-in-nebula': (shipName, cycle) =>
+    `${shipName} was lost in the Deep Nebula in Cycle ${cycle} // Its fleet actions are closed.`,
+};
+
+/** The plain player-facing reason a ship's fleet actions closed. */
+export function shipActionClosureStatus(closure: ShipActionClosure, shipName: string): string {
+  return CREW_STATUS[closure.reason](shipName, closure.cycle);
+}

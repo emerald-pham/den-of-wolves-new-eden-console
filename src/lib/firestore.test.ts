@@ -5691,6 +5691,25 @@ it('projects only complete facilitator automatic-procedure receipts from the ser
   expect(unsubscribeSpies[0]).toHaveBeenCalledTimes(1);
 });
 
+it('reads which ships reached New Eden and drops a malformed closure (#580)', () => {
+  const value = sessionFrom('closures', {
+    ...sessionData(12),
+    shipActionClosures: {
+      aegis: { reason: 'reached-new-eden', cycle: 4 },
+      dione: { reason: 'went-home', cycle: 4 },
+    },
+  });
+  expect(value.shipActionClosures).toEqual({ aegis: { reason: 'reached-new-eden', cycle: 4 } });
+});
+
+it('reads a ship lost in the Deep Nebula with the people lost aboard it (#581)', () => {
+  const value = sessionFrom('lost-closure', {
+    ...sessionData(12),
+    shipActionClosures: { aegis: { reason: 'lost-in-nebula', cycle: 4, populationLost: 3000 } },
+  });
+  expect(value.shipActionClosures).toEqual({ aegis: { reason: 'lost-in-nebula', cycle: 4, populationLost: 3000 } });
+});
+
 it('E1.1 keeps the server-projected candidate debrief through the member re-projection', () => {
   const debriefSnapshot = {
     type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { fleeDestroyedShip } from '@/lib/sessionService';
 import { useSessionStore } from '@/store/useSessionStore';
+import { shipActionClosureFor } from '@/lib/shipActionClosures';
 
 /** Player-facing handoff for the server-owned destroyed-ship transition. */
 export default function EscapeState() {
@@ -19,6 +20,10 @@ export default function EscapeState() {
   const { escapeState } = me;
   const totalFleetLoss = session.phase === 'failure' &&
     session.gameOutcome?.cause === 'total-fleet-loss';
+  const shipName = escapeState.shipId.toUpperCase();
+  // A ship lost in the Deep Nebula went with all hands: there was nothing to flee.
+  const nebulaLoss = shipActionClosureFor(session, escapeState.shipId)?.reason === 'lost-in-nebula'
+    ? shipActionClosureFor(session, escapeState.shipId) : undefined;
   async function flee(): Promise<void> {
     setBusy(true);
     setMessage(null);
@@ -26,12 +31,14 @@ export default function EscapeState() {
       const result = await fleeDestroyedShip();
       if (result.escapeState) setMe({ ...useSessionStore.getState().me!, escapeState: result.escapeState });
       setMessage(result.status === 'stale'
-        ? 'ESCAPE REQUEST STALE // refresh the live session and retry'
+        ? `${nebulaLoss ? 'REQUEST' : 'ESCAPE REQUEST'} STALE // refresh the live session and retry`
         : result.status === 'queued'
-          ? 'ESCAPE REQUEST QUEUED // reconnect to confirm the server receipt'
-          : 'ESCAPE RECORDED // awaiting facilitator reassignment');
+          ? `${nebulaLoss ? 'REQUEST' : 'ESCAPE REQUEST'} QUEUED // reconnect to confirm the server receipt`
+          : nebulaLoss
+            ? 'CONSOLES RELEASED // a facilitator will assign your next role'
+            : 'ESCAPE RECORDED // awaiting facilitator reassignment');
     } catch {
-      setMessage('ESCAPE REQUEST REJECTED // refresh the live session and retry');
+      setMessage(`${nebulaLoss ? 'REQUEST' : 'ESCAPE REQUEST'} REJECTED // refresh the live session and retry`);
     } finally {
       setBusy(false);
     }
@@ -41,17 +48,23 @@ export default function EscapeState() {
     <main className="session-mode escape-state">
       <section className="session-mode__panel cic-frame" aria-labelledby="escape-state-title">
         <p className="eyebrow">{session.name}</p>
-        <h1 className="role-select__title" id="escape-state-title">Escape state // ship destroyed</h1>
+        <h1 className="role-select__title" id="escape-state-title">{nebulaLoss
+          ? `${shipName} lost in the Deep Nebula`
+          : 'Escape state // ship destroyed'}</h1>
         <p className="role-select__lede">
-          {totalFleetLoss
-            ? 'Your printed identity, survivor record, escape pods, and assigned craft remain available for endgame evaluation.'
-            : 'Your printed identity remains retained. Ship consoles and station claims are suspended while you leave the destroyed ship.'}
+          {nebulaLoss
+            ? `${shipName} and the ${nebulaLoss.populationLost?.toLocaleString('en-US') ?? 'people'} aboard were lost with all hands in Cycle ${nebulaLoss.cycle}. Your printed identity remains retained.${totalFleetLoss ? ' Your survivor record and assigned craft remain available for endgame evaluation.' : ' Release the lost ship\u2019s consoles, and a facilitator will assign your next role.'}`
+            : totalFleetLoss
+              ? 'Your printed identity, survivor record, escape pods, and assigned craft remain available for endgame evaluation.'
+              : 'Your printed identity remains retained. Ship consoles and station claims are suspended while you leave the destroyed ship.'}
         </p>
         <dl className="session-mode__readouts">
-          <div><dt>Destroyed ship</dt><dd>{escapeState.shipId.toUpperCase()}</dd></div>
-          <div><dt>Escape status</dt><dd>{totalFleetLoss
+          <div><dt>{nebulaLoss ? 'Lost ship' : 'Destroyed ship'}</dt><dd>{shipName}</dd></div>
+          <div><dt>{nebulaLoss ? 'Crew status' : 'Escape status'}</dt><dd>{totalFleetLoss
             ? 'PRESERVED FOR ENDGAME'
-            : escapeState.status === 'pending' ? 'READY TO FLEE' : 'FLED // AWAITING GM'}</dd></div>
+            : nebulaLoss
+              ? escapeState.status === 'pending' ? 'CONSOLES OPEN' : 'AWAITING YOUR NEXT ROLE'
+              : escapeState.status === 'pending' ? 'READY TO FLEE' : 'FLED // AWAITING GM'}</dd></div>
           <div><dt>Identity</dt><dd>{me.replacementRoleId ?? me.assignedRoleId ?? 'Printed role retained'}</dd></div>
         </dl>
         {totalFleetLoss ? (
@@ -60,13 +73,19 @@ export default function EscapeState() {
           </p>
         ) : escapeState.status === 'pending' ? (
           <button className="cic-action-button" type="button" disabled={busy} onClick={() => void flee()}>
-            {busy ? 'Recording escape…' : 'Flee destroyed ship'}
+            {nebulaLoss
+              ? busy ? 'Releasing consoles…' : 'Leave the lost ship\u2019s consoles'
+              : busy ? 'Recording escape…' : 'Flee destroyed ship'}
           </button>
         ) : (
-          <p className="gm-player-roster__note" role="status">Flee recorded. A live facilitator must authorize any replacement role.</p>
+          <p className="gm-player-roster__note" role="status">{nebulaLoss
+            ? 'Consoles released. A live facilitator will assign your next role.'
+            : 'Flee recorded. A live facilitator must authorize any replacement role.'}</p>
         )}
         <p className="gm-player-roster__note" role="status" aria-live="polite">
-          {message ?? 'Retained resources and craft remain server-owned while reassignment is adjudicated.'}
+          {message ?? (nebulaLoss
+            ? 'Your assigned craft remain server-owned while a facilitator assigns your next role.'
+            : 'Retained resources and craft remain server-owned while reassignment is adjudicated.')}
         </p>
       </section>
     </main>

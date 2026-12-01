@@ -78,3 +78,25 @@ it('announces a server-committed Deep Nebula arrival at New Eden', () => {
     'New Eden reached through the Deep Nebula in Cycle 4 // Gameplay controls are frozen.',
   );
 });
+
+it('F1 announces total fleet loss only from the committed failure phase, never from a loss label on live play', () => {
+  const loss = {
+    type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: 3,
+    occurredAt: '2026-12-01T12:00:00.000Z',
+  };
+  // Every ship reads as destroyed and a loss label is present, but the server
+  // has not committed a terminal phase: the client must not show GAME OVER.
+  useSessionStore.getState().setSession({
+    id: 's1', phase: 'active', gameOutcome: loss,
+    shipDamage: { aegis: { damagedSystemIds: [], destroyed: true } },
+  } as never);
+  const { rerender } = render(<main><EndgameDialog /></main>);
+  expect(screen.queryByRole('dialog', { name: 'Endgame evaluation' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/all full fleet ships lost/i)).not.toBeInTheDocument();
+
+  useSessionStore.getState().setSession({ id: 's1', phase: 'failure', gameOutcome: loss } as never);
+  rerender(<main><EndgameDialog /></main>);
+  expect(screen.getByRole('dialog', { name: 'Endgame evaluation' })).toHaveTextContent(
+    'All full fleet ships lost in Cycle 3 // Survivors, escape pods, and small craft remain available for endgame evaluation. Gameplay controls are frozen.',
+  );
+});

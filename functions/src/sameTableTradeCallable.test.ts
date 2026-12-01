@@ -625,3 +625,34 @@ it('recovers an exact offer for an active sender even after the other player lea
   await expect(callables.createSameTableTradeOffer(createRequest())).resolves.toEqual({ ...first, status: 'replayed' });
   expect(store.committedWrites).toHaveLength(writes);
 });
+
+describe('same-table trade at a ship whose fleet actions closed (#580)', () => {
+  const arrived = { icebreaker: { reason: 'reached-new-eden', cycle: 4 } };
+
+  it('refuses a new offer at the table of a ship that reached New Eden without writing', async () => {
+    const store = seededStore();
+    store.records.get(paths().session)!.shipActionClosures = arrived;
+    const callables = createSameTableTradeCallables(dependencies(store));
+
+    await expect(callables.createSameTableTradeOffer(createRequest())).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/),
+    });
+    expect(store.records.has(paths().offer)).toBe(false);
+    expect(store.committedWrites).toHaveLength(0);
+  });
+
+  it('refuses to accept a pending offer once its table\'s ship reached New Eden', async () => {
+    const store = seededStore();
+    const callables = createSameTableTradeCallables(dependencies(store));
+    await callables.createSameTableTradeOffer(createRequest());
+    store.committedWrites.length = 0;
+    const beforeSender = structuredClone(store.records.get(paths().senderInventory));
+    store.records.get(paths().session)!.shipActionClosures = arrived;
+
+    await expect(callables.acceptSameTableTradeOffer(acceptRequest())).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/),
+    });
+    expect(store.records.get(paths().senderInventory)).toEqual(beforeSender);
+    expect(store.committedWrites).toHaveLength(0);
+  });
+});
