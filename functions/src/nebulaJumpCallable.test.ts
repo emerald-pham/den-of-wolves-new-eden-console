@@ -150,14 +150,14 @@ function provision(): void {
   put('sessions/s1/fleetGroups/fleet-1', {
     id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['admiral-1', 'dione-1'],
   });
-  put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true, lastSeenAt: now });
+  put('sessions/s1/players/gm-1', { uid: 'gm-1', role: 'gm', connected: true });
   put('sessions/s1/gmInstances/gm-bridge', { uid: 'gm-1', connected: true, lastSeenAt: now });
   put('sessions/s1/players/admiral-1', {
-    uid: 'admiral-1', role: 'player', connected: true, lastSeenAt: now, fleetGroupId: 'fleet-1',
+    uid: 'admiral-1', role: 'player', connected: true, fleetGroupId: 'fleet-1',
     assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral',
   });
   put('sessions/s1/players/dione-1', {
-    uid: 'dione-1', role: 'player', connected: true, lastSeenAt: now, fleetGroupId: 'fleet-1',
+    uid: 'dione-1', role: 'player', connected: true, fleetGroupId: 'fleet-1',
     assignedRoleId: 'dione-captain', seatId: 'dione-captain', activeConsoleRoleId: 'dione-captain',
   });
 }
