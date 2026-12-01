@@ -211,6 +211,16 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
       await rangePanel(eo).getByText('Dice are already locked by the server.', { exact: false }).waitFor({ timeout: 30_000 });
       await pollUntil('the EO status shows the current stage', async () => (await phaseText(eo)) === 'Long Range', 30_000);
       evidence.eoReconnectMs = Date.now() - eoHealedAt;
+      // The hit-slot legends render from the refreshed range view, which can land
+      // a moment after the locked notice (2 of 10 runs read [] at once, #596 runs).
+      // Wait for them; the assertion still requires the same locked dice.
+      const emptyLegendReads = [];
+      await pollUntil('the EO sees its locked hit slots', async () => {
+        const shown = await legends(eo);
+        if (shown.length === 0) emptyLegendReads.push(Date.now() - eoHealedAt);
+        return shown.length > 0;
+      }, 30_000).catch(() => {});
+      evidence.eoEmptyLegendReadsMs = emptyLegendReads;
       assert.deepEqual(await legends(eo), lockedLegends, 'After the reconnect the same locked dice are shown.');
       assert.equal(await rangePanel(eo).getByRole('button', { name: 'Use selected actions' }).count(), 0,
         'After the reconnect the locked range offers no new choice.');
