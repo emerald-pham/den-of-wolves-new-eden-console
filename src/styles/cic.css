@@ -37,7 +37,9 @@
   --cic-dradis-white: #ffffff;
 
   --cic-rule: #5c3312;
-  --cic-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  /* Apple platforms carry none of SFMono-Regular, Consolas or Liberation Mono:
+     ui-monospace (SF Mono in Safari) and Menlo keep them off Courier. */
+  --cic-mono: ui-monospace, Menlo, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   /* Display scale and spacing may change, but the issued-console voice stays
      monospaced across every route and device. */
   --cic-display: var(--cic-mono);

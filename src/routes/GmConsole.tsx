@@ -2977,6 +2977,14 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   {wolfDeclarationMutation ? 'Declaring Wolf attack…' : 'Declare Wolf attack'}
                 </button>
               </div>
+              {wolfAttackState?.status === 'declared' && wolfAttackState.resolutionBlocker &&
+                wolfAttackState.resolutionBlocker.revision === wolfAttackState.revision && (
+                <section className="gm-event-alert gm-event-alert--critical" aria-label="Wolf attack hold">
+                  <p>Attack held // {wolfAttackState.resolutionBlocker.step ?? wolfAttackState.currentStep}</p>
+                  <p>{wolfAttackState.resolutionBlocker.message}</p>
+                  {wolfAttackState.resolutionBlocker.remedy && <p>{wolfAttackState.resolutionBlocker.remedy}</p>}
+                </section>
+              )}
               {wolfAttackState?.currentStep === 'targeting' && (
                 <WolfAttackRecoveryControl available={wolfStageAdvanceAvailable} busy={wolfStageAdvanceMutation}
                   reason={wolfRecoveryReason} confirmed={wolfRecoveryConfirmed}

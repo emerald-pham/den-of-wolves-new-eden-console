@@ -536,7 +536,8 @@ import {
   type NebulaAttempt, type NebulaEdition, type NebulaJumpState,
 } from './nebulaJump';
 import { aggregateSurvivorOutcome, type SurvivorOutcome } from './survivorOutcome';
-import { fleetEnding, fleetSettlement, settledFleetExplanation } from './fleetSettlement';
+import { fleetDebriefExplanation, fleetEnding, fleetSettlement, type FleetRouteRecords } from './fleetSettlement';
+import { parseCandidateState } from './candidatePaths';
 import {
   fleetGroupLeftPlay, publicShipActionClosures, shipActionClosureRefusal, shipClosedSinceCycle, shipOutOfPlay,
   type ShipActionClosureReason,
@@ -1157,14 +1158,23 @@ const awayMissionLifecycleCallables = createAwayMissionLifecycleCallables({
         navigation.shipGalacticCoordinates[shipId] === missionCoordinate);
     }
     if (commandType === 'facilitatorDropOff') {
-      // #598: when every ship the Mission Leader could choose at resolution has
-      // left the fleet's play, the facilitator may finish the mission at any
-      // active ship still in play. Otherwise the leader's own route stands and
-      // the facilitator has no choice (an empty list is refused).
+      // #598, #605: when the Mission Leader has no legal drop-off ship left, the
+      // facilitator may finish the mission at any active ship still in play.
+      // The leader has none when the mission froze no ship at resolution, or
+      // when every frozen ship has left the fleet's play or is no longer at the
+      // mission's system. Otherwise the leader's own route stands and the
+      // facilitator has no choice (an empty list is refused).
       const closures = session.get('shipActionClosures');
       const damage = shipDamage(session.get('shipDamage'));
-      const leaderStranded = record.legalDropOffShipIds.length > 0 &&
-        record.legalDropOffShipIds.every((shipId) => shipOutOfPlay(closures, shipId));
+      const missionCoordinate = mission.get('coordinate');
+      const navigationSnapshot = record.legalDropOffShipIds.length > 0
+        ? await (transaction as Transaction).get(navigationStateRef(record.sessionId)) : undefined;
+      const rawCoordinates = navigationSnapshot?.exists ? navigationSnapshot.get('shipGalacticCoordinates') : undefined;
+      if (navigationSnapshot && (!isRecord(rawCoordinates) || typeof missionCoordinate !== 'string')) {
+        throw new HttpsError('failed-precondition', 'Current mission-group ship locations are unavailable.');
+      }
+      const leaderStranded = record.legalDropOffShipIds.every((shipId) => shipOutOfPlay(closures, shipId) ||
+        (isRecord(rawCoordinates) && rawCoordinates[shipId] !== missionCoordinate));
       legalDropOffShipIds = leaderStranded
         ? activeVesselIdsForSession(session).filter((shipId) =>
           !shipOutOfPlay(closures, shipId) && damage[shipId]?.destroyed !== true)
@@ -1965,6 +1975,7 @@ function survivorOutcomeForSession(
   damage: ReturnType<typeof shipDamage>,
   cycle: number,
   occurredAt: string,
+  options: Readonly<{ stationActivated?: boolean }> = {},
 ): SurvivorOutcome {
   const activeFleetShipIds = activeVesselIdsForSession(session);
   const rawPopulations = isRecord(session.get('shipSurvivors'))
@@ -2012,6 +2023,10 @@ function survivorOutcomeForSession(
     admittedVesselPopulations,
     candidateVesselOutcomes: session.get('candidateVesselOutcomes'),
     reachedNewEdenShipIds: activeFleetShipIds.filter((shipId) => closures[shipId]?.reason === 'reached-new-eden'),
+    // #609 (fail closed; the rules are silent): a ship whose Reactor powers a Station that never activated
+    // cannot move, so its people are stranded. Only the Station's own activation counts them as surviving.
+    strandedShipIds: options.stationActivated ? [] : activeFleetShipIds
+      .filter((shipId) => closures[shipId]?.reason === 'reactor-given-to-station'),
   });
   if (!outcome) throw new Error('Authoritative survivor ledgers cannot be aggregated.');
   return outcome;
@@ -2025,18 +2040,45 @@ function sessionWithFields(session: DocumentSnapshot, fields: Readonly<Record<st
   } as unknown as DocumentSnapshot;
 }
 
+/** What a settled-fleet success explains: the fleet-group documents and each route's own records. */
+type SettledEndingRecords = FleetRouteRecords & Readonly<{ fleetGroups: readonly DocumentSnapshot[] }>;
+const NO_SETTLED_ENDING_RECORDS: SettledEndingRecords = { fleetGroups: [], ringSites: [], nebulaAttempts: [] };
+
+/**
+ * Each route's committed records for an ending's explanation (#609, #613): the
+ * Ring sites and the Deep Nebula attempts, with their server dice. A malformed
+ * record refuses the ending's transaction rather than freezing a debrief that
+ * leaves a route out (fail closed). `attempt` adds one attempt this
+ * transaction commits.
+ */
+function fleetRouteRecords(
+  candidates: DocumentSnapshot | undefined,
+  nebulaJumps: DocumentSnapshot | undefined,
+  attempt?: NebulaAttempt,
+): FleetRouteRecords {
+  let ringSites: FleetRouteRecords['ringSites'];
+  try {
+    ringSites = Object.values(parseCandidateState(candidates?.exists ? candidates.data() : undefined).sites);
+  } catch {
+    throw commandError('failed-precondition', 'The candidate record is malformed.', 'malformed-input');
+  }
+  const attempts = nebulaJumps ? parseStoredNebulaJumps(nebulaJumps).attempts : {};
+  return { ringSites, nebulaAttempts: Object.values(attempt ? { ...attempts, [attempt.shipId]: attempt } : attempts) };
+}
+
 /**
  * Follow-up review 1: the one fleet-settlement rule applied wherever a ship can
  * settle without a candidate path of its own (a Wolf attack, damage,
- * maintenance, a Reactor below 18, and the cycle advance as a backstop).
- * `view` is the session as this transaction leaves it. Returns the session
- * fields that end the game, or undefined while any ship is still in play.
+ * maintenance, a Reactor below 18, and the cycle advance as a backstop), and by
+ * the Deep Nebula long jump. `view` is the session as this transaction leaves
+ * it. Returns the session fields that end the game, or undefined while any ship
+ * is still in play.
  *
  * A success commits the explained candidate debrief through `commitTerminal`,
- * named for the route of the fleet's first arrival. A settled fleet that
- * reached nowhere ends as the ordinary total fleet loss, which the facilitator
- * freezes for debrief: its people may still be aboard a ship that gave its
- * Reactor, so it has no candidate O fleet-loss explanation.
+ * named for the route of the fleet's first arrival and explaining every route
+ * each group took, with its dice (#609, #613). A settled fleet that reached
+ * nowhere ends as the ordinary total fleet loss, which the facilitator freezes
+ * for debrief.
  */
 function settledFleetTerminalPatch(
   sessionId: string,
@@ -2044,7 +2086,7 @@ function settledFleetTerminalPatch(
   damage: ReturnType<typeof shipDamage>,
   cycle: number,
   occurredAt: string,
-  fleetGroupSnapshots: readonly DocumentSnapshot[],
+  records: SettledEndingRecords,
 ): Record<string, unknown> | undefined {
   if (view.get('phase') !== 'active') return undefined;
   const settlementInput = settledFleetInput(view, damage);
@@ -2060,29 +2102,42 @@ function settledFleetTerminalPatch(
     };
     return { phase: 'failure', gameOutcome, survivorOutcome, ...clocks };
   }
-  // Each ship's debrief section is its current fleet group, from the server-owned fleet-group documents
-  // that the member projection also filters by (srvfix3 finding 1). A ship no group holds falls back to the
-  // group its candidate outcome recorded, then to the initial group.
-  const groups = fleetGroupSnapshots.flatMap((snapshot) => {
-    const group = fleetGroupRecord(snapshot.data());
-    return group ? [group] : [];
-  });
-  const outcomes = view.get('candidateVesselOutcomes');
-  const groupOf = (shipId: string): string => {
-    const current = groups.find((group) => group.vesselIds.includes(shipId))?.id;
-    const recorded = isRecord(outcomes) && isRecord(outcomes[shipId]) ? outcomes[shipId].groupId : undefined;
-    const valid = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,80}$/.test(value);
-    return valid(current) ? current : valid(recorded) ? recorded : INITIAL_FLEET_GROUP_ID;
-  };
   const terminal: Record<string, unknown> = {};
   commitTerminal({ update: (_reference, fields) => { Object.assign(terminal, fields); } },
     db.doc(`sessions/${sessionId}`), view, {
       source: 'candidate', committedAt: occurredAt, survivorOutcome,
       outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
         candidateCode: ending.candidateCode, cycle, occurredAt },
-      candidate: settledFleetExplanation({ ...settlementInput, code: ending.candidateCode, groupOf }),
+      candidate: fleetDebriefExplanationForSession(view, damage, ending.candidateCode, records),
     });
   return { ...terminal, ...clocks };
+}
+
+/**
+ * The shared explanation for the session as `view` reads. Each ship's debrief
+ * section is its current fleet group, from the server-owned fleet-group
+ * documents that the member projection also filters by (srvfix3 finding 1). A
+ * ship no group holds falls back to the group its route record stored, then its
+ * candidate outcome's group, then the initial group.
+ */
+function fleetDebriefExplanationForSession(
+  view: DocumentSnapshot,
+  damage: ReturnType<typeof shipDamage>,
+  code: 'N' | 'O' | 'P',
+  records: SettledEndingRecords,
+): CandidateDebriefInput {
+  const groups = records.fleetGroups.flatMap((snapshot) => {
+    const group = fleetGroupRecord(snapshot.data());
+    return group ? [group] : [];
+  });
+  const outcomes = view.get('candidateVesselOutcomes');
+  const valid = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,80}$/.test(value);
+  const groupOf = (shipId: string, recorded?: string): string => {
+    const current = groups.find((group) => group.vesselIds.includes(shipId))?.id;
+    const outcomeGroup = isRecord(outcomes) && isRecord(outcomes[shipId]) ? outcomes[shipId].groupId : undefined;
+    return valid(current) ? current : valid(recorded) ? recorded : valid(outcomeGroup) ? outcomeGroup : INITIAL_FLEET_GROUP_ID;
+  };
+  return fleetDebriefExplanation({ ...settledFleetInput(view, damage), ...records, code, groupOf });
 }
 
 /** The shared settlement rule's input for the session as `view` reads, with `damage` applied. */
@@ -2096,35 +2151,46 @@ function settledFleetInput(view: DocumentSnapshot, damage: ReturnType<typeof shi
 }
 
 /**
- * The fleet-group documents a settled-fleet success needs to explain each group,
- * read in the caller's transaction before any write. Nothing is read while a
+ * The records a settled-fleet success needs to explain each group, read in the
+ * caller's transaction before any write: the fleet-group documents (unless the
+ * caller already holds them) and each route's records. Nothing is read while a
  * ship is still in play, so an ordinary action or cycle advance reads no more.
  */
-async function fleetGroupsForSettledEnding(
+async function settledEndingRecords(
   tx: Transaction,
   sessionId: string,
   view: DocumentSnapshot,
   damage: ReturnType<typeof shipDamage>,
-): Promise<readonly DocumentSnapshot[]> {
-  if (view.get('phase') !== 'active' || fleetEnding(settledFleetInput(view, damage)).settlement !== 'success') return [];
-  return (await tx.get(db.collection(`sessions/${sessionId}/fleetGroups`))).docs;
+  heldFleetGroups?: readonly DocumentSnapshot[],
+): Promise<SettledEndingRecords> {
+  if (view.get('phase') !== 'active' || fleetEnding(settledFleetInput(view, damage)).settlement !== 'success') {
+    return NO_SETTLED_ENDING_RECORDS;
+  }
+  const [fleetGroups, candidates, nebulaJumps] = await Promise.all([
+    heldFleetGroups ?? tx.get(db.collection(`sessions/${sessionId}/fleetGroups`)).then((snapshot) => snapshot.docs),
+    tx.get(db.doc(`sessions/${sessionId}/serverState/candidates`)),
+    tx.get(nebulaJumpStateRef(sessionId)),
+  ]);
+  return { fleetGroups, ...fleetRouteRecords(candidates, nebulaJumps) };
 }
 
 /**
  * The ending a newly destroyed ship commits: the existing total fleet loss when
  * every ship is destroyed, otherwise the shared settled-fleet ending. Its
  * survivor ledger counts the destroyed ship at `destroyedShipPopulation`, the
- * population the same write leaves it with (srvfix3 finding 4).
+ * population the same write leaves it with (srvfix3 finding 4). It reads the
+ * settled ending's records in `tx`, so the caller calls it before any write.
  */
-function fleetEndingTerminalPatch(
+async function fleetEndingTerminalPatch(
+  tx: Transaction,
   sessionId: string,
   session: DocumentSnapshot,
   destroyedShipId: string,
   destroyedShipState: ReturnType<typeof shipDamage>[string],
   destroyedShipPopulation: number,
   occurredAt: string,
-  fleetGroupSnapshots: readonly DocumentSnapshot[],
-): Record<string, unknown> {
+  heldFleetGroups?: readonly DocumentSnapshot[],
+): Promise<Record<string, unknown>> {
   const nextDamage = {
     ...shipDamage(session.get('shipDamage')),
     [destroyedShipId]: destroyedShipState,
@@ -2141,8 +2207,8 @@ function fleetEndingTerminalPatch(
     occurredAt,
   );
   if (!gameOutcome) {
-    return settledFleetTerminalPatch(sessionId, view, nextDamage,
-      sessionTurn(session.get('currentTurn')), occurredAt, fleetGroupSnapshots) ?? {};
+    return settledFleetTerminalPatch(sessionId, view, nextDamage, sessionTurn(session.get('currentTurn')), occurredAt,
+      await settledEndingRecords(tx, sessionId, view, nextDamage, heldFleetGroups)) ?? {};
   }
   return {
     phase: 'failure',
@@ -3980,9 +4046,20 @@ function requireWolfAttackParking(
   }
 
   const parkedCraftIds = parkedCraft.map((craft) => craft.id);
+  // #605 (fail closed; the rules are silent): a craft whose ship left the fleet's play is not at the
+  // battle. A shuttle docked at a closed ship, or a fighter wing whose printed host is closed, stays parked
+  // where it is but takes no battle-table action. A malformed closure counts as closed.
+  const closures = session.get('shipActionClosures');
+  const craftHost = (craft: (typeof parkedCraft)[number]) => craft.kind === 'fighter-wing'
+    ? printedFighterWingHost(craft.id)
+    : parking.dockings.find((docking) => docking.shuttleId === craft.id)?.shipId;
+  const battleCraftIds = parkedCraft.filter((craft) => {
+    const host = craftHost(craft);
+    return host == null || !shipOutOfPlay(closures, host);
+  }).map((craft) => craft.id);
   return {
     parkedCraftIds,
-    battleTableCraftActions: battleTableCraftActionsForParkedCraft(parkedCraftIds),
+    battleTableCraftActions: battleTableCraftActionsForParkedCraft(battleCraftIds),
     parkedShuttleDockings: parking.dockings,
     parkingDecisions: parking.decisions,
     clearedTransitIds: parking.clearedTransitIds,
@@ -7243,17 +7320,32 @@ function shuttleOwnerRoleForPlayer(player: DocumentSnapshot): string | undefined
   return active === 'press-officer' ? active : undefined;
 }
 
+/** #611: a readable craft name for a facilitator-facing refusal. */
+function craftLabelForRefusal(shuttleId: string): string {
+  return shuttleId.split('-').map((word) => word === 'snn' ? 'SNN'
+    : `${word.charAt(0).toUpperCase()}${word.slice(1)}`).join(' ');
+}
+
+/**
+ * #611: every ship destruction path (Wolf attack finalization, facilitator
+ * damage, a maintenance riot and jump damage) handles the craft aboard the same
+ * way (assumptions PC10.5-596-A1 and PC10.7-611-A1):
+ *
+ * - A craft no player holds (no custody, or a holder who has left the session)
+ *   parks on the nearest of `livingHostIds` with no new custody. With no living
+ *   legal host it stays docked at the wreck and is reported as stranded.
+ * - A craft held by a rostered player leaves in that holder's retained custody,
+ *   also when its printed owner has left the session (an orphaned craft).
+ * - A custody record that names a player with no record in this session, or the
+ *   wrong printed owner, fails closed with a refusal that names the craft and
+ *   the fix.
+ */
 function retainedShuttleTransitionForDestruction(
   session: DocumentSnapshot,
   players: readonly DocumentSnapshot[],
   destroyedHostShipId: string,
   retainedAt: string,
-  /**
-   * #596: when given (Wolf attack finalization), a craft aboard with no rostered
-   * holder is parked on the nearest living host of these group ships instead of
-   * refusing the destruction. Other destruction paths still refuse it.
-   */
-  unheldParking?: Readonly<{ livingGroupHostIds: readonly string[] }>,
+  livingHostIds: readonly string[],
 ) {
   const activeRoleIds = sessionActiveRoleIds(session);
   const rawDockings = session.get('shuttleDockings') ?? initialShuttleDockingsForRoles(activeRoleIds);
@@ -7300,24 +7392,40 @@ function retainedShuttleTransitionForDestruction(
     .filter((craft) => craft.kind === 'shuttle')
     .map((craft) => [craft.id, craft]));
   const rosterByUid = new Map(roster.map((player) => [player.id, player]));
+  const recordedUids = new Set(players.filter((player) => player.exists).map((player) => player.id));
+  const shipName = (FLEET_SHIP_NAMES as Readonly<Record<string, string>>)[destroyedHostShipId] ?? destroyedHostShipId;
+  const refuse = (shuttleId: string): never => {
+    const craftName = craftLabelForRefusal(shuttleId);
+    throw commandError(
+      'failed-precondition',
+      `The ${craftName} custody record does not match this session's players, so ${shipName} cannot be ` +
+        `destroyed with it aboard. Have the ${craftName}'s owner reclaim it in Shuttle control, then try again.`,
+      'conflict',
+    );
+  };
   const unheldShuttleIds = new Set<string>();
   for (const docking of rawDockings.filter((entry) => entry.shipId === destroyedHostShipId)) {
     const craft = enabledCraft.get(docking.shuttleId);
     const custody = control[docking.shuttleId];
-    if (unheldParking && craft && (!custody || !rosterByUid.has(custody.holderUid))) {
+    if (!craft) refuse(docking.shuttleId);
+    if (!custody) {
       unheldShuttleIds.add(docking.shuttleId);
       continue;
     }
-    const printedOwners = roster.filter((player) =>
-      shuttleOwnerRoleForPlayer(player) === craft?.ownerRoleId);
-    if (!craft || !custody || custody.ownerRoleId !== craft.ownerRoleId ||
-        printedOwners.length !== 1 || printedOwners[0]?.id !== custody.ownerUid ||
-        !rosterByUid.has(custody.holderUid)) {
-      throw commandError(
-        'failed-precondition',
-        'The authoritative shuttle custody state cannot preserve craft during destruction.',
-        'conflict',
-      );
+    if (custody.ownerRoleId !== craft!.ownerRoleId || !recordedUids.has(custody.holderUid) ||
+        !recordedUids.has(custody.ownerUid)) {
+      refuse(docking.shuttleId);
+    }
+    if (!rosterByUid.has(custody.holderUid)) {
+      unheldShuttleIds.add(docking.shuttleId);
+      continue;
+    }
+    // A rostered printed owner must be the one the custody names. An owner who
+    // has left leaves an orphaned craft, which stays with its rostered holder.
+    if (rosterByUid.has(custody.ownerUid)) {
+      const printedOwners = roster.filter((player) =>
+        shuttleOwnerRoleForPlayer(player) === craft!.ownerRoleId);
+      if (printedOwners.length !== 1 || printedOwners[0]?.id !== custody.ownerUid) refuse(docking.shuttleId);
     }
   }
   const retention = retainShuttlesFromDestroyedHost({
@@ -7329,7 +7437,7 @@ function retainedShuttleTransitionForDestruction(
   });
   const unheldParkingDecisions = [...unheldShuttleIds].flatMap((shuttleId) => {
     const decision = parkUnheldShuttleFromDestroyedHost({
-      shuttleId, destroyedHostShipId, livingGroupHostIds: unheldParking?.livingGroupHostIds ?? [],
+      shuttleId, destroyedHostShipId, livingGroupHostIds: livingHostIds,
     });
     return decision ? [decision] : [];
   });
@@ -7351,6 +7459,77 @@ function retainedShuttleTransitionForDestruction(
     unheldParkingDecisions,
     strandedUnheldShuttleIds: [...unheldShuttleIds].filter((shuttleId) => !parkedHostById.has(shuttleId)),
   };
+}
+
+type DestroyedHostShuttleTransition = NonNullable<ReturnType<typeof retainedShuttleTransitionForDestruction>>;
+
+/**
+ * #611: the living ships of a destroyed ship's fleet group, after `damage`.
+ * Facilitator damage and a riot leave the ship where it is, so its group is
+ * where its unheld craft can park, as in the Wolf attack (#596).
+ */
+function livingFleetGroupHostIds(
+  fleetGroupSnapshots: readonly DocumentSnapshot[],
+  destroyedShipId: string,
+  damage: Readonly<Record<string, { readonly destroyed?: boolean } | undefined>>,
+): string[] {
+  const group = fleetGroupSnapshots.find((snapshot) => {
+    const vesselIds = snapshot.get('vesselIds');
+    return Array.isArray(vesselIds) && vesselIds.includes(destroyedShipId);
+  });
+  const vesselIds = group?.get('vesselIds');
+  return Array.isArray(vesselIds)
+    ? vesselIds.filter((shipId): shipId is string => typeof shipId === 'string' &&
+      shipId !== destroyedShipId && damage[shipId]?.destroyed !== true)
+    : [];
+}
+
+/**
+ * #611: the visit-log entries for unheld craft parked off a wreck, appended to
+ * the stored log; undefined when nothing was parked or no log is stored.
+ */
+function shuttleVisitLogWithUnheldParking(
+  storedVisitLog: unknown,
+  idPrefix: string,
+  decisions: readonly UnheldShuttleParkingDecision[],
+  occurredAt: string,
+): unknown[] | undefined {
+  if (!Array.isArray(storedVisitLog) || decisions.length === 0) return undefined;
+  return [...storedVisitLog, ...decisions.flatMap((decision) => [
+    { id: `${idPrefix}-${decision.shuttleId}-unheld-departed`, shuttleId: decision.shuttleId,
+      shipId: decision.fromShipId, action: 'departed', occurredAt },
+    { id: `${idPrefix}-${decision.shuttleId}-unheld-docked`, shuttleId: decision.shuttleId,
+      shipId: decision.hostShipId, action: 'docked', occurredAt },
+  ])];
+}
+
+/** #611: the session fields one destruction path writes for the craft aboard. */
+function destroyedHostShuttlePatch(
+  session: DocumentSnapshot,
+  transition: DestroyedHostShuttleTransition | undefined,
+  idPrefix: string,
+  occurredAt: string,
+): Record<string, unknown> {
+  if (!transition) return {};
+  const shuttleVisitLog = shuttleVisitLogWithUnheldParking(
+    session.get('shuttleVisitLog'), idPrefix, transition.unheldParkingDecisions, occurredAt);
+  return {
+    shuttleDockings: transition.dockings,
+    shuttleControl: transition.control,
+    retainedShuttles: transition.retained,
+    ...(shuttleVisitLog ? { shuttleVisitLog } : {}),
+  };
+}
+
+/** #611: the destruction record's account of unheld craft, when there were any. */
+function unheldCraftDestructionRecord(
+  transition: DestroyedHostShuttleTransition | undefined,
+): Record<string, unknown> {
+  return transition && (transition.unheldParkingDecisions.length > 0 || transition.strandedUnheldShuttleIds.length > 0)
+    ? { unheldCraftAtDestroyedHosts: {
+      parked: transition.unheldParkingDecisions, stranded: transition.strandedUnheldShuttleIds,
+    } }
+    : {};
 }
 
 /** Shuttle control refusals keep the wording its players already see. */
@@ -10870,13 +11049,15 @@ export const completeShuttleArrival = createCompleteShuttleArrivalCallable();
 
 /** Cannibalise one eligible ship Reactor into the liberated Ancient Space Station. */
 export const contributeAncientStationReactor = createContributeAncientStationReactorCallable({
+  // The Station's activation is the one ending where its Reactor ships' people survive (#609).
   survivorOutcome: (session, cycle, occurredAt) =>
-    survivorOutcomeForSession(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt),
+    survivorOutcomeForSession(session.id, session, shipDamage(session.get('shipDamage')), cycle, occurredAt,
+      { stationActivated: true }),
   requireUsableShip,
   settledFleetEnding: async (tx, session, cycle, occurredAt) => {
     const damage = shipDamage(session.get('shipDamage'));
     return settledFleetTerminalPatch(session.id, session, damage, cycle, occurredAt,
-      await fleetGroupsForSettledEnding(tx, session.id, session, damage));
+      await settledEndingRecords(tx, session.id, session, damage));
   },
 });
 
@@ -21151,10 +21332,17 @@ async function jumpDamageConsequences(input: {
   readonly revision: number;
   /** The session's fleet-group documents, for a settled-fleet ending's debrief groups. */
   readonly fleetGroupSnapshots: readonly DocumentSnapshot[];
+  /**
+   * #611: every ship's star system after this jump. The jumping ship's craft
+   * travelled with it, so an unheld one can park only on a living ship that is
+   * now in the same system (assumption PC10.7-611-A2).
+   */
+  readonly coordinatesAfterJump: Readonly<Record<string, string>>;
 }): Promise<Record<string, unknown>> {
   const {
     tx, writer, sessionId, session, shipId, requestId, occurredAt,
     previousDamage, nextDamage, damagedSystemIds, affectedPlayers, revision, fleetGroupSnapshots,
+    coordinatesAfterJump,
   } = input;
   const beforePopulation = populationForShip(shipId, session.get('shipSurvivors'))!;
   let nextPopulation = beforePopulation;
@@ -21206,8 +21394,13 @@ async function jumpDamageConsequences(input: {
 
   const newlyDestroyed = !previousDamage.destroyed && nextDamage.destroyed;
   const destruction = newlyDestroyed ? destructionTransition(shipId, previousDamage.destroyed, false) : undefined;
+  const storedShipDamage = shipDamage(session.get('shipDamage'));
+  const destinationHostIds = activeVesselIdsForSession(session).filter((candidate) =>
+    candidate !== shipId && coordinatesAfterJump[candidate] !== undefined &&
+    coordinatesAfterJump[candidate] === coordinatesAfterJump[shipId] &&
+    storedShipDamage[candidate]?.destroyed !== true);
   const retainedShuttleTransition = newlyDestroyed
-    ? retainedShuttleTransitionForDestruction(session, affectedPlayers, shipId, occurredAt)
+    ? retainedShuttleTransitionForDestruction(session, affectedPlayers, shipId, occurredAt, destinationHostIds)
     : undefined;
   if (newlyDestroyed && destruction) {
     markPlayersForShipEscape(writer, affectedPlayers, shipId, destruction.eventId, revision);
@@ -21219,12 +21412,14 @@ async function jumpDamageConsequences(input: {
       writer.set(db.doc(`sessions/${sessionId}/damageDraws/${destruction.eventId}`), {
         type: 'ship-destroyed', shipId,
         podCapacity: destruction.capacity.podCapacity,
+        ...unheldCraftDestructionRecord(retainedShuttleTransition),
         createdAt: FieldValue.serverTimestamp(),
       });
     }
   }
   const terminalPatch = newlyDestroyed
-    ? fleetEndingTerminalPatch(sessionId, session, shipId, nextDamage, nextPopulation, occurredAt, fleetGroupSnapshots)
+    ? await fleetEndingTerminalPatch(tx, sessionId, session, shipId, nextDamage, nextPopulation, occurredAt,
+      fleetGroupSnapshots)
     : {};
   return {
     [`shipDamage.${shipId}`]: nextDamage,
@@ -21233,11 +21428,7 @@ async function jumpDamageConsequences(input: {
     ...shipMutinyTransitionPatch(session, shipId, currentUnrest, nextUnrest, occurredAt),
     populationAlerts,
     unrestAlerts,
-    ...(retainedShuttleTransition ? {
-      shuttleDockings: retainedShuttleTransition.dockings,
-      shuttleControl: retainedShuttleTransition.control,
-      retainedShuttles: retainedShuttleTransition.retained,
-    } : {}),
+    ...destroyedHostShuttlePatch(session, retainedShuttleTransition, `ship-damage:${requestId}`, occurredAt),
     ...terminalPatch,
   };
 }
@@ -21566,7 +21757,7 @@ export const jumpShip = onCall<{
                 ...damageDraws.map((draw) => draw.systemId),
               ],
               affectedPlayers: Array.isArray(players?.docs) ? players.docs : [player], revision: currentRevision + 1,
-              fleetGroupSnapshots: fleetGroups.docs,
+              fleetGroupSnapshots: fleetGroups.docs, coordinatesAfterJump: move.coordinates,
             });
             const nextCycle = {
               ...currentCycle,
@@ -22036,37 +22227,6 @@ function groupDiscoveredNebula(navigation: DocumentSnapshot, vesselIds: readonly
   });
 }
 
-/**
- * The Deep Nebula ending's debrief explanation, one group per fleet group that
- * attempted: each ship's long jump and committed result for its members, the
- * server die for the facilitator only, and every ship lost in the Nebula.
- */
-function nebulaDebriefExplanation(attempts: Readonly<Record<string, NebulaAttempt>>): CandidateDebriefInput {
-  const groups = new Map<string, NebulaAttempt[]>();
-  for (const attempt of Object.values(attempts)) groups.set(attempt.groupId, [...(groups.get(attempt.groupId) ?? []), attempt]);
-  return { code: NEBULA_CODE, groups: [...groups.entries()].map(([groupId, entries]) => ({
-    groupId,
-    requirements: [{ id: `${NEBULA_CODE}-requirements`, status: 'met' as const }],
-    rolls: [
-      ...entries.map((entry) => ({
-        id: entry.shipId, result: entry.outcome === 'reached' ? 'success' as const : 'failure' as const,
-        audience: 'members' as const,
-      })),
-      ...entries.map((entry) => ({
-        id: `${entry.shipId}-die`, face: entry.die,
-        result: entry.outcome === 'reached' ? 'success' as const : 'failure' as const, audience: 'gm' as const,
-      })),
-    ],
-    losses: entries.filter((entry) => entry.outcome === 'lost')
-      .map((entry) => ({ shipId: entry.shipId, reason: 'lost-in-nebula', audience: 'members' as const })),
-    humanCalls: [],
-    path: entries.map((entry) => ({
-      action: 'nebula-jump' as const, result: entry.outcome, shipId: entry.shipId, fuelSpent: entry.fuelSpent,
-      audience: 'members' as const,
-    })),
-  })) };
-}
-
 /** The session's N/O rules edition; Home when none was selected. A malformed record fails closed. */
 function nebulaEditionForSession(candidates: DocumentSnapshot): NebulaEdition {
   const edition = candidates.exists ? candidates.get('edition') : undefined;
@@ -22349,17 +22509,18 @@ export const attemptNebulaJump = onCall<{
           candidateOutcomes: session.get('candidateVesselOutcomes'),
           destroyed: (vesselId) => nextDamage[vesselId]?.destroyed === true });
         const survivors = isRecord(session.get('shipSurvivors')) ? session.get('shipSurvivors') : {};
-        // A success that no Nebula arrival earned is no O ending: the fleet's arrivals came by another route,
-        // so it ends as the shared settled-fleet ending, named for that route and explaining every group
-        // (srvfix3 finding 2).
-        const nebulaArrived = Object.values(publicShipActionClosures({ ...closures, [shipId]: closure }, activeVesselIds))
-          .some((stored) => stored?.reason === 'reached-new-eden' && stored.via === 'nebula');
-        const settledEnding = settlement === 'success' && !nebulaArrived
-          ? settledFleetTerminalPatch(sessionId, sessionWithFields(session, {
-            shipActionClosures: { ...closures, [shipId]: closure },
-            shipDamage: nextDamage,
-            ...(lost ? { shipSurvivors: { ...survivors, [shipId]: 0 } } : {}),
-          }), nextDamage, cycle, occurredAt, groups.docs)
+        const settledSession = sessionWithFields(session, {
+          shipActionClosures: { ...closures, [shipId]: closure },
+          shipDamage: nextDamage,
+          ...(lost ? { shipSurvivors: { ...survivors, [shipId]: 0 } } : {}),
+        });
+        // Every ending explains every route each group took, with its dice (#609, #613).
+        const records = settlement === 'open' ? NO_SETTLED_ENDING_RECORDS
+          : { fleetGroups: groups.docs, ...fleetRouteRecords(candidates, stored, attempt) };
+        // A success is the shared settled-fleet ending, named for the route of the fleet's first arrival, which
+        // may be another group's Ring crossing (srvfix3 finding 2, #609).
+        const settledEnding = settlement === 'success'
+          ? settledFleetTerminalPatch(sessionId, settledSession, nextDamage, cycle, occurredAt, records)
           : undefined;
         const gameOutcome = settledEnding ? settledEnding.gameOutcome as { type: 'game-outcome'; result: 'success';
           cause: 'candidate-complete'; candidateCode: 'N' | 'O' | 'P'; cycle: number; occurredAt: string } : settlement === 'success'
@@ -22369,11 +22530,6 @@ export const attemptNebulaJump = onCall<{
             ? { type: 'game-outcome' as const, result: 'failure' as const, cause: 'total-fleet-loss' as const,
               cycle, occurredAt }
             : undefined;
-        const settledSession = {
-          exists: true,
-          get: (field: string) => field === 'shipSurvivors' && lost ? { ...survivors, [shipId]: 0 }
-            : field === 'shipActionClosures' ? { ...closures, [shipId]: closure } : session.get(field),
-        } as unknown as DocumentSnapshot;
         // The ending's own clocks close here; the terminal commit below writes
         // the phase, outcome, survivors and the explained debrief.
         const terminalPatch = gameOutcome ? {
@@ -22401,13 +22557,14 @@ export const attemptNebulaJump = onCall<{
         } else if (gameOutcome) {
           const survivorOutcome = survivorOutcomeForSession(sessionId, settledSession, nextDamage, cycle, occurredAt);
           if (gameOutcome.result === 'failure' && survivorOutcome.survivingShipIds.length > 0) {
-            // People are still aboard a ship that gave its Reactor to the Station, so this is no candidate O
-            // fleet loss: it is the ordinary total fleet loss, which the facilitator freezes (follow-up review 1).
+            // People are still aboard a settled ship (only a legacy stored `cannibalised` outcome now; a Reactor
+            // closure is stranded, #609), so this is no candidate O fleet loss: it is the ordinary total fleet
+            // loss, which the facilitator freezes (follow-up review 1).
             writes.update(db.doc(`sessions/${sessionId}`), { phase: 'failure', gameOutcome, survivorOutcome });
           } else {
             commitTerminal(writes, db.doc(`sessions/${sessionId}`), settledSession, {
               source: 'candidate', outcome: gameOutcome, committedAt: occurredAt, survivorOutcome,
-              candidate: nebulaDebriefExplanation({ ...state.attempts, [shipId]: attempt }),
+              candidate: fleetDebriefExplanationForSession(settledSession, nextDamage, NEBULA_CODE, records),
             });
           }
         }
@@ -22734,7 +22891,7 @@ export const adjudicateFailedJump = onCall<{
           previousDamage: damage, nextDamage,
           damagedSystemIds: damageDraws.map((draw) => draw.systemId),
           affectedPlayers: Array.isArray(players?.docs) ? players.docs : [player], revision,
-          fleetGroupSnapshots: fleetGroups.docs,
+          fleetGroupSnapshots: fleetGroups.docs, coordinatesAfterJump: move.coordinates,
         });
         const movedNavigation = navigationState({
           ...currentNavigation,
@@ -23286,7 +23443,7 @@ export const advanceTurn = onCall<{
         // would have ended it, before any pursuit, Station repeat or final-cycle rule applies.
         const storedDamage = shipDamage(session.get('shipDamage'));
         const settledEnding = settledFleetTerminalPatch(advance.sessionId, session, storedDamage, currentTurn,
-          transitionServerTime, await fleetGroupsForSettledEnding(tx, advance.sessionId, session, storedDamage));
+          transitionServerTime, await settledEndingRecords(tx, advance.sessionId, session, storedDamage));
         if (settledEnding) {
           writes.update(sessionRef, { ...settledEnding, pendingTeamAnnouncements: FieldValue.delete() });
           return committed(settledEnding.phase === 'failure'
@@ -28081,6 +28238,38 @@ function wolfAttackDecisionSummary(
   };
 }
 
+/**
+ * #611: an automatic Wolf attack step that cannot continue records why, and
+ * what the facilitator can do, on the private attack state instead of
+ * stalling silently. Recording the same hold again at the same revision writes
+ * nothing, so the lifecycle trigger does not loop.
+ */
+function recordWolfAttackHold(
+  tx: Transaction,
+  sessionId: string,
+  state: DocumentSnapshot,
+  hold: Readonly<{ step: 'targeting' | 'boarding'; error: unknown; remedy: string }>,
+): void {
+  const revision = state.get('revision');
+  const turn = state.get('turn');
+  if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(turn)) return;
+  const message = hold.error instanceof Error && hold.error.message
+    ? hold.error.message.slice(0, 400) : 'The Wolf attack cannot continue automatically.';
+  const prior = state.get('resolutionBlocker');
+  if (isRecord(prior) && prior.revision === revision && prior.message === message && prior.step === hold.step) return;
+  const blockerRevision = (revision as number) + 1;
+  const recordedAt = new Date().toISOString();
+  tx.update(db.doc(`sessions/${sessionId}/wolfAttackState/current`), {
+    revision: blockerRevision,
+    resolutionBlocker: { revision: blockerRevision, turn, step: hold.step, message, remedy: hold.remedy, recordedAt },
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+  tx.set(db.doc(`sessions/${sessionId}/wolfAttackState/current/audit/wolf-attack-held-${hold.step}-${turn}-${blockerRevision}`), {
+    type: 'wolf-attack-held', step: hold.step, turn, revision: blockerRevision,
+    actorUid: 'server', message, remedy: hold.remedy, createdAt: FieldValue.serverTimestamp(),
+  });
+}
+
 async function reconcileWolfAttackBoarding(
   tx: Transaction,
   sessionId: string,
@@ -28407,22 +28596,19 @@ async function reconcileWolfAttackBoarding(
   const destroyedPlayers = players;
   // #596: an unheld craft aboard a destroyed ship parks on the nearest ship of
   // that ship's fleet group that survives this attack.
-  const livingGroupHostIds = (target: string): string[] => {
-    const group = fleetGroupSnapshots.find((snapshot) => {
-      const vesselIds = snapshot.get('vesselIds');
-      return Array.isArray(vesselIds) && vesselIds.includes(target);
-    });
-    const vesselIds = group?.get('vesselIds');
-    return Array.isArray(vesselIds)
-      ? vesselIds.filter((shipId): shipId is string => typeof shipId === 'string' &&
-        nextShipDamage[shipId]?.destroyed !== true)
-      : [];
-  };
-  const shuttleTransitions = destructionTargets.map((target) => ({
-    target,
-    transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt,
-      { livingGroupHostIds: livingGroupHostIds(target) }),
-  })).filter(({ transition }) => transition !== undefined);
+  let shuttleTransitions: Array<{ target: string; transition: DestroyedHostShuttleTransition | undefined }>;
+  try {
+    shuttleTransitions = destructionTargets.map((target) => ({
+      target,
+      transition: retainedShuttleTransitionForDestruction(session, destroyedPlayers, target, committedAt,
+        livingFleetGroupHostIds(fleetGroupSnapshots, target, nextShipDamage)),
+    })).filter(({ transition }) => transition !== undefined);
+  } catch (error) {
+    recordWolfAttackHold(tx, sessionId, state, { step: 'boarding', error,
+      remedy: 'Fix the craft custody named above in Shuttle control: its owner reclaims it or hands it to a ' +
+        'player in this session. The attack finishes on its next update.' });
+    return;
+  }
   let shuttleDockings = session.get('shuttleDockings');
   let shuttleControl = session.get('shuttleControl');
   let retainedShuttles = session.get('retainedShuttles');
@@ -28448,15 +28634,8 @@ async function reconcileWolfAttackBoarding(
     unheldParkingDecisions.push(...transition.unheldParkingDecisions);
     strandedUnheldShuttleIds.push(...transition.strandedUnheldShuttleIds);
   }
-  const storedVisitLog = session.get('shuttleVisitLog');
-  const shuttleVisitLog = Array.isArray(storedVisitLog) && unheldParkingDecisions.length > 0
-    ? [...storedVisitLog, ...unheldParkingDecisions.flatMap((decision) => [
-      { id: `${attackId}-${decision.shuttleId}-unheld-departed`, shuttleId: decision.shuttleId,
-        shipId: decision.fromShipId, action: 'departed', occurredAt: committedAt },
-      { id: `${attackId}-${decision.shuttleId}-unheld-docked`, shuttleId: decision.shuttleId,
-        shipId: decision.hostShipId, action: 'docked', occurredAt: committedAt },
-    ])]
-    : undefined;
+  const shuttleVisitLog = shuttleVisitLogWithUnheldParking(
+    session.get('shuttleVisitLog'), attackId, unheldParkingDecisions, committedAt);
 
   const memberResults = Array.isArray(state.get('memberResults')) ? [...state.get('memberResults')] : [];
   for (const boarding of receipt.boarding) {
@@ -28640,10 +28819,12 @@ async function reconcileWolfAttackBoarding(
   } else {
     // A ship this attack destroyed may have been the fleet's last one in play (follow-up review 1).
     const storedSurvivors = session.get('shipSurvivors');
-    const settledEnding = settledFleetTerminalPatch(sessionId, sessionWithFields(session, {
+    const settledView = sessionWithFields(session, {
       shipDamage: nextShipDamage,
       shipSurvivors: { ...(isRecord(storedSurvivors) ? storedSurvivors : {}), ...nextShipSurvivors },
-    }), nextShipDamage, turn as number, committedAt, fleetGroupSnapshots);
+    });
+    const settledEnding = settledFleetTerminalPatch(sessionId, settledView, nextShipDamage, turn as number, committedAt,
+      await settledEndingRecords(tx, sessionId, settledView, nextShipDamage, fleetGroupSnapshots));
     if (settledEnding) Object.assign(sessionPatch, settledEnding);
   }
 
@@ -28912,7 +29093,14 @@ async function reconcileWolfAttackProgress(sessionId: string): Promise<void> {
           session, attack: state, pdfWing, players: players.docs, fleetGroups: fleetGroups.docs,
           turn: inputs.turn, attackId,
         });
-      } catch { return; }
+      } catch (error) {
+        // #611: a launch source whose authority is malformed holds targeting.
+        // Tell the facilitator instead of waiting silently.
+        recordWolfAttackHold(tx, sessionId, state, { step: 'targeting', error,
+          remedy: 'Correct the record named above, or use Attack progress recovery to enter Long Range ' +
+            'without that launch.' });
+        return;
+      }
       if (fighterLaunchGates.automatic.length > 0) {
         const nextRevision = inputs.revision + 1;
         const fighterLaunchChoices = { ...fighterLaunchGates.choices };
@@ -41935,12 +42123,16 @@ export const addShipDamage = onCall<{
         const affectedPlayers = newlyDestroyed
           ? await tx.get(db.collection(`sessions/${change.sessionId}/players`))
           : undefined;
+        const destroyedShipGroups = newlyDestroyed
+          ? (await tx.get(db.collection(`sessions/${change.sessionId}/fleetGroups`))).docs
+          : [];
         const retainedShuttleTransition = newlyDestroyed
           ? retainedShuttleTransitionForDestruction(
             session,
             affectedPlayers?.docs ?? [],
             change.shipId,
             stableOccurredAt,
+            livingFleetGroupHostIds(destroyedShipGroups, change.shipId, storedDamage),
           )
           : undefined;
         if (newlyDestroyed && destruction) {
@@ -41954,10 +42146,8 @@ export const addShipDamage = onCall<{
         }
         if (!result.destroyed || newlyDestroyed) {
           const terminalPatch = newlyDestroyed
-            ? fleetEndingTerminalPatch(change.sessionId, session, change.shipId, result.state, nextPopulation,
-              stableOccurredAt,
-              await fleetGroupsForSettledEnding(tx, change.sessionId, session,
-                { ...storedDamage, [change.shipId]: result.state }))
+            ? await fleetEndingTerminalPatch(tx, change.sessionId, session, change.shipId, result.state, nextPopulation,
+              stableOccurredAt)
             : {};
           writes.update(sessionRef, {
             [`shipDamage.${change.shipId}`]: result.state,
@@ -41966,11 +42156,8 @@ export const addShipDamage = onCall<{
             populationAlerts, unrestAlerts,
             ...shipMutinyTransitionPatch(session, change.shipId,
               unrest, nextUnrest, stableOccurredAt),
-            ...(retainedShuttleTransition ? {
-              shuttleDockings: retainedShuttleTransition.dockings,
-              shuttleControl: retainedShuttleTransition.control,
-              retainedShuttles: retainedShuttleTransition.retained,
-            } : {}),
+            ...destroyedHostShuttlePatch(session, retainedShuttleTransition,
+              `ship-damage:${identity.requestId}`, stableOccurredAt),
             ...vesselActionRevisionPatch(change.shipId, currentRevision + 1),
             ...terminalPatch,
             updatedAt: FieldValue.serverTimestamp(),
@@ -41989,6 +42176,7 @@ export const addShipDamage = onCall<{
             type: 'ship-destroyed',
             shipId: change.shipId,
             podCapacity: destruction.capacity.podCapacity,
+            ...unheldCraftDestructionRecord(retainedShuttleTransition),
             createdAt: FieldValue.serverTimestamp(),
           });
           const reply = { destroyed: true,
@@ -45981,12 +46169,16 @@ export const runMaintenance = onCall<{
       const affectedPlayers = destruction && !currentDamage.destroyed
         ? await tx.get(db.collection(`sessions/${data.sessionId}/players`))
         : undefined;
+      const destroyedShipGroups = destruction && !currentDamage.destroyed
+        ? (await tx.get(db.collection(`sessions/${data.sessionId}/fleetGroups`))).docs
+        : [];
       const retainedShuttleTransition = destruction && !currentDamage.destroyed
         ? retainedShuttleTransitionForDestruction(
           snapshot,
           affectedPlayers?.docs ?? [],
           data.shipId,
           serverTime,
+          livingFleetGroupHostIds(destroyedShipGroups, data.shipId, shipDamage(snapshot.get('shipDamage'))),
         )
         : undefined;
       const populationThreshold = result.population !== population && populationTrackForShip(data.shipId)?.thresholds.includes(result.population);
@@ -46011,16 +46203,12 @@ export const runMaintenance = onCall<{
           unrest, result.unrest, serverTime),
         shuttleCargo: result.cargo, shuttleFuelled: result.fuelled,
         unrestAlerts, populationAlerts,
-        ...(retainedShuttleTransition ? {
-          shuttleDockings: retainedShuttleTransition.dockings,
-          shuttleControl: retainedShuttleTransition.control,
-          retainedShuttles: retainedShuttleTransition.retained,
-        } : {}),
+        ...destroyedHostShuttlePatch(snapshot, retainedShuttleTransition,
+          `maintenance-riot:${data.requestId}`, serverTime),
       };
       const terminalPatch = destruction && !currentDamage.destroyed
-        ? fleetEndingTerminalPatch(data.sessionId, snapshot, data.shipId, result.damage, result.population, serverTime,
-          await fleetGroupsForSettledEnding(tx, data.sessionId, snapshot,
-            { ...shipDamage(snapshot.get('shipDamage')), [data.shipId]: result.damage }))
+        ? await fleetEndingTerminalPatch(tx, data.sessionId, snapshot, data.shipId, result.damage, result.population,
+          serverTime)
         : {};
       const entries = data.action === 'begin' ? [] : (undo.get('entries') ?? []) as Array<{ fields: MaintenanceUndoField[] }>;
       const immutableFields = result.damageDraw ? [
@@ -46030,7 +46218,7 @@ export const runMaintenance = onCall<{
         'unrestAlerts',
         'populationAlerts',
         ...(retainedShuttleTransition
-          ? ['shuttleDockings', 'shuttleControl', 'retainedShuttles'] as const
+          ? ['shuttleDockings', 'shuttleControl', 'retainedShuttles', 'shuttleVisitLog'] as const
           : []),
       ] : [];
       entries.push({ fields: captureMaintenanceUndo(field => snapshot.get(field), patch, immutableFields) });
@@ -46137,6 +46325,7 @@ export const runMaintenance = onCall<{
             createdAt: FieldValue.serverTimestamp(),
             ...(draw.destroyed ? {
               type: 'ship-destroyed', podCapacity: destruction?.capacity.podCapacity,
+              ...unheldCraftDestructionRecord(retainedShuttleTransition),
             } : {
               type: 'ship-damage', ...draw.card, recycled: draw.recycled,
             }),

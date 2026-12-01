@@ -82,6 +82,8 @@ const mock = vi.hoisted(() => ({
   commandReceiptRecord: undefined as Record<string, unknown> | undefined,
   singlePlayerDemo: undefined as Record<string, unknown> | undefined,
   jumpFailures: {} as Record<string, Record<string, unknown>>,
+  /** #611: optional session shuttle fields; left out of the session when undefined. */
+  shuttleFields: undefined as Record<string, unknown> | undefined,
   pursuitEmergencyWindow: undefined as Record<string, unknown> | undefined,
   transactionRetries: 0,
   randomInt: vi.fn(() => 6),
@@ -277,6 +279,7 @@ beforeEach(() => {
   mock.commandReceiptRecord = undefined;
   mock.singlePlayerDemo = undefined;
   mock.jumpFailures = {};
+  mock.shuttleFields = undefined;
   mock.pursuitEmergencyWindow = undefined;
   mock.transactionRetries = 0;
   mock.randomInt.mockReset();
@@ -329,6 +332,10 @@ beforeEach(() => {
         data: fields === undefined ? undefined : () => fields,
         get: (key: string) => fields?.[key],
       };
+    }
+    // The route records a settled-fleet ending explains (#609): absent in these cases, as in a fresh session.
+    if (path === 'sessions/s1/serverState/candidates' || path === 'sessions/s1/serverState/nebulaJumps') {
+      return { exists: false, id: path.split('/').at(-1), ref: { path }, data: () => undefined, get: () => undefined };
     }
     if (path === 'sessions/s1/serverState/ancientStation') {
       const fields = mock.ancientStation;
@@ -475,6 +482,7 @@ beforeEach(() => {
           systemHistory: mock.systemHistory,
           scoutedCoordinatesByShip: mock.scoutedCoordinatesByShip,
           pursuitGroups: mock.pursuitGroups,
+          ...mock.shuttleFields,
           maintenanceCycles: {
             aegis: { turn: mock.currentTurn, charges: mock.charges, results: {} },
             dione: { turn: mock.currentTurn, charges: mock.dioneCharges, results: {} },
@@ -3763,5 +3771,47 @@ describe('a settled-fleet ledger counts the destroyed ship at its population aft
       survivorOutcome: expect.objectContaining({ fleetShipPopulation: 92_000, finalSurvivors: 92_000,
         survivingShipIds: ['dione'], lostOrDestroyedShipIds: ['aegis'] }),
     });
+  });
+});
+
+describe('#611 jump damage handles a craft nobody holds as the Wolf attack does', () => {
+  it('parks the SNN Press shuttle on a living ship at the destination when jump damage destroys Dione', async () => {
+    // An 18-player roster without the optional Press Officer: the Press shuttle
+    // starts at Dione and nobody holds it. The AEGIS already waits at 9997.
+    mock.activeVesselIds = ['aegis', 'dione'];
+    mock.activeRoleIds = ['admiral'];
+    mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'], memberUids: ['u1'] }];
+    mock.grantedShipId = 'dione';
+    mock.coordinate = '9997';
+    mock.damage = { dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId)
+      .filter((systemId) => systemId !== 'storage'), destroyed: false } };
+    mock.dioneFuel = 1;
+    mock.jumpStates = { dione: { lastFailureRequestId: 'press-failure' } };
+    mock.jumpFailures = {
+      'press-failure': {
+        type: 'ship-jump-failure', status: 'unresolved', adjudicable: true,
+        requestId: 'press-failure', shipId: 'dione', origin: '0000', destination: '9997',
+        failureStatus: 'fuel-shortage', failureRevision: 0, currentTurn: 1, fuelAtFailure: 1, requiredFuel: 3,
+      },
+    };
+    mock.shuttleFields = {
+      shuttleDockings: [{ shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' }],
+      shuttleControl: {},
+      shuttleVisitLog: [
+        { id: 'initial-snn', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked', occurredAt: 'SESSION START' },
+      ],
+    };
+    mock.randomInt.mockReturnValue(6);
+
+    await jumpCallables.adjudicateFailedJump.run(request({
+      sessionId: 's1', instanceId: 'bridge', requestId: 'press-adjudication',
+      expectedRevision: 0, failureRequestId: 'press-failure', destination: '9997', consequence: 'full-d6-damage',
+    }));
+
+    const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+    expect(session).toMatchObject({ 'shipDamage.dione': expect.objectContaining({ destroyed: true }) });
+    expect(session.shuttleDockings).toEqual([expect.objectContaining({ shuttleId: 'snn-press-shuttle', shipId: 'aegis' })]);
+    expect(session.shuttleControl ?? {}).not.toHaveProperty('snn-press-shuttle');
+    expect(session.retainedShuttles ?? {}).not.toHaveProperty('snn-press-shuttle');
   });
 });

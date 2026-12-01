@@ -14,6 +14,8 @@ const mock = vi.hoisted(() => ({
   players: [] as Array<{ id: string; fields: Record<string, unknown> }>,
   sessionFields: {} as Record<string, unknown>,
   fleetGroups: [] as Array<Record<string, unknown>>,
+  /** `serverState/candidates` and `serverState/nebulaJumps`, keyed by document id; absent when unset. */
+  routeRecords: {} as Record<string, Record<string, unknown>>,
   randomInt: vi.fn(() => 3_100_000_000), randomUUID: vi.fn(() => 'damage-event'),
 }));
 vi.mock('node:crypto', async (importOriginal) => ({
@@ -61,6 +63,7 @@ beforeEach(() => {
   mock.players = [];
   mock.sessionFields = {};
   mock.fleetGroups = [];
+  mock.routeRecords = {};
   mock.retry = false;
   mock.randomInt.mockReset();
   mock.randomInt.mockReturnValue(3_100_000_000);
@@ -72,6 +75,10 @@ beforeEach(() => {
   mock.get.mockImplementation(async (path: string) => {
     if (path.includes('/actionAudits/')) return { exists: false, get: () => undefined };
     if (path.includes('/commandReceipts/')) return { exists: false, get: () => undefined };
+    if (path === 'sessions/s1/serverState/candidates' || path === 'sessions/s1/serverState/nebulaJumps') {
+      const fields = mock.routeRecords[path.split('/').at(-1)!];
+      return { exists: fields !== undefined, get: (key: string) => fields?.[key], data: () => fields };
+    }
     if (path === 'sessions/s1/fleetGroups') return {
       docs: mock.fleetGroups.map((fields) => ({ id: fields.id, exists: true, data: () => fields,
         get: (key: string) => fields[key] })),
@@ -669,6 +676,122 @@ it.each([
   expect(mock.delete).not.toHaveBeenCalled();
 });
 
+// #611: the facilitator's damage draw handles craft the #596 Wolf-attack rule
+// handles: an unheld craft parks on the nearest living ship of the destroyed
+// ship's fleet group, and an orphaned craft stays with its rostered holder.
+it('#611 destroys Dione carrying the SNN Press shuttle nobody holds and parks it on its fleet group', async () => {
+  mock.grantShip = 'dione';
+  mock.damage = {
+    dione: { damagedSystemIds: SHIP_DAMAGE_DECKS.dione!.map(card => card.systemId), destroyed: false },
+  };
+  // An 18-player roster without the optional Press Officer: nobody holds the Press shuttle.
+  mock.shuttleDockings = [
+    { shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' },
+    { shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: 'SESSION START' },
+  ];
+  mock.shuttleControl = {
+    pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo', holderUid: 'xo', revision: 0 },
+  };
+  mock.players = [
+    { id: 'xo', fields: { role: 'player', connected: true, assignedRoleId: 'executive-officer' } },
+  ];
+  mock.sessionFields = {
+    shuttleVisitLog: [
+      { id: 'initial-pallas', shuttleId: 'pallas', shipId: 'aegis', action: 'docked', occurredAt: 'SESSION START' },
+      { id: 'initial-snn', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked', occurredAt: 'SESSION START' },
+    ],
+  };
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'dione'] }];
+
+  await expect(addShipDamage.run(damageRequest({ ...data, shipId: 'dione' })))
+    .resolves.toMatchObject({ destroyed: true });
+
+  const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+  expect(session).toMatchObject({ 'shipDamage.dione': expect.objectContaining({ destroyed: true }) });
+  expect(session.shuttleDockings).toEqual([
+    { shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' },
+    expect.objectContaining({ shuttleId: 'snn-press-shuttle', shipId: 'aegis' }),
+  ]);
+  expect(session.shuttleControl).not.toHaveProperty('snn-press-shuttle');
+  expect(session.retainedShuttles ?? {}).not.toHaveProperty('snn-press-shuttle');
+  expect((session.shuttleVisitLog as Array<Record<string, unknown>>)
+    .filter(({ shuttleId }) => shuttleId === 'snn-press-shuttle')
+    .map(({ action, shipId }) => [action, shipId])).toEqual([['docked', 'dione'], ['departed', 'dione'], ['docked', 'aegis']]);
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/damageDraws/damage-destroyed-dione', expect.objectContaining({
+    type: 'ship-destroyed', shipId: 'dione',
+    unheldCraftAtDestroyedHosts: {
+      parked: [expect.objectContaining({ shuttleId: 'snn-press-shuttle', fromShipId: 'dione', hostShipId: 'aegis' })],
+      stranded: [],
+    },
+  }));
+});
+
+it('#611 keeps an orphaned craft with its rostered holder when its owner has left', async () => {
+  mock.damage = {
+    aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId), destroyed: false },
+  };
+  mock.shuttleDockings = [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }];
+  mock.shuttleControl = {
+    starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'holder', revision: 2 },
+  };
+  mock.players = [
+    // The Wing Commander was removed from the session after handing the Starlight over.
+    { id: 'wing', fields: { role: 'player', connected: false, assignedRoleId: 'wing-commander', kickedAt: '2026-12-01T10:00:00.000Z' } },
+    { id: 'holder', fields: { role: 'player', connected: true, assignedRoleId: 'admiral' } },
+  ];
+
+  await expect(addShipDamage.run(damageRequest(data))).resolves.toMatchObject({ destroyed: true });
+
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    shuttleDockings: [],
+    retainedShuttles: {
+      starlight: expect.objectContaining({
+        status: 'retained', shuttleId: 'starlight', holderUid: 'holder', destroyedHostShipId: 'aegis', controlRevision: 2,
+      }),
+    },
+  }));
+});
+
+it('#611 parks a craft whose holder has left the session, as the Wolf attack does', async () => {
+  mock.damage = {
+    aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId), destroyed: false },
+  };
+  mock.shuttleDockings = [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }];
+  mock.shuttleControl = {
+    starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'wing', revision: 1 },
+  };
+  mock.players = [
+    { id: 'wing', fields: { role: 'player', connected: false, assignedRoleId: 'wing-commander', kickedAt: '2026-12-01T10:00:00.000Z' } },
+  ];
+  mock.fleetGroups = [{ id: 'fleet-1', vesselIds: ['aegis', 'shepherd'] }];
+
+  await expect(addShipDamage.run(damageRequest(data))).resolves.toMatchObject({ destroyed: true });
+
+  const session = mock.update.mock.calls.find(([path]) => path === 'sessions/s1')?.[1] as Record<string, unknown>;
+  expect(session.shuttleDockings).toEqual([expect.objectContaining({ shuttleId: 'starlight', shipId: 'shepherd' })]);
+  expect(session.retainedShuttles ?? {}).not.toHaveProperty('starlight');
+});
+
+it('#611 tells the facilitator which craft blocks a destruction and how to clear it', async () => {
+  mock.damage = {
+    aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(card => card.systemId), destroyed: false },
+  };
+  mock.shuttleDockings = [{ shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' }];
+  // A holder uid with no player record at all is not a departure; it fails closed.
+  mock.shuttleControl = {
+    starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'ghost', revision: 1 },
+  };
+  mock.players = [
+    { id: 'wing', fields: { role: 'player', connected: true, assignedRoleId: 'wing-commander' } },
+  ];
+
+  const refusal = addShipDamage.run(damageRequest(data));
+  await expect(refusal).rejects.toMatchObject({ code: 'failed-precondition', details: { commandError: 'conflict' } });
+  await expect(refusal).rejects.toThrow(/Starlight/);
+  await expect(refusal).rejects.toThrow(/reclaim/i);
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it('does not advance or emit another catastrophe when a destroyed ship is drawn again', async () => {
   mock.damage = {
     aegis: {
@@ -1208,4 +1331,35 @@ it('replays an add-damage receipt as release 0.5.86 stored it', async () => {
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.delete).not.toHaveBeenCalled();
   expect([...stored]).toEqual(seeded);
+});
+
+it('shows the facilitator the Nebula die and the crew its result when damage settles the fleet (#613)', async () => {
+  // Fleet 2's Dione reached New Eden by the Nebula on a server die of 4; the AEGIS is the last ship in play.
+  mock.activeVesselIds = ['aegis', 'dione'];
+  mock.damage = {
+    aegis: { damagedSystemIds: SHIP_DAMAGE_DECKS.aegis!.map(({ systemId }) => systemId), destroyed: false },
+  };
+  mock.sessionFields = { shipActionClosures: { dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 1 } } };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: [] },
+    { id: 'fleet-2', vesselIds: ['dione'], memberUids: [] },
+  ];
+  mock.routeRecords = { nebulaJumps: { revision: 1, attempts: { dione: {
+    shipId: 'dione', groupId: 'fleet-2', coordinate: '0408', requestId: 'nebula-dione', actorUid: 'dione-1', cycle: 1,
+    outcome: 'reached', die: 4, scoutModifier: 5, priorLosses: 0, total: 9, threshold: 9, fuelSpent: 8,
+    remainingFuel: 2, committedAt: '2026-12-01T09:00:00.000Z' } } } };
+
+  await addShipDamage.run(damageRequest({ ...data, requestId: 'last-open-ship' }));
+
+  const terminal = mock.update.mock.calls.find(([path, fields]) =>
+    path === 'sessions/s1' && (fields as Record<string, unknown>).phase !== undefined)?.[1] as Record<string, unknown>;
+  expect(terminal).toMatchObject({ phase: 'debrief' });
+  const { sessionDebriefProjection } = await import('./sessionDebrief');
+  const crew = sessionDebriefProjection(terminal.debriefSnapshot, { groupId: 'fleet-2', vesselIds: ['dione'] });
+  expect(crew).toMatchObject({ candidate: { code: 'O', groups: [{ rolls: [{ id: 'dione', result: 'success' }],
+    path: [{ action: 'nebula-jump', result: 'reached', shipId: 'dione', fuelSpent: 8 }] }] } });
+  expect(JSON.stringify(crew)).not.toMatch(/face/);
+  expect(sessionDebriefProjection(terminal.debriefSnapshot, { groupId: 'gm', vesselIds: [], gm: true })).toMatchObject({
+    candidate: { groups: expect.arrayContaining([expect.objectContaining({ groupId: 'fleet-2',
+      rolls: expect.arrayContaining([{ id: 'dione-die', face: 4, result: 'success', audience: 'gm' }]) })]) } });
 });

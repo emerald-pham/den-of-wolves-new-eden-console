@@ -2238,25 +2238,41 @@ describe('GM instance commands', () => {
   });
 
   it('expires offline commands after the fifteen-second reconnect window', async () => {
-    useSessionStore.getState().enqueueCommand({
-      id: 'command-1', kind: 'kickGmInstance',
-      payload: { sessionId: 's1', instanceId: 'instance-1', targetInstanceId: 'instance-2' },
-      createdAt: new Date(Date.now() - 15_001).toISOString(),
-    });
-    vi.mocked(httpsCallable).mockImplementation((_, name) => {
-      if (name === 'resumeSession') return callableReturning({ data: { session, player } });
-      return callableRejecting(new Error(`Unexpected callable ${name}`));
-    });
+    // A live server snapshot counts as the connection returning, so a queued
+    // action's age is measured up to it. The shared setup takes that snapshot
+    // on the real clock before this test reads it, which would leave the action
+    // younger than 15_001 ms at the return on a slow runner. Freeze the clock
+    // and show the session again so the action is exactly 15_001 ms old then.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-09-23T12:00:00.000Z'));
+      const store = useSessionStore.getState();
+      store.reset();
+      store.setIdentity(session, player);
+      store.setConnection('live');
+      store.setSessionSnapshotFreshness('server');
+      store.enqueueCommand({
+        id: 'command-1', kind: 'kickGmInstance',
+        payload: { sessionId: 's1', instanceId: 'instance-1', targetInstanceId: 'instance-2' },
+        createdAt: new Date(Date.now() - 15_001).toISOString(),
+      });
+      vi.mocked(httpsCallable).mockImplementation((_, name) => {
+        if (name === 'resumeSession') return callableReturning({ data: { session, player } });
+        return callableRejecting(new Error(`Unexpected callable ${name}`));
+      });
 
-    await connect();
+      await connect();
 
-    expect(httpsCallable).not.toHaveBeenCalledWith(expect.anything(), 'kickGmInstance');
-    expect(useSessionStore.getState().pendingCommands).toEqual([]);
-    // #461 story 17: the notice names the action that did not happen.
-    expect(useSessionStore.getState().communicationError).toEqual({
-      code: 'Wolf Intercepted Request Timeout',
-      message: 'Your queued GM device removal expired before the connection returned and was not sent. Review the live state and enter it again if it is still needed.',
-    });
+      expect(httpsCallable).not.toHaveBeenCalledWith(expect.anything(), 'kickGmInstance');
+      expect(useSessionStore.getState().pendingCommands).toEqual([]);
+      // #461 story 17: the notice names the action that did not happen.
+      expect(useSessionStore.getState().communicationError).toEqual({
+        code: 'Wolf Intercepted Request Timeout',
+        message: 'Your queued GM device removal expired before the connection returned and was not sent. Review the live state and enter it again if it is still needed.',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('names a queued grievance that expired while the player was away', async () => {

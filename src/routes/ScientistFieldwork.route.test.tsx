@@ -193,7 +193,9 @@ it('shows the same committed research choice after a reload and sends it only on
   const user = userEvent.setup();
   render(<ScientistRoutes initial="/shuttles/endeavour" />);
   await screen.findByRole('region', { name: 'Endeavour research controls' });
-  expect(researchProgress()).toHaveTextContent('Reactor: 1 of 5 boxes crossed; next field-upgrade cost is 7 materials.');
+  // The region renders while its private read is still loading; wait for the list the read fills.
+  await waitFor(() => expect(researchProgress())
+    .toHaveTextContent('Reactor: 1 of 5 boxes crossed; next field-upgrade cost is 7 materials.'));
 
   await user.click(screen.getByRole('button', { name: 'Advance standard research' }));
   await waitFor(() => expect(researchProgress()).toHaveTextContent(
