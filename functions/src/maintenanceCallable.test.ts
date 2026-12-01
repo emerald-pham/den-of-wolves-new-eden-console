@@ -1256,6 +1256,16 @@ it('#611 a riot that destroys the AEGIS parks the craft its departed holder left
   expect((maintenance.session.shuttleVisitLog as Array<Record<string, unknown>>)
     .filter(({ shuttleId }) => shuttleId === 'starlight')
     .map(({ action, shipId }) => [action, shipId])).toEqual([['docked', 'aegis'], ['departed', 'aegis'], ['docked', 'dione']]);
+  // Members read damage draws; the parking record is facilitator-only.
+  expect(maintenance.damageDraws['sessions/s1/damageDraws/damage-destroyed-aegis'])
+    .not.toHaveProperty('unheldCraftAtDestroyedHosts');
+  expect(mock.set).toHaveBeenCalledWith('sessions/s1/shuttleControlAudit/damage-destroyed-aegis', expect.objectContaining({
+    type: 'unheld-craft-at-destroyed-host', shipId: 'aegis',
+    unheldCraftAtDestroyedHosts: {
+      parked: [expect.objectContaining({ shuttleId: 'starlight', fromShipId: 'aegis', hostShipId: 'dione' })],
+      stranded: [],
+    },
+  }));
 });
 
 it('holds an exhausted Capybara riot draw without maintenance or audit writes', async () => {

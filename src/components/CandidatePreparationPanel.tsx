@@ -55,12 +55,6 @@ function CandidateChoices({ path, revision, groupId, edition, busy, submit, gm, 
       <button className="cic-action-button" type="button" disabled={busy}
         onClick={() => submit({ ...base, action: 'sabotage-ring' })}>Sabotage Ring from the far side</button>
     </div>}
-    {path.code === 'P' && path.liberated && ship && !path.reactorShipIds.includes(ship.shipId) &&
-      <div className="candidate-preparation__intervention"><p>Cannibalising this Reactor ends the ship’s vessel actions.
-        Its {ship.reactorCapacity} charge capacity will power the Station; survivors settle at the Station.</p>
-        <button className="cic-action-button" type="button" disabled={shipBlocked || ship.reactorCapacity < 1}
-          onClick={() => submit({ ...base, action: 'contribute-reactor', shipId: ship.shipId })}>
-          Cannibalise Reactor // {ship.shipId} // {ship.reactorCapacity} capacity</button></div>}
   </div>;
 }
 
@@ -187,20 +181,14 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
         <p>Scout or arrive at a candidate to receive its preparation and actions.</p> : currentWorkspace.paths.map(path =>
           <article key={`${path.code}-${path.coordinate}`} className="candidate-preparation__path">
             <h3>{path.title}</h3>
-            <p>{path.code === 'N' ? currentWorkspace.edition === 'home'
+            <p>{currentWorkspace.edition === 'home'
               ? 'Repair: 10 materials, one Engineering Shuttle and five distinct research tracks with at least four crosses. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. In Home, the GM may choose far-side sabotage after a paid crossing to stop Wolf pursuit through the Ring.'
-              : 'Repair: 15 materials, one Engineering Shuttle and five distinct fully completed Endeavour technologies. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. The GM may choose far-side sabotage after a paid crossing.' :
-              'Defeat all Station Wolves, then cannibalise unique Reactors for at least 18 available charge capacity. Station defences activate automatically.'}</p>
-            <p>{path.code === 'N' ? currentWorkspace.edition === 'home'
+              : 'Repair: 15 materials, one Engineering Shuttle and five distinct fully completed Endeavour technologies. Ring repair permanently consumes the Engineering Shuttle; it cannot launch, repair, recharge or join a mission afterward. Passage: five fuel from each ship. The GM may choose far-side sabotage after a paid crossing.'}</p>
+            <p>{currentWorkspace.edition === 'home'
               ? `${path.materials}/10 materials // ${path.researchCount}/5 research // Engineering Shuttle ${path.shuttleCommitted ? 'committed' : 'required'} // ${path.repaired ? 'Ring repaired' : 'repair pending'}`
-              : `${path.materials}/15 materials // ${path.researchCount}/5 completed technologies // Engineering Shuttle ${path.shuttleCommitted ? 'committed' : 'required'} // ${path.repaired ? 'Ring repaired' : 'repair pending'}` :
-              `${path.liberated ? 'Station liberated' : 'Station occupied'} // ${path.chargeCapacity}/18 charge capacity // ${path.activated ? 'defences active' : 'power pending'}`}</p>
+              : `${path.materials}/15 materials // ${path.researchCount}/5 completed technologies // Engineering Shuttle ${path.shuttleCommitted ? 'committed' : 'required'} // ${path.repaired ? 'Ring repaired' : 'repair pending'}`}</p>
             {path.blockers.length > 0 && <ul aria-label={`${path.title} blockers`}>{path.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul>}
             <p className="candidate-preparation__next">Next actor // {path.nextActor}</p>
-            {canMakeChoices && path.code === 'P' && !path.liberated && !path.completed &&
-              <p className="candidate-preparation__next">{isGm
-                ? 'GM // open GM Console’s existing Wolf attack controls; battle crews use their assigned ship combat console.'
-                : 'Battle crews // open your assigned ship combat console for the offered range and boarding actions. The GM uses the existing Wolf attack controls in GM Console.'}</p>}
             <ul className="candidate-preparation__ships">{path.ships.map(ship => <li key={ship.shipId}>
               <strong>{ship.shipId}</strong> // {ship.summary || ship.result}{ship.blocker && ` // ${ship.blocker}`}</li>)}</ul>
             {canMakeChoices && <CandidateChoices path={path} revision={currentWorkspace.revision} groupId={currentWorkspace.groupId}

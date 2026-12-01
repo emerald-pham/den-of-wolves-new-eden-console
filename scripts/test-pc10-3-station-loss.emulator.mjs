@@ -43,12 +43,17 @@
 // presence heartbeat) is fixed by holding the other request until the first has
 // answered (a delayed packet; scripts/pc10-3-browser-proof-helpers.mjs
 // holdCallable). The Wing Commander case holds the resume behind the heartbeat.
+// Its first heartbeat after the reload ticks 10 s after the page loaded, so it
+// heals (still well inside the queued action's 15 s window) 4 s before that
+// tick rather than at once: the held resume then keeps about 11 s of the
+// window after the return instead of about 5 s (#622; sessfix batch 1 run 5).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, it } from 'node:test';
 import { boundedTeardown } from './proof-teardown.mjs';
 import { enterReconnectRow, openReconnectMember, repository, startEmulatorApp } from './pc10-3-reconnect-harness.mjs';
@@ -58,7 +63,8 @@ const script = 'node scripts/test-pc10-3-station-loss.emulator.mjs';
 if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
   const { chromium } = await import('playwright');
   const { createCastingSession } = await import('./pc10-3-casting-session.mjs');
-  const { pendingCommands, appModule, trackAppModules, pollUntil, storedNotice, watchResumes, holdCallable, STATION_LOSS_NOTICE, QUEUED_NOT_COMPLETED } =
+  const { pendingCommands, appModule, trackAppModules, pollUntil, storedNotice, watchResumes, holdCallable, heartbeatFirstHealDelayMs,
+    STATION_LOSS_NOTICE, QUEUED_NOT_COMPLETED } =
     await import('./pc10-3-browser-proof-helpers.mjs');
   const evidenceDirectory = process.env.PC10_3_STATION_LOSS_EVIDENCE_DIR ?? join(tmpdir(), 'dow-pc10-3-station-loss');
   const noticeScreens = process.env.PC10_3_NOTICE_SCREENS_DIR;
@@ -167,8 +173,19 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
           });
         }, appModule(member, '/src/store/useSessionStore.ts'));
       }
+      if (firstReply === 'refreshPresence') {
+        // Heal shortly before the reloaded page's first heartbeat tick (see the header).
+        const pageLoadedAt = await page.evaluate(() => performance.timeOrigin);
+        const healDelayMs = heartbeatFirstHealDelayMs({ pageLoadedAt, now: Date.now() });
+        await delay(healDelayMs);
+        ev.healTiming = { pageLoadedAt: Math.round(pageLoadedAt), healDelayMs };
+      }
       hold.arm();
       ev.healedAt = Date.now();
+      if (ev.healTiming) {
+        Object.assign(ev.healTiming, { healedMsAfterPageLoad: ev.healedAt - ev.healTiming.pageLoadedAt,
+          healedMsAfterQueued: ev.healedAt - Date.parse(ev.steps.find(step => step.step === 'queued-release').at) });
+      }
       await member.heal();
       if (firstReply === 'refreshPresence') {
         // The presence heartbeat (every 10 s) answers before the resume.

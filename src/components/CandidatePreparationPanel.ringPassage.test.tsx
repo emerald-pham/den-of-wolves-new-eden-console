@@ -16,7 +16,7 @@ const repairedRing = (ships: CandidatePathView['ships']): CandidatePathView => (
   code: 'N', coordinate: '6798', title: 'Ancient Jump Ring', blockers: [],
   nextActor: 'Each ship chooses passage; the GM may choose opposite-side sabotage.',
   materials: 10, materialsRequired: 10, researchCount: 5, researchRequired: 5, shuttleCommitted: true, repaired: true,
-  liberated: false, chargeCapacity: 0, requiredCapacity: 18, reactorShipIds: [], activated: false, sabotaged: false,
+  sabotaged: false,
   completed: false, canSabotage: false, researchChoices: [], engineeringShuttles: [], ships,
 });
 const workspace = (ships: CandidatePathView['ships']) => ({ type: 'candidate-workspace', sessionId: 's1',
@@ -33,8 +33,8 @@ beforeEach(() => {
 it('keeps an unfuelled ship behind with its reason and no enabled passage control', async () => {
   service.read.mockResolvedValue(workspace([
     { shipId: 'aegis', result: 'crossed', summary: 'Ring passage committed. Five fuel spent; the ship reached safety.',
-      fuelSpent: 5, fuelCost: 5, reactorCapacity: 0, canAct: false, blocker: 'Original result retained.' },
-    { shipId: 'shepherd', result: 'awaiting-choice', fuelCost: 5, reactorCapacity: 0, canAct: true, blocker: 'Five fuel required.' },
+      fuelSpent: 5, fuelCost: 5, canAct: false, blocker: 'Original result retained.' },
+    { shipId: 'shepherd', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: 'Five fuel required.' },
   ]));
   render(<CandidatePreparationPanel />);
 
@@ -49,7 +49,7 @@ it('keeps an unfuelled ship behind with its reason and no enabled passage contro
 
 it('sends a fuelled ship\'s own passage choice and shows the committed result', async () => {
   service.read.mockResolvedValue(workspace([
-    { shipId: 'shepherd', result: 'awaiting-choice', fuelCost: 5, reactorCapacity: 0, canAct: true, blocker: '' },
+    { shipId: 'shepherd', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' },
   ]));
   service.execute.mockResolvedValue({ type: 'candidate-action-result', status: 'committed', requestId: 'passage-request',
     summary: 'Ring passage committed. Five fuel spent; the ship reached safety.' });
@@ -66,8 +66,8 @@ it('sends a fuelled ship\'s own passage choice and shows the committed result', 
 it('offers the GM the far-side sabotage choice naming the ships that remain behind, and never to a player', async () => {
   const crossedAndWaiting: CandidatePathView['ships'] = [
     { shipId: 'aegis', result: 'crossed', summary: 'Ring passage committed. Five fuel spent; the ship reached safety.',
-      fuelSpent: 5, fuelCost: 5, reactorCapacity: 0, canAct: false, blocker: 'Original result retained.' },
-    { shipId: 'shepherd', result: 'awaiting-choice', fuelCost: 5, reactorCapacity: 0, canAct: true, blocker: '' },
+      fuelSpent: 5, fuelCost: 5, canAct: false, blocker: 'Original result retained.' },
+    { shipId: 'shepherd', result: 'awaiting-choice', fuelCost: 5, canAct: true, blocker: '' },
   ];
   // A player's projected workspace always carries canSabotage false
   // (candidateWorkspaceAuthority.test.ts); the server sets it only for a GM.

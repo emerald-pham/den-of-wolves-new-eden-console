@@ -110,6 +110,17 @@ describe('action admission declarations', () => {
     expect(shared, 'non-action exports that run a task handler\'s state change').toEqual([]);
   });
 
+  // b2srvfix finding 4: the record states each in-play and closed-session rule
+  // the handler enforces, so a reviewer reading it sees the real behaviour.
+  it('names the facilitator drop-off cases and the closed-session presence rule the handlers enforce', () => {
+    const awayMission = JSON.stringify(ACTION_ADMISSION.commitAwayMissionLifecycleCommand);
+    expect(awayMission).toMatch(/froze no ship at resolution/);
+    expect(awayMission).toMatch(/no longer at the mission's system/);
+    const presence = JSON.stringify(ACTION_ADMISSION.refreshPresence);
+    expect(presence).toMatch(/closed session/i);
+    expect(presence).toMatch(/terminal-session/);
+  });
+
   it('cites no source line numbers, which drift as the files change', () => {
     const cited = Object.entries(ACTION_ADMISSION).filter(([, row]) => /\.ts:\d/.test(JSON.stringify(row)))
       .map(([name]) => name);

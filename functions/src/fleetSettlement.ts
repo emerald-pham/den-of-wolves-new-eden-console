@@ -182,8 +182,13 @@ export function fleetDebriefExplanation(input: FleetDebriefExplanationInput) {
     if (site.sabotagedAt) {
       for (const target of siteGroups) {
         target.path.push({ action: 'sabotage-ring', result: 'completed', audience: 'members' });
+        // One ruling per group: groups that each sabotaged their own site can
+        // merge, and the frozen debrief refuses a repeated call id.
         if (site.completed && Number.isSafeInteger(site.completed.cycle)) {
-          target.humanCalls.push({ id: 'ring-far-side-sabotage', cycle: site.completed.cycle, audience: 'members' });
+          const cycle = site.completed.cycle;
+          const prior = target.humanCalls.find(({ id }) => id === 'ring-far-side-sabotage');
+          if (!prior) target.humanCalls.push({ id: 'ring-far-side-sabotage', cycle, audience: 'members' });
+          else prior.cycle = Math.min(prior.cycle, cycle);
         }
       }
     }
