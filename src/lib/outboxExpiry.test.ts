@@ -97,9 +97,13 @@ it('still expires a queued action when the connection only returned after the ag
 });
 
 it('keeps the connection-returned moment when a resume sent before it fails afterwards', async () => {
+  // Its own session: the authority cursor of 'expiry-1' already holds a later reply.
+  const own = { ...session, id: 'expiry-3' };
+  const ownMember = { ...member, sessionId: 'expiry-3' };
+  useSessionStore.getState().setIdentity(own, ownMember);
   useSessionStore.getState().enqueueCommand({
     id: 'grievance-3', kind: 'submitCivilUnrestGrievance',
-    payload: { sessionId: 'expiry-1', requestId: 'req-grievance-3', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+    payload: { sessionId: 'expiry-3', requestId: 'req-grievance-3', crisisId: 'unrest-1', expectedCrisisRevision: 2,
       expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
     createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
   });
@@ -113,10 +117,11 @@ it('keeps the connection-returned moment when a resume sent before it fails afte
     dropHeldResume = () => reject(Object.assign(new Error('connection reset'), { code: 'functions/unavailable' }));
   });
   const heldReconnect = connectAutomatically();
+  await vi.waitFor(() => expect(server.calls.at(-1)?.name).toBe('resumeSession'));
 
   // The heartbeat reaches the server; then the held resume is dropped.
   vi.advanceTimersByTime(4_000);
-  server.handlers.refreshPresence = () => ({ sessionId: 'expiry-1' });
+  server.handlers.refreshPresence = () => ({ sessionId: 'expiry-3' });
   await refreshPresence(undefined, { resumeOutstanding: true });
   vi.advanceTimersByTime(1_000);
   dropHeldResume();
@@ -124,7 +129,7 @@ it('keeps the connection-returned moment when a resume sent before it fails afte
 
   // The next resume answers 16.5 s after the action was queued.
   vi.advanceTimersByTime(10_000);
-  server.handlers.resumeSession = () => ({ session: { ...session, updatedAt: new Date().toISOString() }, player: member });
+  server.handlers.resumeSession = () => ({ session: { ...own, updatedAt: new Date().toISOString() }, player: ownMember });
   await connectAutomatically();
 
   expect(grievanceCalls().map(({ data }) => data.requestId)).toEqual(['req-grievance-3']);
