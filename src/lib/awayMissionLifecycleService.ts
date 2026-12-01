@@ -85,7 +85,8 @@ type LifecycleCommandType =
   | 'addFacilitatorCards'
   | 'resolve'
   | 'exploreSystems'
-  | 'dropOff';
+  | 'dropOff'
+  | 'facilitatorDropOff';
 
 export interface AwayMissionLifecycleMission {
   readonly sourceCycle?: number;
@@ -199,6 +200,8 @@ export interface AwayMissionLifecycleClientActions {
   readonly resolve: () => Promise<void>;
   readonly exploreSystems: (opportunityId: string, targetCoordinates: readonly string[]) => Promise<void>;
   readonly dropOff: (shipId: string) => Promise<void>;
+  /** Facilitator only: finish a resolved mission whose leader has no drop-off ship left in play (#598). */
+  readonly facilitatorDropOff: (shipId: string) => Promise<void>;
 }
 
 export interface AwayMissionLifecycleActionDependencies {
@@ -234,7 +237,9 @@ const AMBIGUOUS_TRANSPORT_ERRORS = new Set([
   'functions/deadline-exceeded', 'functions/internal', 'functions/network-request-failed',
   'functions/unavailable', 'functions/unknown',
 ]);
-const GM_COMMANDS = new Set<LifecycleCommandType>(['openDiscards', 'addFacilitatorCards', 'resolve', 'exploreSystems']);
+const GM_COMMANDS = new Set<LifecycleCommandType>([
+  'openDiscards', 'addFacilitatorCards', 'resolve', 'exploreSystems', 'facilitatorDropOff',
+]);
 const LEADER_COMMANDS = new Set<LifecycleCommandType>(['distributeExtraCard', 'dropOff']);
 
 function isRecord(value: unknown): value is Data {
@@ -864,6 +869,7 @@ export function createAwayMissionLifecycleActions(
     resolve: () => submit('resolve'),
     exploreSystems: (opportunityId, targetCoordinates) => submit('exploreSystems', { opportunityId, targetCoordinates }),
     dropOff: (shipId) => submit('dropOff', { shipId }),
+    facilitatorDropOff: (shipId) => submit('facilitatorDropOff', { shipId }),
   };
 }
 

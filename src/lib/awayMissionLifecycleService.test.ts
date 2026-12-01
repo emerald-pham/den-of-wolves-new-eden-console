@@ -314,6 +314,20 @@ it('sends an exploration choice through current GM authority and parses only its
   expect(parseAwayMissionLifecyclePublicState({ ...state, explorationTargets: ['4454', '5143'] }, 'mission-1')).toBeNull();
 });
 
+it('sends a facilitator reward delivery through current GM authority (#598)', async () => {
+  const state = { ...publicState, phase: 'complete', status: 'complete', revision: 4,
+    custody: { status: 'dropped-off', holderUid: 'alice', shipId: 'icebreaker' } };
+  const invoke = vi.fn().mockResolvedValue({ status: 'committed', sessionId: 's1', missionId: 'mission-1',
+    requestId: 'deliver-request', revision: 4, publicState: state, privateState: null });
+  const actions = createAwayMissionLifecycleActions(() => ({ ...playerContext,
+    actorRole: 'gm', instanceId: 'gm-instance' }), { invoke, createRequestId: () => 'deliver-request' });
+  await actions.facilitatorDropOff('icebreaker');
+  expect(invoke).toHaveBeenCalledWith(expect.objectContaining({ type: 'facilitatorDropOff',
+    shipId: 'icebreaker', instanceId: 'gm-instance', expectedRevision: 3 }));
+  await expect(createAwayMissionLifecycleActions(() => playerContext, { invoke })
+    .facilitatorDropOff('icebreaker')).rejects.toThrow(/active facilitator instance/i);
+});
+
 it('retries the Wing Commander’s interrupted final choice exactly and accepts only the Wing’s resolved private result', async () => {
   const wingContext: AwayMissionLifecycleClientContext = {
     ...playerContext, actorUid: 'alice', authenticatedUid: 'alice',

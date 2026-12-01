@@ -20,6 +20,7 @@ import { turnPhaseState } from './turnZero';
 import { wolfAttackBlocksNormalMovement } from './wolfAttackDeclaration';
 import { resolveAirspaceClosureShuttleParking } from './airspaceClosureParking';
 import { parseCandidateCraftReservations } from './candidateAvailability';
+import { shipOutOfPlay } from './shipActionClosures';
 import {
   airspaceClosureEventId,
   airspaceClosureTaskDecision,
@@ -232,6 +233,8 @@ export async function parkAtOrdinaryAirspaceDeadline(
       closedAt,
       visitLog: session.get('shuttleVisitLog'),
       consumedShuttleIds,
+      // A ship whose fleet actions are closed takes no parked shuttle; a malformed closure fails closed.
+      closedHostShipIds: vessels.filter((shipId) => shipOutOfPlay(session.get('shipActionClosures'), shipId)),
     });
   } catch (cause) {
     throw new Error(
