@@ -4553,8 +4553,14 @@ function fleetShipSurvivorPopulation(session: DocumentSnapshot): number {
     !Array.isArray(rawSurvivors)
     ? rawSurvivors as Readonly<Record<string, unknown>>
     : {};
+  // Only the session's own locked vessels count: a base session never adds the
+  // same-name expansion Capybara's printed population (C5.2). A legacy session
+  // without a stored roster keeps its earlier printed-fleet total.
+  const storedVesselIds = session.get('activeVesselIds');
+  const lockedVesselIds = Array.isArray(storedVesselIds) ? storedVesselIds : undefined;
   return Object.entries(INITIAL_SHIP_SURVIVORS).reduce((population, [shipId, initial]) => {
     if (
+      (lockedVesselIds !== undefined && !lockedVesselIds.includes(shipId)) ||
       (shipId === 'capybara' && session.get('capybaraEnabled') === false) ||
       (shipId === 'dione' && session.get('dioneEnabled') === false)
     ) return population;
