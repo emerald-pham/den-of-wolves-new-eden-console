@@ -1499,6 +1499,32 @@ if (await enterReconnectRow({ script, kind: 'pc10-8-capybara' })) {
       await member.page.screenshot({ path: join(evidenceDirectory, `${name}.png`), fullPage: true });
     }
     const survivorsByShip = Object.fromEntries(FLEET.map((shipId) => [shipId, ending.shipSurvivors?.[shipId] ?? null]));
+    // H3.3: both facilitators close the debriefed session at once; it closes once.
+    {
+      const replies = await Promise.all([
+        call(gm, 'closeSession', { instanceId, requestId: randomUUID() }),
+        call(extra.actor, 'closeSession', { instanceId: extra.instanceId, requestId: randomUUID() }),
+      ]);
+      const closed = await now();
+      assert.equal(closed.phase, 'closed', 'The debriefed session closes.');
+      assert.deepEqual(closed.debriefSnapshot, snapshot, 'Closing never rewrites the frozen debrief.');
+      assert.ok(replies.some((reply) => reply.status === 200), 'One facilitator closed the session.');
+      races.push({ race: 'closeSession', phaseAfter: closed.phase, debriefUnchanged: true,
+        replies: replies.map((reply, index) => ({ actor: index === 0 ? 'gm' : 'additional-gm', http: reply.status,
+          status: reply.result?.status ?? reply.result?.phase ?? null, error: reply.error?.message ?? null })) });
+      // The closed-history read: the facilitator's audit carries the die faces; a crew member's never does.
+      const gmClosed = await accepted(gm, 'getCurrentMemberSession', {});
+      const crewClosed = await accepted(eo, 'getCurrentMemberSession', {});
+      debriefReads.closed = {
+        gm: { phase: gmClosed.session?.phase ?? null, faces: (JSON.stringify(gmClosed.session?.debriefSnapshot ?? {}).match(/"face"/g) ?? []).length },
+        executiveOfficer: { phase: crewClosed.session?.phase ?? null, hasDebrief: Boolean(crewClosed.session?.debriefSnapshot),
+          faces: (JSON.stringify(crewClosed.session?.debriefSnapshot ?? {}).match(/"face"/g) ?? []).length },
+      };
+      assert.ok(debriefReads.closed.gm.faces > 0, 'The original facilitator reads the server die faces in the closed audit.');
+      assert.equal(debriefReads.closed.executiveOfficer.faces, 0, 'A crew member never reads a die face.');
+      assert.equal(debriefReads.closed.executiveOfficer.hasDebrief, true);
+      record('the debriefed session closed once; closed-history reads', { race: races.at(-1), reads: debriefReads.closed });
+    }
 
     Object.assign(stage('V2 #117'), { status: 'met', lossCycle: lossEntry.committed?.cycle ?? null, successCycle,
       hiddenBonus: { beforeLoss: lossEntry.hiddenBeforeAttempt, atSuccess: (await gmNebulaView('final')) },
