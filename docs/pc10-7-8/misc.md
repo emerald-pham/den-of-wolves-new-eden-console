@@ -249,7 +249,27 @@ the orchestrator's independent review.
 
 ## Validation after merging the integration tip
 
-See the report for the final table (run on the merged tree).
+Merged integration tip `79e5b522f` (capy lane evidence; it touched only
+Functions, scripts and docs). macOS.
+
+| Command | Result |
+| --- | --- |
+| `npm run build` | Pass |
+| `npm run build --prefix functions` | Pass |
+| `npm run test:functions` (typecheck plus the whole project) | 305 files, 5,956 pass |
+| `npx vitest run --project unit` (before the merge; the merge changed no `src/` file) | 423 files, 4,423 pass |
+| `node --test scripts/console-large-text.browser.test.mjs` (final `src/`) | 31/31 |
+| `node scripts/test-command-receipt.emulator.mjs functions/src/memberSessionCallable.emulator.test.ts` | 1/1 |
+| `node --test scripts/pc10-3-browser-proof-helpers.test.mjs` | 2/2 |
+| `node scripts/test-pc10-3-station-loss.emulator.mjs` (row 5, `4f3443dc6`) | 3/3, one run |
+| `npm run lint` | 0 errors, the existing 23 warnings |
+| `npm run test:font-consistency` | 64/64 |
+| `npm run security:threat-model` | Pass (8 threats, 12 controls) |
+| `npm run test:copy-consistency` | Pass |
+| `node scripts/check-bundle-size.mjs` | Pass |
+| `npx vitest run --project unit src/repositoryGuidance.test.ts` | 44/44 |
+| `git diff --check` against the integration branch | Pass |
+| `npm run test:ticker:browser` | Not proven. Unit cases 47/47 both runs. Smoke: run 1 (load about 20) passed 2 cases, then a 5 s `waitForFunction` timed out on press/pending/normal/1440x900; run 2 (load 30-34) passed 3 cases, then timed out on press/pending/reduced/390x844, its screenshot showing the lazy ship console still "Opening ship console…". Different case each run, a load symptom; the third run was skipped at load 53. Needs a rerun on a quieter machine or CI. |
 
 ## Assumptions
 
