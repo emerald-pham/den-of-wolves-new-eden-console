@@ -277,3 +277,66 @@ describe('R2.1 per-ship Ring passage fuel', () => {
     expect(documents.get('sessions/s1/serverState/candidates')).toMatchObject({ revision: 4 });
   });
 });
+
+describe('R2.2 durable Ring passage outcome and its audiences', () => {
+  it('records one durable crossed result for the ship and its crew, visible to the group without private arithmetic', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    put('sessions/s1/players/xo', { role: 'player', connected: true, assignedRoleId: 'executive-officer',
+      seatId: 'executive-officer', fleetGroupId: 'fleet-1' });
+
+    const crossed = await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+
+    expect(documents.get('sessions/s1')!.candidateVesselOutcomes).toEqual({ aegis: { code: 'N', groupId: 'fleet-1',
+      shipId: 'aegis', sourceId: 'aegis-crossing', cycle: 6, outcome: 'crossed' } });
+    for (const uid of ['admiral', 'xo']) {
+      expect(documents.get(`sessions/s1/players/${uid}`)!.candidateDisposition).toEqual({ code: 'N', outcome: 'crossed', cycle: 6 });
+    }
+    expect(documents.get('sessions/s1/players/captain')!.candidateDisposition).toBeUndefined();
+    const member = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'captain'));
+    expect((ringPath(member)!.ships as Fields[]).find(ship => ship.shipId === 'aegis')).toEqual({ shipId: 'aegis',
+      result: 'crossed', summary: crossed.summary, fuelSpent: 5, fuelCost: 5, reactorCapacity: 0, canAct: false,
+      blocker: 'Original result retained.' });
+    expect(member).not.toHaveProperty('privateCalculations');
+    const gm = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1', instanceId: 'instance1' }, 'gm'));
+    expect(gm.privateCalculations).toEqual([expect.objectContaining({ requestId: 'aegis-crossing', code: 'N',
+      result: 'crossed', calculation: { source: 'home-v1.1-candidate-N', cycle: 6, fuelSpent: 5 } })]);
+  });
+
+  it('keeps the Ring result out of another fleet group\'s workspace', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    await handlers.execute(request(ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' })));
+    put('sessions/s1', { ...documents.get('sessions/s1')!, activeVesselIds: ['aegis', 'shepherd', 'gemini'] });
+    put('sessions/s1/fleetGroups/fleet-2', { id: 'fleet-2', vesselIds: ['gemini'], memberUids: ['pilot', 'gm'] });
+    put('sessions/s1/players/pilot', { role: 'player', connected: true, assignedRoleId: 'gemini-captain',
+      seatId: 'gemini-captain', fleetGroupId: 'fleet-2' });
+
+    const foreign = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-2' }, 'pilot'));
+
+    expect(foreign.paths).toEqual([]);
+    expect(JSON.stringify(foreign)).not.toMatch(/aegis|crossed/);
+    await expect(handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }, 'pilot')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
+  });
+
+  it('refuses the crossed crew a new candidate choice but recovers its original result after the ending', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const choice = ringAction('aegis-crossing', 3, { action: 'ring-passage', shipId: 'aegis' });
+    const first = await handlers.execute(request(choice));
+    seedRingRepairCrew();
+    put('sessions/s1/players/admiral', { ...documents.get('sessions/s1/players/admiral')!, candidateDisposition:
+      { code: 'N', outcome: 'crossed', cycle: 6 } });
+
+    const settled = structuredClone([...documents.entries()]);
+    await expect(handlers.execute(request(ringAction('crossed-crew-materials', 4,
+      { action: 'contribute-materials', shipId: 'aegis', amount: 1 })))).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect([...documents.entries()]).toEqual(settled);
+
+    put('sessions/s1', { ...documents.get('sessions/s1')!, phase: 'debrief' });
+    const closed = structuredClone([...documents.entries()]);
+    await expect(handlers.execute(request(choice))).resolves.toEqual({ ...first, status: 'replayed' });
+    const afterEnding = await handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' }));
+    expect(ringPath(afterEnding)).toMatchObject({ blockers: expect.arrayContaining(['Gameplay is complete. Original results remain available.']) });
+    expect((ringPath(afterEnding)!.ships as Fields[]).find(ship => ship.shipId === 'aegis')).toMatchObject({ result: 'crossed', canAct: false });
+    expect([...documents.entries()]).toEqual(closed);
+  });
+});
