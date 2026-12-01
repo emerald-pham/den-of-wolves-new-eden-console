@@ -1,7 +1,10 @@
-// Lists open pull requests labelled `automerge` that the automerge workflow
-// will not merge without help: their latest `verify` was cancelled or failed,
-// or their head is behind `main`. A cancelled run never re-fires the workflow,
-// so #504 once sat labelled for four days with nothing reporting it.
+// Lists open pull requests into `main` that will not land without help.
+// Labelled `automerge`: the automerge workflow waits when their latest
+// `verify` was cancelled or failed, or their head is behind `main`. A cancelled
+// run never re-fires the workflow, so #504 once sat labelled for four days with
+// nothing reporting it. With GitHub's native auto-merge on: only a latest
+// `verify` that finished without success stalls them, because the `main`
+// ruleset does not require an up-to-date branch.
 //
 // It reads GitHub through one read-only GraphQL query (one point of the
 // GraphQL budget, none of the REST quota the tracker spends) and never writes.
@@ -18,14 +21,18 @@ export const STALLED_AUTOMERGE_HEADING = '## Stalled automerge pull requests';
 const VERIFY = 'verify';
 const GITHUB_TIMEOUT_MS = 20_000;
 
-// `headRef.compare(headRef: "main")` compares main against the pull request
-// head, so its `aheadBy` is the number of main commits the head lacks.
+// Every open pull request into main, with its labels and native auto-merge
+// state, so one query covers both ways of landing. `headRef.compare(headRef:
+// "main")` compares main against the pull request head, so its `aheadBy` is
+// the number of main commits the head lacks.
 export const STALLED_AUTOMERGE_QUERY = `query StalledAutomerge($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, labels: ["${AUTOMERGE_LABEL}"], first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
+    pullRequests(states: OPEN, baseRefName: "${MERGE_BASE}", first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
       totalCount
       nodes {
         number title url isDraft baseRefName headRefOid
+        labels(first: 20) { nodes { name } }
+        autoMergeRequest { enabledAt }
         headRef { compare(headRef: "${MERGE_BASE}") { aheadBy } }
         commits(last: 1) { nodes { commit { oid
           checkSuites(first: 20) { nodes {
@@ -67,10 +74,15 @@ function verifyStall(run) {
   return { problem: `verify concluded ${run.conclusion}`, action };
 }
 
+const hasAutomergeLabel = (pullRequest) =>
+  (pullRequest?.labels?.nodes ?? []).some((label) => label?.name === AUTOMERGE_LABEL);
+
 /**
  * The stalled pull requests in the status query's GraphQL `data`. A pull
  * request whose latest verify is queued or running is never stalled; one into
- * another branch, or a draft, is not the automerge workflow's to merge.
+ * another branch, a draft, or one with neither the `automerge` label nor
+ * native auto-merge is not waiting to merge. Only a labelled pull request is
+ * stalled by a head behind main.
  * @returns {{ number: number, title: string, url: string, problems: string[], actions: string[] }[]}
  */
 export function findStalledAutomergePullRequests(data, repository) {
@@ -79,6 +91,8 @@ export function findStalledAutomergePullRequests(data, repository) {
   const stalled = [];
   for (const pullRequest of nodes) {
     if (!pullRequest || pullRequest.isDraft || pullRequest.baseRefName !== MERGE_BASE) continue;
+    const labelled = hasAutomergeLabel(pullRequest);
+    if (!labelled && !pullRequest.autoMergeRequest) continue;
     const run = latestRun(verifyRuns(pullRequest), VERIFY, pullRequest.headRefOid);
     if (run && run.status !== 'completed') continue;
     const problems = [];
@@ -88,7 +102,7 @@ export function findStalledAutomergePullRequests(data, repository) {
       problems.push(stall.problem);
       actions.push(stall.action);
     }
-    const behind = Number(pullRequest.headRef?.compare?.aheadBy ?? 0);
+    const behind = labelled ? Number(pullRequest.headRef?.compare?.aheadBy ?? 0) : 0;
     if (behind > 0) {
       problems.push(`head is ${behind} ${behind === 1 ? 'commit' : 'commits'} behind ${MERGE_BASE}`);
       actions.push(`update it from ${MERGE_BASE}: gh api -X PUT repos/${repository ?? '<owner>/<repo>'}/pulls/${pullRequest.number}/update-branch`);
