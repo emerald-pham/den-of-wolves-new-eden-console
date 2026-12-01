@@ -107,21 +107,24 @@ crew and survivors are not removed.
   the panel did not explain.
 - `b48bd00a2`: first fix, a Station-only `shipCannibalisations` field read by
   `requireUsableShip`.
-- `7cd5f0242` (tests) then `42769c2a8` (fix), after merging the Ring and
-  debrief lanes: there is already a per-vessel disposition record,
-  `candidateVesselOutcomes`, which the Ring path writes with outcome
-  `cannibalised`. Per the orchestrator's direction to reuse one general
-  mechanism, the contribution now records
-  `candidateVesselOutcomes.<ship> = { code: 'P', groupId, shipId, sourceId, cycle,
-  outcome: 'cannibalised' }` in its transaction and the second field is gone.
-  `requireUsableShip`, the per-vessel guard every ship action and movement
-  already passes (35 call sites, and through `requireNavigableShip` for
-  movement), refuses a ship whose disposition is `cannibalised` (or whose
-  entry is malformed): for P, "This ship's Reactor powers the Ancient Space
-  Station. A cannibalised ship can no longer move, jump or use its consoles."
-  Other dispositions (crossed, reached, left behind) are left to #580.
-- The crew's Station panel adds: "The ship was cannibalised for its Reactor
-  and can no longer move, jump or use its consoles."
+- `7cd5f0242` (tests) then `42769c2a8` (fix): an interim move onto the Ring
+  path's `candidateVesselOutcomes` disposition record.
+- `e7238f1bd` (tests, RED, 5 failures) then `d938adb9e` (fix), after
+  #580 (lane `nebula2`) merged the shared per-ship closure: per the
+  orchestrator's direction there is now one mechanism. The contribution
+  writes `shipActionClosures.<ship> = { reason: 'reactor-given-to-station',
+  cycle }` in its transaction (the activating one beside the terminal
+  debrief). It is one row in each of the three places:
+  `SHIP_ACTION_CLOSURE_REASONS` (server refusal, enforced by
+  `requireUsableShip`, which every ship action and movement passes, and by
+  same-table trade), the client parser `src/lib/shipActionClosures.ts`, and the
+  lazily loaded crew status line `src/lib/shipActionClosureStatus.ts`:
+  "Shepherd gave its Reactor to the Ancient Space Station in Cycle 1 // Its
+  fleet actions are closed." The server refusal reads "This ship's Reactor
+  powers the Ancient Space Station. A cannibalised ship can no longer move,
+  jump or use its consoles." Both interim fields are gone.
+- The crew's Station panel also says: "The ship was cannibalised for its
+  Reactor and can no longer move, jump or use its consoles."
 
 Players never read the session root (rules allow only the GM), so the record
 is not exposed beyond the facilitator.
