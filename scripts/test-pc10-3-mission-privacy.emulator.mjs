@@ -59,7 +59,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
     return { code: error?.code, text: `${error?.message ?? ''} ${JSON.stringify(error?.details ?? null)}` };
   };
 
-  async function seedMission(siteCode, label) {
+  const seedMission = async (siteCode, label) => {
     const id = `pc10-3-${label}-${process.pid}`;
     const session = db.doc(`sessions/${id}`);
     const activeRoleIds = [...recommendedRoleIds(8)];
@@ -133,7 +133,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       return { finalChoice, committed };
     };
     return { id, session, missionRef, handId, handPath, pointerPath, send, assignAndResolve };
-  }
+  };
 
   test('Q3.1: only the participant (and the current GM) read a dealt hand, before and after a reload', async () => {
     const mission = await seedMission('K', 'hands');

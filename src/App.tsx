@@ -38,6 +38,7 @@ import EndgameDialog from '@/components/EndgameDialog';
 import EscapeState from '@/routes/EscapeState';
 import ReplacementRoleWorkspace from '@/routes/ReplacementRoleWorkspace';
 import { isSessionRoute, restoreSessionRoute } from '@/lib/sessionRoute';
+import { deliberateStationChoicePending, resetDeliberateStationChoice } from '@/lib/stationReselect';
 import { shouldLoadAwayMissionDiscardPanel } from '@/lib/awayMissionVisibility';
 import { createSessionListener, playerAuthorityKey, type PendingStationRelease } from '@/lib/sessionListener';
 
@@ -166,7 +167,13 @@ function AppRoutes() {
   }, [location.pathname, session, setLastRoute]);
 
   useEffect(() => {
-    if (communicationError?.kind !== 'station-selection-required' || location.pathname === '/console') return;
+    if (communicationError?.kind !== 'station-selection-required') return;
+    if (location.pathname === '/console') {
+      resetDeliberateStationChoice();
+      return;
+    }
+    // A station chosen on the chooser is a deliberate reselect (#461 story 8).
+    if (deliberateStationChoicePending()) return;
     navigate('/console', { replace: true });
   }, [communicationError?.kind, location.pathname, navigate]);
 
@@ -419,18 +426,33 @@ function AppRuntime() {
     // hammered; listener flicker alone does not schedule another resume.
     let resumeOutstanding = false;
     let lastReconnectAt = 0;
+    // Closed history is read-only (client review finding 2): no presence
+    // renewal, no GM reconcile, and no resume once the server returned it.
+    const closedHistory = (state: ReturnType<typeof useSessionStore.getState>) =>
+      state.session?.phase === 'closed';
     // A remembered session whose live view has not come back (an outstanding
     // resume, or a listener stuck on cached data after an accepted one) is
     // still recovering: presence renewal continues so the seat is kept (#461).
     const recovering = (state: ReturnType<typeof useSessionStore.getState>) =>
       resumeOutstanding || (state.session !== null && !selectHasLiveServerSnapshot(state));
-    const renewPresence = () => refreshPresence(undefined, {
-      resumeOutstanding: recovering(useSessionStore.getState()),
-    }).catch(markAuthorityOffline);
+    // A heartbeat sent before the latest accepted resume says nothing about
+    // the session that resume restored (client review finding 6).
+    let lastResumeAcceptedAt = 0;
+    const renewPresence = () => {
+      const sentAt = Date.now();
+      return refreshPresence(undefined, {
+        resumeOutstanding: recovering(useSessionStore.getState()),
+      }).catch(() => {
+        if (sentAt >= lastResumeAcceptedAt) markAuthorityOffline();
+      });
+    };
     const reconnect = async () => {
       lastReconnectAt = Date.now();
       let resumeAccepted = false;
-      await connectAutomatically({ onResumeAccepted: () => { resumeAccepted = true; } });
+      await connectAutomatically({ onResumeAccepted: () => {
+        resumeAccepted = true;
+        lastResumeAcceptedAt = Date.now();
+      } });
       const state = useSessionStore.getState();
       // An accepted resume ends the retry even if a listener reports a cached
       // snapshot for a moment as its reply lands.
@@ -444,6 +466,10 @@ function AppRuntime() {
     // Some session-service failures mark the connection offline without going
     // through the browser's offline event. A server snapshot is no longer a
     // current authority proof once the Firebase connection is down.
+    // No facilitator claim survives closure, however the close arrives.
+    const stopClosedGmClaim = useSessionStore.subscribe((state) => {
+      if (closedHistory(state) && state.gmInstance?.sessionId === state.session?.id) state.setGmInstance(null);
+    });
     const stopOfflineAuthorityWatch = useSessionStore.subscribe((state) => {
       if (state.connection === 'offline' && state.sessionSnapshotFreshness === 'server') {
         state.setSessionSnapshotFreshness('cache');
@@ -457,6 +483,7 @@ function AppRuntime() {
     // server expires this device after 45 s and releases its seat.
     const heartbeat = window.setInterval(() => {
       const state = useSessionStore.getState();
+      if (closedHistory(state)) return;
       if ((state.connection === 'live' || recovering(state)) && state.session && state.me) {
         run(renewPresence);
       }
@@ -466,13 +493,15 @@ function AppRuntime() {
       // Every automatic retry for a remembered session uses one pace (#461);
       // coming back online or to the tab still reconnects at once.
       if (state.session) {
+        // Closed history the server already returned needs no further resume.
+        if (closedHistory(state) && state.sessionSnapshotFreshness === 'server') return;
         if ((resumeOutstanding || state.connection !== 'live') &&
             Date.now() - lastReconnectAt >= OUTSTANDING_RESUME_RETRY_MS) run(reconnect);
       } else if (state.connection !== 'live') run(reconnect);
     }, CONNECT_RETRY_INTERVAL_MS);
     const reconcileGm = window.setInterval(() => {
       const state = useSessionStore.getState();
-      if (state.connection === 'live' && state.gmInstance) {
+      if (state.connection === 'live' && state.gmInstance && !closedHistory(state)) {
         run(reconcileGmAuthority);
       }
     }, GM_RECONCILE_INTERVAL_MS);
@@ -495,6 +524,7 @@ function AppRuntime() {
       window.clearInterval(heartbeat);
       stopVersionMonitor();
       stopOfflineAuthorityWatch();
+      stopClosedGmClaim();
       window.removeEventListener('offline', markOffline);
       window.removeEventListener('online', reconnectNow);
       document.removeEventListener('visibilitychange', reconnectWhenVisible);

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { cancelStationEntry } from '@/lib/stationEntryGeneration';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import ShuttleConsoleTemplate from '@/components/ShuttleConsoleTemplate';
 import { activeFleetShipIds, DEFAULT_ACTIVE_ROLE_IDS, findConsoleRole } from '@/data/roles';
@@ -75,8 +76,14 @@ export default function ShuttleConsole({ shuttleId: providedShuttleId }: { shutt
     (isGm || !me.activeConsoleRoleId || me.activeConsoleRoleId === shuttle.captainRoleId),
   );
 
+  // Leaving this console ends the station entry it started (client review finding 3).
+  const enteredRoleRef = useRef<string | null>(null);
+  useEffect(() => () => {
+    if (enteredRoleRef.current) cancelStationEntry(enteredRoleRef.current);
+  }, []);
   useEffect(() => {
     if (!shuttle || !canClaimCaptainRole) return;
+    enteredRoleRef.current = shuttle.captainRoleId;
     void selectConsoleRole(shuttle.captainRoleId).catch(() => undefined);
   }, [canClaimCaptainRole, shuttle]);
 

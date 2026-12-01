@@ -129,3 +129,53 @@ it('claims again against the current revision when a newer snapshot lands while 
   expect(new Set(seatClaims().map(({ data }) => data.requestId)).size).toBe(2);
   expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe(ROLE);
 });
+
+// Client review finding 3: an entry belongs to the console route that asked
+// for it and to the identity it started under.
+it('sends nothing when live state returns after the console route that asked for the station was left', async () => {
+  const { cancelStationEntry } = await import('./sessionService');
+  flicker('cache');
+  const entry = enterStation(ROLE);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  cancelStationEntry();
+  flicker('server');
+  await entry;
+
+  expect(server.calls).toEqual([]);
+  expect(useSessionStore.getState().me?.activeConsoleRoleId).toBeNull();
+});
+
+it('stops retrying when the identity changes after a stale claim', async () => {
+  const other = { ...session, id: 'entry-other', setupRevision: 9 };
+  server.handlers.claimSeat = (data) => {
+    // The member leaves for another session while the claim is answered stale.
+    useSessionStore.getState().setIdentity(other, { ...seatless, sessionId: 'entry-other' });
+    useSessionStore.getState().setSeats([{ ...openSeat, sessionId: 'entry-other' }]);
+    useSessionStore.getState().setConnection('live');
+    useSessionStore.getState().setSessionSnapshotFreshness('server');
+    return { status: 'stale', requestId: data.requestId, entity: 'seat', seatId: ROLE, expectedRevision: 4, currentRevision: 5 };
+  };
+
+  await enterStation(ROLE);
+
+  expect(seatClaims().map(({ data }) => data.sessionId)).toEqual(['entry-1']);
+  expect(useSessionStore.getState().me?.activeConsoleRoleId).toBeNull();
+});
+
+// Client review finding 5: after its own freshness refusal the entry puts
+// back only what that refusal replaced, never a notice someone else raised
+// while the claim was in flight.
+it('keeps a notice raised elsewhere while the claim was in flight when the entry retries after a freshness refusal', async () => {
+  const expired = { code: 'Wolf Intercepted Request Timeout', message: 'Your queued census note expired before the connection returned and was not sent.' };
+  server.handlers.claimSeat = (data) => {
+    useSessionStore.getState().setCommunicationError(expired);
+    flicker('cache');
+    setTimeout(() => flicker('server'), 20);
+    return { status: 'committed', requestId: data.requestId, setupRevision: 5, seatId: ROLE, holderUid: 'u1' };
+  };
+
+  await enterStation(ROLE);
+
+  expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe(ROLE);
+  expect(useSessionStore.getState().communicationError).toMatchObject(expired);
+});

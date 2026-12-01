@@ -1,5 +1,6 @@
 import JointEngineeringWorkspace from '@/components/JointEngineeringWorkspace';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
+import { cancelStationEntry } from '@/lib/stationEntryGeneration';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { DEFAULT_ACTIVE_ROLE_IDS, findConsoleRole } from '@/data/roles';
 import { isJointEngineeringRoleAvailable } from '@/data/rolePresets';
@@ -23,12 +24,18 @@ export default function JointEngineeringConsole() {
     roleEnabled && !gameplayFrozen && (isGm || !me.activeConsoleRoleId || me.activeConsoleRoleId === role.id),
   );
 
+  // Leaving this console ends the station entry it started (client review finding 3).
+  const enteredRoleRef = useRef<string | null>(null);
+  useEffect(() => () => {
+    if (enteredRoleRef.current) cancelStationEntry(enteredRoleRef.current);
+  }, []);
   useEffect(() => {
     if (!role || !canClaimRole) return;
     if (
       session?.setupRevision !== undefined &&
       !seats.some((seat) => (seat.roleId ?? seat.id) === role.id)
     ) return;
+    enteredRoleRef.current = role.id;
     void selectConsoleRole(role.id).catch(() => undefined);
   }, [canClaimRole, role, seats, session?.setupRevision]);
 

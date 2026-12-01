@@ -245,6 +245,10 @@ function dependencies(store: FakeStore, options: { readonly d6?: number; readonl
       },
     },
     serverTimestamp: () => 'server-time',
+    listAwayMissionIds: async (_tx: unknown, sessionId: string) => {
+      const prefix = `sessions/${sessionId}/serverState/awayMissions/instances/`;
+      return [...store.records.keys()].filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length));
+    },
     requireActiveGm: async (tx: unknown, sessionId: string, actorUid: string, instanceId: string) => {
       const transaction = tx as Transaction;
       const player = await transaction.get(db.doc(`sessions/${sessionId}/players/${actorUid}`));
@@ -950,4 +954,58 @@ it.each(['resolved', 'complete'] as const)('redacts a pre-redaction K pointer of
   const delivered = await commit(dropOff);
   expect(delivered.status).toBe(stage === 'complete' ? 'replayed' : 'committed');
   expect(JSON.stringify(delivered)).not.toMatch(/"difficulty":30|"criticalThreshold":40/);
+});
+
+// #461: old pre-0.5.77 K pointers are cleaned for the whole session in one
+// facilitator pass, without the facilitator opening each mission's roll.
+it.each(['resolved', 'complete'] as const)('redacts every pre-redaction K pointer of a %s mission in one session-wide facilitator pass', async (stage) => {
+  const { store, commit } = await resolveSecretK(6);
+  if (stage === 'complete') {
+    await commit(commandRequest('alice', {
+      type: 'dropOff', requestId: 'session-pass-drop-off', expectedRevision: currentRevision(store), shipId: 'aegis',
+    }));
+  }
+  const pointerPaths = [paths().alicePointer, paths().bobPointer];
+  const redactedPointers = pointerPaths.map((path) => structuredClone(store.records.get(path)));
+  seedPreRedactionKPointers(store);
+  const callables = dependencies(store);
+  const pass = (uid: string, instanceId = 'gm-instance') => callables.redactLegacyAwayMissionPointers({
+    auth: { uid }, data: { sessionId: SESSION_ID, instanceId },
+  });
+
+  // Only the current GM with a live facilitator instance may run it; a refusal writes nothing.
+  const before = store.committedWrites.length;
+  for (const uid of ['alice', 'bob', 'eve', 'stranger']) {
+    await expect(pass(uid)).rejects.toMatchObject({ code: 'permission-denied' });
+  }
+  expect(store.committedWrites).toHaveLength(before);
+
+  await expect(pass('gm')).resolves.toEqual({ sessionId: SESSION_ID, redactedPointers: 2 });
+  expect(store.committedWrites.slice(before).map(({ kind, path }) => ({ kind, path })))
+    .toEqual(pointerPaths.map((path) => ({ kind: 'update', path })));
+  expect(pointerPaths.map((path) => store.records.get(path))).toEqual(redactedPointers);
+
+  // A repeat has nothing left to rewrite.
+  const cleaned = store.committedWrites.length;
+  await expect(pass('gm')).resolves.toEqual({ sessionId: SESSION_ID, redactedPointers: 0 });
+  expect(store.committedWrites).toHaveLength(cleaned);
+});
+
+it('leaves an active K mission and a mission without a secret roll untouched in the session-wide pass', async () => {
+  const kStore = seededStore();
+  const kCallables = dependencies(kStore);
+  await kCallables.commitAwayMissionLifecycleCommand(commandRequest('bob', {
+    type: 'requestExtraCards', requestId: 'start-lifecycle', expectedRevision: 0, count: 1,
+  }));
+  const dStore = seededStore({ siteCode: 'D' });
+  const dCallables = dependencies(dStore);
+  await dCallables.commitAwayMissionLifecycleCommand(commandRequest('bob', {
+    type: 'requestExtraCards', requestId: 'start-lifecycle', expectedRevision: 0, count: 1,
+  }));
+  for (const [store, callables] of [[kStore, kCallables], [dStore, dCallables]] as const) {
+    const writes = store.committedWrites.length;
+    await expect(callables.redactLegacyAwayMissionPointers({ auth: { uid: 'gm' }, data: { sessionId: SESSION_ID, instanceId: 'gm-instance' } }))
+      .resolves.toEqual({ sessionId: SESSION_ID, redactedPointers: 0 });
+    expect(store.committedWrites).toHaveLength(writes);
+  }
 });

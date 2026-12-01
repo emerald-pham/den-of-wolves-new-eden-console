@@ -90,6 +90,7 @@ export function dispatchSessionEvent(event: SessionReplyEvent): void {
  * `patch` spread over it, so the session the reply names and the session it
  * was built from are always the same one.
  */
-export function dispatchSessionPatch(basis: GameSession, patch: Partial<GameSession>): void {
+export function dispatchSessionPatch(basis: GameSession | null, patch: Partial<GameSession>): void {
+  if (!basis) return;
   dispatchSessionEvent({ type: 'command-result', basis, session: { ...basis, ...patch } });
 }

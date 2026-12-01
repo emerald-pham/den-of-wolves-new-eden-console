@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '@/store/useSessionStore';
 import { returningScientist, scientistSession } from '@/test/stationLossReconnect';
+import { readSessionDraft } from './sessionDraftStorage';
 
 const server = vi.hoisted(() => ({
   calls: [] as { name: string; data: Record<string, unknown> }[],
@@ -133,4 +134,91 @@ it('keeps the connection-returned moment when a resume sent before it fails afte
   await connectAutomatically();
 
   expect(grievanceCalls().map(({ data }) => data.requestId)).toEqual(['req-grievance-3']);
+});
+
+it('counts a live server snapshot as the connection returning when the heartbeat answers later', async () => {
+  // Station-loss proof, Wing Commander case: the action was queued 11 s before
+  // the backend returned, the session listener got a server snapshot at once,
+  // and the next 10 s heartbeat answered 21 s after the action was queued.
+  const own = { ...session, id: 'expiry-4' };
+  const ownMember = { ...member, sessionId: 'expiry-4' };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  useSessionStore.getState().enqueueCommand({
+    id: 'grievance-4', kind: 'submitCivilUnrestGrievance',
+    payload: { sessionId: 'expiry-4', requestId: 'req-grievance-4', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+      expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  });
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  // The backend returns 11 s after the action was queued: the live listener
+  // delivers a server snapshot before any callable has answered.
+  vi.advanceTimersByTime(10_500);
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+
+  // The heartbeat answers 10 s later, then the delayed resume.
+  vi.advanceTimersByTime(10_000);
+  server.handlers.refreshPresence = () => ({ sessionId: 'expiry-4' });
+  await refreshPresence(undefined, { resumeOutstanding: true });
+  vi.advanceTimersByTime(300);
+  server.handlers.resumeSession = () => ({ session: { ...own, updatedAt: new Date().toISOString() }, player: ownMember });
+  await connectAutomatically();
+
+  expect(grievanceCalls().map(({ data }) => data.requestId)).toEqual(['req-grievance-4']);
+  expect(useSessionStore.getState().pendingCommands).toEqual([]);
+});
+
+it('returns an expired queued grievance to its form draft and says so (#461 story 16)', async () => {
+  const own = { ...session, id: 'expiry-5' };
+  const ownMember = { ...member, sessionId: 'expiry-5' };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  useSessionStore.getState().enqueueCommand({
+    id: 'grievance-5', kind: 'submitCivilUnrestGrievance',
+    payload: { sessionId: 'expiry-5', requestId: 'req-grievance-5', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+      expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'public', text: 'water first' },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  });
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  vi.advanceTimersByTime(20_000);
+  server.handlers.resumeSession = () => ({ session: { ...own, updatedAt: new Date().toISOString() }, player: ownMember });
+  await connectAutomatically();
+
+  expect(grievanceCalls().filter(({ data }) => data.requestId === 'req-grievance-5')).toEqual([]);
+  expect(readSessionDraft({ kind: 'civil-unrest-grievance-draft', sessionId: 'expiry-5', uid: ownMember.uid,
+    scope: 'unrest-1:shepherd' }, (value) => value)).toEqual({ text: 'water first', visibility: 'public' });
+  expect(useSessionStore.getState().communicationError?.message)
+    .toBe('Your queued Civil Unrest grievance expired before the connection returned and was not sent. Its text is back in the grievance form; review the live state and send it again if it is still needed.');
+});
+
+// Client review finding 4: the connection-returned reference only stretches
+// the age limit while the action could still be waiting on that return. Once
+// the connection has been back longer than the window itself, the action's
+// age counts to now again.
+it('expires a queued action held long after the connection returned', async () => {
+  const own = { ...session, id: 'expiry-6' };
+  const ownMember = { ...member, sessionId: 'expiry-6' };
+  useSessionStore.getState().setIdentity(own, ownMember);
+  useSessionStore.getState().enqueueCommand({
+    id: 'grievance-6', kind: 'submitCivilUnrestGrievance',
+    payload: { sessionId: 'expiry-6', requestId: 'req-grievance-6', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+      expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
+    createdAt: new Date().toISOString(), queuedWithServerAuthority: true,
+  });
+  vi.advanceTimersByTime(500);
+  await refreshPresence(undefined, { resumeOutstanding: true }).catch(() => undefined);
+
+  // The heartbeat gets through 1 s after queuing; the action then waits 30 s more.
+  vi.advanceTimersByTime(500);
+  server.handlers.refreshPresence = () => ({ sessionId: 'expiry-6' });
+  await refreshPresence(undefined, { resumeOutstanding: true });
+  vi.advanceTimersByTime(30_000);
+  server.handlers.resumeSession = () => ({ session: { ...own, updatedAt: new Date().toISOString() }, player: ownMember });
+  await connectAutomatically();
+
+  expect(grievanceCalls().filter(({ data }) => data.requestId === 'req-grievance-6')).toEqual([]);
+  expect(useSessionStore.getState().pendingCommands).toEqual([]);
 });

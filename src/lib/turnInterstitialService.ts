@@ -49,6 +49,6 @@ export async function clearTurnAdvanceInterstitial(
       active.turnPhase?.teamPhaseEndsAt !== before.teamPhaseEndsAt || active.turnPhase?.openAirspaceEndsAt !== before.openAirspaceEndsAt ||
       !phase || phase.turn !== request.expectedCycle) return outcome;
   const entity = turnStateForPhaseContext(reply.turnState, phase, active.currentTurn, turnLimitForSession(active));
-  dispatchSessionEvent({ type: 'feature-reply', basis: active, session: replaceTurnStateOnPhase(active, phase, entity) });
+  dispatchSessionEvent({ type: 'feature-reply', basis: session, session: replaceTurnStateOnPhase(active, phase, entity) });
   return outcome;
 }

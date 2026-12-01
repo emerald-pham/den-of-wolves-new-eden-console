@@ -1722,6 +1722,14 @@ export const ACTION_ADMISSION = {
       'with a live facilitator instance only; no player path. Its only write replaces an old member ' +
       'pointer that still holds the thresholds with the redacted projection; a repeat writes nothing.',
   },
+  redactLegacyAwayMissionPointers: {
+    actor: [['active-player', 'verified-facilitator']],
+    wolfAttack: 'allowed',
+    revision: 'not-applicable',
+    revisionFields: [],
+    callSite: 'Session-wide facilitator pass that rewrites pre-0.5.77 card K member pointers to the redacted ' +
+      'projection; a current GM of the session with a live facilitator instance only; reveals nothing.',
+  },
   readBoaMissionReclamationWorkspace: {
     actor: [['active-player', 'player-role', 'not-escaping', 'console-holder']],
     wolfAttack: 'allowed',

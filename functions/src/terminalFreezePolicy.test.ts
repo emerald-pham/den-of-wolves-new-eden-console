@@ -64,6 +64,8 @@ const terminalFreezeExemptions = new Set([
   // replaces an old member pointer with the redacted projection, which must
   // stay possible after the game ends.
   'readAwayMissionSecretRoll',
+  // The session-wide form of that pointer redaction (#461).
+  'redactLegacyAwayMissionPointers',
   // Current-GM acknowledgement only records handling of a prior committed
   // sabotage clue and emits its decorative notice; it must remain drainable
   // from the terminal/debrief view without reopening gameplay mutations.
