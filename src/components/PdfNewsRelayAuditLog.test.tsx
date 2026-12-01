@@ -2,6 +2,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import PdfNewsRelayAuditLog from './PdfNewsRelayAuditLog';
 import type { PdfNewsRelayAudit } from '@/lib/firestore';
+import { useSessionStore } from '@/store/useSessionStore';
 
 it('shows the facilitator each P.D.F. relay with its time, Colonel role, group, text and Press hand-off', () => {
   let push: (audits: readonly PdfNewsRelayAudit[] | null) => void = () => undefined;
@@ -23,4 +24,29 @@ it('shows the facilitator each P.D.F. relay with its time, Colonel role, group, 
   view.unmount();
   expect(stop).toHaveBeenCalledOnce();
   expect(subscribe).toHaveBeenCalledWith('s1', expect.any(Function));
+});
+
+it('reopens after an expired facilitator’s listener is denied and shows the relay record after the next accepted resume', () => {
+  useSessionStore.getState().reset();
+  useSessionStore.setState({ me: { uid: 'gm', sessionId: 's1', role: 'gm', connectionGeneration: 2 } as never });
+  // A fake listener: a denied read reports the record unavailable and ends; it delivers nothing more.
+  const listeners: Array<{ push: (audits: readonly PdfNewsRelayAudit[] | null) => void; ended: boolean }> = [];
+  const subscribe = (_sessionId: string, push: (audits: readonly PdfNewsRelayAudit[] | null) => void) => {
+    const listener = { push, ended: false };
+    listeners.push(listener);
+    return () => { listener.ended = true; };
+  };
+  const deliver = (audits: readonly PdfNewsRelayAudit[] | null) => listeners.filter((listener) => !listener.ended)
+    .forEach((listener) => { listener.push(audits); if (audits === null) listener.ended = true; });
+  render(<PdfNewsRelayAuditLog sessionId="s1" subscribe={subscribe} />);
+  act(() => deliver([]));
+
+  act(() => deliver(null));
+  act(() => useSessionStore.setState((state) => ({ me: { ...state.me!, connectionGeneration: 3 } as never })));
+  act(() => deliver([{ requestId: 'relay-2', actorRoleId: 'refinery-124-pdf-colonel', groupId: 'fleet-2', cycle: 5,
+    text: 'Relay sent while the facilitator was away.', handedToPress: false, createdAt: '2026-11-05T21:00:00.000Z' }]));
+
+  const log = screen.getByRole('region', { name: 'P.D.F. news relay record' });
+  expect(within(log).getByRole('listitem')).toHaveTextContent('Relay sent while the facilitator was away.');
+  expect(within(log).queryByRole('status')).not.toBeInTheDocument();
 });
