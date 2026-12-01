@@ -9,16 +9,16 @@ vi.mock('./firebase', () => ({ functions: () => ({}) }));
 const gmInstance = { id: 'original-gm-instance', uid: 'actor', sessionId: 's1', name: 'GM',
   deviceLabel: 'test', claimedAt: '2026-10-05T10:00:00.000Z' };
 const publicPath = {
-  code: 'O', coordinate: '0408', title: 'Deep Nebula', blockers: [], nextActor: 'Each ship chooses its long jump.',
+  code: 'N', coordinate: '6798', title: 'Ancient Jump Ring', blockers: [], nextActor: 'Each ship chooses its passage.',
   materials: 0, materialsRequired: 10, researchCount: 0, researchRequired: 5,
   shuttleCommitted: false, repaired: false, liberated: false, chargeCapacity: 0, requiredCapacity: 18,
   reactorShipIds: [], activated: false, sabotaged: false, completed: false, canSabotage: false,
   researchChoices: [], engineeringShuttles: [],
-  ships: [{ shipId: 'aegis', result: 'awaiting-choice', fuelCost: 6, reactorCapacity: 0, canAct: true, blocker: '' }],
+  ships: [{ shipId: 'aegis', result: 'awaiting-choice', fuelCost: 5, reactorCapacity: 0, canAct: true, blocker: '' }],
 };
 const workspace = { type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6,
   revision: 1, edition: 'home', editionLocked: true, paths: [publicPath] };
-const privateReply = { ...workspace, privateCalculations: [{ requestId: 'audit-1', code: 'O', result: 'lost',
+const privateReply = { ...workspace, privateCalculations: [{ requestId: 'audit-1', code: 'N', result: 'crossed',
   calculation: { privateScoutBonus: 3 } }] };
 function mutateMe(patch: Record<string, unknown>) {
   useSessionStore.setState(state => ({ me: { ...state.me!, ...patch } as never }));
@@ -111,12 +111,12 @@ it('keeps the exact original GM mutation pending after same-UID demotion', async
 it('returns the original player result after its settled console is released without changing actor audience', async () => {
   mutateMe({ role: 'player', assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer' });
   useSessionStore.setState({ gmInstance: null });
-  const attempt = createCandidateAttempt({ expectedRevision: 0, expectedGroupId: 'fleet-1', code: 'O',
-    coordinate: '0408', action: 'nebula-jump', shipId: 'aegis' });
+  const attempt = createCandidateAttempt({ expectedRevision: 0, expectedGroupId: 'fleet-1', code: 'N',
+    coordinate: '6798', action: 'ring-passage', shipId: 'aegis' });
   const result = { type: 'candidate-action-result', status: 'committed', sessionId: 's1', requestId: attempt.requestId,
-    revision: 1, code: 'O', action: 'nebula-jump', summary: 'Original paid loss.', outcome: 'lost', fuelSpent: 6, remainingFuel: 4 };
+    revision: 1, code: 'N', action: 'ring-passage', summary: 'Original paid crossing.', outcome: 'crossed', fuelSpent: 5, remainingFuel: 4 };
   transport.call.mockImplementation(async () => {
-    mutateMe({ activeConsoleRoleId: undefined, candidateDisposition: { code: 'O', outcome: 'lost', cycle: 6 } });
+    mutateMe({ activeConsoleRoleId: undefined, candidateDisposition: { code: 'N', outcome: 'crossed', cycle: 6 } });
     return { data: result };
   });
   await expect(executeCandidateAttempt(attempt)).resolves.toEqual(result);
