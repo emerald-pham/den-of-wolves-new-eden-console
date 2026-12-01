@@ -19454,7 +19454,28 @@ export const resumeSession = onCall<{ sessionId?: string }>(async (request) => {
     );
   }
   if (sessionSnap.get('phase') === 'closed') {
-    throw commandError('failed-precondition', 'That session has closed.', 'terminal-session');
+    // Closed history is a read-only reload for the original member. The
+    // current-member reader rechecks identity, role, group and kick status in
+    // its own read transaction; this branch restores no presence, seat,
+    // station or active membership, so no new play can follow.
+    const historical = await currentMemberSessionReader({ auth: { uid }, data: { sessionId } });
+    await enforceExpensiveCallableRateLimit(db, { callableName: 'resumeSession', sessionId, uid });
+    const role = playerSnap.get('role') === 'gm' ? 'gm' : 'player';
+    const generation = playerSnap.get('connectionGeneration');
+    return {
+      player: {
+        uid,
+        sessionId,
+        displayName: cleanName(playerSnap.get('displayName'), 'Player', 40),
+        role,
+        seatId: null,
+        ...(role === 'player' ? { fleetGroupId: historical.groupId } : {}),
+        activeConsoleRoleId: null,
+        connectionGeneration: Number.isSafeInteger(generation) && Number(generation) >= 1 ? Number(generation) : 1,
+        joinedAt: isoOf(playerSnap.get('joinedAt')),
+      },
+      session: historical.session,
+    };
   }
 
   await enforceExpensiveCallableRateLimit(db, { callableName: 'resumeSession', sessionId, uid });

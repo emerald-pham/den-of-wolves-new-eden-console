@@ -1388,6 +1388,11 @@ function applySession(
   };
   const acceptedByAuthority = acceptCallableSessionAuthority(acceptedSession, reply.player.uid);
   if (acceptedByAuthority) {
+    // Closed history is read-only: no facilitator claim survives closure, so
+    // reconnect never tries to reclaim a GM instance for it.
+    if (acceptedSession.phase === 'closed' && store.gmInstance?.sessionId === acceptedSession.id) {
+      store.setGmInstance(null);
+    }
     dispatchSessionEvent({ type: 'resume-result', session: acceptedSession, player: reply.player });
     // A resume/join reply is server authority, unlike the persisted snapshot it
     // replaces. A reply rejected by the shared authority cursor must not

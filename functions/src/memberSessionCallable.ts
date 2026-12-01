@@ -11,6 +11,31 @@ function wire(value: unknown): unknown {
   return value;
 }
 
+/**
+ * The closed-retention view: the session header, the committed public outcome
+ * and the reader's audience-filtered debrief. No operational, private or join
+ * state survives closure into this read.
+ */
+function closedHistorySession(session: DocumentSnapshot, sessionId: string,
+  scope: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly debriefAudit?: boolean }) {
+  const projected = memberSessionProjection({
+    id: sessionId, gameOutcome: session.get('gameOutcome'), debriefSnapshot: session.get('debriefSnapshot'),
+  }, scope);
+  const integer = (key: string) => Number.isSafeInteger(session.get(key)) ? { [key]: session.get(key) as number } : {};
+  return wire({
+    id: sessionId,
+    name: typeof session.get('name') === 'string' ? session.get('name') : '',
+    joinCode: '',
+    phase: 'closed',
+    currentTurn: Number.isSafeInteger(session.get('currentTurn')) ? session.get('currentTurn') : 0,
+    ...integer('turnLimit'), ...integer('playerCount'),
+    ...(session.get('createdAt') !== undefined ? { createdAt: session.get('createdAt') } : {}),
+    ...(session.get('updatedAt') !== undefined ? { updatedAt: session.get('updatedAt') } : {}),
+    ...(projected.gameOutcome !== undefined ? { gameOutcome: projected.gameOutcome } : {}),
+    ...(projected.debriefSnapshot !== undefined ? { debriefSnapshot: projected.debriefSnapshot } : {}),
+  }) as Record<string, unknown>;
+}
+
 /** A read-only transaction keeps the actor, group and craft entitlement on one current snapshot. */
 export function createCurrentMemberSessionReader({ db, projectSession }: {
   readonly db: Firestore;
@@ -35,16 +60,36 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         tx.get(db.doc(`sessions/${sessionId}/presidentialElections/current/ballots/${actorUid}`)),
       ]);
       if (!session.exists) throw new HttpsError('not-found', 'No such session.');
-      if (!actor.exists || actor.get('connected') !== true || actor.get('kickedAt')) {
+      // A closed session is read-only history. Its original, never-kicked
+      // player or GM may read it after presence lapses; a live session still
+      // requires current connected membership.
+      const closedHistory = session.get('phase') === 'closed';
+      const historicalRole = actor.get('role') === 'player' || actor.get('role') === 'gm';
+      if (!actor.exists || actor.get('kickedAt') ||
+          actor.get('connected') !== true && !(closedHistory && historicalRole)) {
+        throw new HttpsError('permission-denied', 'Current session membership is required.');
+      }
+      if (closedHistory && !historicalRole) {
         throw new HttpsError('permission-denied', 'Current session membership is required.');
       }
       let scope;
       try {
         scope = actor.get('role') === 'gm'
-          ? { groupId: 'gm', vesselIds: session.get('activeVesselIds') as readonly string[] }
-          : memberSessionScope({ ...actor.data(), uid: actorUid }, groups.docs.map(group => group.data()));
+          ? { groupId: 'gm', vesselIds: Array.isArray(session.get('activeVesselIds'))
+            ? (session.get('activeVesselIds') as unknown[]).filter((id): id is string => typeof id === 'string') : [],
+          ...(closedHistory ? { debriefAudit: true } : {}) }
+          : memberSessionScope({ ...actor.data(), uid: actorUid, ...(closedHistory ? { connected: true } : {}) },
+            groups.docs.map(group => group.data()));
       } catch {
         throw new HttpsError('permission-denied', 'Current fleet membership is unavailable.');
+      }
+      if (closedHistory) {
+        return {
+          type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
+          connectionGeneration: actor.get('connectionGeneration') ?? 1,
+          assignedRoleId: null, activeConsoleRoleId: null,
+          session: closedHistorySession(session, sessionId, scope),
+        };
       }
       if (!Array.isArray(scope.vesselIds)) throw new HttpsError('failed-precondition', 'Session roster is unavailable.');
       const craftIds = scope.vesselIds.length === 0 ? [] : departures.docs.flatMap(departure =>
