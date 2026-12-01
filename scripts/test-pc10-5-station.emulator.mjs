@@ -359,7 +359,10 @@ if (await enterReconnectRow({ script, kind: 'pc10-5-station' })) {
       if (number > 1) {
         // #599: the repeat started from exactly the damage its parent recorded.
         const parent = evidence.attacks[number - 2];
-        assert.deepEqual(evidence.attacks[number - 1].carriedIn ?? [], parent.carriedOut ?? parent.survivors.map(() => 0),
+        // No record on either side means every survivor was undamaged (the server records
+        // carried damage only when some survivor is damaged), so compare as zeros.
+        const undamaged = parent.survivors.map(() => 0);
+        assert.deepEqual(evidence.attacks[number - 1].carriedIn ?? undamaged, parent.carriedOut ?? undamaged,
           `Attack ${number} starts from the damage attack ${number - 1} recorded.`);
       }
       if (resolved.pStationRepeat?.status !== 'repeat') break;
