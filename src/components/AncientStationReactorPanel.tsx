@@ -86,6 +86,9 @@ export default function AncientStationReactorPanel() {
     {view.status === 'liberated' && !view.shipAtStation &&
       <p>This ship must be at the Station to commit its Reactor.</p>}
     {view.shipCommitted && <p>This ship&apos;s Reactor is committed to the Station.</p>}
+    {view.shipCommitted && <p>
+      The ship was cannibalised for its Reactor and can no longer move, jump or use its consoles.
+    </p>}
     {view.status === 'liberated' && view.shipAtStation && !view.shipCommitted && view.shipCapacity === 0 &&
       <p>This ship&apos;s Reactor has no charge to give.</p>}
     {(canCommit || retryable) && <div className="console-workspace__actions">

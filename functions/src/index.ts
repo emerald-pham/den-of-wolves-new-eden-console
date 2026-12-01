@@ -2024,6 +2024,15 @@ function requireUsableShip(session: DocumentSnapshot, shipId: string): void {
     throw commandError('failed-precondition',
       'This ship is in mutiny. A GM must install a new captain before it can be used.', 'conflict');
   }
+  // A ship cannibalised for the Ancient Space Station's Reactor charge (any
+  // record for the ship, however malformed, fails closed).
+  const cannibalisations: unknown = session.get('shipCannibalisations');
+  if (typeof cannibalisations === 'object' && cannibalisations !== null &&
+      Object.hasOwn(cannibalisations, shipId)) {
+    throw commandError('failed-precondition',
+      'This ship\'s Reactor powers the Ancient Space Station. ' +
+      'A cannibalised ship can no longer move, jump or use its consoles.', 'conflict');
+  }
 }
 
 function shipMutinyTransitionPatch(

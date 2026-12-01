@@ -195,7 +195,14 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
           };
           const stationWrite = { kind: 'set' as const, reference: stationRef,
             fields: { ...transition.state, updatedAt: FieldValue.serverTimestamp() } };
-          if (!transition.activated) return { kind: 'commit', reply: committed, writes: [stationWrite] };
+          // From this moment the ship is cannibalised: every ship action refuses it
+          // (requireUsableShip). The record sits on the GM-only session root.
+          const cannibalised = { [`shipCannibalisations.${command.shipId}`]: {
+            cycle: cycle as number, requestId: command.requestId, committedAt } };
+          if (!transition.activated) {
+            return { kind: 'commit', reply: committed, writes: [stationWrite, { kind: 'update', reference: sessionRef,
+              fields: { ...cannibalised, updatedAt: FieldValue.serverTimestamp() } }] };
+          }
           // New Eden Station's defences come online: the candidate succeeds.
           const gameOutcome: AncientStationCandidateOutcome = {
             type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
@@ -204,6 +211,7 @@ export function createContributeAncientStationReactorCallable(dependencies: Depe
           };
           return { kind: 'commit', reply: committed, writes: [stationWrite, { kind: 'update', reference: sessionRef,
             fields: {
+              ...cannibalised,
               phase: 'success', gameOutcome,
               survivorOutcome: dependencies.survivorOutcome(session, gameOutcome.cycle, committedAt),
               turnPhase: FieldValue.delete(), turnState: FieldValue.delete(),
