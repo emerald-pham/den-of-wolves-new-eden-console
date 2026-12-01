@@ -227,5 +227,21 @@ Station.
 ## Shared resources and validation
 
 - Emulator row: none claimed, and none was started.
-- Final lane validation is listed in the lane report after merging the
-  integration tip.
+- Final validation after merging integration `8cc5bc060` (which includes lane
+  `station-recovery`): `npm run test:functions` (typecheck plus 300 files,
+  5613 tests) passed. The unit project passed 4198 of 4199. The one failure was
+  `playerCopyContract.test.ts`, which timed out at 5 s under load and passes
+  alone (2/2); `npm run test:copy-consistency` also passes. Focused UI suites
+  (ShipConsole, Reactor panel, EndgameDialog: 133) passed after the merge.
+  `npm run lint` has 0 errors and none of its warnings are in lane files.
+  `npm run build`, `npm run build --prefix functions`,
+  `node scripts/check-bundle-size.mjs`, `npm run security:threat-model`,
+  `npm run coordination:docs`, `npm run test:proof-preflight`,
+  `npm run test:pc10-base-proofs`, the `repositoryGuidance` test and
+  `git diff --check` all pass.
+- `npm run test:ticker:browser` passed. It ran on the lane tree with the
+  Reactor panel mounted, before the final merge, which brought in only lane
+  `station-recovery` and tracker changes.
+- Not run: `npm run test:rules` (no rules change), the typography browser gate
+  (no style or font change), and any rendered phone, desktop or short-landscape
+  inspection of the Reactor panel in a live session.
