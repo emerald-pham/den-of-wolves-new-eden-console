@@ -1,0 +1,104 @@
+// #461 stories 6-13: station entry from a console route (ship, shuttle and
+// union consoles all enter through `enterStation`) survives a brief loss of
+// server-fresh session state instead of giving up silently, takes at most one
+// seat, and tells the player when it cannot complete. The real session service
+// and store run; only the callable transport is fake.
+import { render, screen } from '@testing-library/react';
+import { createElement } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { useSessionStore } from '@/store/useSessionStore';
+import CommunicationError from '@/components/CommunicationError';
+import { returningScientist, scientistSession } from '@/test/stationLossReconnect';
+
+const server = vi.hoisted(() => ({
+  calls: [] as { name: string; data: Record<string, unknown> }[],
+  handlers: {} as Record<string, (data: Record<string, unknown>) => unknown>,
+}));
+
+vi.mock('firebase/auth', () => ({ signInAnonymously: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('firebase/functions', () => ({
+  httpsCallable: vi.fn((_functions: unknown, name: string) => async (data: Record<string, unknown>) => {
+    server.calls.push({ name, data });
+    const handler = server.handlers[name];
+    if (!handler) throw new Error(`Unexpected callable ${name}`);
+    return { data: await handler(data) };
+  }),
+}));
+vi.mock('./firebase', () => ({
+  auth: () => ({ currentUser: { uid: 'u1' } }),
+  functions: vi.fn(() => ({ kind: 'functions' })),
+}));
+
+const { enterStation } = await import('./sessionService');
+
+const ROLE = 'shepherd-scientist';
+const session = { ...scientistSession, id: 'entry-1', setupRevision: 4 };
+const seatless = { ...returningScientist, sessionId: 'entry-1', seatId: null, activeConsoleRoleId: null };
+const openSeat = {
+  id: ROLE, sessionId: 'entry-1', roleId: ROLE, label: 'SHEPHERD // Scientist',
+  status: 'open' as const, holderUid: null, factionId: 'shepherd', claimedAt: null,
+};
+const STATION_ENTRY_INCOMPLETE =
+  'Your station did not open because the live session has not come back. Choose it again from station select, or ask the facilitator.';
+
+const seatClaims = () => server.calls.filter(({ name }) => name === 'claimSeat');
+const flicker = (freshness: 'cache' | 'server') => useSessionStore.getState().setSessionSnapshotFreshness(freshness);
+
+beforeEach(() => {
+  server.calls.length = 0;
+  server.handlers = {
+    claimSeat: (data) => ({
+      status: 'committed', requestId: data.requestId, setupRevision: 5, seatId: ROLE, holderUid: 'u1',
+    }),
+    refreshPresence: () => ({ sessionId: 'entry-1' }),
+  };
+  const state = useSessionStore.getState();
+  state.reset();
+  state.setIdentity(session, seatless);
+  state.setSeats([openSeat]);
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+});
+
+afterEach(() => vi.useRealTimers());
+
+it('opens the chosen station once live state returns, when entry starts during a freshness flicker', async () => {
+  flicker('cache');
+  const entry = enterStation(ROLE);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  flicker('server');
+  await entry;
+
+  expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe(ROLE);
+  expect(seatClaims()).toHaveLength(1);
+  expect(useSessionStore.getState().communicationError).toBeNull();
+});
+
+it('finishes opening the station, with one seat claim, when live state flickers after the seat is won', async () => {
+  server.handlers.claimSeat = (data) => {
+    // A cached listener snapshot lands while the claim reply is in flight.
+    flicker('cache');
+    setTimeout(() => flicker('server'), 20);
+    return { status: 'committed', requestId: data.requestId, setupRevision: 5, seatId: ROLE, holderUid: 'u1' };
+  };
+
+  await enterStation(ROLE);
+
+  expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe(ROLE);
+  expect(seatClaims()).toHaveLength(1);
+  expect(useSessionStore.getState().communicationError).toBeNull();
+});
+
+it('tells the player when live state does not return in time, and sends nothing', async () => {
+  vi.useFakeTimers();
+  flicker('cache');
+  const entry = enterStation(ROLE);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await entry;
+
+  expect(server.calls).toEqual([]);
+  expect(useSessionStore.getState().me?.activeConsoleRoleId).toBeNull();
+  vi.useRealTimers();
+  render(createElement(CommunicationError));
+  expect(screen.getByRole('alert')).toHaveTextContent(STATION_ENTRY_INCOMPLETE);
+});
