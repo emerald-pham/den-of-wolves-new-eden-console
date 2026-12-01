@@ -5561,6 +5561,14 @@ export function subscribeGmInstances(
   };
 }
 
+/**
+ * The last server roster each viewer entitlement received (#461). A listener
+ * reopened for the same session, viewer, role and fleet group shows it until
+ * its own server snapshot arrives, instead of an empty roster. A denied
+ * listener or another entitlement never inherits it.
+ */
+const lastServerRosters = new Map<string, readonly Player[]>();
+
 export function subscribeConnectedPlayers(
   sessionId: string,
   onPlayers: (players: readonly Player[]) => void,
@@ -5589,9 +5597,10 @@ export function subscribeConnectedPlayers(
     subscribed = false;
     stopSnapshot();
     stopStoreWatch();
+    lastServerRosters.delete(capturedEntitlementKey);
     onPlayers([]);
   };
-  onPlayers([]);
+  onPlayers(lastServerRosters.get(capturedEntitlementKey) ?? []);
   // A member cannot safely subscribe until the callable projection has
   // supplied its server-owned group pointer. Do not fall back to a fleetwide
   // query while that identity is still loading.
@@ -5626,8 +5635,10 @@ export function subscribeConnectedPlayers(
       // this query broader than the server currently allows. Rebuild this
       // roster only from the query's own server snapshot.
       if (fromCache) return;
-      onPlayers(snapshot.docs.map((player) =>
-        playerFrom(sessionId, player.id, player.data(), facilitator)));
+      const roster = snapshot.docs.map((player) =>
+        playerFrom(sessionId, player.id, player.data(), facilitator));
+      lastServerRosters.set(capturedEntitlementKey, roster);
+      onPlayers(roster);
     },
     () => {
       if (!subscribed) return;
@@ -5641,6 +5652,7 @@ export function subscribeConnectedPlayers(
       // Group changes, demotion, and session teardown can invalidate the
       // listener. Clear the prior projection before reporting the failure so
       // a stale callback cannot leave old-group data on screen.
+      lastServerRosters.delete(capturedEntitlementKey);
       onPlayers([]);
       onError();
     },
