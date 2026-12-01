@@ -444,36 +444,6 @@ export function closeSessionInTransaction(
   return { closed: true, snapshot };
 }
 
-function hasKey(value: unknown, key: string): boolean {
-  return Object.hasOwn(record(value) ?? {}, key);
-}
-
-/**
- * A member projection carries no group id or audience. Re-projecting it (as
- * the client does with the server's own scope) treats its one group as the
- * reader's and every entry as member-audience, so it can only narrow further.
- */
-function projectedMemberDebrief(value: unknown, groupId: string): SessionDebriefSnapshot | undefined {
-  const raw = record(value);
-  const candidate = record(raw?.candidate);
-  if (!raw || !candidate) return undefined;
-  const groups = Array.isArray(candidate.groups) ? candidate.groups : undefined;
-  if (!groups || groups.length !== 1 || hasKey(groups[0], 'groupId')) return undefined;
-  const group = record(groups[0]);
-  if (!group) return undefined;
-  const lift = (list: unknown) => Array.isArray(list)
-    ? list.map(item => hasKey(item, 'audience') ? item : { ...record(item), audience: 'members' }) : list;
-  const entries = ['rolls', 'losses', 'humanCalls', 'path'] as const;
-  if (entries.some(key => Array.isArray(group[key]) && (group[key] as unknown[]).some(item => hasKey(item, 'audience')))) {
-    return undefined;
-  }
-  return storedDebrief({ ...raw, candidate: { ...candidate, groups: [{
-    ...group, groupId,
-    rolls: lift(group.rolls), losses: lift(group.losses), humanCalls: lift(group.humanCalls),
-    ...(group.path === undefined ? {} : { path: lift(group.path) }),
-  }] } });
-}
-
 /**
  * Parse and audience-filter the immutable snapshot for a current or historical
  * reader. Members receive only their own group's member-audience entries for
@@ -485,8 +455,7 @@ export function sessionDebriefProjection(
   value: unknown,
   scope: SessionDebriefProjectionScope,
 ): Record<string, unknown> | undefined {
-  const snapshot = storedDebrief(value) ??
-    (scope.groupId !== 'gm' && scope.gm !== true ? projectedMemberDebrief(value, scope.groupId) : undefined);
+  const snapshot = storedDebrief(value);
   if (!snapshot) return undefined;
   const gm = scope.gm === true;
   const allowedShips = new Set(scope.vesselIds);
