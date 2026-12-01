@@ -17,6 +17,12 @@ export interface SurvivorOutcomeInput {
    * that later reached New Eden by the Nebula is not stranded (server review 1).
    */
   readonly reachedNewEdenShipIds?: readonly string[];
+  /**
+   * Ships stranded some other way: a ship whose Reactor powers a Station that
+   * never activated cannot move (#609). Like a ship the Ring left behind, its
+   * people count as lost, with no escape pods, unless it was destroyed.
+   */
+  readonly strandedShipIds?: readonly string[];
 }
 
 export interface SurvivorOutcome {
@@ -79,8 +85,9 @@ export function aggregateSurvivorOutcome(input: SurvivorOutcomeInput): SurvivorO
   if (!leftBehind) return undefined;
   const destroyedSet = new Set(destroyed);
   const reached = new Set(input.reachedNewEdenShipIds ?? []);
-  const strandedSet = new Set(fleet.filter((shipId) =>
-    leftBehind.has(shipId) && !destroyedSet.has(shipId) && !reached.has(shipId)));
+  const otherwiseStranded = new Set(input.strandedShipIds ?? []);
+  const strandedSet = new Set(fleet.filter((shipId) => !destroyedSet.has(shipId) && !reached.has(shipId) &&
+    (leftBehind.has(shipId) || otherwiseStranded.has(shipId))));
   const survivingShipIds = fleet.filter((shipId) => !destroyedSet.has(shipId) && !strandedSet.has(shipId));
   const smallVesselPopulation = sumPopulation(input.smallVesselPopulations);
   const admittedVesselPopulation = sumPopulation(input.admittedVesselPopulations);

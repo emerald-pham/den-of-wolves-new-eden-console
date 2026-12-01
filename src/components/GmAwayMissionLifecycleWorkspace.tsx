@@ -11,16 +11,18 @@ import { awayMissionSecretRollRead, hasCommittedSecretRoll, type AwayMissionSecr
 type FacilitatorMissionView = Readonly<{ state: AwayMissionPublicState; facilitatorDropOffShipIds: readonly string[] }>;
 
 /**
- * #598: the ships in play a facilitator may deliver a resolved mission to,
- * only when every ship the Mission Leader could choose (the leader's own
- * projection) has left the fleet's play. The server makes the same choice.
+ * #598, #605: the ships in play a facilitator may deliver a resolved mission
+ * to, only when the Mission Leader has no ship to choose: the mission froze
+ * none at resolution, or every ship in the leader's own projection has left the
+ * fleet's play. The server makes the same choice, and also lets the
+ * facilitator deliver when the leader's ships have moved away from the
+ * mission's system, which this console cannot see.
  */
 function facilitatorDropOffShipIds(
   state: AwayMissionPublicState, leaderChoices: readonly string[], session: GameSession | null,
 ): readonly string[] {
   const closures = session?.shipActionClosures ?? {};
-  if (state.status !== 'resolved' || leaderChoices.length === 0 ||
-      leaderChoices.some((shipId) => !closures[shipId])) return [];
+  if (state.status !== 'resolved' || leaderChoices.some((shipId) => !closures[shipId])) return [];
   const inPlay = (session?.activeVesselIds ?? []).filter((shipId) =>
     !closures[shipId] && session?.shipDamage?.[shipId]?.destroyed !== true);
   // Another group's ship stays allowed (an owner policy question); the mission's own group comes first.

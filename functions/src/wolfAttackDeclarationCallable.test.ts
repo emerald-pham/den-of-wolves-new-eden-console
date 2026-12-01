@@ -3272,10 +3272,17 @@ it('ends a fully settled fleet with its Ring success on the next cycle advance, 
     expect.objectContaining({ groupId: 'fleet-1', requirements: [{ id: 'N-requirements', status: 'met' }],
       path: ['aegis', 'dione', 'icebreaker'].map((shipId) =>
         ({ action: 'ring-passage', result: 'crossed', shipId, audience: 'members' })), losses: [] }),
-    expect.objectContaining({ groupId: 'fleet-2', requirements: [],
+    // #609: the Station never activated, so its route is explained with its unmet charge and the three
+    // Reactor ships are stranded losses.
+    expect.objectContaining({ groupId: 'fleet-2',
+      requirements: [{ id: 'P-liberation', status: 'met' }, { id: 'P-reactor-charge-18', status: 'unmet' }],
       path: ['quellon', 'shepherd', 'refinery-124'].map((shipId) =>
-        ({ action: 'contribute-reactor', result: 'completed', shipId, audience: 'members' })), losses: [] }),
+        ({ action: 'contribute-reactor', result: 'completed', shipId, audience: 'members' })),
+      losses: ['quellon', 'shepherd', 'refinery-124'].map((shipId) =>
+        ({ shipId, reason: 'reactor-given-to-station', audience: 'members' })) }),
   ]);
+  expect(stored.survivorOutcome).toMatchObject({ survivingShipIds: ['aegis', 'dione', 'icebreaker'],
+    lostOrDestroyedShipIds: ['quellon', 'refinery-124', 'shepherd'] });
 });
 
 // #591: repairing the Ring consumes a standard Engineering Shuttle. It leaves
@@ -3345,3 +3352,28 @@ it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
     vi.useRealTimers();
   },
 );
+
+// #605: the rules send craft with a Wolf Attack icon to the battle table, but say nothing of craft left with a
+// ship that has left the fleet. Fail closed: a craft whose ship reached New Eden is not at the battle.
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'leaves the Highwall, docked at an Icebreaker that reached New Eden by the %s, off the battle table (#605)',
+  async (_route, via) => {
+    session({ shipActionClosures: { icebreaker: { reason: 'reached-new-eden', via, cycle: 1 } } });
+
+    await declareWolfAttack.run(request({ ...baseData, requestId: `battle-table-arrived-${via}` }));
+
+    const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+    expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
+      .toEqual(['fighter-wing-alpha', 'fighter-wing-bravo', 'maliades']);
+  },
+);
+
+it('leaves the fighter wings of an AEGIS that reached New Eden off the battle table (#605)', async () => {
+  session({ shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 1 } } });
+
+  await declareWolfAttack.run(request({ ...baseData, requestId: 'battle-table-arrived-aegis' }));
+
+  const state = mock.documents.get('sessions/s1/wolfAttackState/current')!;
+  expect((state.battleTableCraftActions as Array<{ craftId: string }>).map((action) => action.craftId))
+    .toEqual(['maliades', 'highwall']);
+});

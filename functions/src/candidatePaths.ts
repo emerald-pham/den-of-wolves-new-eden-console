@@ -26,7 +26,6 @@ export interface CandidateAuthority {
   discovered: { code: CandidateCode; coordinate: string }[];
   ships: Record<string, CandidateShipAuthority>; research: Record<string, number>;
   engineeringShuttles: { id: string; available: boolean }[];
-  station?: { coordinate: string; groupId: string; liberated: boolean; sourceId: string };
 }
 export interface CandidateActionReply {
   type: 'candidate-action-result'; status: 'committed' | 'replayed'; sessionId: string;
@@ -258,7 +257,6 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
           : 'Commit five distinct fully completed Endeavour technologies.');
         if (!site.shuttleId) blockers.push('Commit one available Engineering Shuttle.');
       }
-      if (code === 'P' && !a.station?.liberated) blockers.push('Station combat must defeat every remaining Wolf force.');
       const ships = a.vesselIds.map(shipId => {
         const ship = a.ships[shipId]; const result = site.ships[shipId];
         const atCandidate = !!ship?.atCandidate && (ship.coordinate === undefined || ship.coordinate === coordinate);
@@ -276,8 +274,7 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
         site.activatedAt ? 'New Eden Station' : 'Ancient Space Station', blockers, ships,
         nextActor: site.completed ? 'Outcome committed.' : code === 'N' ? site.repairedAt ?
           'Each ship chooses passage; the GM may choose opposite-side sabotage.' :
-          'Ship crews, Endeavour Scientist and an Engineering Shuttle holder.' : a.station?.liberated ?
-          'Each ship crew chooses whether to cannibalise its Reactor.' : 'Battle crews resolve the required Station attack.',
+          'Ship crews, Endeavour Scientist and an Engineering Shuttle holder.' : 'Battle crews resolve the required Station attack.',
         materials: site.materials, materialsRequired: ringMaterialsRequired, researchCount: site.researchIds.length,
         researchRequired: 5, shuttleCommitted: !!site.shuttleId, repaired: !!site.repairedAt,
         researchChoices: code === 'N' && (a.actor.research || a.actor.gm) ? Object.entries(a.research)
@@ -285,7 +282,8 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState,
           .map(([track]) => ({ id: track, name: ENDEAVOUR_RESEARCH_TRACKS[track as keyof typeof ENDEAVOUR_RESEARCH_TRACKS].name })) : [],
         engineeringShuttles: code === 'N' ? a.engineeringShuttles.filter(craft => craft.available &&
           (a.actor.gm || a.actor.shuttleIds.includes(craft.id))) : [],
-        liberated: code === 'P' && a.station?.liberated === true,
+        // The candidate path never builds a Station (P) site; this wire field stays until clients stop reading it.
+        liberated: false,
         chargeCapacity: Object.values(site.reactors).reduce((sum, capacity) => sum + capacity, 0),
         requiredCapacity: 18, reactorShipIds: Object.keys(site.reactors),
         activated: !!site.activatedAt, sabotaged: !!site.sabotagedAt, completed: !!site.completed,

@@ -83,6 +83,17 @@ it('lets the facilitator deliver a mission whose only drop-off ship reached New 
   fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));
   expect(mocks.deliver).toHaveBeenCalledWith('icebreaker');
 });
+it('lets the facilitator deliver a resolved mission that froze no drop-off ship at all (#605)', () => {
+  seedResolved({});
+  const [pointer] = useSessionStore.getState().gmAwayMissionHandPointers as unknown as Array<{ lifecyclePublicState: object }>;
+  useSessionStore.getState().setGmAwayMissionHandPointers([{ ...pointer,
+    lifecyclePublicState: { ...pointer!.lifecyclePublicState, legalDropOffShipIds: [] } } as never]);
+  render(<GmAwayMissionLifecycleWorkspace />);
+  const choices = screen.getByRole('combobox', { name: 'Ship in play for the rewards' });
+  expect([...choices.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['AEGIS', 'ICEBREAKER']);
+  fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));
+  expect(mocks.deliver).toHaveBeenCalledWith('aegis');
+});
 it('offers no facilitator delivery while the leader still has a drop-off ship in play (#598)', () => {
   seedResolved({});
   render(<GmAwayMissionLifecycleWorkspace />);
