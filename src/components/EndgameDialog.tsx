@@ -5,6 +5,9 @@ import FocusDialog from './FocusDialog';
 
 function endgameCopy(session: GameSession): string {
   const outcome = session.gameOutcome;
+  if (outcome?.cause === 'candidate-complete' && outcome.candidateCode === 'P') {
+    return `New Eden Station came online in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
+  }
   if (outcome?.cause === 'candidate-complete') {
     return `Candidate ${outcome.candidateCode} completed in Cycle ${outcome.cycle} // Endgame evaluation active. Gameplay controls are frozen.`;
   }
