@@ -46,7 +46,13 @@
 //   7. the peer-denial reads are Firestore REST reads with the peer's own ID
 //      token, so the real rules decide;
 //   8. no lease-expiry sweep runs while a member is partitioned (the emulator
-//      does not run the scheduled sweep), as in the other PC10.3 proofs.
+//      does not run the scheduled sweep), as in the other PC10.3 proofs;
+//   9. each boarding defence commits every available security team (PC07
+//      committed one), so fewer ships are destroyed. A destroyed host carrying
+//      a craft with no current printed owner (for example the SNN Press
+//      shuttle on Dione with no Press Officer seated) can stop the attack at
+//      boarding; that separate defect is reported, not hidden: the driver fails
+//      with the held boarding stage when it happens.
 // No session, attack, receipt or event document is written by the fixture
 // beyond shortcut 2.
 //
@@ -280,7 +286,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-attack-reconnect' })) {
       }
       const browserUids = new Set([eoActor.localId, peerActor.localId]);
       evidence.boarding = await driver.resolveBoarding({ actors: [...f.players.filter(actor => !browserUids.has(actor.localId)),
-        eoActor, peerActor], specialActors: [commander, captain, f.byRole('rosal-militia-leader'), f.gm, eoActor].filter(Boolean) });
+        eoActor, peerActor], specialActors: [commander, captain, f.byRole('rosal-militia-leader'), f.gm, eoActor].filter(Boolean),
+        securityTeams: 'all' });
       evidence.browserMemberCommands = evidence.steps.filter(step => step.step === 'browser-member-command')
         .reduce((counts, { member, name }) => ({ ...counts, [`${member}:${name}`]: (counts[`${member}:${name}`] ?? 0) + 1 }), {});
       const resolved = await driver.untilResolved();

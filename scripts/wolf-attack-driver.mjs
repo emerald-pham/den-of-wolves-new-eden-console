@@ -295,11 +295,13 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
   /**
    * Boarding: any special choice the server offers one of `specialActors`
    * (Wolf Commander, EO, Captain, militia leader, facilitator), or after a few
-   * idle passes any of `actors`, is answered;
-   * each pending defence choice is made by the first current crew actor in
-   * `actors` the server offers it to. Exact retries replay.
+   * idle passes any of `actors`, is answered; each pending defence choice
+   * commits one security team (PC07) or, with `securityTeams: 'all'`, every
+   * available team;
+   * the defence choice is made by the first current crew actor in `actors` the
+   * server offers it to. Exact retries replay.
    */
-  async function resolveBoarding({ actors = f.players, specialActors } = {}) {
+  async function resolveBoarding({ actors = f.players, specialActors, securityTeams = 'one' } = {}) {
     await until(s => s?.currentStep === 'boarding' || s?.status === 'resolved', 'boarding');
     const choosers = [...new Set((specialActors ?? [cast.commander, f.byRole('executive-officer'), cast.captain,
       f.byRole('rosal-militia-leader'), gm]).filter(Boolean))];
@@ -358,7 +360,8 @@ export function createWolfAttackDriver(f, { call = f.call, log = console.log } =
       }
       assert.ok(crew && view, `A current crew actor must own each pending boarding choice (${pending.targetShipId}: ${JSON.stringify(offered)}).`);
       const request = { requestId: randomUUID(), expectedTurn: 2, expectedRevision: view.revision,
-        targetShipId: view.targetShipId, securityTeams: Math.min(1, view.availableSecurityTeams) };
+        targetShipId: view.targetShipId,
+        securityTeams: securityTeams === 'all' ? view.availableSecurityTeams : Math.min(1, view.availableSecurityTeams) };
       const result = await command(crew, 'commitWolfBoardingDefenceChoice', request);
       assert.deepEqual(await command(crew, 'commitWolfBoardingDefenceChoice', request), result);
       boarding.push({ shipId: view.targetShipId, securityTeams: request.securityTeams });
