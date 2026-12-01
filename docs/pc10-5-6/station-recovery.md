@@ -170,7 +170,14 @@ CI, because workflows are outside this lane.
 
 ## Validation after merging the integration tip
 
-The tip was merged at `2a05da7a9`. After that merge, `npm run lint` showed 0
-errors (22 existing warnings). `npm run build`, `npm run build --prefix functions`,
-`git diff --check` and `npm run test:ticker:browser` are recorded in the lane
-report. No emulator row was claimed and no emulators were started.
+The tip was merged at `2a05da7a9`. After that merge, all of these passed:
+
+- `npm run lint`: 0 errors, 22 existing warnings.
+- `npm run build`
+- `npm run build --prefix functions`
+- `git diff --check`
+- `npm run coordination:docs`
+- `npx vitest run --project unit src/repositoryGuidance.test.ts`: 44 passed.
+- `npm run test:ticker:browser`: exit 0, all viewport, lifecycle and reduced-motion cases passed.
+
+No emulator row was claimed and no emulators were started.
