@@ -34,6 +34,7 @@ import type {
   CommissarPurgeAuthority,
   CandidateReveal,
   CandidatePlanCheckpoint,
+  NewEdenCandidateCode,
   DamageDraw,
   FacilitatorRuleCall,
   GameSession,
@@ -62,6 +63,7 @@ import type {
   ShuttleVisit,
   ShipNavigationLogEntry,
   PlayerDiscoveryProjection,
+  PlayerCandidateDisposition,
   PlayerEscapeState,
   SystemHistory,
   SystemHistoryEntry,
@@ -157,6 +159,7 @@ import { turnPhaseState, turnStateForPhaseContext } from './turnPhase';
 import { parseMaintenanceEvent } from './maintenanceEvent';
 import { useSessionStore } from '@/store/useSessionStore';
 import { parseMaintenanceCycle } from './shipStateProjection';
+import { parseShipActionClosures } from './shipActionClosures';
 import { entityId, parseEntityId } from '@/types/identifiers';
 import {
   acceptServerSessionAuthority,
@@ -1687,9 +1690,10 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
 
   let parsedBoarding: WolfAttackDecisionSummary['boarding'];
   if (raw.boarding !== undefined) {
-    const boarding = record(raw.boarding, ['status', 'targets']);
+    const boarding = record(raw.boarding, ['status', 'targets', 'reason']);
     const targetEntries = Array.isArray(boarding?.targets) ? boarding!.targets : null;
-    if (!boarding || (boarding.status !== 'pending' && boarding.status !== 'resolved') || !targetEntries) return null;
+    if (!boarding || (boarding.status !== 'pending' && boarding.status !== 'resolved') || !targetEntries ||
+        (boarding.reason !== undefined && boarding.reason !== 'malformed-combat-roster')) return null;
     const parsedTargets = targetEntries.map((entry) => {
       const target = record(entry, ['targetShipId', 'status', 'actors', 'boardingParties', 'securityTeams', 'reason']);
       const targetActors = target ? actors(target.actors) : null;
@@ -1709,7 +1713,9 @@ function wolfAttackDecisionSummary(value: unknown): WolfAttackDecisionSummary | 
       };
     });
     if (parsedTargets.some((target) => target === null)) return null;
-    parsedBoarding = { status: boarding.status, targets: parsedTargets as NonNullable<WolfAttackDecisionSummary['boarding']>['targets'] };
+    parsedBoarding = { status: boarding.status,
+      ...(boarding.reason === undefined ? {} : { reason: 'malformed-combat-roster' as const }),
+      targets: parsedTargets as NonNullable<WolfAttackDecisionSummary['boarding']>['targets'] };
   }
 
   return {
@@ -3406,7 +3412,26 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
       occurredAt: rawOutcome.occurredAt,
     }
     : undefined;
-  const gameOutcome = pursuitFailureOutcome ?? totalFleetLossOutcome;
+  const candidateSuccessOutcome = rawOutcome && typeof rawOutcome === 'object' && !Array.isArray(rawOutcome) &&
+    rawOutcome.type === 'game-outcome' && rawOutcome.result === 'success' &&
+    rawOutcome.cause === 'candidate-complete' &&
+    (rawOutcome.candidateCode === 'N' || rawOutcome.candidateCode === 'O' || rawOutcome.candidateCode === 'P') &&
+    Number.isSafeInteger(rawOutcome.cycle) && rawOutcome.cycle >= 1 && typeof rawOutcome.occurredAt === 'string' &&
+    Object.keys(rawOutcome).every((key) => ['type', 'result', 'cause', 'candidateCode', 'cycle', 'occurredAt'].includes(key))
+    ? {
+      type: 'game-outcome' as const,
+      result: 'success' as const,
+      cause: 'candidate-complete' as const,
+      candidateCode: rawOutcome.candidateCode as NewEdenCandidateCode,
+      cycle: rawOutcome.cycle as number,
+      occurredAt: rawOutcome.occurredAt,
+    }
+    : undefined;
+  const gameOutcome = pursuitFailureOutcome ?? totalFleetLossOutcome ?? candidateSuccessOutcome;
+  // The endgame dialog validates the frozen debrief before rendering it (see
+  // sessionDebriefParser); keeping that parser out of this chunk holds the
+  // session-runtime bundle budget.
+  const debriefSnapshot = recordValue(data.debriefSnapshot) as GameSession['debriefSnapshot'] | undefined;
   const rawSurvivors = data.survivorOutcome;
   const survivorKeys = [
     'type', 'cycle', 'occurredAt', 'fleetShipPopulation', 'survivingShipPopulation',
@@ -3560,6 +3585,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     ...(emergencyWindow ? { pursuitEmergencyWindow: emergencyWindow } : {}),
     ...(gameOutcome ? { gameOutcome } : {}),
     ...(survivorOutcome ? { survivorOutcome } : {}),
+    ...(debriefSnapshot ? { debriefSnapshot } : {}),
     capybaraEnabled: data.capybaraEnabled !== false,
     dioneEnabled: data.dioneEnabled !== false,
     universalArbourEnabled: data.universalArbourEnabled === true,
@@ -3620,6 +3646,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     ...(pdfEscortWing === undefined ? {} : { pdfEscortWing }),
     shipUnrest: shipUnrest(data.shipUnrest),
     shipMutinies: shipMutinies(data.shipMutinies),
+    shipActionClosures: parseShipActionClosures(data.shipActionClosures),
     shipSurvivors: shipSurvivors(data.shipSurvivors),
     populationAlerts: alertMap<PopulationAlert>(data.populationAlerts, true),
     unrestAlerts: alertMap<UnrestAlert>(data.unrestAlerts, false),
@@ -3648,6 +3675,8 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
       throw new ClientGuardError('The current member session scope is malformed.');
     }
     const projected = memberSessionProjection(session, { groupId: scope.groupId, vesselIds, craftIds });
+    // The server already audience-filtered the debrief for this reader.
+    if (session.debriefSnapshot) projected.debriefSnapshot = session.debriefSnapshot;
     // The server already bound this independent craft to the current Press
     // actor. Keep its validated docking/history through the second local
     // projection without giving Press any vessel operational maps.
@@ -3658,6 +3687,20 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     return projected as unknown as GameSession;
   }
   return session;
+}
+
+const CANDIDATE_DISPOSITION_OUTCOMES: readonly string[] =
+  ['crossed', 'reached', 'lost', 'left-behind', 'cannibalised', 'settled'];
+
+/** The player's own server-written candidate result; any other shape is dropped. */
+function candidateDispositionFrom(value: unknown): { candidateDisposition: PlayerCandidateDisposition } | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (Object.keys(raw).length !== 3 || !['N', 'O', 'P'].includes(String(raw.code)) ||
+      !CANDIDATE_DISPOSITION_OUTCOMES.includes(String(raw.outcome)) ||
+      !Number.isSafeInteger(raw.cycle) || (raw.cycle as number) < 1) return undefined;
+  return { candidateDisposition: { code: raw.code as PlayerCandidateDisposition['code'],
+    outcome: raw.outcome as PlayerCandidateDisposition['outcome'], cycle: raw.cycle as number } };
 }
 
 function playerFrom(
@@ -3728,6 +3771,7 @@ function playerFrom(
     ...(parsedFleetGroupId !== undefined ? { fleetGroupId: parsedFleetGroupId } : {}),
     ...(parsedEscapeState?.shipId && parsedEscapeState.destructionEventId
       ? { escapeState: parsedEscapeState as PlayerEscapeState } : {}),
+    ...(candidateDispositionFrom(data.candidateDisposition) ?? {}),
     ...(typeof data.connected === 'boolean' ? { connected: data.connected } : {}),
     ...(includeLastSeenAt && lastSeenAtPresent
       ? { lastSeenAtValid: parsedLastSeenAtValid }
@@ -5520,6 +5564,14 @@ export function subscribeGmInstances(
   };
 }
 
+/**
+ * The last server roster each viewer entitlement received (#461). A listener
+ * reopened for the same session, viewer, role and fleet group shows it until
+ * its own server snapshot arrives, instead of an empty roster. A denied
+ * listener or another entitlement never inherits it.
+ */
+const lastServerRosters = new Map<string, readonly Player[]>();
+
 export function subscribeConnectedPlayers(
   sessionId: string,
   onPlayers: (players: readonly Player[]) => void,
@@ -5548,9 +5600,10 @@ export function subscribeConnectedPlayers(
     subscribed = false;
     stopSnapshot();
     stopStoreWatch();
+    lastServerRosters.delete(capturedEntitlementKey);
     onPlayers([]);
   };
-  onPlayers([]);
+  onPlayers(lastServerRosters.get(capturedEntitlementKey) ?? []);
   // A member cannot safely subscribe until the callable projection has
   // supplied its server-owned group pointer. Do not fall back to a fleetwide
   // query while that identity is still loading.
@@ -5585,8 +5638,10 @@ export function subscribeConnectedPlayers(
       // this query broader than the server currently allows. Rebuild this
       // roster only from the query's own server snapshot.
       if (fromCache) return;
-      onPlayers(snapshot.docs.map((player) =>
-        playerFrom(sessionId, player.id, player.data(), facilitator)));
+      const roster = snapshot.docs.map((player) =>
+        playerFrom(sessionId, player.id, player.data(), facilitator));
+      lastServerRosters.set(capturedEntitlementKey, roster);
+      onPlayers(roster);
     },
     () => {
       if (!subscribed) return;
@@ -5600,6 +5655,7 @@ export function subscribeConnectedPlayers(
       // Group changes, demotion, and session teardown can invalidate the
       // listener. Clear the prior projection before reporting the failure so
       // a stale callback cannot leave old-group data on screen.
+      lastServerRosters.delete(capturedEntitlementKey);
       onPlayers([]);
       onError();
     },

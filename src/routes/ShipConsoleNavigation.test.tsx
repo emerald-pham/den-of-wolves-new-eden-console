@@ -213,3 +213,65 @@ it('removes the ICN control at cycle zero while retaining the maintenance cycle 
   expect(screen.queryByRole('button', { name: /ICN console lock/i })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /begin maintenance/i })).toBeDisabled();
 });
+
+it('mounts the Deep Nebula long jump for a crew whose fleet group discovered the Nebula', async () => {
+  const { createCommandClient } = await import('@/lib/commandClient');
+  const { CommandClientContext } = await import('@/lib/commandClientContext');
+  const { createInMemoryCommandTransport } = await import('@/lib/inMemoryCommandTransport');
+  const transport = createInMemoryCommandTransport((callable) => {
+    if (callable !== 'getNebulaJumpWorkspace') throw new Error(`Unexpected ${callable}`);
+    return {
+      type: 'nebula-jump-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 1, coordinate: '0408',
+      ships: [{ shipId: 'aegis', status: 'awaiting', canAttempt: true, fuelCost: 6, revision: 0 }],
+    };
+  });
+  const current = useSessionStore.getState().session;
+  const me = useSessionStore.getState().me;
+  if (!current || !me) throw new Error('Expected session identity.');
+  useSessionStore.getState().setIdentity({
+    ...current,
+    currentGroupCandidateReveals: { groupId: 'fleet-1', revision: 4, candidateReveals: [{ code: 'O', title: 'Deep Nebula' }] },
+  }, { ...me, fleetGroupId: 'fleet-1' });
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter>
+  </CommandClientContext.Provider>);
+
+  const panel = await screen.findByRole('region', { name: 'Deep Nebula long jump' });
+  expect(await screen.findByRole('button', { name: 'Attempt AEGIS long jump // 6 fuel' })).toBeVisible();
+  expect(panel).toHaveTextContent('AEGIS // awaiting long jump.');
+});
+
+it('tells the crew of a ship that reached New Eden why its actions closed and keeps the way back (#580)', () => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected session.');
+  useSessionStore.getState().setSession({
+    ...session, currentTurn: 4, shipActionClosures: { aegis: { reason: 'reached-new-eden', cycle: 4 } },
+  });
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  renderShip();
+
+  expect(screen.getByText(/AEGIS reached New Eden in Cycle 4/)).toBeVisible();
+  expect(screen.getByText(/fleet actions are closed/i)).toBeVisible();
+  expect(screen.getByRole('button', { name: /begin maintenance/i })).toBeDisabled();
+  expect(screen.getByRole('link', { name: 'View ship consoles' })).toHaveAttribute('href', '/ships/aegis/roles');
+});
+
+it.each([
+  ['ring', 'AEGIS reached New Eden through the Ancient Jump Ring in Cycle 4'],
+  ['nebula', 'AEGIS reached New Eden through the Deep Nebula in Cycle 4'],
+] as const)('names how the ship reached New Eden (%s) on the closed console (#587)', (via, line) => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected session.');
+  useSessionStore.getState().setSession({
+    ...session, currentTurn: 4, shipActionClosures: { aegis: { reason: 'reached-new-eden', via, cycle: 4 } },
+  });
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  renderShip();
+
+  expect(screen.getByText(new RegExp(line))).toBeVisible();
+  expect(screen.getByRole('button', { name: /begin maintenance/i })).toBeDisabled();
+});

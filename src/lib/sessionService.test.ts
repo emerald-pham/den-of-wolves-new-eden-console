@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
+import { createElement } from 'react';
+import CommunicationError from '@/components/CommunicationError';
 import { SESSION_STORAGE_KEY, useSessionStore } from '@/store/useSessionStore';
 import { caughtErrorMessage } from '@/lib/commandClient';
 import type { SetupReceipt } from '@/types/game';
@@ -2236,10 +2238,49 @@ describe('GM instance commands', () => {
   });
 
   it('expires offline commands after the fifteen-second reconnect window', async () => {
+    // A live server snapshot counts as the connection returning, so a queued
+    // action's age is measured up to it. The shared setup takes that snapshot
+    // on the real clock before this test reads it, which would leave the action
+    // younger than 15_001 ms at the return on a slow runner. Freeze the clock
+    // and show the session again so the action is exactly 15_001 ms old then.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-09-23T12:00:00.000Z'));
+      const store = useSessionStore.getState();
+      store.reset();
+      store.setIdentity(session, player);
+      store.setConnection('live');
+      store.setSessionSnapshotFreshness('server');
+      store.enqueueCommand({
+        id: 'command-1', kind: 'kickGmInstance',
+        payload: { sessionId: 's1', instanceId: 'instance-1', targetInstanceId: 'instance-2' },
+        createdAt: new Date(Date.now() - 15_001).toISOString(),
+      });
+      vi.mocked(httpsCallable).mockImplementation((_, name) => {
+        if (name === 'resumeSession') return callableReturning({ data: { session, player } });
+        return callableRejecting(new Error(`Unexpected callable ${name}`));
+      });
+
+      await connect();
+
+      expect(httpsCallable).not.toHaveBeenCalledWith(expect.anything(), 'kickGmInstance');
+      expect(useSessionStore.getState().pendingCommands).toEqual([]);
+      // #461 story 17: the notice names the action that did not happen.
+      expect(useSessionStore.getState().communicationError).toEqual({
+        code: 'Wolf Intercepted Request Timeout',
+        message: 'Your queued GM device removal expired before the connection returned and was not sent. Review the live state and enter it again if it is still needed.',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('names a queued grievance that expired while the player was away', async () => {
     useSessionStore.getState().enqueueCommand({
-      id: 'command-1', kind: 'kickGmInstance',
-      payload: { sessionId: 's1', instanceId: 'instance-1', targetInstanceId: 'instance-2' },
-      createdAt: new Date(Date.now() - 15_001).toISOString(),
+      id: 'grievance-old', kind: 'submitCivilUnrestGrievance',
+      payload: { sessionId: 's1', requestId: 'req-grievance-old', crisisId: 'unrest-1', expectedCrisisRevision: 2,
+        expectedGrievanceRevision: 0, affectedShipId: 'shepherd', visibility: 'private', text: 'water first' },
+      createdAt: new Date(Date.now() - 60_000).toISOString(), queuedWithServerAuthority: true,
     });
     vi.mocked(httpsCallable).mockImplementation((_, name) => {
       if (name === 'resumeSession') return callableReturning({ data: { session, player } });
@@ -2248,12 +2289,11 @@ describe('GM instance commands', () => {
 
     await connect();
 
-    expect(httpsCallable).not.toHaveBeenCalledWith(expect.anything(), 'kickGmInstance');
-    expect(useSessionStore.getState().pendingCommands).toEqual([]);
-    expect(useSessionStore.getState().communicationError).toEqual({
-      code: 'Wolf Intercepted Request Timeout',
-      message: 'The queued command expired before the connection returned.',
-    });
+    expect(httpsCallable).not.toHaveBeenCalledWith(expect.anything(), 'submitCivilUnrestGrievance');
+    render(createElement(CommunicationError));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Your queued Civil Unrest grievance expired before the connection returned and was not sent.',
+    );
   });
 
   it('brings a kicked browser back to the server-authoritative role state', async () => {
@@ -2734,6 +2774,50 @@ describe('GM instance commands', () => {
     });
     expect(useSessionStore.getState().session?.currentTurn).toBe(1);
     expect(useSessionStore.getState().session?.turnStartAnnouncement).toBeUndefined();
+  });
+
+  it('skips the cycle-start transmission even when the reply also clears the pursuit emergency window (#461)', async () => {
+    useSessionStore.getState().setGmInstance({
+      id: 'instance-1', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
+      deviceLabel: 'Test browser', claimedAt: '2026-01-01T00:00:00.000Z',
+    });
+    useSessionStore.getState().setSession({ ...session, currentTurn: 0 });
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({
+      data: {
+        currentTurn: 1,
+        pursuitEmergencyWindowCleared: true,
+        turnStartAnnouncement: { turn: 1, survivorPopulation: 242_500 },
+      },
+    }));
+
+    await advanceTurn({ skipTurnStartAnnouncement: true, requestId: 'advance-skip-cleared-1' });
+
+    expect(useSessionStore.getState().session?.currentTurn).toBe(1);
+    expect(useSessionStore.getState().session?.turnStartAnnouncement).toBeUndefined();
+  });
+
+  it('does not carry the previous cycle entity forward when a phaseless reply clears the pursuit emergency window (#461)', async () => {
+    useSessionStore.getState().setGmInstance({
+      id: 'instance-1', sessionId: 's1', uid: 'u1', name: 'Bridge laptop',
+      deviceLabel: 'Test browser', claimedAt: '2026-01-01T00:00:00.000Z',
+    });
+    useSessionStore.getState().setSession({
+      ...session,
+      currentTurn: 1,
+      turnLimit: 7,
+      turnState: {
+        currentTurn: 1, maxTurn: 7, phase: 'team', phaseRevision: 1,
+        startedAt: '2026-01-01T00:00:00.000Z', endsAt: '2026-01-01T00:05:00.000Z',
+      },
+    });
+    vi.mocked(httpsCallable).mockReturnValue(callableReturning({
+      data: { currentTurn: 2, pursuitEmergencyWindowCleared: true },
+    }));
+
+    await advanceTurn();
+
+    expect(useSessionStore.getState().session?.currentTurn).toBe(2);
+    expect(useSessionStore.getState().session?.turnState).toBeUndefined();
   });
 
   it('reconciles a terminal final-turn reply into the player evaluation state', async () => {
@@ -3950,7 +4034,6 @@ describe('immediate mutations require fresh server authority', () => {
     ['airspace extension', () => extendAirspaceWindow('restricted'), true],
     ['emergency timer interlock', () => setEmergencyTimerPaused(true), true],
     ['DRADIS contact', () => triggerDradisContact(), true],
-    ['console-role claim', () => selectConsoleRole('admiral'), true],
     ['console-role release', () => releaseConsoleRole(), true],
     ['presence heartbeat', () => refreshPresence(), false],
   ] as const)('does not call %s from a cache-backed session', async (_name, invoke, rejects) => {
@@ -3961,6 +4044,22 @@ describe('immediate mutations require fresh server authority', () => {
       await expect(pending).resolves.toBeUndefined();
     }
     expect(httpsCallable).not.toHaveBeenCalled();
+  });
+
+  // #461: a console-role claim from a cache-backed session used to be refused
+  // at once, and the console route dropped the refusal silently. It now waits
+  // for live state within a finite budget; it still sends nothing from cache.
+  it('does not call a console-role claim from a cache-backed session, and tells the player when live state does not return', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = selectConsoleRole('admiral');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(pending).resolves.toBeUndefined();
+      expect(httpsCallable).not.toHaveBeenCalled();
+      expect(useSessionStore.getState().communicationError).toMatchObject({ code: 'station-entry-incomplete' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -4059,6 +4158,40 @@ it('does not let stale vessel replies clobber an interleaved authoritative snaps
   finishLock({ data: { status: 'stale', shipId: 'aegis', currentRevision: 2 } });
   await expect(locking).resolves.toBe('stale');
   expect(useSessionStore.getState().session).toEqual(lockNewerSession);
+});
+
+it('drops a reply when the shown session changed while the request was in flight, even without a newer authority version (#461)', async () => {
+  // The reply was built against the session shown when the request left. A
+  // newer session that landed meanwhile without advancing the authority
+  // version (here written straight to the store) must not be patched over.
+  const sessionId = 'reply-basis';
+  const sent = {
+    ...session, id: sessionId, phase: 'active' as const, currentTurn: 1,
+    updatedAt: '2026-09-11T12:00:00.000Z',
+    shipConsoleLocks: { aegis: true }, vesselActionRevisions: { aegis: 1 },
+  };
+  const newer = { ...sent, updatedAt: '2026-09-11T12:01:00.000Z', shipConsoleLocks: { aegis: true }, vesselActionRevisions: { aegis: 4 } };
+  useSessionStore.getState().reset();
+  useSessionStore.getState().setIdentity(sent, { ...player, sessionId, role: 'gm' as const });
+  useSessionStore.getState().setGmInstance({
+    id: 'bridge', sessionId, uid: 'u1', name: 'Bridge',
+    deviceLabel: 'Test browser', claimedAt: '2026-01-01T00:00:00.000Z',
+  });
+  useSessionStore.getState().setConnection('live');
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+
+  let finish!: (value: { data: { shipId: string; locked: boolean; revision: number } }) => void;
+  const lock = Object.assign(vi.fn(() => new Promise<{ data: { shipId: string; locked: boolean; revision: number } }>((resolve) => {
+    finish = resolve;
+  })), { stream: vi.fn() });
+  vi.mocked(httpsCallable).mockReturnValue(lock as never);
+  const locking = setShipConsoleLock('aegis', false);
+  await vi.waitFor(() => expect(lock).toHaveBeenCalled());
+  useSessionStore.getState().setSession(newer);
+  finish({ data: { shipId: 'aegis', locked: false, revision: 2 } });
+  await locking;
+
+  expect(useSessionStore.getState().session).toEqual(newer);
 });
 
 it('discards stale vessel notices after switching to another session', async () => {

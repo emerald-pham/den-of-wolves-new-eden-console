@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { cancelStationEntry } from '@/lib/stationEntryGeneration';
 import { createPortal } from 'react-dom';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import ShipSpecifications from '@/components/ShipSpecifications';
@@ -8,6 +9,8 @@ import FleetConsoleWorkspace from '@/components/FleetConsoleWorkspace';
 import FleetAlertControl from '@/components/FleetAlertControl';
 import PursuitTracker from '@/components/PursuitTracker';
 import CandidateRevealPanel from '@/components/CandidateRevealPanel';
+import AncientStationReactorPanel from '@/components/AncientStationReactorPanel';
+import NebulaJumpPanel from '@/components/NebulaJumpPanel';
 import OverflowTicker from '@/components/OverflowTicker';
 import ResourceIcon from '@/components/ResourceIcon';
 import RoleAssignment from '@/components/RoleAssignment';
@@ -15,6 +18,8 @@ import { findShip, SHIP_ORIGIN_LABELS } from '@/data/ships';
 import { RESOURCE_DEFINITIONS } from '@/data/resources';
 import { activeFleetShipIds, findConsoleRole } from '@/data/roles';
 import { replacementRoleFor } from '@/data/replacementRoles';
+import { shipActionClosureFor } from '@/lib/shipActionClosures';
+import { shipActionClosureStatus } from '@/lib/shipActionClosureStatus';
 import { DEFAULT_ACTIVE_ROLE_IDS } from '@/data/roles';
 import { shuttlebayForShip } from '@/data/shuttles';
 import {
@@ -24,6 +29,7 @@ import {
   type GmShipConsoleWriteGrantAuthority,
 } from '@/lib/sessionService';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { ConsoleAccessContext } from '@/lib/consoleAccess';
 import { JUMP_FLASH_MS } from '@/lib/jumpDrive';
 import { projectShipState } from '@/lib/shipStateProjection';
@@ -72,6 +78,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
   const session = useSessionStore((state) => state.session);
   const me = useSessionStore((state) => state.me);
   const fleetGroupId = useSessionStore((state) => state.me?.fleetGroupId);
+  const resumeGeneration = useResumeGeneration();
   const playerRole = useSessionStore((state) => state.me?.role);
   const sessionSnapshotFreshness = useSessionStore((state) => state.sessionSnapshotFreshness);
   const connection = useSessionStore((state) => state.connection);
@@ -164,7 +171,9 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
   );
   const writable = observer ? observerWrite : roleEnabled && (hasConfirmedRole || canCoverShortStaffedShip);
   const gameplayFrozen = ['success', 'failure', 'debrief', 'closed'].includes(session?.phase ?? '');
-  const effectiveWritable = writable && !gameplayFrozen;
+  // A ship whose fleet actions the server closed, such as one that reached New Eden.
+  const actionClosure = ship ? shipActionClosureFor(session, ship.id) : undefined;
+  const effectiveWritable = writable && !gameplayFrozen && !actionClosure;
   const validRole = !roleId || consoleRole?.shipId === ship?.id || replacementVipHost || replacementCommissar || replacementTableRoute;
   const canShowPermissionedDismantlingTarget = Boolean(
     !observer && !isGm && mode === 'console' && session?.phase === 'active' &&
@@ -195,6 +204,11 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
   } | null>(null);
   const [awaitingSecondOfficer, setAwaitingSecondOfficer] = useState(false);
   const consoleEntryAttemptRef = useRef<string | null>(null);
+  // Leaving this console ends the station entry it started (client review finding 3).
+  const enteredRoleRef = useRef<string | null>(null);
+  useEffect(() => () => {
+    if (enteredRoleRef.current) cancelStationEntry(enteredRoleRef.current);
+  }, []);
   const [damageDraws, setDamageDraws] = useState<readonly DamageDraw[]>([]);
   const jumpTransition = shipState?.jumpTransition;
   const [jumpFlashId, setJumpFlashId] = useState<string | null>(null);
@@ -267,6 +281,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
       !current.seats.some((seat) => (seat.roleId ?? seat.id) === consoleRole.id)
     ) return;
     consoleEntryAttemptRef.current = entryKey;
+    enteredRoleRef.current = consoleRole.id;
     void Promise.resolve(selectConsoleRole(consoleRole.id)).catch(() => undefined);
   }, [canClaimConsoleRole, consoleRole, observer, session?.id, seats, visiting]);
 
@@ -367,7 +382,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
       unsubscribeDamage();
       unsubscribeCrew?.();
     };
-  }, [fleetGroupId, gmInstanceId, me?.sessionId, me?.uid, playerRole, session?.id, ship]);
+  }, [fleetGroupId, gmInstanceId, me?.sessionId, me?.uid, playerRole, resumeGeneration, session?.id, ship]);
 
   useEffect(() => {
     if (burst === 0) return;
@@ -522,11 +537,22 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           sessionSnapshotFreshness={sessionSnapshotFreshness}
           observer={observer}
         />}
+        {!hideLocationContents && !observer && session?.phase === 'active' && <AncientStationReactorPanel />}
+        {!hideLocationContents && !observer && <NebulaJumpPanel />}
+        {actionClosure && !gameplayFrozen && (
+          <p className="ship-console__status" role="status">
+            {shipActionClosureStatus(actionClosure, ship.name)}
+          </p>
+        )}
         {gameplayFrozen && (
           <p className="ship-console__status" role="status">
             {session?.gameOutcome?.cause === 'total-fleet-loss'
               ? `All full fleet ships lost in Cycle ${session.gameOutcome.cycle} // Survivors, escape pods, and small craft remain available for endgame evaluation. Gameplay controls are frozen.`
-              : 'Final cycle complete // Endgame evaluation in progress. Gameplay controls are frozen.'}
+              : session?.gameOutcome?.cause === 'candidate-complete' && session.gameOutcome.candidateCode === 'O'
+                ? `New Eden reached through the Deep Nebula in Cycle ${session.gameOutcome.cycle} // Gameplay controls are frozen.`
+                : session?.gameOutcome?.cause === 'candidate-complete' && session.gameOutcome.candidateCode === 'P'
+                  ? `New Eden Station came online in Cycle ${session.gameOutcome.cycle} // Gameplay controls are frozen.`
+                  : 'Final cycle complete // Endgame evaluation in progress. Gameplay controls are frozen.'}
           </p>
         )}
         <ShipSpecifications shipId={ship.id} shipName={ship.name} population={hideCensus ? undefined : population} />
@@ -545,7 +571,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
             canAct={canActOnPermissionedDismantling}
           />
         )}
-        {canShowSameTableTrade && session && me && fleetGroupId && (
+        {canShowSameTableTrade && !actionClosure && session && me && fleetGroupId && (
           <SameTableTradeWorkspace
             sessionId={session.id}
             currentPlayerUid={me.uid}
@@ -587,7 +613,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
           )}
           {(replacementCommissar || (me.replacementStatus == null && me.replacementRoleId == null &&
             me.activeConsoleRoleId === (ship.id === 'aegis' ? 'admiral' : `${ship.id}-captain`))) && (
-            <CommissarPurgePanel shipId={ship.id} />
+            <CommissarPurgePanel shipId={ship.id} closureStated={Boolean(actionClosure && !gameplayFrozen)} />
           )}
           </>
         )}

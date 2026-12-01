@@ -344,3 +344,32 @@ it('blocks a mission-committed craft at the ordinary departure endpoint without 
   expect(mock.set).not.toHaveBeenCalled();
   expect(mock.update).not.toHaveBeenCalled();
 });
+
+it('#582 refuses departure for an Engineering Shuttle the Ring repair consumed, and leaves other craft free', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  mock.documents.set('sessions/s1', { ...session,
+    activeRoleIds: ['wing-commander', 'icebreaker-miner', 'icebreaker-engineer'],
+    shuttleControl: { ...(session.shuttleControl as Fields), blacksmith: { shuttleId: 'blacksmith',
+      ownerRoleId: 'icebreaker-engineer', ownerUid: 'holder', holderUid: 'holder', revision: 0 } },
+    candidateCraftReservations: { blacksmith: { code: 'N', groupId: 'fleet-1', coordinate: '6798',
+      sourceId: 'ring-shuttle', cycle: 2 } } });
+  await expect(requestShuttleDeparture.run(request({ ...command, requestId: 'consumed', shuttleId: 'blacksmith',
+    destinationShipId: 'aegis' }))).rejects.toMatchObject({ code: 'failed-precondition',
+    message: 'This Engineering Shuttle was used to repair the Ancient Jump Ring and cannot act again.' });
+  expect(mock.set).not.toHaveBeenCalled();
+  expect(mock.update).not.toHaveBeenCalled();
+  await expect(requestShuttleDeparture.run(request(command))).resolves.toMatchObject({ shuttleId: 'starlight' });
+});
+
+it.each(['ring', 'nebula'] as const)(
+  'refuses a departure toward a ship that reached New Eden via the %s, and still allows one in play (#598)', async (via) => {
+    mock.documents.get('sessions/s1')!.shipActionClosures = { icebreaker: { reason: 'reached-new-eden', via, cycle: 2 } };
+    await expect(requestShuttleDeparture.run(request({ ...command, requestId: `arrived-${via}` })))
+      .rejects.toMatchObject({ code: 'failed-precondition',
+        message: 'This ship has reached New Eden. Its fleet actions are closed while the rest of the fleet plays on.' });
+    expect(mock.documents.get('sessions/s1/shuttleDepartures/starlight')).toBeUndefined();
+    mock.documents.get('sessions/s1')!.shipActionClosures = {};
+    await expect(requestShuttleDeparture.run(request({ ...command, requestId: `in-play-${via}` })))
+      .resolves.toMatchObject({ status: 'requested', destinationShipId: 'icebreaker' });
+  },
+);

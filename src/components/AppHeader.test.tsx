@@ -88,6 +88,33 @@ it('shows the current session personnel count in the top-right header', async ()
   expect(screen.getByText('4 connected to CIC')).toBeVisible();
 });
 
+it('reopens the personnel count after an expired member’s listener is denied and shows the current count after the next accepted resume', async () => {
+  useSessionStore.getState().setMe({ ...connectedPlayer('u1'), fleetGroupId: 'fleet-1', connectionGeneration: 2 });
+  // A fake listener: a denied read clears its roster and ends; it delivers nothing more.
+  const listeners: Array<{ onPlayers: (players: readonly Player[]) => void; ended: boolean }> = [];
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers) => {
+    const listener = { onPlayers, ended: false };
+    listeners.push(listener);
+    return () => { listener.ended = true; };
+  });
+  const open = () => listeners.filter((listener) => !listener.ended);
+  render(<MemoryRouter><AppHeader /></MemoryRouter>);
+  await act(async () => { await Promise.resolve(); });
+  act(() => open().forEach((listener) => listener.onPlayers([connectedPlayer('u1'), connectedPlayer('u2'), connectedPlayer('u3')])));
+  expect(await screen.findByText('3 connected to CIC')).toBeVisible();
+
+  // While every member is away the server expires this member and the rules deny the roster listener.
+  act(() => open().forEach((listener) => { listener.ended = true; listener.onPlayers([]); }));
+  // The accepted resume issues a new connection generation.
+  act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, connectionGeneration: 3 }));
+  await act(async () => { await Promise.resolve(); });
+  act(() => open().forEach((listener) => listener.onPlayers([
+    connectedPlayer('u1'), connectedPlayer('u2'), connectedPlayer('u3'), connectedPlayer('u4'),
+  ])));
+
+  expect(await screen.findByText('4 connected to CIC')).toBeVisible();
+});
+
 it('keeps the detailed status instrument out of player app chrome', async () => {
   useSessionStore.getState().setMe(connectedPlayer('u1'));
   useSessionStore.getState().setSession({
@@ -641,8 +668,8 @@ it('opens a readable changelog in a bounded scroll region from settings', async 
   expect(toggle).toHaveAttribute('aria-expanded', 'true');
   expect(screen.getByRole('heading', { name: 'Changelog' })).toBeVisible();
   expect(screen.getByRole('region', { name: /changelog entries/i })).toBeVisible();
-  expect(await screen.findByText(/current build catalog: 703 of 751 complete \(93\.61%\)/i)).toBeVisible();
-  expect(screen.getByText(/11 partial · 37 not yet implemented/i)).toBeVisible();
+  expect(await screen.findByText(/current build catalog: 704 of 751 complete \(93\.74%\)/i)).toBeVisible();
+  expect(screen.getByText(/11 partial · 36 not yet implemented/i)).toBeVisible();
   expect(await screen.findByRole('heading', { name: `Build ${APP_VERSION}` })).toBeVisible();
   expect(screen.getByText(/read what changed without leaving your session/i)).toBeVisible();
   expect(screen.queryByText(/component|refactor|typescript/i)).not.toBeInTheDocument();
@@ -749,7 +776,7 @@ it('renders current and retained repair history with progress and keyboard stop 
     'A stale recharge does not spend resources or add a charge.',
   )).toBeVisible();
   expect(within(newestEntry).getByText(
-    '703 of 751 planned items are complete in the catalog snapshot used to build this release (93.61%).',
+    '704 of 751 planned items are complete in the catalog snapshot used to build this release (93.74%).',
   )).toBeVisible();
   const completedPc08Entry = within(region).getByRole('heading', { name: 'Build 0.5.67' }).closest('article');
   if (!completedPc08Entry) throw new Error('Expected the preserved 0.5.67 PC08 release entry.');

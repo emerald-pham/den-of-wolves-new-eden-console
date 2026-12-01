@@ -149,6 +149,12 @@ export function resolveWolfAttackShuttleParking(input: Readonly<{
   fleetGroups: readonly WolfAttackParkingGroup[];
   cycle: number;
   parkedAt: string;
+  /**
+   * Ships whose fleet actions are closed (they reached New Eden, were lost in
+   * the Nebula or gave their Reactor to the Station). No shuttle parks at one;
+   * a shuttle already docked there stays where it is.
+   */
+  closedHostShipIds?: readonly string[];
   retention?: Readonly<{
     entries: unknown;
     control: unknown;
@@ -157,6 +163,7 @@ export function resolveWolfAttackShuttleParking(input: Readonly<{
   }>;
 }>): WolfAttackParkingResolution {
   const parkedAtMs = Date.parse(input.parkedAt);
+  const closedHosts = new Set(input.closedHostShipIds ?? []);
   if (!Number.isSafeInteger(input.cycle) || input.cycle < 1 || !Number.isFinite(parkedAtMs)) {
     throw new Error('Wolf attack parking cycle or server time is invalid.');
   }
@@ -281,6 +288,7 @@ export function resolveWolfAttackShuttleParking(input: Readonly<{
 
     const selection = nearestWolfAttackHost(position, group.vesselIds
       .filter((shipId) => activeHosts.has(shipId) && !destroyedHosts.has(shipId) &&
+        (!closedHosts.has(shipId) || shipId === docking?.shipId) &&
         shuttleHostIsAllowed(shuttleId, shipId))
       .map((shipId) => {
         const hostPosition = fleetWorldPositionForShip(shipId);
@@ -300,4 +308,45 @@ export function resolveWolfAttackShuttleParking(input: Readonly<{
     if (transit) clearedTransitIds.push(shuttleId);
   }
   return { dockings, decisions, clearedTransitIds };
+}
+
+export interface UnheldShuttleParkingDecision {
+  readonly shuttleId: string;
+  readonly fromShipId: string;
+  readonly hostShipId: WolfAttackHostId;
+  readonly tiedHostIds: readonly WolfAttackHostId[];
+}
+
+/**
+ * #596: a shuttle no player holds (for example the SNN Press shuttle with no
+ * Press Officer seated) is aboard a ship the Wolf attack destroys. The rules
+ * let the crew flee and keep their shuttles; nobody is aboard this one to keep
+ * it, and nobody may gain it. It is therefore parked, without custody, on the
+ * nearest living legal host of the destroyed ship's fleet group, using the
+ * same distance rule and canonical tie order as Wolf-attack parking. A craft
+ * with no such host is left where it is (undefined): its group has no living
+ * ship, so there is nowhere legal to put it.
+ */
+export function parkUnheldShuttleFromDestroyedHost(input: Readonly<{
+  shuttleId: string;
+  destroyedHostShipId: string;
+  livingGroupHostIds: readonly string[];
+}>): UnheldShuttleParkingDecision | undefined {
+  const origin = fleetWorldPositionForShip(input.destroyedHostShipId);
+  if (!origin) throw new Error('The destroyed host has no authoritative position.');
+  const candidates = [...new Set(input.livingGroupHostIds)]
+    .filter((shipId) => shipId !== input.destroyedHostShipId && isKnownHostId(shipId) &&
+      shuttleHostIsAllowed(input.shuttleId, shipId))
+    .flatMap((shipId) => {
+      const position = fleetWorldPositionForShip(shipId);
+      return position ? [{ shipId, position }] : [];
+    });
+  if (candidates.length === 0) return undefined;
+  const selection = nearestWolfAttackHost(origin, candidates);
+  return Object.freeze({
+    shuttleId: input.shuttleId,
+    fromShipId: input.destroyedHostShipId,
+    hostShipId: selection.shipId,
+    tiedHostIds: selection.tiedHostIds,
+  });
 }

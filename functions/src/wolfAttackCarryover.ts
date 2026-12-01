@@ -51,6 +51,8 @@ export interface CommanderCycleCarryoverContext {
 export interface ResolvedPStationRepeat extends ResolvedWolfAttackForCarryover {
   readonly repeatContext: PStationRepeatContext;
   readonly survivingShips: readonly Readonly<{ instanceId: string; shipId: string }>[];
+  /** Each survivor keeps the damage it took (Station Wolves attack again until destroyed), in survivor order. */
+  readonly survivingShipDamage: readonly number[];
 }
 
 export interface WolfWingCarryoverReceipt {
@@ -192,20 +194,24 @@ function pStationSurvivors(
   state: Readonly<Record<string, unknown>>,
   receipt: Record<string, unknown>,
   returningInstanceIds: readonly string[],
-): readonly Readonly<{ instanceId: string; shipId: string }>[] | undefined {
+): readonly Readonly<{ instanceId: string; shipId: string; damageTaken: number }>[] | undefined {
   if (!Array.isArray(state.combatRoster) || !Array.isArray(receipt.ranges) || !Array.isArray(receipt.survivingWolfShips)) {
     return undefined;
   }
-  const roster: Array<Readonly<{ instanceId: string; shipId: string; target: string; destroyed: boolean }>> = [];
+  const roster: Array<Readonly<{
+    instanceId: string; shipId: string; target: string; damageTaken: number; destroyed: boolean;
+  }>> = [];
   const rosterIds = new Set<string>();
   for (const value of state.combatRoster) {
     if (!record(value) || typeof value.instanceId !== 'string' || typeof value.shipId !== 'string' ||
-        typeof value.target !== 'string' || typeof value.destroyed !== 'boolean') return undefined;
+        typeof value.target !== 'string' || typeof value.destroyed !== 'boolean' ||
+        !Number.isSafeInteger(value.damageTaken) || (value.damageTaken as number) < 0) return undefined;
     const match = /^(0|[1-9]\d*):(wolf-[a-z-]+)$/.exec(value.instanceId);
     const catalog = match ? wolfShipForId(match[2]!) : undefined;
     if (!catalog || catalog.id !== value.shipId || rosterIds.has(value.instanceId)) return undefined;
     rosterIds.add(value.instanceId);
-    roster.push({ instanceId: value.instanceId, shipId: value.shipId, target: value.target, destroyed: value.destroyed });
+    roster.push({ instanceId: value.instanceId, shipId: value.shipId, target: value.target,
+      damageTaken: value.damageTaken as number, destroyed: value.destroyed });
   }
 
   const destroyedByRanges = new Set<string>();
@@ -225,7 +231,7 @@ function pStationSurvivors(
   const expectedReturns = survivors.flatMap(({ instanceId, shipId }) =>
     wolfShipForId(shipId)?.returnRule.kind === 'next-attack' ? [instanceId] : []);
   if (!sameValue(expectedReturns, returningInstanceIds)) return undefined;
-  return survivors.map(({ instanceId, shipId }) => ({ instanceId, shipId }));
+  return survivors.map(({ instanceId, shipId, damageTaken }) => ({ instanceId, shipId, damageTaken }));
 }
 
 /**
@@ -322,7 +328,9 @@ export function resolvedWolfAttackForCarryover(
     if (!survivors) throw new Error('The previous Wolf attack is not a verifiable P Station survivor manifest.');
     pStationRepeat = {
       state, attackId, turn: turn as number, attackNumber: attackNumber as number,
-      returningInstanceIds: [...receipt.returningInstanceIds], repeatContext: parsedContext, survivingShips: survivors,
+      returningInstanceIds: [...receipt.returningInstanceIds], repeatContext: parsedContext,
+      survivingShips: survivors.map(({ instanceId, shipId }) => ({ instanceId, shipId })),
+      survivingShipDamage: survivors.map(({ damageTaken }) => damageTaken),
     };
   } else if (repeatWasRequested) {
     const marker = parseCommanderCycleMarker(state.commanderCycleAttack);

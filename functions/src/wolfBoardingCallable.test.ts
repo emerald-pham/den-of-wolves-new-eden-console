@@ -3,6 +3,8 @@ import { firestoreEvent } from './testing/requests';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 import { firstTurnWolfAttackComposition } from './wolfAttackComposition';
 import { EXPANDED_WOLF_TARGET_RING, resolveWolfTargeting, wolfCombatRoster } from './wolfCombatMath';
+import { SHIP_DAMAGE_DECKS } from './shipDamage';
+import { initialShuttleDockingsForRoles, initialShuttleVisitsForDockings } from './shuttlecraft';
 
 type Fields = Record<string, unknown>;
 const testState = vi.hoisted(() => {
@@ -44,7 +46,8 @@ const entropy = vi.hoisted(() => ({ randomInt: vi.fn() }));
 vi.mock('node:crypto', async (importOriginal) => ({ ...await importOriginal(), ...entropy }));
 vi.mock('firebase-admin/app', () => ({ initializeApp: vi.fn() }));
 vi.mock('firebase-admin/firestore', () => ({ getFirestore: () => testState.db,
-  FieldValue: { serverTimestamp: () => 'server-time' }, Timestamp: { now: () => ({ toMillis: () => Date.now() }) } }));
+  FieldValue: { serverTimestamp: () => 'server-time', delete: () => 'field-delete' },
+  Timestamp: { now: () => ({ toMillis: () => Date.now() }) } }));
 vi.mock('firebase-functions/v2', () => ({ setGlobalOptions: vi.fn() }));
 vi.mock('firebase-functions/v2/https', () => ({
   HttpsError: class HttpsError extends Error { constructor(readonly code: string, message: string) { super(message); } },
@@ -769,4 +772,124 @@ it('uses the canonical Ace Medium shift for boarding and rejects a stale source 
   const live = testState.documents.get(f.path)!;
   put(f.path, { ...live, fighterAcePermissions: { [f.permission.sourceId]: { ...f.permission, attackId: 'old-attack' } } });
   await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).rejects.toMatchObject({ code: 'failed-precondition' });
+});
+
+it('#596 finalizes a boarding that destroys Dione while it carries the SNN Press shuttle no Press Officer holds', async () => {
+  // The first Wolf Fighter Wing rolls 2 (Dione); every other ship rolls 1 (AEGIS).
+  let die = 0;
+  const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
+  const dioneRoster = wolfCombatRoster(dioneTargeting);
+  expect(dioneRoster.filter(({ target }) => target === 'dione')).toHaveLength(1);
+  patch(attackPath, { calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1,
+    step: 'targeting', targeting: dioneTargeting }, combatRoster: dioneRoster,
+    rangeReceipts: (fields(attackPath).rangeReceipts as Fields[]).map((range) => ({ ...range,
+      targetSnapshot: dioneRoster.map(({ instanceId, target }) => ({ instanceId, target })) })) });
+  await commitSpecialFixture('commander-ruling');
+  // Every Dione damage card is already drawn, so one more combat draw destroys it.
+  const dioneDeck = SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  patch(sessionPath, {
+    shipDamage: { ...damage, dione: { damagedSystemIds: dioneDeck, destroyed: false } },
+    // An 18-player roster without the optional Press Officer: the Press shuttle
+    // starts at Dione and nobody holds it.
+    shuttleDockings: [
+      { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+      { shuttleId: 'snn-press-shuttle', shipId: 'dione', dockedAt: '2026-10-03T12:00:00.000Z' },
+    ],
+    shuttleVisitLog: [
+      { id: 'initial-pallas', shuttleId: 'pallas', shipId: 'aegis', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+      { id: 'initial-snn', shuttleId: 'snn-press-shuttle', shipId: 'dione', action: 'docked', occurredAt: '2026-10-03T12:00:00.000Z' },
+    ],
+  });
+  patch(`${sessionPath}/fleetGroups/fleet-1`, { vesselIds: ['aegis', 'dione'] });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath).resolutionBlocker).toBeUndefined();
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  const session = fields(sessionPath);
+  expect((session.shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: true });
+  // Nobody can fly the unheld craft out, and nobody gains it: it is parked on the
+  // nearest living ship of Dione's fleet group, with no new custody.
+  expect(session.shuttleDockings).toEqual([
+    { shuttleId: 'pallas', shipId: 'aegis', dockedAt: '2026-10-03T12:00:00.000Z' },
+    expect.objectContaining({ shuttleId: 'snn-press-shuttle', shipId: 'aegis' }),
+  ]);
+  expect(session.shuttleControl).not.toHaveProperty('snn-press-shuttle');
+  expect(session.retainedShuttles ?? {}).not.toHaveProperty('snn-press-shuttle');
+  expect((session.shuttleVisitLog as Fields[]).filter(({ shuttleId }) => shuttleId === 'snn-press-shuttle')
+    .map(({ action, shipId }) => [action, shipId])).toEqual([['docked', 'dione'], ['departed', 'dione'], ['docked', 'aegis']]);
+});
+
+it('#603 keeps boarding open after the Ring repair consumed a boarding-support shuttle, and refuses a docked consumed one', async () => {
+  const roles = ['executive-officer', 'shepherd-engineer'];
+  const initial = initialShuttleDockingsForRoles(roles);
+  expect(initial.map(({ shuttleId }) => shuttleId)).toContain('black-sheep');
+  const consumed = { 'black-sheep': { code: 'N', groupId: 'fleet-1', coordinate: '0412', sourceId: 'ring-shuttle', cycle: 1 } };
+  // The Ring commit removes the consumed shuttle's dock and keeps its earlier visits.
+  patch(sessionPath, { activeRoleIds: roles, shuttleVisitLog: initialShuttleVisitsForDockings(initial),
+    shuttleDockings: initial.filter(({ shuttleId }) => shuttleId !== 'black-sheep'), candidateCraftReservations: consumed });
+
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).resolves.toMatchObject({
+    type: 'wolf-boarding-special-choice-view', choice: { kind: 'commander' } });
+
+  patch(sessionPath, { shuttleDockings: initial });
+  await expect(getWolfBoardingSpecialChoice.run(request({ sessionId: 's1' }))).rejects.toMatchObject({ code: 'failed-precondition' });
+});
+
+it('shows the facilitator a malformed carried-damage roster instead of an undamaged one (server review 15)', async () => {
+  const statePath = 'sessions/s1/wolfAttackState/current';
+  const state = structuredClone(testState.documents.get(statePath)!);
+  delete state.combatRoster;
+  // A Station repeat whose carried damage does not fit its targeting (one entry per ship is required).
+  put(statePath, { ...state, pStationCarriedDamage: [99] });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect((testState.documents.get(statePath)!.decisionSummary as Fields).boarding)
+    .toEqual({ status: 'pending', reason: 'malformed-combat-roster', targets: [] });
+});
+
+it('ends the game as a Nebula success when Wolf finalization destroys the last open ship (follow-up review 1)', async () => {
+  // As #596: one Wolf Fighter Wing targets Dione, everything else the AEGIS.
+  let die = 0;
+  const dioneTargeting = resolveWolfTargeting(firstTurnWolfAttackComposition(), {}, undefined, () => (die++ === 0 ? 1 : 0));
+  const dioneRoster = wolfCombatRoster(dioneTargeting);
+  patch(attackPath, { calculationReceipt: { type: 'wolf-combat-calculation-stage', version: 1, turn: 1,
+    step: 'targeting', targeting: dioneTargeting }, combatRoster: dioneRoster,
+    rangeReceipts: (fields(attackPath).rangeReceipts as Fields[]).map((range) => ({ ...range,
+      targetSnapshot: dioneRoster.map(({ instanceId, target }) => ({ instanceId, target })) })) });
+  await commitSpecialFixture('commander-ruling');
+  const dioneDeck = SHIP_DAMAGE_DECKS.dione!.map(({ systemId }) => systemId);
+  const damage = fields(sessionPath).shipDamage as Record<string, Fields>;
+  // The AEGIS reached New Eden by the Nebula this cycle (it stays in the declared ring) and
+  // every other ship but the Dione was destroyed earlier, so the Dione is the last ship in play.
+  const destroyed = { damagedSystemIds: [], destroyed: true };
+  patch(sessionPath, {
+    shipDamage: { ...damage, dione: { damagedSystemIds: dioneDeck, destroyed: false },
+      icebreaker: destroyed, quellon: destroyed, shepherd: destroyed, 'refinery-124': destroyed },
+    shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'nebula', cycle: 1 } },
+  });
+  // The rest of the fleet is fleet 2, on its fleet-group document as production stores it (srvfix3 finding 1).
+  put(`${sessionPath}/fleetGroups/fleet-2`, { id: 'fleet-2',
+    vesselIds: ['dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'], memberUids: [] });
+
+  await advanceWolfAttackLifecycle.run(firestoreEvent({ sessionId: 's1' }));
+
+  expect(fields(attackPath)).toMatchObject({ status: 'resolved', currentStep: 'resolved' });
+  const session = fields(sessionPath);
+  expect((session.shipDamage as Record<string, Fields>).dione).toMatchObject({ destroyed: true });
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'O', cycle: 1 };
+  expect(session).toMatchObject({ phase: 'debrief', gameOutcome: outcome,
+    debriefSnapshot: { source: 'candidate', result: 'success', candidate: { code: 'O' } },
+    survivorOutcome: { survivingShipIds: ['aegis'],
+      lostOrDestroyedShipIds: ['dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd'] } });
+  expect(session.turnPhase).toBe('field-delete');
+  const groups = (session.debriefSnapshot as { candidate: { groups: Array<{ groupId: string; losses: Array<{ shipId: string }> }> } }).candidate.groups;
+  expect(groups.map(({ groupId }) => groupId).sort()).toEqual(['fleet-1', 'fleet-2']);
+  expect(groups.find(({ groupId }) => groupId === 'fleet-1')).toMatchObject({
+    requirements: [{ id: 'O-requirements', status: 'met' }],
+    path: [{ action: 'nebula-jump', result: 'reached', shipId: 'aegis' }], losses: [] });
+  expect((groups.find(({ groupId }) => groupId === 'fleet-2')?.losses ?? [])
+    .map(({ shipId }) => shipId).sort()).toEqual(['dione', 'icebreaker', 'quellon', 'refinery-124', 'shepherd']);
 });

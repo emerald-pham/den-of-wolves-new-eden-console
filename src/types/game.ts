@@ -702,6 +702,8 @@ export interface WolfAttackDecisionSummary {
   }>;
   readonly boarding?: Readonly<{
     status: 'pending' | 'resolved';
+    /** The server could not read a well-formed Wolf combat roster for this attack. */
+    reason?: 'malformed-combat-roster';
     targets: readonly Readonly<{
       targetShipId: WolfAttackTargetId;
       status: 'pending' | 'committed' | 'unavailable';
@@ -1342,7 +1344,64 @@ export interface TotalFleetLossOutcome {
   readonly occurredAt: Timestamp;
 }
 
-export type GameOutcome = PursuitFailureOutcome | TotalFleetLossOutcome;
+/** Member-safe committed candidate ending, such as an activated New Eden Station. */
+export interface CandidateSuccessOutcome {
+  readonly type: 'game-outcome';
+  readonly result: 'success';
+  readonly cause: 'candidate-complete';
+  readonly candidateCode: NewEdenCandidateCode;
+  readonly cycle: number;
+  readonly occurredAt: Timestamp;
+}
+
+export type GameOutcome = PursuitFailureOutcome | TotalFleetLossOutcome | CandidateSuccessOutcome;
+
+/** A committed candidate route step in the immutable debrief explanation. */
+export interface CandidateDebriefPathStep {
+  readonly action: 'ring-repair' | 'ring-passage' | 'sabotage-ring' | 'nebula-jump' |
+    'station-liberation' | 'contribute-reactor' | 'station-activation';
+  readonly result: 'completed' | 'crossed' | 'reached' | 'lost' | 'left-behind' | 'activated';
+  readonly shipId?: VesselId;
+  readonly fuelSpent?: number;
+  readonly capacity?: number;
+  /** Present only in a facilitator view; marks a GM-only audit entry. */
+  readonly audience?: 'members' | 'gm';
+}
+
+/** Entitled, immutable explanation frozen by the server at the one terminal transition. */
+export interface SessionDebriefSnapshot {
+  readonly type: 'session-debrief';
+  readonly version: 1;
+  readonly source: 'candidate' | 'final-cycle' | 'failure-review' | 'success-review';
+  readonly result: 'success' | 'failure' | 'completed';
+  readonly cause: 'candidate-complete' | 'pursuit-limit' | 'total-fleet-loss' | 'final-cycle';
+  readonly cycle: number;
+  readonly occurredAt: Timestamp;
+  readonly committedAt: Timestamp;
+  readonly outcome?: {
+    readonly type: 'game-outcome';
+    readonly result: 'success' | 'failure';
+    readonly cause: 'candidate-complete' | 'pursuit-limit' | 'total-fleet-loss';
+    readonly candidateCode?: 'N' | 'O' | 'P';
+    readonly navigationRevision?: number;
+    readonly cycle: number;
+    readonly occurredAt: Timestamp;
+  };
+  readonly survivorOutcome?: SurvivorOutcome;
+  readonly candidate?: {
+    readonly code: 'N' | 'O' | 'P';
+    readonly groups: readonly {
+      /** Present only in a facilitator view. */
+      readonly groupId?: string;
+      readonly requirements: readonly { readonly id: string; readonly status: 'met' | 'unmet' }[];
+      readonly rolls: readonly { readonly id: string; readonly face?: number; readonly result: 'success' | 'failure';
+        readonly audience?: 'members' | 'gm' }[];
+      readonly losses: readonly { readonly shipId: VesselId; readonly reason: string; readonly audience?: 'members' | 'gm' }[];
+      readonly humanCalls: readonly { readonly id: string; readonly cycle: number; readonly audience?: 'members' | 'gm' }[];
+      readonly path?: readonly CandidateDebriefPathStep[];
+    }[];
+  };
+}
 
 /** Public server-owned custody of a printed shuttle. */
 export interface ShuttleControlEntry {
@@ -1634,6 +1693,8 @@ export interface GameSession {
   };
   readonly gameOutcome?: GameOutcome;
   readonly survivorOutcome?: SurvivorOutcome;
+  /** Server-frozen, audience-filtered debrief explanation. */
+  readonly debriefSnapshot?: SessionDebriefSnapshot;
   readonly pressDispatch?: PressDispatchState;
   readonly fleetTicker?: FleetTickerState;
   readonly maintenanceCycles?: Readonly<Record<string, MaintenanceCycle>>;
@@ -1759,6 +1820,8 @@ export interface GameSession {
   /** Per-ship unrest ranges from 0–10; the physical-style dial fails above 7. */
   readonly shipUnrest?: Readonly<Record<string, number>>;
   readonly shipMutinies?: Readonly<Record<string, ShipMutinyState>>;
+  /** Server-owned closure of a ship's fleet actions, such as a ship that reached New Eden. */
+  readonly shipActionClosures?: Readonly<Record<string, ShipActionClosure>>;
   /** Threshold alerts awaiting acknowledgement by the GM instances active when triggered. */
   readonly unrestAlerts?: Readonly<Record<string, UnrestAlert>>;
   /** Locks subsequent GM claims while at least one GM remains present. */
@@ -2334,6 +2397,18 @@ export interface Seat {
 
 export type PlayerRole = 'player' | 'gm' | 'observer';
 
+export type ShipActionClosureReason = 'reached-new-eden' | 'lost-in-nebula' | 'reactor-given-to-station';
+
+/** Why a ship takes no further fleet action, and from which cycle. */
+export interface ShipActionClosure {
+  readonly reason: ShipActionClosureReason;
+  readonly cycle: number;
+  /** `reached-new-eden` only: whether the ship arrived through the Ring or the Nebula. */
+  readonly via?: 'ring' | 'nebula';
+  /** `lost-in-nebula` only: the people aboard when the ship was lost. */
+  readonly populationLost?: number;
+}
+
 export type PlayerEscapeStatus = 'pending' | 'fled';
 
 /** Server-owned transition after the player's authoritative ship is destroyed. */
@@ -2372,7 +2447,15 @@ export interface Player {
   /** Server-owned group identity used to scope the current operational roster; group documents remain private. */
   readonly fleetGroupId?: GroupId | null;
   readonly escapeState?: PlayerEscapeState;
+  /** This player's own committed candidate result, written by the server for their ship's crew. */
+  readonly candidateDisposition?: PlayerCandidateDisposition;
   readonly joinedAt: Timestamp;
+}
+
+export interface PlayerCandidateDisposition {
+  readonly code: NewEdenCandidateCode;
+  readonly outcome: 'crossed' | 'reached' | 'lost' | 'left-behind' | 'cannibalised' | 'settled';
+  readonly cycle: number;
 }
 
 /** Facilitator-only server decision that may be consumed by one replacement assignment. */

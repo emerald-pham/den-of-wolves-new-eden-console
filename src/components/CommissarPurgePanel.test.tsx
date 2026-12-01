@@ -103,3 +103,87 @@ it('shows a plain unavailable state after the once-per-cycle receipt is present'
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/already used its purge this cycle/i));
   expect(screen.getByRole('button', { name: /purge survivors/i })).toBeDisabled();
 });
+
+const ARRIVALS = [
+  ['ring', 'Icebreaker reached New Eden through the Ancient Jump Ring in Cycle 1'],
+  ['nebula', 'Icebreaker reached New Eden through the Deep Nebula in Cycle 1'],
+] as const;
+
+it.each(ARRIVALS)(
+  'shows the Commissar a consent given before a %s arrival as no longer usable, with the reason (#595)',
+  async (via, reason) => {
+    const session = useSessionStore.getState().session;
+    if (!session) throw new Error('Expected session fixture.');
+    useSessionStore.getState().setIdentity({
+      ...session, shipActionClosures: { icebreaker: { reason: 'reached-new-eden', via, cycle: 1 } },
+    } as never, {
+      ...useSessionStore.getState().me!, replacementRoleId: 'commissar', activeConsoleRoleId: null,
+    });
+    const authority = {
+      sessionId: 's1', role: 'commissar', revision: 0,
+      consents: { icebreaker: { turn: 1, vesselRevision: 0 } }, ledger: {},
+    } as never;
+    refreshCommissarPurgeAuthority.mockImplementation(async () => {
+      useSessionStore.getState().setCommissarPurgeAuthority(authority);
+      return authority;
+    });
+    render(<CommissarPurgePanel shipId="icebreaker" />);
+    await waitFor(() => expect(screen.getByRole('status'))
+      .toHaveTextContent(`Consent for Icebreaker can no longer be used // ${reason}`));
+    expect(screen.getByRole('button', { name: /purge survivors/i })).toBeDisabled();
+  },
+);
+
+it.each(ARRIVALS)(
+  'shows the captain their consent given before a %s arrival as no longer usable, with the reason (#595)',
+  async (via, reason) => {
+    const session = useSessionStore.getState().session;
+    if (!session) throw new Error('Expected session fixture.');
+    useSessionStore.getState().setIdentity({
+      ...session, shipActionClosures: { icebreaker: { reason: 'reached-new-eden', via, cycle: 1 } },
+    } as never, useSessionStore.getState().me!);
+    const authority = {
+      sessionId: 's1', role: 'captain', shipId: 'icebreaker', captainRoleId: 'icebreaker-captain',
+      consented: true, consentTurn: 1, consentVesselRevision: 0, usedThisTurn: false,
+    } as never;
+    refreshCommissarPurgeAuthority.mockImplementation(async () => {
+      useSessionStore.getState().setCommissarPurgeAuthority(authority);
+      return authority;
+    });
+    render(<CommissarPurgePanel shipId="icebreaker" />);
+    await waitFor(() => expect(screen.getByRole('status'))
+      .toHaveTextContent(`Consent for Icebreaker can no longer be used // ${reason}`));
+    expect(screen.getByRole('button', { name: /consent/i })).toBeDisabled();
+  },
+);
+
+it('tells the captain of an arrived ship that no new consent is possible, with the reason (#595)', () => {
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected session fixture.');
+  useSessionStore.getState().setIdentity({
+    ...session, shipActionClosures: { icebreaker: { reason: 'reached-new-eden', via: 'ring', cycle: 1 } },
+  } as never, useSessionStore.getState().me!);
+  render(<CommissarPurgePanel shipId="icebreaker" />);
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Icebreaker can no longer consent to a purge // Icebreaker reached New Eden through the Ancient Jump Ring in Cycle 1');
+  expect(screen.getByRole('button', { name: /consent to commissar purge/i })).toBeDisabled();
+});
+
+it('leaves the hosting console\'s closure line to the console and names another target ship\'s own reason', async () => {
+  const user = userEvent.setup();
+  const session = useSessionStore.getState().session;
+  if (!session) throw new Error('Expected session fixture.');
+  useSessionStore.getState().setIdentity({
+    ...session, shipActionClosures: {
+      icebreaker: { reason: 'reached-new-eden', via: 'ring', cycle: 1 },
+      dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 1 },
+    },
+  } as never, { ...useSessionStore.getState().me!, replacementRoleId: 'commissar', activeConsoleRoleId: null });
+  render(<CommissarPurgePanel shipId="icebreaker" closureStated />);
+
+  expect(screen.getByRole('status')).toHaveTextContent(/^Icebreaker can no longer receive a purge\.$/);
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Target ship' }), 'dione');
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Dione can no longer receive a purge // Dione reached New Eden through the Deep Nebula in Cycle 1');
+  expect(screen.getByRole('button', { name: /purge survivors/i })).toBeDisabled();
+});

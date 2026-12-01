@@ -835,6 +835,47 @@ it('hydrates a privacy-safe total fleet loss without hiding retained craft state
   }).gameOutcome).toBeUndefined();
 });
 
+it('hydrates the committed candidate ending an entitled member reads, and nothing malformed', () => {
+  const outcome = {
+    type: 'game-outcome' as const,
+    result: 'success' as const,
+    cause: 'candidate-complete' as const,
+    candidateCode: 'P' as const,
+    cycle: 2,
+    occurredAt: '2026-12-01T12:00:00.000Z',
+  };
+  expect(sessionFrom('station-ending', {
+    ...sessionData(8), phase: 'success', currentTurn: 2, gameOutcome: outcome,
+  }).gameOutcome).toEqual(outcome);
+  for (const malformed of [
+    { ...outcome, candidateCode: 'Q' },
+    { ...outcome, groupId: 'fleet-1' },
+    { ...outcome, cycle: 0 },
+  ]) {
+    expect(sessionFrom('malformed-station-ending', {
+      ...sessionData(8), phase: 'success', currentTurn: 2, gameOutcome: malformed,
+    }).gameOutcome).toBeUndefined();
+  }
+});
+
+it('hydrates a privacy-safe Deep Nebula candidate success and refuses extra fields', () => {
+  const outcome = {
+    type: 'game-outcome' as const,
+    result: 'success' as const,
+    cause: 'candidate-complete' as const,
+    candidateCode: 'O' as const,
+    cycle: 4,
+    occurredAt: '2026-12-01T20:00:00.000Z',
+  };
+  expect(sessionFrom('nebula-success', {
+    ...sessionData(8), phase: 'success', currentTurn: 4, gameOutcome: outcome,
+  }).gameOutcome).toEqual(outcome);
+  expect(sessionFrom('malformed-nebula-success', {
+    ...sessionData(8), phase: 'success', currentTurn: 4,
+    gameOutcome: { ...outcome, die: 6, scoutModifier: 2 },
+  }).gameOutcome).toBeUndefined();
+});
+
 it('hydrates only an internally consistent privacy-safe survivor outcome', () => {
   const outcome = {
     type: 'survivor-outcome' as const,
@@ -3393,6 +3434,35 @@ it('strictly parses the private GM decision summary and rejects unknown decision
   expect(onState).toHaveBeenLastCalledWith(null);
 });
 
+it('keeps a malformed boarding roster visible in the private GM decision summary (server review 15)', () => {
+  const { callbacks } = captureSessionListener();
+  const onState = vi.fn();
+  subscribeGmWolfAttackState('s1', onState);
+  const composition = firstTurnWolfAttackComposition();
+  const targetRing = ['aegis', 'dione', 'icebreaker', 'quellon', 'shepherd', 'refinery-124'] as const;
+  const summary = {
+    commander: { status: 'pending', actors: [] },
+    commandAndControl: { status: 'waiting-for-commander', actors: [] },
+    forceField: { status: 'not-needed' },
+    boarding: { status: 'pending', reason: 'malformed-combat-roster', targets: [] },
+  };
+  callbacks[0]?.({ metadata: { fromCache: false }, exists: () => true, data: () => ({
+    type: 'wolf-attack-state', status: 'declared', turn: 1, revision: 2, preparationRevision: 1,
+    currentStep: 'targeting', deadlineAt: '2026-09-12T23:00:00.000Z', airspaceLocked: true,
+    parkedCraftIds: [], launchedCraftIds: [], attackId: 'wolf-attack-summary', memberResults: [], decisionSummary: summary,
+    preparation: { turn: 1, revision: 1, shipIds: [...composition.shipIds], targetMode: 'pre-rolled',
+      targetAssignments: [], modifiers: [], notes: '' },
+    calculationReceipt: {
+      type: 'wolf-combat-calculation-stage', version: 1, turn: 1, step: 'targeting',
+      generatedAt: '2026-09-12T22:00:00.000Z', pursuitPressure: { navigationRevision: 0, groupValues: {} },
+      composition: { shipIds: [...composition.shipIds], counts: { ...composition.counts }, damageCapacity: composition.damageCapacity },
+      targeting: resolveWolfTargeting(composition, {}, targetRing, () => 0),
+    },
+  }) });
+
+  expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ decisionSummary: summary }));
+});
+
 it('does not let a delayed older Wolf timing revision overwrite the newer server marker', () => {
   const { callbacks } = captureSessionListener();
   const onWindow = vi.fn();
@@ -4859,6 +4929,56 @@ it('withholds a cached member group roster until the current session reauthorize
   useSessionStore.getState().reset();
 });
 
+it('keeps the shown roster when the same viewer reopens the listener, until its server snapshot replaces it (#461)', () => {
+  // Every accepted resume reopens the roster listener (a new connection
+  // generation). The viewer's group and role are unchanged, so the last
+  // server roster stays on screen instead of flashing empty.
+  const sessionId = 'roster-reopen';
+  useSessionStore.setState({
+    me: { uid: 'reopen-viewer', sessionId, displayName: 'Player', role: 'player', seatId: null, fleetGroupId: 'fleet-1', joinedAt: '' },
+    gmInstance: null,
+  });
+  const listeners: Array<{ next: (snapshot: unknown) => void; fail: (error: unknown) => void }> = [];
+  vi.mocked(onSnapshot).mockImplementation(((_reference: unknown, _options: unknown, next: unknown, fail: unknown) => {
+    listeners.push({ next: next as (snapshot: unknown) => void, fail: fail as (error: unknown) => void });
+    return vi.fn();
+  }) as never);
+  const crew = (...ids: string[]) => ids.map((id) => ({ id, data: () => ({ role: 'player', displayName: id, fleetGroupId: 'fleet-1' }) }));
+  const shown = (onPlayers: ReturnType<typeof vi.fn>) => onPlayers.mock.calls.map(([players]) =>
+    (players as readonly { uid: string }[]).map(({ uid }) => uid));
+
+  const first = vi.fn();
+  const stopFirst = subscribeConnectedPlayers(sessionId, first);
+  listeners.at(-1)!.next({ metadata: { fromCache: false }, docs: crew('ana', 'ben') });
+  stopFirst();
+
+  const reopened = vi.fn();
+  const stopReopened = subscribeConnectedPlayers(sessionId, reopened);
+  expect(shown(reopened)).toEqual([['ana', 'ben']]);
+  listeners.at(-1)!.next({ metadata: { fromCache: false }, docs: crew('ana', 'ben', 'cy') });
+  expect(shown(reopened)).toEqual([['ana', 'ben'], ['ana', 'ben', 'cy']]);
+
+  // A denied listener still clears, and its roster is not offered to the next one.
+  listeners.at(-1)!.fail({ code: 'permission-denied' });
+  stopReopened();
+  const afterDenial = vi.fn();
+  const stopAfterDenial = subscribeConnectedPlayers(sessionId, afterDenial);
+  expect(shown(afterDenial)).toEqual([[]]);
+  stopAfterDenial();
+
+  // Another group never sees the previous group's roster.
+  listeners.length = 0;
+  const regrouped = vi.fn();
+  const stopSeed = subscribeConnectedPlayers(sessionId, vi.fn());
+  listeners.at(-1)!.next({ metadata: { fromCache: false }, docs: crew('ana', 'ben') });
+  stopSeed();
+  useSessionStore.setState({ me: { ...useSessionStore.getState().me!, fleetGroupId: 'fleet-2' } });
+  const stopRegrouped = subscribeConnectedPlayers(sessionId, regrouped);
+  expect(shown(regrouped)).toEqual([[]]);
+  stopRegrouped();
+  useSessionStore.getState().reset();
+});
+
 it('publishes an unchanged connected-player roster after metadata-only server confirmation', () => {
   const sessionId = 'connected-player-metadata-reconnect';
   const uid = 'connected-player-viewer';
@@ -5648,4 +5768,114 @@ it('projects only complete facilitator automatic-procedure receipts from the ser
   }]);
   stop();
   expect(unsubscribeSpies[0]).toHaveBeenCalledTimes(1);
+});
+
+it('reads which ships reached New Eden and drops a malformed closure (#580)', () => {
+  const value = sessionFrom('closures', {
+    ...sessionData(12),
+    shipActionClosures: {
+      aegis: { reason: 'reached-new-eden', cycle: 4 },
+      dione: { reason: 'went-home', cycle: 4 },
+    },
+  });
+  expect(value.shipActionClosures).toEqual({ aegis: { reason: 'reached-new-eden', cycle: 4 } });
+});
+
+it('reads a ship whose Reactor was given to the Station (#578)', () => {
+  const value = sessionFrom('reactor-closure', {
+    ...sessionData(12),
+    shipActionClosures: { shepherd: { reason: 'reactor-given-to-station', cycle: 1 } },
+  });
+  expect(value.shipActionClosures).toEqual({ shepherd: { reason: 'reactor-given-to-station', cycle: 1 } });
+});
+
+it('reads how a ship reached New Eden and drops an unknown route (#587)', () => {
+  const value = sessionFrom('closures-via', {
+    ...sessionData(12),
+    shipActionClosures: {
+      aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 4 },
+      dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 5 },
+      shepherd: { reason: 'reached-new-eden', via: 'wormhole', cycle: 5 },
+    },
+  });
+  expect(value.shipActionClosures).toEqual({
+    aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 4 },
+    dione: { reason: 'reached-new-eden', via: 'nebula', cycle: 5 },
+  });
+});
+
+it('reads a ship lost in the Deep Nebula with the people lost aboard it (#581)', () => {
+  const value = sessionFrom('lost-closure', {
+    ...sessionData(12),
+    shipActionClosures: { aegis: { reason: 'lost-in-nebula', cycle: 4, populationLost: 3000 } },
+  });
+  expect(value.shipActionClosures).toEqual({ aegis: { reason: 'lost-in-nebula', cycle: 4, populationLost: 3000 } });
+});
+
+it('E1.1 keeps the server-projected candidate debrief through the member re-projection', () => {
+  const debriefSnapshot = {
+    type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+    cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+    outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N',
+      cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z' },
+    candidate: { code: 'N', groups: [{
+      requirements: [{ id: 'paid-crossing', status: 'met' }],
+      rolls: [{ id: 'passage', face: 5, result: 'success' }],
+      losses: [{ shipId: 'shepherd', reason: 'left-behind' }],
+      humanCalls: [{ id: 'ring-ruling', cycle: 4 }],
+      path: [{ action: 'ring-passage', result: 'crossed', shipId: 'shepherd', fuelSpent: 2 }],
+    }] },
+  };
+  const value = sessionFrom('scoped-debrief', {
+    phase: 'debrief', activeVesselIds: ['aegis', 'shepherd'], debriefSnapshot,
+    memberSessionScope: { groupId: 'fleet-2', vesselIds: ['shepherd'], craftIds: [] },
+  });
+  expect(value.debriefSnapshot).toEqual(debriefSnapshot);
+});
+
+it('E1.1 keeps facilitator audience markers when the GM reads the raw session document', () => {
+  const value = sessionFrom('gm-debrief', {
+    phase: 'debrief', activeVesselIds: ['aegis'],
+    debriefSnapshot: {
+      type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+      cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+      outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+        cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z' },
+      candidate: { code: 'P', groups: [{ groupId: 'fleet-1', requirements: [], rolls: [], losses: [],
+        humanCalls: [{ id: 'station-ruling', cycle: 4, audience: 'gm' }] }] },
+    },
+  });
+  expect(value.debriefSnapshot?.candidate?.groups).toEqual([{ groupId: 'fleet-1', requirements: [], rolls: [], losses: [],
+    humanCalls: [{ id: 'station-ruling', cycle: 4, audience: 'gm' }] }]);
+});
+
+it('E1.2 parses a success-review debrief frozen from a committed candidate success', () => {
+  const outcome = { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+    cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z' };
+  const value = sessionFrom('success-review', { phase: 'debrief', debriefSnapshot: { type: 'session-debrief', version: 1,
+    source: 'success-review', result: 'success', cause: 'candidate-complete', cycle: 2,
+    occurredAt: outcome.occurredAt, committedAt: '2026-12-01T12:01:00.000Z', outcome } });
+  expect(value.debriefSnapshot).toMatchObject({ source: 'success-review', result: 'success', outcome });
+});
+
+it('#583 keeps only a well-formed own candidate disposition from the server player record', () => {
+  const listeners = new Map<string, (snapshot: unknown) => void>();
+  vi.mocked(doc).mockImplementation(((_db: unknown, path: string) => ({ path })) as never);
+  vi.mocked(onSnapshot).mockImplementation(((reference: { path?: string }, _options: unknown, callback: (snapshot: unknown) => void) => {
+    if (reference?.path) listeners.set(reference.path, callback); return vi.fn();
+  }) as never);
+  const onPlayer = vi.fn();
+  const stop = subscribeSessionState('s1', 'u1', { onSession: vi.fn(), onPlayer, onKicked: vi.fn(), onSeats: vi.fn(), onError: vi.fn() });
+  const publish = (data: Record<string, unknown>) => listeners.get('sessions/s1/players/u1')!({ metadata: { fromCache: false },
+    exists: () => true, data: () => data, get: (field: string) => data[field] });
+  const crew = { connected: true, role: 'player', fleetGroupId: 'fleet-1', displayName: 'Crew',
+    joinedAt: '2026-01-01T00:00:00.000Z' };
+
+  publish({ ...crew, candidateDisposition: { code: 'N', outcome: 'left-behind', cycle: 6 } });
+  expect(onPlayer).toHaveBeenLastCalledWith(expect.objectContaining({
+    candidateDisposition: { code: 'N', outcome: 'left-behind', cycle: 6 } }));
+
+  publish({ ...crew, candidateDisposition: { code: 'N', outcome: 'left-behind', cycle: 6, groupId: 'fleet-1' } });
+  expect(onPlayer.mock.lastCall?.[0]).not.toHaveProperty('candidateDisposition');
+  stop();
 });

@@ -43,7 +43,13 @@ export function resolveAirspaceClosureShuttleParking(input: Readonly<{
   cycle: number;
   closedAt: string;
   visitLog: unknown;
+  /** Shuttles the Ring repair consumed (#591): not parked, left where they are. */
+  consumedShuttleIds?: readonly string[];
+  /** Ships whose fleet actions are closed: never a parking host (#598 family). */
+  closedHostShipIds?: readonly string[];
 }>): AirspaceClosureParkingResult {
+  const consumedShuttleIds = input.consumedShuttleIds ?? [];
+  const consumed = new Set(consumedShuttleIds);
   const closedAtMs = Date.parse(input.closedAt);
   if (!Number.isSafeInteger(input.cycle) || input.cycle < 1 || !Number.isFinite(closedAtMs) ||
       input.activeRoleIds.length === 0 ||
@@ -88,10 +94,13 @@ export function resolveAirspaceClosureShuttleParking(input: Readonly<{
   const enabledShuttles = roleOwnedCraftForRoles(input.activeRoleIds)
     .filter((craft) => craft.kind === 'shuttle')
     .filter((craft) => craft.enabledMode === 'standard' || currentShuttleIds.has(craft.id));
-  const shuttleIds = enabledShuttles.map((craft) => craft.id);
-  const activeShuttleIds = new Set(shuttleIds);
-  if (shuttleIds.length === 0 || dockings.some((docking) => !activeShuttleIds.has(docking.shuttleId)) ||
-      transits.some((transit) => !activeShuttleIds.has(transit.shuttleId))) {
+  // Every enabled shuttle keeps its visit history; only shuttles still in play park.
+  const activeShuttleIds = new Set(enabledShuttles.map((craft) => craft.id));
+  const shuttleIds = enabledShuttles.map((craft) => craft.id).filter((id) => !consumed.has(id));
+  const parkableShuttleIds = new Set(shuttleIds);
+  if (shuttleIds.length === 0 || [...consumed].some((id) => !KNOWN_SHUTTLE_IDS.has(id)) ||
+      dockings.some((docking) => !parkableShuttleIds.has(docking.shuttleId)) ||
+      transits.some((transit) => !parkableShuttleIds.has(transit.shuttleId))) {
     throw new Error('The airspace-close shuttle roster does not match the active role authority.');
   }
 
@@ -113,6 +122,7 @@ export function resolveAirspaceClosureShuttleParking(input: Readonly<{
       fleetGroups: fleetGroups.map(({ id, vesselIds }) => ({ id, vesselIds })),
       cycle: input.cycle,
       parkedAt: input.closedAt,
+      ...(input.closedHostShipIds ? { closedHostShipIds: input.closedHostShipIds } : {}),
     });
   } catch (cause) {
     throw new Error(
@@ -123,7 +133,7 @@ export function resolveAirspaceClosureShuttleParking(input: Readonly<{
   }
 
   if (!shuttleDockingsAreParked(parking.dockings, input.activeVesselIds) ||
-      !shuttleDockingsMatchRoleOwnedCraft(input.activeRoleIds, parking.dockings)) {
+      !shuttleDockingsMatchRoleOwnedCraft(input.activeRoleIds, parking.dockings, consumedShuttleIds)) {
     throw new Error('The resulting shuttle docking ledger is incomplete at airspace closure.');
   }
 

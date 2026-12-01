@@ -368,6 +368,49 @@ it('shows held-token trading on the current replacement ship without a historica
   });
 });
 
+it('reopens the fleet crew listener after an expired member’s listener is denied and shows current crew after the next accepted resume', async () => {
+  const current = useSessionStore.getState().me;
+  if (!current) throw new Error('Expected the player identity.');
+  useSessionStore.getState().setMe({
+    ...current,
+    assignedRoleId: 'admiral',
+    activeConsoleRoleId: 'admiral',
+    connectionGeneration: 2,
+  });
+  useSessionStore.getState().setSessionSnapshotFreshness('server');
+  // A fake listener: once the rules deny it, it reports the error and delivers nothing more.
+  const listeners: Array<{ onPlayers: (players: readonly Player[]) => void; onError: () => void; ended: boolean }> = [];
+  vi.mocked(subscribeConnectedPlayers).mockImplementation((_sessionId, onPlayers, onError = () => undefined) => {
+    const listener = { onPlayers, onError, ended: false };
+    listeners.push(listener);
+    return () => { listener.ended = true; };
+  });
+  const open = () => listeners.filter((listener) => !listener.ended);
+  const bob = { ...current, uid: 'u2', displayName: 'Bob', connected: true, assignedRoleId: 'executive-officer', activeConsoleRoleId: 'executive-officer' };
+  const carol = { ...current, uid: 'u3', displayName: 'Carol', connected: true, assignedRoleId: 'dione-engineer', replacementRoleId: 'comms-officer', replacementStatus: null, activeConsoleRoleId: null };
+
+  render(<MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}><Routes>
+    <Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} />
+    <Route path="/console" element={<p>Fleet roster</p>} />
+  </Routes></MemoryRouter>);
+  await waitFor(() => expect(open()).not.toHaveLength(0));
+  act(() => open().forEach((listener) => listener.onPlayers([useSessionStore.getState().me!, bob])));
+  expect(await screen.findByRole('combobox', { name: 'Recipient' })).toBeInTheDocument();
+
+  // While every member is away the server expires this member and the rules deny the crew listener.
+  act(() => open().forEach((listener) => { listener.ended = true; listener.onError(); }));
+  await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Recipient' })).not.toBeInTheDocument());
+
+  // The accepted resume issues a new connection generation.
+  act(() => useSessionStore.getState().setMe({ ...useSessionStore.getState().me!, connectionGeneration: 3 }));
+  // The listener module loads lazily; let a reopened listener attach before the server delivers.
+  await act(async () => { await Promise.resolve(); });
+  act(() => open().forEach((listener) => listener.onPlayers([useSessionStore.getState().me!, bob, carol])));
+
+  const recipient = await screen.findByRole('combobox', { name: 'Recipient' });
+  expect(within(recipient).getByRole('option', { name: 'Carol' })).toBeInTheDocument();
+});
+
 it('shows same-table trading from an active replacement role station', async () => {
   const current = useSessionStore.getState().me;
   if (!current) throw new Error('Expected the player identity.');
@@ -2686,3 +2729,74 @@ it.each(['player', 'foreign-role', 'gm-observer'] as const)(
     }
   },
 );
+
+it('mounts the liberated Station Reactor control on the crew ship console', async () => {
+  const state = useSessionStore.getState();
+  if (!state.session || !state.me) throw new Error('Expected the live fixture.');
+  state.setSession({ ...state.session, phase: 'active', currentTurn: 2,
+    activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'], activeVesselIds: ['aegis'] });
+  state.setMe({ ...state.me, assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  const transport = createInMemoryCommandTransport((callable, payload) => callable === 'getAncientStationReactorView'
+    ? { type: 'ancient-station-reactor-view', sessionId: payload.sessionId, status: 'liberated', revision: 2,
+      chargeCapacity: 9, requiredCapacity: 18, shipId: 'aegis', shipAtStation: true, shipCommitted: false,
+      shipCapacity: 5 }
+    : { status: 'committed', ...payload });
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter></CommandClientContext.Provider>);
+
+  const station = await screen.findByRole('region', { name: 'Ancient Space Station Reactor' });
+  expect(station).toHaveTextContent('Station charge 9 of 18');
+  expect(within(station).getByRole('button', { name: 'Cannibalise this ship\'s Reactor (5 charge)' })).toBeEnabled();
+});
+
+it('offers no further Reactor commitment once New Eden Station has ended the game', async () => {
+  // Y3.3: the activating crew member reloads into the committed success ending.
+  const state = useSessionStore.getState();
+  if (!state.session || !state.me) throw new Error('Expected the live fixture.');
+  state.setSession({ ...state.session, phase: 'success', currentTurn: 2,
+    activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'], activeVesselIds: ['aegis'],
+    gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+      cycle: 2, occurredAt: '2026-12-01T12:10:00.000Z' } });
+  state.setMe({ ...state.me, assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  const transport = createInMemoryCommandTransport((callable, payload) => callable === 'getAncientStationReactorView'
+    ? { type: 'ancient-station-reactor-view', sessionId: payload.sessionId, status: 'active', revision: 6,
+      chargeCapacity: 19, requiredCapacity: 18, shipId: 'aegis', shipAtStation: true, shipCommitted: true,
+      shipCapacity: 5 }
+    : { status: 'committed', ...payload });
+  render(<CommandClientContext.Provider value={createCommandClient(transport)}>
+    <MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter></CommandClientContext.Provider>);
+
+  expect(await screen.findByRole('link', { name: 'View ship consoles' })).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Ancient Space Station Reactor' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Cannibalise|Reactor commitment/ })).not.toBeInTheDocument();
+  expect(transport.calls.filter(({ callable }) => callable === 'contributeAncientStationReactor')).toEqual([]);
+});
+
+it('names New Eden Station in the frozen console status after the Station ending', async () => {
+  // A2.3 copy: the frozen ship console must not call the Station success a final-cycle ending.
+  const state = useSessionStore.getState();
+  if (!state.session || !state.me) throw new Error('Expected the live fixture.');
+  state.setSession({ ...state.session, phase: 'debrief', currentTurn: 2,
+    activeRoleIds: ['admiral', 'executive-officer', 'wing-commander'], activeVesselIds: ['aegis'],
+    gameOutcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+      cycle: 2, occurredAt: '2026-12-01T12:10:00.000Z' } });
+  state.setMe({ ...state.me, assignedRoleId: 'admiral', seatId: 'admiral', activeConsoleRoleId: 'admiral' });
+  state.setConnection('live');
+  state.setSessionSnapshotFreshness('server');
+  render(<CommandClientContext.Provider value={createCommandClient(createInMemoryCommandTransport(() => ({})))}>
+    <MemoryRouter initialEntries={['/ships/aegis/roles/admiral']}>
+      <Routes><Route path="/ships/:shipId/roles/:roleId" element={<ShipConsole />} /></Routes>
+    </MemoryRouter></CommandClientContext.Provider>);
+
+  expect(await screen.findByText('New Eden Station came online in Cycle 2 // Gameplay controls are frozen.'))
+    .toBeInTheDocument();
+  expect(screen.queryByText(/Final cycle complete/)).not.toBeInTheDocument();
+});

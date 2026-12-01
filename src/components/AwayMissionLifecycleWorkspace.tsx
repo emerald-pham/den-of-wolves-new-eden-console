@@ -1,4 +1,5 @@
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { missionOverrunForCurrentPhase } from '@/lib/awayMissionPresentation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import AwayMissionLifecyclePanel from './AwayMissionLifecyclePanel';
@@ -10,6 +11,7 @@ import {
   type AwayMissionLifecycleMission,
 } from '@/lib/awayMissionLifecycleService';
 import { useCommandClient } from '@/lib/commandClientContext';
+import { shipActionClosureDropOffStatus } from '@/lib/shipActionClosureStatus';
 
 interface AwayMissionLifecycleWorkspaceProps {
   readonly sessionId: string;
@@ -177,7 +179,17 @@ function MissionPanel({
   hasFreshStationAuthority: boolean;
 }>) {
   const presentationSession = useSessionStore(state => state.connection === 'live' && state.sessionSnapshotFreshness === 'server' ? state.session : null);
-  const presented = missionOverrunForCurrentPhase(mission.publicState, mission.sourceCycle, presentationSession);
+  const overrun = missionOverrunForCurrentPhase(mission.publicState, mission.sourceCycle, presentationSession);
+  // A ship that left the fleet's play takes no drop-off; the server refuses one (#594, #595).
+  const closures = useSessionStore(state => state.session?.id === sessionId ? state.session.shipActionClosures : undefined);
+  const closedDropOffs = overrun.legalDropOffShipIds.flatMap((shipId) => {
+    const closure = closures?.[shipId];
+    return closure ? [{ shipId, closure }] : [];
+  });
+  const presented = closedDropOffs.length === 0 ? overrun : {
+    ...overrun,
+    legalDropOffShipIds: overrun.legalDropOffShipIds.filter((shipId) => !closures?.[shipId]),
+  };
   const currentMission = useRef(mission.publicState);
   currentMission.current = mission.publicState;
   const { transport } = useCommandClient();
@@ -189,7 +201,16 @@ function MissionPanel({
     : {});
   const assignmentPhase = isAssignmentPhase(mission);
 
+  const leadsResolvedMission = presented.status === 'resolved' && presented.missionLeaderUid === actorUid;
   return (
+    <>
+    {leadsResolvedMission && closedDropOffs.map(({ shipId, closure }) => (
+      <p key={shipId} role="status">{shipActionClosureDropOffStatus(closure, shipId.toUpperCase())}</p>
+    ))}
+    {leadsResolvedMission && closedDropOffs.length > 0 && presented.legalDropOffShipIds.length === 0 && (
+      // #598: the server lets a facilitator finish the mission at a ship in play.
+      <p role="status">No ship you can reach is still in play // A facilitator delivers these rewards to a ship in play.</p>
+    )}
     <AwayMissionLifecyclePanel
       actorUid={actorUid}
       isGm={false}
@@ -204,6 +225,7 @@ function MissionPanel({
           saveAssignmentDraft(sessionId, actorUid, actorRoleId, mission, placements),
       } : {})}
     />
+    </>
   );
 }
 
@@ -221,10 +243,18 @@ export default function AwayMissionLifecycleWorkspace({
     projectionMissing: false,
   });
 
+  const resumeGeneration = useResumeGeneration();
+
   useEffect(() => {
     setFeed({ status: 'loading', missions: [], projectionMissing: false });
-    return subscribeToOwnAwayMissionLifecycles(sessionId, actorUid, setFeed);
   }, [sessionId, actorUid]);
+
+  // Reopens on each accepted resume: rules end this listener while the member
+  // is expired. Missions already shown stay mounted while it loads again.
+  useEffect(() => subscribeToOwnAwayMissionLifecycles(sessionId, actorUid, (next) => {
+    setFeed((previous) => next.status === 'loading' && next.missions.length === 0 &&
+      previous.missions.length > 0 ? previous : next);
+  }), [sessionId, actorUid, resumeGeneration]);
 
   if (feed.status === 'loading' && feed.missions.length === 0) return null;
   if (feed.status === 'ready' && feed.missions.length === 0 && !feed.projectionMissing) return null;

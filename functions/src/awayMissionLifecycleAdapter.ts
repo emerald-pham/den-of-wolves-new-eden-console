@@ -99,7 +99,13 @@ export type AwayMissionLifecycleCommand =
   | Readonly<{ type: 'addFacilitatorCards'; requestId: string; expectedRevision: number }>
   | Readonly<{ type: 'resolve'; requestId: string; expectedRevision: number }>
   | Readonly<{ type: 'exploreSystems'; requestId: string; expectedRevision: number; opportunityId: string; targetCoordinates: readonly string[] }>
-  | Readonly<{ type: 'dropOff'; requestId: string; expectedRevision: number; shipId: string }>;
+  | Readonly<{ type: 'dropOff'; requestId: string; expectedRevision: number; shipId: string }>
+  /**
+   * A facilitator finishes a resolved mission at a ship in play when no ship
+   * the Mission Leader could choose is still in play (#598). The server's
+   * authority lists the ships it may choose, and none otherwise.
+   */
+  | Readonly<{ type: 'facilitatorDropOff'; requestId: string; expectedRevision: number; shipId: string }>;
 
 export interface AwayMissionLifecycleAuthority {
   /** Derived from authentication, never from the command payload. */
@@ -426,6 +432,15 @@ export function applyAwayMissionLifecycleCommand(
       nextStatus = 'complete';
       nextCustody = { status: 'dropped-off', holderUid: record.lifecycle.leaderUid, shipId: command.shipId };
       break;
+    case 'facilitatorDropOff':
+      if (record.rewards?.some(reward => reward.effects.some(({ kind }) => kind === 'exploreStarSystems') &&
+          !record.explorationAppliedOpportunityIds?.includes(reward.opportunityId))) return { status: 'denied' };
+      if (!authority.isActiveGm || record.status !== 'resolved' || !isNonEmptyString(command.shipId) ||
+          !authority.legalDropOffShipIds.includes(command.shipId)) return { status: 'denied' };
+      nextLifecycle = record.lifecycle;
+      nextStatus = 'complete';
+      nextCustody = { status: 'dropped-off', holderUid: record.lifecycle.leaderUid, shipId: command.shipId };
+      break;
     default:
       return { status: 'denied' };
   }
@@ -585,6 +600,7 @@ const COMMAND_KEYS: Readonly<Record<AwayMissionLifecycleCommand['type'], readonl
   resolve: ['type', 'requestId', 'expectedRevision'],
   exploreSystems: ['type', 'requestId', 'expectedRevision', 'opportunityId', 'targetCoordinates'],
   dropOff: ['type', 'requestId', 'expectedRevision', 'shipId'],
+  facilitatorDropOff: ['type', 'requestId', 'expectedRevision', 'shipId'],
 };
 
 function isValidRecord(value: unknown): value is AwayMissionLifecycleRecord {

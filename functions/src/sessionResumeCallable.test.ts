@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallableRequest } from 'firebase-functions/v2/https';
 
 const mock = vi.hoisted(() => {
@@ -1073,4 +1073,63 @@ it('refuses a resume by a non-member for the taken seat and writes nothing', asy
     .rejects.toMatchObject({ code: 'permission-denied' });
   expect(mock.update).not.toHaveBeenCalled();
   expect(nonRateLimitSetCalls()).toEqual([]);
+});
+
+describe('E2.2 closed history reload', () => {
+  const debriefSnapshot = {
+    type: 'session-debrief', version: 1, source: 'final-cycle', result: 'completed', cause: 'final-cycle',
+    cycle: 6, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+  };
+  function closedSession(player: Record<string, unknown>) {
+    mock.get.mockImplementation(({ path }: { path: string }) => {
+      if (path === 'sessions/s1') return snapshot({ name: 'Table one', joinCode: '482109', phase: 'closed',
+        currentTurn: 6, turnLimit: 6, activeVesselIds: ['aegis'], shipResources: { aegis: { fuel: 9 } }, debriefSnapshot });
+      if (path === 'sessions/s1/players/u1') return snapshot(player, Object.keys(player).length > 0);
+      if (path === 'sessions/s1/fleetGroups') return { docs: [{ id: 'fleet-1', data: () => ({ id: 'fleet-1',
+        vesselIds: ['aegis'], memberUids: ['u1'] }), get: (field: string) => ({ id: 'fleet-1' } as Record<string, unknown>)[field] }] };
+      throw new Error('Unexpected read: ' + path);
+    });
+  }
+
+  it('returns the original member read-only closed history without restoring presence, seat or membership', async () => {
+    closedSession({ displayName: 'Returning player', role: 'player', connected: false, fleetGroupId: 'fleet-1',
+      seatId: 'aegis-captain', activeConsoleRoleId: 'aegis-captain', connectionGeneration: 3 });
+    const reply = await resumeSession.run(request('s1'));
+    expect(reply).toMatchObject({
+      player: { uid: 'u1', sessionId: 's1', role: 'player', seatId: null, activeConsoleRoleId: null,
+        fleetGroupId: 'fleet-1', connectionGeneration: 3 },
+      session: { id: 's1', phase: 'closed', joinCode: '', currentTurn: 6, debriefSnapshot },
+    });
+    expect(reply.session).not.toHaveProperty('shipResources');
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(nonRateLimitSetCalls()).toEqual([]);
+    expect(mock.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses a rate-limited closed-history reload before reading the member history (server review 8)', async () => {
+    closedSession({ displayName: 'Returning player', role: 'player', connected: false, fleetGroupId: 'fleet-1',
+      connectionGeneration: 3 });
+    const closedRead = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation((reference: { path: string }) => {
+      if (reference.path.startsWith('sessions/s1/serverState/callableRateLimit-')) {
+        const marker = mock.rateLimitMarkers.get(reference.path);
+        return snapshot(marker && typeof marker === 'object' ? marker as Record<string, unknown> : {}, marker !== undefined);
+      }
+      return closedRead(reference);
+    });
+    for (let index = 0; index < 10; index += 1) await resumeSession.run(request('s1'));
+    mock.get.mockClear();
+
+    await expect(resumeSession.run(request('s1'))).rejects.toMatchObject({ code: 'resource-exhausted' });
+    expect(mock.get.mock.calls.map(([reference]) => (reference as { path: string }).path))
+      .not.toContain('sessions/s1/fleetGroups');
+  });
+
+  it('still refuses a kicked or unknown browser after closure', async () => {
+    closedSession({ displayName: 'Kicked', role: 'player', connected: false, fleetGroupId: 'fleet-1', kickedAt: 'then' });
+    await expect(resumeSession.run(request('s1'))).rejects.toMatchObject({ code: 'failed-precondition' });
+    closedSession({});
+    await expect(resumeSession.run(request('s1'))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mock.update).not.toHaveBeenCalled();
+  });
 });

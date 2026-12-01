@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { findVessel } from '@/data/ships';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import type { WolfAttackMemberResult, WolfAttackMemberView } from '@/types/game';
 import type { subscribeWolfAttackMemberView } from '@/lib/firestore';
 import './WolfAttackDradis.css';
@@ -162,9 +163,12 @@ export function WolfAttackDradisPanel({
   const sessionId = suppliedSessionId ?? storedSessionId;
   const subscription = useMemo(() => ({ sessionId, enabled, subscribe }), [sessionId, enabled, subscribe]);
   const [reading, setReading] = useState<Reading | null>(null);
+  const resumeGeneration = useResumeGeneration();
 
+  // Reopens on each accepted resume: rules end this listener while the member
+  // is expired. A reading stays bound to its subscription, so the plot keeps
+  // the current reading while the reopened listener loads.
   useEffect(() => {
-    setReading(null);
     if (!enabled || !sessionId) return;
     let active = true;
     let unsubscribe: (() => void) | undefined;
@@ -202,7 +206,7 @@ export function WolfAttackDradisPanel({
       active = false;
       unsubscribe?.();
     };
-  }, [enabled, sessionId, subscribe, subscription]);
+  }, [enabled, sessionId, subscribe, subscription, resumeGeneration]);
 
   if (!enabled || !sessionId || reading?.subscription !== subscription) return null;
   return <WolfAttackDradisView key={reading.view.attackId} view={reading.view} visibleTargetIds={visibleTargetIds} />;

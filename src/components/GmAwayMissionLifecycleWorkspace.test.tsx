@@ -5,14 +5,15 @@ import { useSessionStore } from '@/store/useSessionStore';
 import { createCommandClient } from '@/lib/commandClient';
 import { CommandClientContext } from '@/lib/commandClientContext';
 import { createInMemoryCommandTransport } from '@/lib/inMemoryCommandTransport';
-const mocks = vi.hoisted(() => ({ open: vi.fn(), create: vi.fn() }));
+const mocks = vi.hoisted(() => ({ open: vi.fn(), create: vi.fn(), deliver: vi.fn() }));
 vi.mock('@/lib/awayMissionLifecycleService', () => ({
   createCurrentAwayMissionLifecycleActions: mocks.create,
 }));
 beforeEach(() => {
   useSessionStore.getState().reset();
   mocks.open.mockReset().mockResolvedValue(undefined);
-  mocks.create.mockReturnValue({ openDiscards: mocks.open });
+  mocks.deliver.mockReset().mockResolvedValue(undefined);
+  mocks.create.mockReturnValue({ openDiscards: mocks.open, facilitatorDropOff: mocks.deliver });
 });
 const publicState = {
   missionId: 'mission-1', groupId: 'fleet-1', siteCode: 'D', revision: 0,
@@ -59,4 +60,43 @@ it('refuses mixed mission revisions rather than selecting an older participant p
   ]);
   render(<GmAwayMissionLifecycleWorkspace />);
   expect(screen.queryByRole('button', { name: 'Open private discards' })).toBeNull();
+});
+
+// #598: the leader's only drop-off ship reached New Eden, so the facilitator finishes the mission.
+function seedResolved(closures: Record<string, unknown>) {
+  seed();
+  const resolved = { ...publicState, revision: 4, phase: 'resolved', status: 'resolved',
+    rewards: [{ opportunityId: 'D-1', branch: 'success', resources: { food: 2 }, effects: [], bulkHaulageApplied: false }] };
+  useSessionStore.getState().setSession({ id: 's1', phase: 'active', activeVesselIds: ['aegis', 'icebreaker', 'shepherd'],
+    shipActionClosures: closures, shipDamage: { shepherd: { destroyed: true, damagedSystemIds: [] } } } as never);
+  useSessionStore.getState().setGmAwayMissionHandPointers([{
+    sessionId: 's1', participantUid: 'alice', missionId: 'mission-1', handId: 'hand-1',
+    phase: 'resolved', revision: 4, discarded: true,
+    lifecyclePublicState: { ...resolved, legalDropOffShipIds: ['aegis'] },
+  } as never]);
+}
+it('lets the facilitator deliver a mission whose only drop-off ship reached New Eden to a ship in play (#598)', () => {
+  seedResolved({ aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 3 } });
+  render(<GmAwayMissionLifecycleWorkspace />);
+  const choices = screen.getByRole('combobox', { name: 'Ship in play for the rewards' });
+  expect([...choices.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['ICEBREAKER']);
+  fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));
+  expect(mocks.deliver).toHaveBeenCalledWith('icebreaker');
+});
+it('offers no facilitator delivery while the leader still has a drop-off ship in play (#598)', () => {
+  seedResolved({});
+  render(<GmAwayMissionLifecycleWorkspace />);
+  expect(screen.queryByRole('button', { name: 'Deliver mission rewards to selected ship' })).toBeNull();
+});
+it('lists the mission\'s own fleet group first and chooses its ship by default, keeping other groups (server review 10)', () => {
+  seedResolved({ aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 3 } });
+  const session = useSessionStore.getState().session!;
+  useSessionStore.getState().setSession({ ...session, activeVesselIds: ['aegis', 'dione', 'icebreaker', 'quellon'],
+    shipFleetGroupIds: { aegis: 'fleet-1', dione: 'fleet-2', icebreaker: 'fleet-1', quellon: 'fleet-2' } } as never);
+  render(<GmAwayMissionLifecycleWorkspace />);
+  const choices = screen.getByRole('combobox', { name: 'Ship in play for the rewards' });
+  expect([...choices.querySelectorAll('option')].map((option) => option.textContent))
+    .toEqual(['ICEBREAKER', 'DIONE', 'QUELLON']);
+  fireEvent.click(screen.getByRole('button', { name: 'Deliver mission rewards to selected ship' }));
+  expect(mocks.deliver).toHaveBeenCalledWith('icebreaker');
 });

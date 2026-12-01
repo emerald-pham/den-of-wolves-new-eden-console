@@ -23,6 +23,24 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
   {
     version: APP_VERSION,
     implementationProgress: {
+      completed: 704, total: 751, percentage: '93.74%',
+      done: 704, partial: 11, active: 0, missing: 36, blocked: 0,
+    },
+    changes: [
+      'The Ancient Space Station can be liberated in battle: surviving Wolves keep their damage between repeat attacks, crews give Reactor power from their ship console, and reaching 18 brings New Eden Station online and wins the game.',
+      'The Ancient Jump Ring can be repaired, fuelled and crossed from the candidate panel. Each ship sees its own result, crews left behind are told privately, and the facilitator can sabotage the Ring behind the last group.',
+      'The Deep Nebula long jump can be attempted from a ship console, with ship losses, the mark for reaching New Eden (Home or Deluxe edition), and recovery after a reconnect.',
+      'A ship that reaches New Eden, is lost in the Nebula or gives its Reactor to the Station leaves play: its actions close and say why, Wolves stop targeting it, and pursuit no longer threatens a fleet group with nobody left in play.',
+      'Every ending now leads to an explained debrief that the facilitator can close. Original players can reopen a closed game later to read their own debrief.',
+      'Returning players keep one identity, get back into their station once the connection settles, and their queued actions are sent in order or handed back with a notice.',
+      'Escape screens and the Roles screen have a way back to Roles, and both fit a phone with 200% text.',
+      'The facilitator can read a mission\'s secret difficulty roll; players still cannot.',
+      '704 of 751 planned items are complete in the catalog snapshot used to build this release (93.74%).',
+    ],
+  },
+  {
+    version: '0.5.88',
+    implementationProgress: {
       completed: 703, total: 751, percentage: '93.61%',
       done: 703, partial: 11, active: 0, missing: 37, blocked: 0,
     },

@@ -234,6 +234,53 @@ describe('AwayMissionLifecycleWorkspace', () => {
     expect(screen.queryByLabelText('Opportunity for A♥')).not.toBeInTheDocument();
     expect(screen.queryByText('A♥')).not.toBeInTheDocument();
   });
+  it('reopens after an expired member’s listener is denied and shows the resolved result after the next accepted resume', () => {
+    const sessionId = 'mission-listener-reopen';
+    setAuthorizedActor(sessionId);
+    act(() => useSessionStore.setState(state => ({ me: { ...state.me!, connectionGeneration: 2 } as never })));
+    const resolvedPublic = {
+      ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+      requestCounts: [], legalDropOffShipIds: [],
+      outcomes: [{ opportunityId: 'D-1', contributorCount: 1, total: 10, bonusTotal: 0, difficulty: 8,
+        criticalThreshold: null, outcome: 'success' }],
+      rewards: [{ opportunityId: 'D-1', branch: 'success', resources: { food: 4 }, effects: [], bulkHaulageApplied: false }],
+    };
+    const resolvedPrivate = {
+      ...ownPrivateState, revision: 4, phase: 'resolved' as const, assignmentCommitted: true,
+      cards: [{ id: 'A♥', value: 10, status: 'assigned' as const, opportunityId: 'D-1' }],
+    };
+    // A fake listener: once it reports an error it has ended and delivers nothing more.
+    const listeners: Array<{ onState: (state: unknown) => void; ended: boolean }> = [];
+    mocks.subscribe.mockImplementation((_sessionId, _actorUid, onState) => {
+      const listener = { onState, ended: false };
+      listeners.push(listener);
+      return () => { listener.ended = true; };
+    });
+    const deliver = (state: { status: string }) => {
+      const open = listeners.filter(listener => !listener.ended);
+      open.forEach((listener) => {
+        listener.onState(state);
+        if (state.status === 'error') listener.ended = true;
+      });
+    };
+    render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="bob" actorRoleId="shepherd-scientist" />);
+    act(() => deliver({ status: 'ready', missions: [{ publicState, privateState: ownPrivateState }], projectionMissing: false } as never));
+    expect(screen.getByRole('region', { name: 'Away mission // mission-1' })).toBeInTheDocument();
+
+    // While every member is away the server expires this member; the rules
+    // deny the private mission listener, which reports an error and ends.
+    act(() => deliver({ status: 'error', missions: [], projectionMissing: false } as never));
+    expect(screen.getByRole('alert')).toHaveTextContent('Away mission state could not be loaded for this player.');
+
+    // The accepted resume issues a new connection generation.
+    act(() => useSessionStore.setState(state => ({ me: { ...state.me!, connectionGeneration: 3 } as never })));
+    act(() => deliver({ status: 'ready', missions: [{ publicState: resolvedPublic, privateState: resolvedPrivate }], projectionMissing: false } as never));
+
+    const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+    expect(within(panel).getByText('success // total 10')).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('shows the Wing Commander’s resolved private result only from a fresh server projection across reconnect', () => {
     const sessionId = 'wing-mission-reconnect';
     setAuthorizedActor(sessionId, 'alice', 'wing-commander');
@@ -272,5 +319,78 @@ describe('AwayMissionLifecycleWorkspace', () => {
       privateState: { ...wingResult, participantUid: 'bob' } }], projectionMissing: false }));
     expect(screen.queryByText('4♦')).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent(/private mission choices are still syncing/i);
+  });
+
+  it.each(['ring', 'nebula'] as const)(
+    'leaves a ship that reached New Eden by the %s out of the reward drop-off choices (#595)', async (via) => {
+      const sessionId = `drop-off-arrived-${via}`;
+      setAuthorizedActor(sessionId, 'alice', 'wing-commander');
+      useSessionStore.setState({ session: { id: sessionId, phase: 'active',
+        shipActionClosures: { aegis: { reason: 'reached-new-eden', via, cycle: 3 } } } as never });
+      const resolvedPublic = {
+        ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+        requestCounts: [], legalDropOffShipIds: ['aegis', 'icebreaker'],
+      };
+      publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never },
+        resolvedPublic as never);
+      const user = userEvent.setup();
+      render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
+
+      const panel = screen.getByRole('region', { name: 'Away mission // mission-1' });
+      const choices = within(panel).getByRole('combobox', { name: 'Ship for reward drop-off' });
+      expect(within(choices).getAllByRole('option').map((option) => option.textContent)).toEqual(['ICEBREAKER']);
+      expect(screen.getByText(/AEGIS reached New Eden in Cycle 3 \/\/ It takes no mission drop-off\./))
+        .toBeVisible();
+      await user.click(within(panel).getByRole('button', { name: 'Drop mission rewards at selected ship' }));
+      expect(mocks.actions.dropOff).toHaveBeenCalledWith('icebreaker');
+    },
+  );
+
+  it('names a ship that gave its Reactor to the Station by that reason in the drop-off status line (#604)', () => {
+    const sessionId = 'drop-off-reactor-given';
+    setAuthorizedActor(sessionId, 'alice', 'wing-commander');
+    useSessionStore.setState({ session: { id: sessionId, phase: 'active',
+      shipActionClosures: { aegis: { reason: 'reactor-given-to-station', cycle: 2 } } } as never });
+    publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never }, {
+      ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+      requestCounts: [], legalDropOffShipIds: ['aegis', 'icebreaker'],
+    } as never);
+    render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
+
+    expect(screen.getByText(
+      'AEGIS gave its Reactor to the Ancient Space Station in Cycle 2 // It takes no mission drop-off.',
+    )).toBeVisible();
+    expect(screen.queryByText(/AEGIS reached New Eden/)).not.toBeInTheDocument();
+  });
+
+  it('keeps every in-play ship in the reward drop-off choices (#595)', () => {
+    const sessionId = 'drop-off-in-play';
+    setAuthorizedActor(sessionId, 'alice', 'wing-commander');
+    publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never }, {
+      ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+      requestCounts: [], legalDropOffShipIds: ['aegis', 'icebreaker'],
+    } as never);
+    render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
+
+    const choices = screen.getByRole('combobox', { name: 'Ship for reward drop-off' });
+    expect(within(choices).getAllByRole('option').map((option) => option.textContent)).toEqual(['AEGIS', 'ICEBREAKER']);
+    expect(screen.queryByText(/takes no mission drop-off/)).not.toBeInTheDocument();
+  });
+
+  it('tells the leader a facilitator delivers when no drop-off ship is left in play (#598)', () => {
+    const sessionId = 'drop-off-stranded';
+    setAuthorizedActor(sessionId, 'alice', 'wing-commander');
+    useSessionStore.setState({ session: { id: sessionId, phase: 'active',
+      shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 3 } } } as never });
+    publishReadyState({ ...ownPrivateState, participantUid: 'alice', revision: 4, phase: 'resolved' as never }, {
+      ...publicState, revision: 4, phase: 'resolved' as const, status: 'resolved' as const,
+      requestCounts: [], legalDropOffShipIds: ['aegis'],
+    } as never);
+    render(<AwayMissionLifecycleWorkspace sessionId={sessionId} actorUid="alice" actorRoleId="wing-commander" />);
+
+    expect(screen.queryByRole('combobox', { name: 'Ship for reward drop-off' })).not.toBeInTheDocument();
+    expect(screen.getByText(
+      'No ship you can reach is still in play // A facilitator delivers these rewards to a ship in play.',
+    )).toBeVisible();
   });
 });

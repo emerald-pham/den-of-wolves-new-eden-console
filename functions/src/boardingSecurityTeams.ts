@@ -78,7 +78,10 @@ export function boardingSecurityTeamAuthority(input: Readonly<{
   shipResources: unknown;
   shuttleCargo: unknown;
   shuttleDockings: unknown;
+  /** Shuttles the Ring repair consumed (#603): out of play, so they have no dock and no location to check. */
+  consumedShuttleIds?: readonly string[];
 }>): BoardingSecurityTeamAuthority {
+  const consumed = new Set(input.consumedShuttleIds ?? []);
   const knownVessels = new Set(Object.keys(INITIAL_SHIP_RESOURCES));
   const activeRoleIds = Array.isArray(input.activeRoleIds) &&
       input.activeRoleIds.every((roleId) => typeof roleId === 'string') &&
@@ -195,6 +198,13 @@ export function boardingSecurityTeamAuthority(input: Readonly<{
   }
   for (const shuttleId of enabledShuttleIds) {
     const currentHost = hostByShuttle.get(shuttleId);
+    if (consumed.has(shuttleId)) {
+      // Its earlier visits stay in the log; a dock for it is never valid.
+      if (currentHost || latestVisit.get(shuttleId) === undefined) {
+        throw new Error('A shuttle consumed by the Ring repair cannot have a current location.');
+      }
+      continue;
+    }
     const latest = latestVisit.get(shuttleId);
     const retained = retainedShuttles[shuttleId];
     if (!latest || currentHost && (retained !== undefined ||

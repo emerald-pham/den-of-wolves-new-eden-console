@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// PC10.3 Q3 mission privacy (#269 hands, #270 secret K roll, #271 hidden bonuses):
+// PC10.3 Q3 mission privacy (#269 hands, #270 secret K roll, #271 hidden bonuses), plus the
+// PC10.5/6 facilitator read of the committed K roll and its pre-0.5.77 pointer cleanup (#270):
 // compiled production callables against native Firestore, with the real
 // firestore.rules loaded for authenticated client reads of what those callables
 // wrote. The entitled reader is allowed and the wrong actor is denied, both
@@ -32,7 +33,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
 } else {
   const require = createRequire(resolve(repository, 'functions/package.json'));
   const { getFirestore } = require('firebase-admin/firestore');
-  const { dealPrivateInitialCards, commitAwayMissionLifecycleCommand } = require('../functions/lib/index.js');
+  const { dealPrivateInitialCards, commitAwayMissionLifecycleCommand, readAwayMissionSecretRoll } = require('../functions/lib/index.js');
   const { recommendedRoleIds } = require('../functions/lib/roleConfiguration.js');
   const { activeVesselIdsForRoles } = require('../functions/lib/gameSetup.js');
   const { roleOwnedCraftManifestForSetup } = require('../functions/lib/craftOwnership.js');
@@ -58,7 +59,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
     return { code: error?.code, text: `${error?.message ?? ''} ${JSON.stringify(error?.details ?? null)}` };
   };
 
-  async function seedMission(siteCode, label) {
+  const seedMission = async (siteCode, label) => {
     const id = `pc10-3-${label}-${process.pid}`;
     const session = db.doc(`sessions/${id}`);
     const activeRoleIds = [...recommendedRoleIds(8)];
@@ -132,7 +133,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       return { finalChoice, committed };
     };
     return { id, session, missionRef, handId, handPath, pointerPath, send, assignAndResolve };
-  }
+  };
 
   test('Q3.1: only the participant (and the current GM) read a dealt hand, before and after a reload', async () => {
     const mission = await seedMission('K', 'hands');
@@ -228,6 +229,64 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
       }
       assert.equal((await missionRef.get()).get('revision'), committed.revision);
     } finally { await db.recursiveDelete(mission.session); }
+  });
+
+  test('Q3.2: only the current GM reads the committed K roll, and that read redacts a pre-0.5.77 pointer once', async () => {
+    const mission = await seedMission('K', 'gm-roll');
+    const { id, missionRef, pointerPath } = mission;
+    const other = db.doc(`sessions/${id}-other`);
+    try {
+      const { finalChoice } = await mission.assignAndResolve('K-1');
+      const [outcome] = (await missionRef.get()).get('lifecycleRecord').outcomes;
+      const roll = outcome.difficulty / 5;
+      const missionId = missionRef.id;
+      const read = (uid, instanceId = 'bridge') =>
+        readAwayMissionSecretRoll.run(call(uid, { sessionId: id, missionId, instanceId }));
+
+      // The entitled reader: the current GM of this session, on its live facilitator instance.
+      const entitled = await read('gm');
+      assert.deepEqual(entitled, { sessionId: id, missionId, siteCode: 'K', status: 'resolved',
+        rolls: [{ opportunityId: 'K-1', roll, difficulty: 5 * roll, criticalThreshold: 5 * roll + 10 }] });
+      console.log(`K-1 (unseeded): GM reads d6 ${roll}; total ${outcome.total} => ${outcome.outcome}`);
+
+      // The Mission Leader, the other participant, a non-participant member, a stranger and another session's GM.
+      const now = new Date().toISOString();
+      await other.set({ phase: 'active' });
+      await db.doc(`${other.path}/players/gm2`).set({ uid: 'gm2', sessionId: other.id, role: 'gm', connected: true });
+      await db.doc(`${other.path}/gmInstances/bridge2`).set({ uid: 'gm2', connected: true, lastSeenAt: now });
+      for (const [uid, instanceId] of [['alice'], ['bob'], ['eve'], ['stranger'], ['gm2', 'bridge2']]) {
+        const denied = await denial(read(uid, instanceId));
+        assert.equal(denied.code, 'permission-denied', uid);
+        assert.doesNotMatch(denied.text, new RegExp(`secretD6|\\b(${outcome.difficulty}|${outcome.criticalThreshold})\\b`));
+      }
+      // No client, the GM included, can read the server-only record directly.
+      for (const uid of ['alice', 'bob', 'eve', 'gm']) await assertFails(getDoc(clientDoc(client(uid), missionRef.path)));
+
+      // A pointer as written before 0.5.77: the participant could read 5X.
+      const pointerRef = db.doc(pointerPath('alice'));
+      const redacted = (await pointerRef.get()).get('lifecyclePublicState');
+      await pointerRef.update({ lifecyclePublicState: { ...redacted, outcomes: redacted.outcomes.map(entry => ({
+        ...entry, difficulty: outcome.difficulty, criticalThreshold: outcome.criticalThreshold })) } });
+      const legacy = await assertSucceeds(getDoc(clientDoc(client('alice'), pointerPath('alice'))));
+      assert.equal(legacy.get('lifecyclePublicState').outcomes[0].difficulty, outcome.difficulty);
+
+      assert.deepEqual(await read('gm'), entitled);
+      const cleaned = await assertSucceeds(getDoc(clientDoc(client('alice'), pointerPath('alice'))));
+      assert.deepEqual(cleaned.get('lifecyclePublicState'), redacted);
+      const cleanedAt = (await pointerRef.get()).updateTime.toMillis();
+      assert.deepEqual(await read('gm'), entitled);
+      assert.equal((await pointerRef.get()).updateTime.toMillis(), cleanedAt, 'an exact repeat writes nothing');
+
+      // The cleaned mission still replays and its leader still drops the rewards off.
+      const replay = await commitAwayMissionLifecycleCommand.run(finalChoice);
+      assert.equal(replay.status, 'replayed');
+      const delivered = await mission.send('alice', 'dropOff', { shipId: 'aegis' });
+      assert.equal(delivered.status, 'committed');
+      assert.equal(delivered.publicState.status, 'complete');
+      assert.doesNotMatch(JSON.stringify([replay, delivered]),
+        new RegExp(`secretD6|"difficulty":${outcome.difficulty}\\b|"criticalThreshold":${outcome.criticalThreshold}\\b`));
+      assert.equal((await read('gm')).status, 'complete');
+    } finally { await db.recursiveDelete(mission.session); await db.recursiveDelete(other); }
   });
 
   test('Q3.3: a hidden craft bonus changes the committed total but only its aggregate reaches members', async () => {

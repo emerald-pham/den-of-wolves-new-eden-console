@@ -159,7 +159,8 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
           useSessionStore.subscribe((state, prev) => {
             const pick = st => ({ pending: st.pendingCommands.length, freshness: st.sessionSnapshotFreshness, connection: st.connection,
               notice: st.communicationError?.kind ?? null, queuedFlag: st.communicationError?.queuedCommandNotCompleted ?? null,
-              seat: st.me?.seatId ?? null, updatedAt: st.session?.updatedAt ?? null, setupRevision: st.session?.setupRevision ?? null });
+              seat: st.me?.seatId ?? null, updatedAt: st.session?.updatedAt ?? null, setupRevision: st.session?.setupRevision ?? null,
+              active: st.me?.activeConsoleRoleId ?? null, hash: window.location.hash, seats: (st.seats ?? []).length, gen: st.me?.connectionGeneration ?? null });
             const now = pick(state), was = pick(prev);
             if (JSON.stringify(now) !== JSON.stringify(was)) window.__storeLog.push({ ms: Date.now() - t0, ...now });
           });
@@ -272,7 +273,18 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
       await page.getByRole('link', { name: linkName }).click();
       const reselected = s => live(s) && s.seatId === seatId && s.activeConsoleRoleId === seatId;
       await pollUntil('the deliberate reselect is answered', async () => claimReplies.length > 0 || reselected(await member.observe()), 30_000);
-      if (claimReplies[0]?.status === 'stale') {
+      // #461 story 14: a stale claim whose newer snapshot landed while it was in flight is claimed again
+      // automatically against the current revision; otherwise the player is sent back to the chooser.
+      const retriedAfterStale = claimReplies[0]?.status === 'stale' && await pollUntil('a retried claim or the chooser',
+        async () => claimReplies.length > 1 || new URL(page.url()).hash === '#/console', 30_000).then(() => claimReplies.length > 1);
+      if (retriedAfterStale) {
+        const staleReceipt = await f.db.doc(`sessions/${f.sessionId}/seatMutationRequests/${claimReplies[0].requestId}`).get();
+        assert.equal(staleReceipt.exists ? staleReceipt.get('reply')?.status : 'stale', 'stale',
+          'The stale claim records at most its own stale receipt for an exact retry.');
+        assert.notEqual(claimReplies[1].requestId, claimReplies[0].requestId, 'The automatic claim is a new request.');
+        ev.staleReselect = { reply: claimReplies[0].result, retriedAutomatically: true, retryReply: claimReplies[1].result };
+        ev.checks.staleClaimRetriedAgainstCurrentRevision = true;
+      } else if (claimReplies[0]?.status === 'stale') {
         // The member's live session had not yet shown the release's setup revision, so the server refused the
         // claim as stale (T1) and wrote nothing. The player is sent back to the chooser with the reselect notice.
         const revisionNow = await f.setupRevision();
@@ -305,6 +317,7 @@ if (await enterReconnectRow({ script, kind: 'pc10-3-station-loss' })) {
       await page.screenshot({ path: join(evidenceDirectory, `${seatId}-draft-after-reselect.png`), fullPage: true });
       assert.deepEqual(deferred, []);
     } finally {
+      if (process.env.PC10_3_DIAGNOSE) ev.storeLogTail = await page.evaluate(() => window.__storeLog?.slice(-80)).catch(() => null);
       ev.timelineAfterHeal ??= ev.healedAt ? timeline(ev.healedAt) : [];
       ev.resumeReplies = ev.resumeReplies.filter(r => r.at >= (ev.healedAt ?? 0));
       if (ev.reselectAt) ev.timelineAfterReselect = timeline(ev.reselectAt);

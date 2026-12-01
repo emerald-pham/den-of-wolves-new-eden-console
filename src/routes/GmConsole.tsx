@@ -1,4 +1,5 @@
 import WolfBoardingSpecialChoicePanel from '@/components/WolfBoardingSpecialChoicePanel';
+import CandidatePreparationPanel from '@/components/CandidatePreparationPanel';
 import DiseaseOutbreakFields from '../components/DiseaseOutbreakFields';
 import { populationForShip, populationTrackForShip } from '@/data/shipPopulation';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -3507,6 +3508,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   unrestCounter.staged?.stale === true;
                 if (!resources) return null;
                 const destroyed = session.shipDamage?.[ship.id]?.destroyed === true;
+                // A ship lost in the Deep Nebula went with its stores; the server refuses a scavenge (#595).
+                const lostInNebula = session.shipActionClosures?.[ship.id]?.reason === 'lost-in-nebula';
                 const retainedStoreCount = RESOURCE_DEFINITIONS.reduce(
                   (total, resource) => total + (resources[resource.id] ?? 0),
                   0,
@@ -3516,6 +3519,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                   if (candidate.id === ship.id || !sourceGroupId ||
                       session.shipFleetGroupIds?.[candidate.id] !== sourceGroupId ||
                       session.shipDamage?.[candidate.id]?.destroyed === true ||
+                      // A ship out of the fleet's play takes no reclaimed stores (#594, #595).
+                      session.shipActionClosures?.[candidate.id] !== undefined ||
                       !session.activeVesselIds?.includes(candidate.id)) return false;
                   const candidateResources = resourcesForShip(candidate.id, session.shipResources);
                   return resources.scrap === undefined || resources.scrap === 0 ||
@@ -3601,7 +3606,9 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
                     {destroyed && (
                       <div className="gm-fleet-resource-ship__scavenge" aria-label={`${ship.name} destroyed-ship store transfer`}>
                         <h4 className="gm-fleet-resource-ship__category">Destroyed-ship stores</h4>
-                        {retainedStoreCount === 0 ? (
+                        {lostInNebula ? (
+                          <p role="status">Lost in the Deep Nebula // Its stores were lost with it.</p>
+                        ) : retainedStoreCount === 0 ? (
                           <p role="status">Store ledger reconciled // no retained resources.</p>
                         ) : eligibleScavengeRecipients.length === 0 ? (
                           <p role="status">No living recipient is available in this fleet group.</p>
@@ -4956,6 +4963,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
               </div>
             </section>
           )}
+
+          {isGm && <CandidatePreparationPanel />}
 
           {isGm && (
             <section className="gm-console__module cic-frame gm-arbour-vision" aria-label="Cycle 6 candidate plan checkpoint">

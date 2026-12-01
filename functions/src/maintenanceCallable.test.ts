@@ -27,6 +27,7 @@ const mock = vi.hoisted(() => ({
   pendingTeamAnnouncements: undefined as unknown,
   turnPhase: undefined as unknown, turnState: undefined as unknown, phase: 'active' as string,
   singlePlayerDemo: undefined as unknown,
+  shipActionClosures: undefined as unknown,
   smallShipStates: {} as Record<string, unknown>,
   turnLimit: 6 as 6 | 7 | 8, pressDispatch: undefined as unknown,
   fleetTicker: undefined as unknown,
@@ -42,6 +43,7 @@ const mock = vi.hoisted(() => ({
   shuttleDockings: undefined as readonly unknown[] | undefined,
   shuttleControl: undefined as unknown,
   retainedShuttles: undefined as unknown,
+  candidateCraftReservations: undefined as unknown,
   commandReceipts: {} as Record<string, Record<string, unknown>>,
   race: undefined as {
     attempts: number;
@@ -523,6 +525,7 @@ beforeEach(() => {
   mock.shuttleDockings = undefined;
   mock.shuttleControl = undefined;
   mock.retainedShuttles = undefined;
+  mock.candidateCraftReservations = undefined;
   mock.turnPhase = {
     turn: 1,
     airspace: { state: 'restricted', tickerActive: true, pressAccess: false },
@@ -539,6 +542,7 @@ beforeEach(() => {
   mock.pursuitEmergencyWindow = undefined;
   mock.phase = 'active';
   mock.singlePlayerDemo = undefined;
+  mock.shipActionClosures = undefined;
   mock.commandReceipts = {};
   mock.retry = false;
   mock.randomInt.mockReset();
@@ -648,6 +652,7 @@ beforeEach(() => {
         : {
           phase: mock.phase,
           singlePlayerDemo: mock.singlePlayerDemo,
+          shipActionClosures: mock.shipActionClosures,
           shipDamage: mock.damage,
           currentTurn: mock.currentTurn,
           turnLimit: mock.turnLimit,
@@ -674,6 +679,7 @@ beforeEach(() => {
           shuttleDockings: mock.shuttleDockings,
           shuttleControl: mock.shuttleControl,
           retainedShuttles: mock.retainedShuttles,
+          candidateCraftReservations: mock.candidateCraftReservations,
           pursuitGroups: mock.legacyPursuitGroups,
         };
     return { exists: true, get: (key: string) => fields[key] };
@@ -2780,6 +2786,26 @@ it.each(['missing-retention', 'live-host', 'wrong-holder', 'stale-control', 'wro
   },
 );
 
+// #591: the Ring repair consumed a standard Engineering Shuttle, which left the
+// docking ledger for good. The next Team Phase still opens.
+it('advances to the next Team Phase after the Ring consumed an Engineering Shuttle, leaving it out of play', async () => {
+  mock.currentTurn = 2;
+  mock.activeRoleIds = recommendedRoleIds(18);
+  const dockings = initialShuttleDockingsForRoles(mock.activeRoleIds);
+  expect(dockings.map(({ shuttleId }) => shuttleId)).toContain('black-sheep');
+  mock.shuttleDockings = dockings.filter(({ shuttleId }) => shuttleId !== 'black-sheep');
+  mock.candidateCraftReservations = { 'black-sheep': {
+    code: 'N', groupId: 'fleet-1', coordinate: '4271', sourceId: 'ring-repair-1', cycle: 2,
+  } };
+  mock.turnPhase = { turn: 2, teamPhaseEndsAt: '2026-09-06T11:55:00.000Z',
+    openAirspaceEndsAt: '2099-09-06T11:59:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false } };
+  const remaining = structuredClone(mock.shuttleDockings);
+  await expect(advanceTurn.run(request({ sessionId: 's1', instanceId: 'bridge', expectedTurn: 2,
+    overridePhaseTimer: true }))).resolves.toMatchObject({ currentTurn: 3 });
+  expect(mock.shuttleDockings).toEqual(remaining);
+});
+
 it('advances a legacy session whose stored role tuple still includes Press', async () => {
   mock.currentTurn = 1;
   mock.activeRoleIds = [...recommendedRoleIds(18), 'press-officer'];
@@ -4433,3 +4459,74 @@ it('replays a ship maintenance receipt as the previous release (0.5.87) stored i
   expect(mock.delete).not.toHaveBeenCalled();
   expect(committed).toEqual(before);
 });
+
+it('E1.2 freezes the final cycle into one immutable completed debrief snapshot', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-06T12:20:00.000Z'));
+  mock.currentTurn = 6;
+  mock.turnLimit = 6;
+  mock.turnStartAnnouncement = { turn: 6, survivorPopulation: 242_500 };
+  mock.fleetSurvivorPopulationAdjustment = 999_999;
+  mock.turnState = {
+    currentTurn: 6,
+    maxTurn: 6,
+    phase: 'team',
+    phaseRevision: 6,
+    startedAt: '2026-09-06T12:00:00.000Z',
+    endsAt: '2026-09-06T12:05:00.000Z',
+  };
+  mock.maintenanceCycles = {
+    aegis: {
+      step: 0,
+      revision: 8,
+      turn: 6,
+      results: { '7': 'Maintenance cycle complete.' },
+      charges: ['jump-drive'],
+      refuelled: ['starlight'],
+    },
+  };
+  mock.shuttleFuelled = { starlight: true };
+  mock.activeVesselIds = ['aegis'];
+  mock.activeRoleIds = ['admiral'];
+  mock.shuttleDockings = initialShuttleDockingsForRoles(mock.activeRoleIds);
+  mock.legacyPursuitGroups = { fleet: 8 };
+  mock.fleetGroups = [
+    { id: 'fleet-1', vesselIds: ['aegis'], memberUids: ['u1'] },
+  ];
+  mock.discoveryPlayers = [
+    { id: 'u1', fields: { fleetGroupId: 'fleet-1', assignedRoleId: 'aegis-captain' } },
+  ];
+  mock.turnPhase = {
+    turn: 6,
+    teamPhaseEndsAt: '2026-09-06T12:05:00.000Z',
+    openAirspaceEndsAt: '2026-09-06T12:20:00.000Z',
+    airspace: { state: 'lifted', tickerActive: true, pressAccess: false },
+  };
+
+  const terminalRequest = {
+    sessionId: 's1',
+    instanceId: 'bridge',
+    requestId: 'advance-test-final',
+    expectedTurn: 6,
+  };
+  const result = await advanceTurn.run(request(terminalRequest));
+  expect(result).toMatchObject({ currentTurn: 6, phase: 'debrief' });
+  expect(mock.update).toHaveBeenCalledWith('sessions/s1', expect.objectContaining({
+    phase: 'debrief',
+    debriefSnapshot: expect.objectContaining({
+      type: 'session-debrief', version: 1, source: 'final-cycle', result: 'completed', cause: 'final-cycle', cycle: 6,
+      survivorOutcome: expect.objectContaining({ type: 'survivor-outcome', cycle: 6, survivingShipIds: ['aegis'] }),
+    }),
+  }));
+});
+
+it.each([['Ring', 'ring'], ['Nebula', 'nebula']])(
+  'refuses maintenance, with its unrest check and riot, for a ship that reached New Eden by the %s (#587)',
+  async (_route, via) => {
+    mock.shipActionClosures = { aegis: { reason: 'reached-new-eden', via, cycle: 1 } };
+
+    await expect(runMaintenance.run(request({ ...data, requestId: `maintenance-arrived-${via}` })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect(mock.update).not.toHaveBeenCalled();
+  },
+);

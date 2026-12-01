@@ -253,3 +253,50 @@ it('still resumes after the listeners reconnect first, so a member who lost the 
     vi.useRealTimers();
   }
 }, 60_000);
+
+// #461 story 8: the reselect notice stays until the station is actually
+// active. A deliberate choice from the chooser goes ahead while it is shown;
+// the notice clears only once that station's console is live.
+it('enters a deliberately reselected station without dismissing the notice, which stays until the station is active', async () => {
+  const user = userEvent.setup();
+  await typeDraftThenLeave(user);
+  stationLossServer.resumeReply = stationLostResumeReply();
+  await reloadTab();
+  window.location.hash = '#/';
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: 'Stations and consoles' }, slow)).toBeInTheDocument();
+  expect(await screen.findByRole('alert')).toHaveTextContent(STATION_LOSS_NOTICE);
+
+  await user.click(screen.getByRole('link', { name: /shepherd \/\/ scientist/i }));
+
+  expect(await screen.findByRole('heading', { name: 'Shepherd' }, slow)).toBeInTheDocument();
+  await waitFor(() => expect(useSessionStore.getState().me?.activeConsoleRoleId).toBe('shepherd-scientist'));
+  await waitFor(() => expect(screen.queryByText(STATION_LOSS_NOTICE)).not.toBeInTheDocument());
+  expect(window.location.hash).toBe('#/ships/shepherd/roles/shepherd-scientist');
+  expect(stationLossServer.callsTo('refreshPresence')).toEqual([
+    expect.objectContaining({ data: expect.objectContaining({ activeConsoleRoleId: 'shepherd-scientist' }) }),
+  ]);
+}, 60_000);
+
+// #461 story 8 with T2.1: only a choice made on the chooser is deliberate.
+// Reopening the abandoned station route by its address while the notice is
+// pending, even after the chooser was shown, sends nothing and returns there.
+it('sends nothing and returns to the chooser when the abandoned station route is reopened by address after the chooser was shown', async () => {
+  const user = userEvent.setup();
+  await typeDraftThenLeave(user);
+  stationLossServer.resumeReply = stationLostResumeReply();
+  await reloadTab();
+  window.location.hash = '#/';
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: 'Stations and consoles' }, slow)).toBeInTheDocument();
+  expect(await screen.findByRole('alert')).toHaveTextContent(STATION_LOSS_NOTICE);
+  const sentBefore = stationLossServer.calls.length;
+
+  act(() => { window.location.hash = '#/ships/shepherd/roles/shepherd-scientist'; });
+
+  await waitFor(() => expect(window.location.hash).toBe('#/console'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(STATION_LOSS_NOTICE);
+  expect(stationLossServer.calls.slice(sentBefore).map(({ name }) => name)
+    .filter((name) => ['claimSeat', 'refreshPresence'].includes(name))).toEqual([]);
+  expect(useSessionStore.getState().me?.activeConsoleRoleId).toBeNull();
+}, 60_000);

@@ -1,7 +1,7 @@
 import { ClientGuardError } from './clientGuardError';
+import { ensureSignedIn } from './anonymousSignIn';
 import type { AegisEnrichedWarheadView, AegisEnrichedWarheadResult } from '@/types/game';
 import { commissarPurgeAuthorityIsCurrent } from './commissarPurgeAuthority';
-import { signInAnonymously } from 'firebase/auth';
 import { auth } from './firebase';
 import { causeOutcomeUnknown, CommandFailure } from './commandClient';
 import { callableCommandTransport, type CommandTransport } from './callableCommandTransport';
@@ -10,6 +10,10 @@ import {
 } from '@/store/useSessionStore';
 import type { PendingCommand } from '@/store/useSessionStore';
 import { dispatchSessionEvent, dispatchSessionPatch } from '@/lib/sessionDispatch';
+import { deliberateStationChoicePending } from './stationReselect';
+import { beginStationEntry, stationEntryIsCurrent, supersedeStationEntry } from './stationEntryGeneration';
+import { writeSessionDraft } from './sessionDraftStorage';
+import { civilUnrestGrievanceDraft } from './civilUnrestGrievanceDraft';
 import type {
   FacilitatorRuleCall,
   GameSession,
@@ -73,6 +77,7 @@ import { resourcesForShip, type ResourceId, type ShipResourceInventory } from '@
 import type { CounterStep } from './counterPreview';
 import type { DiseaseOutbreakDetails, CrisisDeliveryPressure, CrisisKind, CrisisStateName, ZealotryResponseAction, CivilUnrestResolution } from '@/types/crisis';
 import { normalizeShuttleManifest } from '@/data/shuttles';
+import { parseShipActionClosures } from './shipActionClosures';
 import { normalizePressDispatch } from './pressDispatchState';
 import { parseArrestPosseCalculation } from './firestore';
 import {
@@ -82,6 +87,7 @@ import {
 } from './sessionSnapshotAuthority';
 import {
   captureSessionAuthority,
+  FRESH_SERVER_AUTHORITY_MESSAGE,
   hasFreshSessionAuthority,
   isCurrentSessionAuthority,
   requireFreshSessionAuthority,
@@ -362,9 +368,75 @@ export function setSessionCommandTransport(transport: CommandTransport): () => v
 function commandCallable<Payload, Reply = unknown>(
   callable: string,
 ): (payload: Payload) => Promise<{ readonly data: Reply }> {
-  return async (payload) => ({
-    data: await sessionCommandTransport.call(callable, payload as Readonly<Record<string, unknown>>) as Reply,
-  });
+  return async (payload) => {
+    const sentAt = Date.now();
+    try {
+      const data = await sessionCommandTransport.call(callable, payload as Readonly<Record<string, unknown>>) as Reply;
+      noteServerAnswered();
+      return { data };
+    } catch (cause) {
+      if (isTransientCommandError(cause)) noteServerUnreachable(sentAt);
+      else noteServerAnswered();
+      throw cause;
+    }
+  };
+}
+
+/**
+ * When the server first answered this browser again after a transient
+ * failure (#461 stories 15 and 18). A queued action's age limit counts the
+ * time until the connection returned, so a delayed resume after a heartbeat
+ * already got through does not expire it. The record belongs to the shown
+ * session: leaving or switching it forgets the outage.
+ */
+// A freshly loaded page, or a newly shown session, has not heard from the
+// server yet: its first answer is when the connection returned for any
+// action queued before it, such as one persisted by the previous page.
+let serverUnreachable = true;
+let outageEndedAt: number | null = null;
+let outageSessionKey: string | null = null;
+
+function shownSessionKey(): string | null {
+  const { session, me } = useSessionStore.getState();
+  return session && me ? `${session.id}:${me.uid}` : null;
+}
+
+// Leaving or switching the shown session forgets its outage. A live server
+// snapshot of the shown session is the server answering again too: the
+// session listener usually hears from the server well before the next
+// heartbeat or a held resume does.
+useSessionStore.subscribe((state, previous) => {
+  if (state.session?.id === previous.session?.id && state.me?.uid === previous.me?.uid) {
+    if (selectHasLiveServerSnapshot(state) && !selectHasLiveServerSnapshot(previous)) noteServerAnswered();
+    return;
+  }
+  serverUnreachable = true;
+  outageEndedAt = null;
+  outageSessionKey = null;
+});
+
+function noteServerAnswered(): void {
+  if (!serverUnreachable) return;
+  serverUnreachable = false;
+  outageEndedAt = Date.now();
+  outageSessionKey = shownSessionKey();
+}
+
+/** A request sent before the server answered again (a held packet) does not start a new outage. */
+function noteServerUnreachable(sentAt: number): void {
+  if (outageEndedAt !== null && sentAt < outageEndedAt) return;
+  serverUnreachable = true;
+  outageEndedAt = null;
+}
+
+/** The moment a queued action created at `createdAt` stopped waiting for the connection. */
+function queuedCommandWaitEnd(createdAt: number, now: number): number {
+  const key = shownSessionKey();
+  // Only while the action could still be waiting on that return: once the
+  // connection has been back longer than the window itself, age counts to now.
+  return outageEndedAt !== null && outageEndedAt >= createdAt && key !== null && key === outageSessionKey &&
+    now - outageEndedAt <= COMMAND_RECONNECT_WINDOW_MS
+    ? outageEndedAt : now;
 }
 
 function commandId(): string {
@@ -725,6 +797,8 @@ async function executeCommand(command: PendingCommand): Promise<unknown> {
 function applyCommandResult(
   command: PendingCommand,
   result: unknown,
+  /** The session shown when the request left: its reply is dropped if another is shown now (#461). */
+  sent: GameSession | null,
   checkpoint?: SessionAuthorityCheckpoint,
   allowConnecting = false,
   claimContext?: GmClaimApplyContext,
@@ -812,7 +886,7 @@ function applyCommandResult(
       ...(canonicalRoleIds ? { activeRoleIds: canonicalRoleIds } : {}),
       ...(canonicalVesselIds ? { activeVesselIds: canonicalVesselIds } : {}),
     } as GameSession;
-    dispatchSessionEvent({ type: 'command-result', basis: store.session, session: nextSession });
+    dispatchSessionEvent({ type: 'command-result', basis: sent, session: nextSession });
   }
   if (
     command.kind === 'fleeDestroyedShip' &&
@@ -822,7 +896,7 @@ function applyCommandResult(
     const reply = result as Record<string, unknown>;
     const nextRevision = reply.setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
+      dispatchSessionPatch(sent, { setupRevision: nextRevision });
     }
     const escapeState = reply.escapeState;
     if (
@@ -855,7 +929,7 @@ function applyCommandResult(
     const reply = result as Record<string, unknown>;
     const nextRevision = reply.setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
+      dispatchSessionPatch(sent, { setupRevision: nextRevision });
     }
     if (reply.seatId === command.payload.seatId) {
       const me = store.me;
@@ -883,7 +957,7 @@ function applyCommandResult(
   ) {
     const nextRevision = (result as Record<string, unknown>).setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
+      dispatchSessionPatch(sent, { setupRevision: nextRevision });
     }
   }
   if (
@@ -894,7 +968,7 @@ function applyCommandResult(
     const reply = result as Record<string, unknown>;
     const nextRevision = reply.setupRevision;
     if (typeof nextRevision === 'number' && Number.isSafeInteger(nextRevision) && nextRevision >= 0) {
-      dispatchSessionPatch(store.session, { setupRevision: nextRevision });
+      dispatchSessionPatch(sent, { setupRevision: nextRevision });
     }
     if (Array.isArray(reply.responsibilities) && store.gmInstance?.id === command.payload.instanceId) {
       const responsibilities = reply.responsibilities.filter(
@@ -967,7 +1041,7 @@ function applyCommandResult(
         ? result.capybaraEnabled
         : undefined;
     if (enabled !== undefined) {
-      dispatchSessionPatch(store.session, { capybaraEnabled: enabled });
+      dispatchSessionPatch(sent, { capybaraEnabled: enabled });
     }
   }
   if (command.kind === 'setDioneEnabled' && store.session?.id === command.payload.sessionId) {
@@ -977,7 +1051,7 @@ function applyCommandResult(
         ? result.dioneEnabled
         : undefined;
     if (enabled !== undefined) {
-      dispatchSessionPatch(store.session, { dioneEnabled: enabled });
+      dispatchSessionPatch(sent, { dioneEnabled: enabled });
     }
   }
   if (command.kind === 'setPressEnabled' && store.session?.id === command.payload.sessionId) {
@@ -992,7 +1066,7 @@ function applyCommandResult(
         ? result.revision
         : undefined;
     if (enabled !== undefined && revision !== undefined) {
-      dispatchSessionPatch(store.session, {
+      dispatchSessionPatch(sent, {
         pressEnabled: enabled,
         pressAvailabilityRevision: revision,
       });
@@ -1008,7 +1082,7 @@ function applyCommandResult(
         ? result.gmControlsLocked
         : undefined;
     if (locked !== undefined) {
-      dispatchSessionPatch(store.session, { gmControlsLocked: locked });
+      dispatchSessionPatch(sent, { gmControlsLocked: locked });
     }
   }
   if (command.kind === 'setDebriefMode' && store.session?.id === command.payload.sessionId) {
@@ -1021,7 +1095,7 @@ function applyCommandResult(
       Number.isSafeInteger(result.debriefMode.revision) && result.debriefMode.revision >= 0
         ? { active: result.debriefMode.active, revision: result.debriefMode.revision }
         : undefined;
-    if (mode) dispatchSessionPatch(store.session, { debriefMode: mode });
+    if (mode) dispatchSessionPatch(sent, { debriefMode: mode });
   }
   if (
     (
@@ -1036,7 +1110,7 @@ function applyCommandResult(
       Array.isArray(result.activeRoleIds)
         ? result.activeRoleIds.filter((roleId): roleId is string => typeof roleId === 'string')
         : undefined;
-    if (roleIds) dispatchSessionPatch(store.session, { activeRoleIds: roleIds });
+    if (roleIds) dispatchSessionPatch(sent, { activeRoleIds: roleIds });
   }
   if (command.kind === 'popShipConfetti' && store.session?.id === command.payload.sessionId) {
     if (
@@ -1046,7 +1120,7 @@ function applyCommandResult(
     if (command.payload.shipId === 'snn-press-shuttle') return;
     const used = store.session.confettiUsedShipIds ?? [];
     if (!used.includes(command.payload.shipId)) {
-      dispatchSessionPatch(store.session, {
+      dispatchSessionPatch(sent, {
         confettiUsedShipIds: [...used, command.payload.shipId],
       });
     }
@@ -1099,7 +1173,7 @@ function applyCommandResult(
       new Date(reply.checkedAt).toISOString() === reply.checkedAt &&
       Number.isSafeInteger(reply.revision) && (reply.revision as number) >= 1
     ) {
-      dispatchSessionPatch(store.session, {
+      dispatchSessionPatch(sent, {
         candidatePlanCheckpoint: {
           cycle: 6,
           planExists: command.payload.planExists,
@@ -1199,13 +1273,14 @@ async function sendOrQueue(
       : commandAuthorityCheckpoint(command, store);
     const claimContext = gmClaimApplyContext(command, store);
     await ensureSignedIn();
+    const sent = useSessionStore.getState().session;
     const result = await executeCommand(command);
     onResult?.(result);
     if (isStaleAuthorityReply(command, result)) {
       recordStaleAuthorityReply();
       return 'stale';
     }
-    applyCommandResult(command, result, checkpoint, false, claimContext);
+    applyCommandResult(command, result, sent, checkpoint, false, claimContext);
     if (
       command.kind === 'popShipConfetti' && typeof result === 'object' && result !== null &&
       'status' in result && result.status === 'awaiting-officer'
@@ -1232,6 +1307,43 @@ async function sendOrQueue(
   }
 }
 
+/** What an expired queued action is called in its notice (#461 story 17). */
+const QUEUED_COMMAND_LABELS: Readonly<Record<PendingCommand['kind'], string>> = {
+  claimGmInstance: 'GM claim',
+  kickGmInstance: 'GM device removal',
+  releaseGmInstance: 'GM release',
+  kickPlayer: 'player removal',
+  logoutGmAccess: 'GM access logout',
+  disconnectFromSession: 'disconnect',
+  fleeDestroyedShip: 'escape from a destroyed ship',
+  setCapybaraEnabled: 'Capybara setting',
+  setDioneEnabled: 'Dione setting',
+  setPressEnabled: 'Press setting',
+  setGmControlsLocked: 'GM controls lock',
+  setDebriefMode: 'debrief setting',
+  setActiveRoleEnabled: 'role setting',
+  applyRolePreset: 'role preset',
+  setActiveRoleConfiguration: 'role configuration',
+  confirmSetup: 'setup confirmation',
+  setFacilitatorResponsibility: 'facilitator lane change',
+  setFacilitatorCensusNote: 'census note',
+  deliverWolfCultIntelligence: 'Wolf Cult intelligence',
+  authorArbourVision: 'Arbour vision',
+  authorFacilitatorRuleCall: 'rule call',
+  setCandidatePlanCheckpoint: 'candidate plan checkpoint',
+  transitionCrisis: 'crisis change',
+  setDiseaseQuarantine: 'quarantine change',
+  admitVoyage33: 'Voyage 33 admission',
+  recordZealotryResponse: 'zealotry response',
+  submitCivilUnrestGrievance: 'Civil Unrest grievance',
+  recordCivilUnrestResolution: 'Civil Unrest resolution',
+  claimSeat: 'station claim',
+  releaseSeat: 'station release',
+  assignRole: 'role assignment',
+  releaseRole: 'role release',
+  popShipConfetti: 'celebration',
+};
+
 /**
  * Report a queued command that was not sent or was refused. The reselect
  * instruction drives the station chooser redirect and guards a stale route
@@ -1252,6 +1364,20 @@ function outboxMayReplay(): boolean {
   const state = useSessionStore.getState();
   return window.navigator.onLine && state.connection !== 'offline' &&
     state.sessionSnapshotFreshness === 'server';
+}
+
+/**
+ * An expired queued action whose typed text has a natural form draft goes back
+ * to that draft for the same session and member, never sent (#461 story 16).
+ * Returns the notice sentence that says so, or null when it has no draft.
+ */
+function returnExpiredCommandToDraft(command: PendingCommand): string | null {
+  if (command.kind !== 'submitCivilUnrestGrievance') return null;
+  const { sessionId, crisisId, affectedShipId, text, visibility } = command.payload;
+  const uid = useSessionStore.getState().me?.uid;
+  if (!uid || typeof affectedShipId !== 'string' || typeof text !== 'string' || text.length === 0) return null;
+  writeSessionDraft(civilUnrestGrievanceDraft(sessionId, uid, crisisId, affectedShipId), { text, visibility });
+  return 'Its text is back in the grievance form; review the live state and send it again if it is still needed.';
 }
 
 let outboxFlushInFlight: Promise<boolean> | null = null;
@@ -1297,12 +1423,15 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
     const now = Date.now();
     if (
       command.kind !== 'logoutGmAccess' &&
-      (!Number.isFinite(createdAt) || createdAt > now || now - createdAt > COMMAND_RECONNECT_WINDOW_MS)
+      (!Number.isFinite(createdAt) || createdAt > now ||
+        queuedCommandWaitEnd(createdAt, now) - createdAt > COMMAND_RECONNECT_WINDOW_MS)
     ) {
       store.removeCommand(command.id);
+      const returnedToDraft = returnExpiredCommandToDraft(command);
       reportQueuedCommandProblem(() => store.setCommunicationError({
         code: 'Wolf Intercepted Request Timeout',
-        message: 'The queued command expired before the connection returned.',
+        message: `Your queued ${QUEUED_COMMAND_LABELS[command.kind]} expired before the connection returned and was not sent. ${
+          returnedToDraft ?? 'Review the live state and enter it again if it is still needed.'}`,
       }));
       continue;
     }
@@ -1318,8 +1447,9 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
     }
     if (!isCleanupCommand(command) && !outboxMayReplay()) {
       // Kept queued and unsent; replayed when the live server snapshot returns.
+      // Everything queued after it waits too, so nothing overtakes it (#461).
       deferred = true;
-      continue;
+      break;
     }
     // A receipt-backed command is replayed even after a station loss: the
     // server re-authorizes it against the current roster, and a refused
@@ -1329,9 +1459,10 @@ async function flushPendingCommandsOnce(): Promise<boolean> {
         ? undefined
         : commandAuthorityCheckpoint(command, store);
       const claimContext = gmClaimApplyContext(command, useSessionStore.getState());
+      const sent = useSessionStore.getState().session;
       const result = await executeCommand(command);
       if (isStaleAuthorityReply(command, result)) reportQueuedCommandProblem(recordStaleAuthorityReply);
-      else applyCommandResult(command, result, checkpoint, true, claimContext);
+      else applyCommandResult(command, result, sent, checkpoint, true, claimContext);
       store.removeCommand(command.id);
     } catch (cause) {
       if (isTransientCommandError(cause)) return false;
@@ -1375,6 +1506,7 @@ function applySession(
     ...reply.session,
     shuttleDockings: shuttleManifest.dockings,
     shuttleVisitLog: shuttleManifest.visits,
+    shipActionClosures: parseShipActionClosures(reply.session.shipActionClosures),
     pressEnabled: reply.session.pressEnabled !== false,
     pressClaimed: reply.session.pressClaimed === true,
     pressAvailabilityRevision:
@@ -1388,6 +1520,11 @@ function applySession(
   };
   const acceptedByAuthority = acceptCallableSessionAuthority(acceptedSession, reply.player.uid);
   if (acceptedByAuthority) {
+    // Closed history is read-only: no facilitator claim survives closure, so
+    // reconnect never tries to reclaim a GM instance for it.
+    if (acceptedSession.phase === 'closed' && store.gmInstance?.sessionId === acceptedSession.id) {
+      store.setGmInstance(null);
+    }
     dispatchSessionEvent({ type: 'resume-result', session: acceptedSession, player: reply.player });
     // A resume/join reply is server authority, unlike the persisted snapshot it
     // replaces. A reply rejected by the shared authority cursor must not
@@ -1399,17 +1536,6 @@ function applySession(
     }
   }
   return acceptedByAuthority ? 'accepted' : 'stale';
-}
-
-/**
- * Anonymous sign-in: a player at a table should not have to make an account
- * before they can take a seat. The uid is still a real, stable identity that
- * the rules and the callables can check.
- */
-async function ensureSignedIn(): Promise<void> {
-  const instance = auth();
-  if (instance.currentUser) return;
-  await signInAnonymously(instance);
 }
 
 /**
@@ -1720,7 +1846,7 @@ export async function applyShipCounterSteps(
     if (target.counter === 'resource') {
       const inventory = current.shipResources?.[shipId];
       if (!inventory) return reply;
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         shipResources: {
           ...current.shipResources,
           [shipId]: { ...inventory, [target.resourceId]: reply.amount },
@@ -1733,7 +1859,7 @@ export async function applyShipCounterSteps(
       return reply;
     }
     if (target.counter === 'unrest') {
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         shipUnrest: { ...current.shipUnrest, [shipId]: reply.amount },
         vesselActionRevisions: {
           ...(current.vesselActionRevisions ?? {}),
@@ -1742,7 +1868,7 @@ export async function applyShipCounterSteps(
       });
       return reply;
     }
-    dispatchSessionPatch(current, {
+    dispatchSessionPatch(store.session, {
       shipSurvivors: { ...current.shipSurvivors, [shipId]: reply.amount },
       vesselActionRevisions: {
         ...(current.vesselActionRevisions ?? {}),
@@ -1890,7 +2016,7 @@ export async function setFighterWingCount(
         : reply.capacity === AEGIS_FIGHTER_WING_CAPACITY.upgraded
           ? [...aegisUpgrades, 'construction-bay']
           : aegisUpgrades.filter((upgrade) => upgrade !== 'construction-bay');
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         fighterWingCounts: {
           ...current.fighterWingCounts,
           [wingId]: { count: reply.count, revision: reply.currentRevision },
@@ -1904,7 +2030,7 @@ export async function setFighterWingCount(
     if (!current || current.id !== sessionId || !authorityCheckpointIsCurrent(checkpoint) ||
       !stillSameGm || reply.count === undefined || reply.revision === undefined ||
       currentWingRevision >= reply.revision) return reply;
-    dispatchSessionPatch(current, {
+    dispatchSessionPatch(store.session, {
       fighterWingCounts: {
         ...current.fighterWingCounts,
         [wingId]: { count: reply.count, revision: reply.revision },
@@ -2007,7 +2133,7 @@ export async function buildFighter(wingId: string): Promise<FighterBuildResult |
     const aegisRevision = reply.revision;
     const aegisIsNewer = aegisRevision === undefined || (current.vesselActionRevisions?.aegis ?? -1) >= aegisRevision;
     if (wingIsNewer && aegisIsNewer) return reply;
-    dispatchSessionPatch(current, {
+    dispatchSessionPatch(store.session, {
       ...(wingIsNewer ? {} : {
         fighterWingCounts: {
           ...current.fighterWingCounts,
@@ -2136,7 +2262,7 @@ export async function exchangeFighterWings(
     const newer = (['fighter-wing-alpha', 'fighter-wing-bravo'] as const).some((wingId) =>
       (current.fighterWingCounts?.[wingId]?.revision ?? -1) >= reply.counts[wingId].revision);
     if (!newer) {
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         fighterWingCounts: { ...current.fighterWingCounts, ...reply.counts },
       });
     }
@@ -2332,7 +2458,7 @@ async function sendCommissarPurgeCommand(
         reply.status === 'stale') return reply;
     if (name === 'applyCommissarPurge' && reply.population !== undefined &&
       reply.unrest !== undefined && reply.revision !== undefined) {
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(before.session, {
         shipSurvivors: { ...(current.shipSurvivors ?? {}), [shipId]: reply.population },
         shipUnrest: { ...(current.shipUnrest ?? {}), [shipId]: reply.unrest },
         vesselActionRevisions: {
@@ -3151,19 +3277,32 @@ export async function refreshPresence(
   }
 }
 
-export async function selectConsoleRole(roleId: string): Promise<void> {
+/** What one station entry has already won, carried across its retries. */
+interface StationEntryProgress { seatWon: boolean }
+
+/**
+ * One station-entry attempt. 'retry' means the claim was answered stale only
+ * because a newer snapshot landed while it was in flight: not a lost station,
+ * so the entry claims again against the current revision (#461 story 14).
+ */
+async function selectConsoleRoleAttempt(
+  roleId: string,
+  progress: StationEntryProgress,
+): Promise<'done' | 'retry'> {
   const before = useSessionStore.getState();
   const checkpoint = before.session
     ? sessionAuthorityCheckpoint(before.session.id, sessionAuthorityUid(before))
     : undefined;
-  if (before.communicationError?.kind === 'station-selection-required' &&
+  const reselectNotice = before.communicationError?.kind === 'station-selection-required'
+    ? before.communicationError : null;
+  if (reselectNotice && !deliberateStationChoicePending() &&
       authorityCheckpointIsCurrent(checkpoint)) {
     // A stale route can finish mounting while App redirects this browser back
     // to the station catalog. Do not let that abandoned route immediately
-    // reclaim the released seat and erase the explanation. The persistent
-    // notice has its own dismiss control; only a deliberate selection after
-    // dismissal may request fresh station authority.
-    return;
+    // reclaim the released seat and erase the explanation. Only a station
+    // chosen on the chooser for this notice may request station authority
+    // while it shows (#461 story 8).
+    return 'done';
   }
   try {
     // A console route is only an intent.  For the canonical setup roster, the
@@ -3175,27 +3314,38 @@ export async function selectConsoleRole(roleId: string): Promise<void> {
     // deliberately rejects GM identities. Only ordinary players need the
     // first-entry seat CAS before presence grants console authority.
     const isGm = before.me?.role === 'gm';
-    if (!isGm && targetSeat?.status === 'open') {
+    // A seat won by an earlier attempt of the same station entry is not
+    // claimed again while the seat listener catches up (#461).
+    if (!isGm && targetSeat?.status === 'open' && !progress.seatWon) {
       const disposition = await claimSeat(targetSeat.id);
       if (disposition !== 'applied') {
+        if (disposition === 'stale' && !authorityCheckpointIsCurrent(checkpoint)) return 'retry';
         if (disposition === 'stale') requireStationReselection(checkpoint);
-        return;
+        return 'done';
       }
-    } else if (!isGm && (
+      progress.seatWon = true;
+    } else if (!isGm && !progress.seatWon && (
       targetSeat && targetSeat.holderUid !== before.me?.uid
     )) {
       // A claimed or locked seat is already read-only for this browser.  Do
       // not let the presence callable turn a route visit into role authority
       // while a seat projection is ahead of the presence projection.
       requireStationReselection(checkpoint);
-      return;
+      return 'done';
     }
     await refreshPresence(roleId);
-    if (useSessionStore.getState().communicationError?.kind === 'station-selection-required') return;
+    const notice = useSessionStore.getState().communicationError;
+    // A notice this entry raised means the station was refused. The notice a
+    // deliberate reselect started under stays until the station is active.
+    if (notice?.kind === 'station-selection-required' && notice !== reselectNotice) return 'done';
     const store = useSessionStore.getState();
     if (store.me && authorityCheckpointIsCurrent(checkpoint)) {
       store.setMe({ ...store.me, activeConsoleRoleId: roleId });
+      if (reselectNotice && useSessionStore.getState().communicationError === reselectNotice) {
+        useSessionStore.getState().setCommunicationError(null);
+      }
     }
+    return 'done';
   } catch (cause) {
     if (authorityCheckpointIsCurrent(checkpoint)) {
       const error = interception(cause);
@@ -3206,7 +3356,116 @@ export async function selectConsoleRole(roleId: string): Promise<void> {
   }
 }
 
+/** How long a console route keeps trying to open its station while live state is away (#461). */
+const STATION_ENTRY_BUDGET_MS = 30_000;
+const STATION_ENTRY_MAX_ATTEMPTS = 4;
+
+export const STATION_ENTRY_INCOMPLETE_MESSAGE =
+  'Your station did not open because the live session has not come back. Choose it again from station select, or ask the facilitator.';
+
+/**
+ * Resolve true once this browser holds server-fresh authority for the same
+ * session and identity, false when the identity changes or the budget ends.
+ */
+function waitForFreshSessionAuthority(sessionId: string, uid: string, budgetMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => settle(false), Math.max(0, budgetMs));
+    const unsubscribe = useSessionStore.subscribe(check);
+    window.addEventListener('online', check);
+    function settle(fresh: boolean): void {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      window.removeEventListener('online', check);
+      resolve(fresh);
+    }
+    function check(): void {
+      const state = useSessionStore.getState();
+      if (state.session?.id !== sessionId || state.me?.uid !== uid) settle(false);
+      else if (hasFreshSessionAuthority()) settle(true);
+    }
+    check();
+  });
+}
+
+function isFreshnessRefusal(cause: unknown): boolean {
+  return cause instanceof ClientGuardError && cause.message === FRESH_SERVER_AUTHORITY_MESSAGE;
+}
+
+/**
+ * Station entry from a ship, shuttle or union console route (#461). The route
+ * asks once; a brief loss of server-fresh state (a reconnect, a cached
+ * listener snapshot) makes this wait for live state and try again, within a
+ * finite budget, instead of giving up silently. Each attempt is the ordinary
+ * server-authorized claim, so a seat already won is not claimed again. When
+ * the budget ends the player is told the station did not open.
+ */
+export async function selectConsoleRole(roleId: string): Promise<void> {
+  const start = useSessionStore.getState();
+  const sessionId = start.session?.id;
+  const uid = start.me?.uid;
+  if (!sessionId || !uid) return;
+  const generation = beginStationEntry(roleId);
+  const deadline = Date.now() + STATION_ENTRY_BUDGET_MS;
+  const sameIdentity = (): boolean => {
+    const state = useSessionStore.getState();
+    return state.session?.id === sessionId && state.me?.uid === uid;
+  };
+  const reportIncomplete = (): void => {
+    // Never replace the reselect instruction: it already tells the player
+    // what to do, and a deliberate choice from the chooser may still enter.
+    if (!sameIdentity() ||
+        useSessionStore.getState().communicationError?.kind === 'station-selection-required') return;
+    useSessionStore.getState().setCommunicationError({
+      kind: 'unknown', code: 'station-entry-incomplete', message: STATION_ENTRY_INCOMPLETE_MESSAGE,
+    });
+  };
+  let attempts = 0;
+  const progress: StationEntryProgress = { seatWon: false };
+  for (;;) {
+    if (!stationEntryIsCurrent(generation) || !sameIdentity()) return;
+    if (!hasFreshSessionAuthority() &&
+        !await waitForFreshSessionAuthority(sessionId, uid, deadline - Date.now())) {
+      if (stationEntryIsCurrent(generation)) reportIncomplete();
+      return;
+    }
+    if (!stationEntryIsCurrent(generation)) return;
+    const prior = useSessionStore.getState().communicationError;
+    try {
+      if (await selectConsoleRoleAttempt(roleId, progress) === 'retry') {
+        attempts += 1;
+        if (attempts >= STATION_ENTRY_MAX_ATTEMPTS || Date.now() >= deadline) {
+          reportIncomplete();
+          return;
+        }
+        continue;
+      }
+    } catch (cause) {
+      if (!isFreshnessRefusal(cause) || !sameIdentity()) throw cause;
+      // The refusal was this browser's own freshness guard: nothing was sent
+      // for the refused step. Put back the notice it replaced, only if the
+      // notice now shown is that refusal's own, and try again.
+      const shown = useSessionStore.getState().communicationError;
+      if (shown !== prior && shown?.message === interception(cause).message) {
+        useSessionStore.getState().setCommunicationError(prior);
+      }
+      attempts += 1;
+      if (attempts >= STATION_ENTRY_MAX_ATTEMPTS || Date.now() >= deadline) {
+        reportIncomplete();
+        return;
+      }
+      continue;
+    }
+    return;
+  }
+}
+
+export { cancelStationEntry } from './stationEntryGeneration';
+
 export async function releaseConsoleRole(): Promise<void> {
+  supersedeStationEntry();
   const before = useSessionStore.getState();
   const checkpoint = before.session
     ? sessionAuthorityCheckpoint(before.session.id, sessionAuthorityUid(before))
@@ -3625,7 +3884,7 @@ export async function scavengeDestroyedShipStores(
     if (reply.status === 'stale') {
       const localRevision = current.vesselActionRevisions?.[sourceShipId] ?? 0;
       if (reply.currentRevision >= localRevision) {
-        dispatchSessionPatch(current, {
+        dispatchSessionPatch(store.session, {
           vesselActionRevisions: {
             ...(current.vesselActionRevisions ?? {}),
             [sourceShipId]: reply.currentRevision,
@@ -3635,7 +3894,7 @@ export async function scavengeDestroyedShipStores(
       recordStaleAuthorityReply();
       return reply;
     }
-    dispatchSessionPatch(current, {
+    dispatchSessionPatch(store.session, {
       shipResources: { ...(current.shipResources ?? {}), ...reply.inventories },
       vesselActionRevisions: { ...(current.vesselActionRevisions ?? {}), ...reply.revisions },
     });
@@ -3693,7 +3952,7 @@ export async function moveShipToLocation(
       if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
         const localRevision = current.vesselActionRevisions?.[shipId] ?? 0;
         if (reply.currentRevision >= localRevision) {
-          dispatchSessionPatch(current, {
+          dispatchSessionPatch(store.session, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [shipId]: reply.currentRevision,
@@ -3706,7 +3965,7 @@ export async function moveShipToLocation(
     }
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         shipGalacticCoordinates: {
           ...current.shipGalacticCoordinates,
           [shipId]: reply.destination,
@@ -3753,7 +4012,7 @@ export async function setShipConsoleLock(
       if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
         const localRevision = current.vesselActionRevisions?.[shipId] ?? 0;
         if (reply.currentRevision >= localRevision) {
-          dispatchSessionPatch(current, {
+          dispatchSessionPatch(store.session, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [shipId]: reply.currentRevision,
@@ -3769,7 +4028,7 @@ export async function setShipConsoleLock(
     }
     const current = useSessionStore.getState().session;
     if (current?.id === payload.sessionId && authorityCheckpointIsCurrent(checkpoint)) {
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         shipConsoleLocks: {
           ...current.shipConsoleLocks,
           [reply.shipId]: reply.locked,
@@ -4033,7 +4292,7 @@ export async function adjudicateFailedJump(
         const localRevision = current.vesselActionRevisions?.[attempt.shipId] ?? 0;
         const currentRevision = reply.currentRevision ?? reply.revision;
         if (currentRevision !== undefined && currentRevision >= localRevision) {
-          dispatchSessionPatch(current, {
+          dispatchSessionPatch(store.session, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [attempt.shipId]: currentRevision,
@@ -4085,9 +4344,9 @@ export async function adjudicateFailedJump(
         delete terminalSession.turnPhase;
         delete terminalSession.turnState;
         delete terminalSession.turnStartAnnouncement;
-        dispatchSessionEvent({ type: 'command-result', basis: current, session: terminalSession });
+        dispatchSessionEvent({ type: 'command-result', basis: store.session, session: terminalSession });
       } else {
-        dispatchSessionEvent({ type: 'command-result', basis: current, session: projectedSession });
+        dispatchSessionEvent({ type: 'command-result', basis: store.session, session: projectedSession });
       }
     }
     return reply;
@@ -4124,7 +4383,7 @@ export async function jumpShip(attempt: JumpShipAttempt): Promise<JumpShipReply>
         const localRevision = current.vesselActionRevisions?.[attempt.shipId] ?? 0;
         const currentRevision = reply.currentRevision ?? reply.revision;
         if (currentRevision !== undefined && currentRevision >= localRevision) {
-          dispatchSessionPatch(current, {
+          dispatchSessionPatch(store.session, {
             vesselActionRevisions: {
               ...(current.vesselActionRevisions ?? {}),
               [attempt.shipId]: currentRevision,
@@ -4190,9 +4449,9 @@ export async function jumpShip(attempt: JumpShipAttempt): Promise<JumpShipReply>
         delete terminalSession.turnPhase;
         delete terminalSession.turnState;
         delete terminalSession.turnStartAnnouncement;
-        dispatchSessionEvent({ type: 'command-result', basis: current, session: terminalSession });
+        dispatchSessionEvent({ type: 'command-result', basis: store.session, session: terminalSession });
       } else {
-        dispatchSessionEvent({ type: 'command-result', basis: current, session: projectedSession });
+        dispatchSessionEvent({ type: 'command-result', basis: store.session, session: projectedSession });
       }
     }
     return reply;
@@ -4235,6 +4494,35 @@ export async function setDebriefMode(active: boolean): Promise<CommandDispositio
     createdAt: new Date().toISOString(),
   });
 }
+
+/** The server's committed lifecycle result for a debrief command. */
+export interface DebriefLifecycleReply {
+  readonly phase: 'debrief' | 'closed';
+  readonly committed: boolean;
+  readonly cycle: number;
+  readonly result: 'success' | 'failure' | 'completed';
+}
+
+async function runDebriefLifecycle(callable: 'beginSessionDebrief' | 'closeSession'): Promise<DebriefLifecycleReply> {
+  const store = useSessionStore.getState();
+  if (!store.session || !store.gmInstance) throw new ClientGuardError('Claim GM before changing the session debrief.');
+  await ensureSignedIn();
+  const phase = callable === 'closeSession' ? 'closed' : 'debrief';
+  const { data } = await commandCallable<{ sessionId: string; instanceId: string; requestId: string }, unknown>(callable)(
+    { sessionId: store.session.id, instanceId: store.gmInstance.id, requestId: commandId() });
+  const raw = isPlainRecord(data) ? data : undefined;
+  if (raw?.phase !== phase || typeof raw.committed !== 'boolean' || !Number.isSafeInteger(raw.cycle) ||
+      !['success', 'failure', 'completed'].includes(String(raw.result))) {
+    throw new ClientGuardError('The server returned an unreadable debrief result.');
+  }
+  return raw as unknown as DebriefLifecycleReply;
+}
+
+/** A live GM freezes the authoritative ending into the session's one debrief. */
+export const beginSessionDebrief = () => runDebriefLifecycle('beginSessionDebrief');
+
+/** A live GM closes the reviewed debrief; the frozen result stays readable to entitled members. */
+export const closeSession = () => runDebriefLifecycle('closeSession');
 
 interface TurnAdvanceReply {
   readonly currentTurn: number;
@@ -4559,9 +4847,12 @@ export async function startGame(options: StartGameOptions = {}): Promise<StartGa
     }
     if (reply.status === 'stale') return reply;
     if (!authorityCheckpointIsCurrent(checkpoint)) return reply;
-    applyTurnAdvanceReply(store.session.id, reply, false, checkpoint);
+    // The reply applies only to the session shown when it left (#461); its
+    // second patch builds on the first one's result.
+    const replyBasisShown = useSessionStore.getState().session === store.session;
+    applyTurnAdvanceReply(store.session.id, store.session, reply, false, checkpoint);
     const current = useSessionStore.getState().session;
-    if (current?.id === store.session.id && authorityCheckpointIsCurrent(checkpoint)) {
+    if (replyBasisShown && current?.id === store.session.id && authorityCheckpointIsCurrent(checkpoint)) {
       dispatchSessionPatch(current, {
         phase: 'active',
         configurationLocked: true,
@@ -4594,6 +4885,8 @@ export async function startGame(options: StartGameOptions = {}): Promise<StartGa
 
 function applyTurnAdvanceReply(
   sessionId: string,
+  /** The session shown when the request left: its reply is dropped if another is shown now (#461). */
+  sent: GameSession | null,
   reply: TurnAdvanceReply,
   skipTurnStartAnnouncement: boolean,
   checkpoint: SessionAuthorityCheckpoint | undefined,
@@ -4617,7 +4910,7 @@ function applyTurnAdvanceReply(
       reply.singlePlayerDemo?.status === 'complete' && reply.singlePlayerDemo.finalCycle === 1 &&
       activeSession.currentTurn === reply.currentTurn
     ) {
-      dispatchSessionPatch(activeSession, {
+      dispatchSessionPatch(sent, {
         singlePlayerDemo: reply.singlePlayerDemo,
       });
     }
@@ -4648,7 +4941,7 @@ function applyTurnAdvanceReply(
     delete terminalSession.turnPhase;
     delete terminalSession.turnState;
     delete terminalSession.turnStartAnnouncement;
-    dispatchSessionEvent({ type: 'command-result', basis: activeSession, session: withoutPursuitEmergencyWindow(terminalSession) as GameSession });
+    dispatchSessionEvent({ type: 'command-result', basis: sent, session: withoutPursuitEmergencyWindow(terminalSession) as GameSession });
     return;
   }
   const turnState = turnStateForPhaseContext(
@@ -4670,17 +4963,19 @@ function applyTurnAdvanceReply(
       : {}),
     ...(reply.pursuitEmergencyWindow ? { pursuitEmergencyWindow: reply.pursuitEmergencyWindow } : {}),
   };
-  const projectedSession: GameSession = reply.pursuitEmergencyWindowCleared
-    ? withoutPursuitEmergencyWindow(nextSession) as GameSession
-    : nextSession;
   if (skipTurnStartAnnouncement) delete nextSession.turnStartAnnouncement;
   // An accepted transition with no valid phase must not carry an entity from
   // the previous turn forward. A valid phase below replaces this projection
   // with the context-checked reply entity when one is present.
   delete nextSession.turnState;
+  // Project only after both removals, so a cleared emergency window cannot
+  // copy the skipped announcement or the old entity back in (#461).
+  const projectedSession: GameSession = reply.pursuitEmergencyWindowCleared
+    ? withoutPursuitEmergencyWindow(nextSession) as GameSession
+    : nextSession;
   dispatchSessionEvent({
     type: 'command-result',
-    basis: activeSession,
+    basis: sent,
     session: phaseClock ? replaceTurnStateOnPhase(projectedSession, phaseClock, turnState) : projectedSession,
   });
 }
@@ -4734,7 +5029,7 @@ export async function advanceTurn({
       ...(pursuitEmergencyDecision ? { pursuitEmergencyDecision } : {}),
       ...(expectedPursuitNavigationRevision === undefined ? {} : { expectedPursuitNavigationRevision }),
     });
-    applyTurnAdvanceReply(store.session.id, reply.data, skipTurnStartAnnouncement, checkpoint);
+    applyTurnAdvanceReply(store.session.id, store.session, reply.data, skipTurnStartAnnouncement, checkpoint);
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
     throw cause;
@@ -4755,7 +5050,7 @@ export async function startSinglePlayerDemo(): Promise<void> {
   );
   try {
     const reply = await call({ sessionId: store.session.id });
-    applyTurnAdvanceReply(store.session.id, reply.data, false, checkpoint);
+    applyTurnAdvanceReply(store.session.id, store.session, reply.data, false, checkpoint);
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
     throw cause;
@@ -4801,7 +5096,7 @@ export async function replayTurnStartAnnouncement(audience: TurnStartReplayAudie
       isTurnStartAnnouncement(announcement) &&
       authorityCheckpointIsCurrent(checkpoint)
     ) {
-      dispatchSessionPatch(activeSession, {
+      dispatchSessionPatch(store.session, {
         turnStartAnnouncement: announcement,
       });
     }
@@ -4833,7 +5128,7 @@ export async function beginOpenAirspacePhase(expectedTurn: number): Promise<void
         activeSession.currentTurn,
         turnLimitForSession(activeSession),
       );
-      dispatchSessionEvent({ type: 'command-result', basis: activeSession, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
+      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
     }
   } catch (cause) {
     // A concurrent GM advance intentionally makes an already-scheduled handoff stale.
@@ -4883,7 +5178,7 @@ export async function extendAirspaceWindow(window: AirspaceWindow): Promise<void
         activeSession.currentTurn,
         turnLimitForSession(activeSession),
       );
-      dispatchSessionEvent({ type: 'command-result', basis: activeSession, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
+      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
     }
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -4943,7 +5238,7 @@ export async function setEmergencyTimerPaused(
         activeSession.currentTurn,
         turnLimitForSession(activeSession),
       );
-      dispatchSessionEvent({ type: 'command-result', basis: activeSession, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
+      dispatchSessionEvent({ type: 'command-result', basis: store.session, session: replaceTurnStateOnPhase(activeSession, phaseClock, turnState) });
     }
   } catch (cause) {
     useSessionStore.getState().setCommunicationError(interception(cause));
@@ -8083,8 +8378,7 @@ export async function triggerDradisContact(): Promise<void> {
       instanceId: store.gmInstance.id,
     });
     if (authorityCheckpointIsCurrent(checkpoint)) {
-      const current = useSessionStore.getState().session!;
-      dispatchSessionPatch(current, {
+      dispatchSessionPatch(store.session, {
         dradisContactTriggeredAt: reply.data.triggeredAt,
       });
     }

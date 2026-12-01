@@ -833,3 +833,58 @@ it('replays a crisis transition receipt as release 0.5.86 stored it', async () =
   expect(mock.update).not.toHaveBeenCalled();
   expect(mock.documents).toEqual(stored);
 });
+
+it.each(['ring', 'nebula'] as const)(
+  'refuses an outbreak that names a ship that reached New Eden by the %s, at draft and at delivery (#594)', async (via) => {
+    const diseaseOutbreak = { affectedShipIds: ['aegis'], workRestrictions: 'Limited work.', escalationRisk: 'Further spread.' };
+    const input = { ...baseData, crisisId: 'outbreak-arrived', crisisKind: 'disease-outbreak', diseaseOutbreak };
+    const fleet = { phase: 'active', currentTurn: 2, activeVesselIds: ['aegis', 'icebreaker'] };
+    const arrived = { shipActionClosures: { aegis: { reason: 'reached-new-eden', via, cycle: 2 } } };
+    put('sessions/s1', { ...fleet, ...arrived });
+    await expect(transitionCrisis.run(request(input)))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect(mock.documents.has('sessions/s1/crisisState/current')).toBe(false);
+
+    // Drafted while AEGIS was still in play; it reaches New Eden before delivery.
+    put('sessions/s1', fleet);
+    await expect(transitionCrisis.run(request(input))).resolves.toMatchObject({ state: 'draft' });
+    put('sessions/s1', { ...fleet, ...arrived });
+    const delivery = { ...input, requestId: 'outbreak-delivery', expectedRevision: 1, state: 'delivered' };
+    await expect(transitionCrisis.run(request(delivery)))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/) });
+    expect(mock.documents.get('sessions/s1/crisisState/current')).toMatchObject({ state: 'draft' });
+    expect(mock.documents.has('sessions/s1/crisisReports/current')).toBe(false);
+    // An outbreak naming only ships still in play is delivered as before.
+    await expect(transitionCrisis.run(request({ ...delivery, requestId: 'icebreaker-delivery',
+      diseaseOutbreak: { ...diseaseOutbreak, affectedShipIds: ['icebreaker'] } }))).resolves.toMatchObject({ state: 'delivered' });
+  },
+);
+
+it('lets the facilitator release an arrived ship\'s quarantine and then close its outbreak (#595)', async () => {
+  const diseaseOutbreak = {
+    affectedShipIds: ['aegis'], workRestrictions: 'Limited work.', escalationRisk: 'Further spread.',
+  };
+  put('sessions/s1', {
+    phase: 'active', currentTurn: 2, activeVesselIds: ['aegis'],
+    shipActionClosures: { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 2 } },
+    quarantineDocking: {
+      type: 'quarantine-docking', status: 'active', crisisId: 'outbreak-1',
+      crisisRevision: 5, revision: 1, affectedShipIds: ['aegis'],
+      acceptedByShip: {}, communications: 'allowed',
+    },
+  });
+  put('sessions/s1/crisisState/current', {
+    type: 'crisis-state', sessionId: 's1', crisisId: 'outbreak-1',
+    crisisKind: 'disease-outbreak', state: 'announced', revision: 5,
+    title: 'Outbreak', details: 'Private.', configurationOverride: '', diseaseOutbreak,
+  });
+  await expect(setDiseaseQuarantine.run(request({
+    sessionId: 's1', instanceId: 'gm-1', requestId: 'release-after-arrival', action: 'release',
+    expectedCrisisRevision: 5, expectedQuarantineRevision: 1,
+  }))).resolves.toMatchObject({ status: 'committed', action: 'release', revision: 2 });
+  await expect(transitionCrisis.run(request({
+    ...baseData, crisisId: 'outbreak-1', crisisKind: 'disease-outbreak',
+    title: 'Outbreak', details: 'Private.', requestId: 'outbreak-close-after-arrival',
+    expectedRevision: 5, state: 'closed' as const,
+  }))).resolves.toMatchObject({ state: 'closed', revision: 6 });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { memberSessionProjection, memberSessionScope } from './memberSession';
+import { memberSessionProjection, memberSessionScope, parsedMemberSessionDetails } from './memberSession';
 import { emptySmallShipState } from './smallShip';
 import { emptyVoyage33MaintenanceState } from './voyage33Maintenance';
 import { VOYAGE_33_COMMITMENTS } from './voyageAdmission';
@@ -199,3 +199,92 @@ describe('current member session privacy', () => {
 });
 
 function recordScope(value: Record<string, unknown>) { return value.memberSessionScope as { vesselIds: string[] }; }
+
+describe('E1.1 entitled candidate debrief projection', () => {
+  const debriefSnapshot = {
+    type: 'session-debrief', version: 1, source: 'candidate', result: 'success', cause: 'candidate-complete',
+    cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z', committedAt: '2026-10-05T12:01:00.000Z',
+    outcome: { type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'N',
+      cycle: 4, occurredAt: '2026-10-05T12:00:00.000Z' },
+    candidate: { code: 'N', groups: [
+      { groupId: 'fleet-1', requirements: [{ id: 'foreign-route', status: 'met' }], rolls: [], losses: [], humanCalls: [] },
+      { groupId: 'fleet-2', requirements: [{ id: 'paid-crossing', status: 'met' }],
+        rolls: [{ id: 'passage', face: 5, result: 'success', audience: 'members' },
+          { id: 'hidden-roll', face: 1, result: 'failure', audience: 'gm' }],
+        losses: [{ shipId: 'shepherd', reason: 'candidate-loss', audience: 'members' }],
+        humanCalls: [{ id: 'ring-ruling', cycle: 4, audience: 'members' }] },
+    ] },
+  };
+
+  it('never carries a stored debrief through the shared projection the client also runs', () => {
+    // The server reader attaches the audience-filtered debrief itself
+    // (memberSessionCallable); this client-reachable projection must not pass
+    // a raw stored snapshot with other groups or GM-only entries.
+    const value = memberSessionProjection({ ...root, phase: 'debrief', debriefSnapshot }, memberSessionScope(player, groups));
+    expect(value).not.toHaveProperty('debriefSnapshot');
+  });
+
+  it('withholds a malformed or tampered snapshot entirely', () => {
+    const value = memberSessionProjection({ ...root, phase: 'debrief',
+      debriefSnapshot: { ...debriefSnapshot, gmNotes: 'loyalty chart' } }, memberSessionScope(player, groups));
+    expect(value).not.toHaveProperty('debriefSnapshot');
+  });
+});
+
+describe('the member reader\'s committed Station ending', () => {
+  const stationEnding = {
+    type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+    cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z',
+  };
+
+  it('carries the committed candidate success to an entitled member without facilitator detail', () => {
+    const value = parsedMemberSessionDetails({ ...root, phase: 'success', gameOutcome: {
+      ...stationEnding, groupId: 'fleet-1', requestId: 'station-reactor-original', actorUid: 'crew',
+    } }, root.activeVesselIds);
+
+    expect(value.gameOutcome).toEqual(stationEnding);
+  });
+
+  it('withholds a malformed candidate success rather than inferring an ending', () => {
+    for (const malformed of [
+      { ...stationEnding, candidateCode: 'Q' },
+      { ...stationEnding, cycle: 0 },
+      { ...stationEnding, result: 'failure' },
+      { ...stationEnding, occurredAt: undefined },
+    ]) {
+      expect(parsedMemberSessionDetails({ ...root, phase: 'success', gameOutcome: malformed },
+        root.activeVesselIds)).not.toHaveProperty('gameOutcome');
+    }
+  });
+});
+
+describe('ship action closures in the member session (#580)', () => {
+  it('carries a well-formed closure only for the reader\'s current group ships', () => {
+    const parsed = parsedMemberSessionDetails({ ...root, shipActionClosures: {
+      aegis: { reason: 'reached-new-eden', cycle: 4 },
+      shepherd: { reason: 'reached-new-eden', cycle: 4 },
+    } }, root.activeVesselIds);
+    const value = memberSessionProjection({ ...root, ...parsed }, memberSessionScope(player, groups));
+
+    expect(value.shipActionClosures).toEqual({ shepherd: { reason: 'reached-new-eden', cycle: 4 } });
+  });
+
+  it('withholds a malformed closure rather than inventing a reason', () => {
+    const parsed = parsedMemberSessionDetails({ ...root, shipActionClosures: {
+      shepherd: { reason: 'went-home', cycle: 4 },
+    } }, root.activeVesselIds);
+
+    expect(parsed.shipActionClosures ?? {}).toEqual({});
+  });
+});
+
+describe('how a ship reached New Eden in the member session (#587)', () => {
+  it('carries the Ring or Nebula route on the reader\'s own group closure', () => {
+    const parsed = parsedMemberSessionDetails({ ...root, shipActionClosures: {
+      shepherd: { reason: 'reached-new-eden', via: 'ring', cycle: 4 },
+    } }, root.activeVesselIds);
+    const value = memberSessionProjection({ ...root, ...parsed }, memberSessionScope(player, groups));
+
+    expect(value.shipActionClosures).toEqual({ shepherd: { reason: 'reached-new-eden', via: 'ring', cycle: 4 } });
+  });
+});

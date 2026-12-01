@@ -12,6 +12,7 @@ import { parseBaseCapybaraCargoState } from './baseCapybaraCargoTransfer';
 import { parseBoaRecyclingLedger } from './boaRecycling';
 import { parseMaliadesState } from './maliadesState';
 import { maliadesOperationalView } from './maliadesOperationalView';
+import { publicShipActionClosures } from './shipActionClosures';
 
 export interface MemberSessionScope {
   readonly groupId: string;
@@ -58,6 +59,7 @@ export const MEMBER_VESSEL_MAP_FIELDS = [
   'shipResources', 'shipDamage', 'shipUpgrades', 'shipUnrest', 'shipMutinies', 'shipSurvivors',
   'shipConsoleLocks', 'vesselActionRevisions', 'shipJumpStates', 'shipJumpTransitions',
   'populationAlerts', 'unrestAlerts', 'maintenanceCycles', 'smallShipStates', 'attackScrapPickups',
+  'shipActionClosures',
 ] as const;
 const CRAFT_MAP_FIELDS = ['shuttleControl', 'shuttleCargo', 'shuttleFuelled', 'shuttleEvacuations',
   'serviceShuttleRecharges', 'retainedShuttles'] as const;
@@ -367,6 +369,7 @@ export function parsedMemberSessionDetails(value: unknown, activeVesselIds: read
     shuttleControl: parseShuttleControl(root.shuttleControl) ?? {},
     vesselActionRevisions: Object.fromEntries(Object.entries(record(root.vesselActionRevisions))
       .filter(([id, revision]) => /^[\w-]{1,80}$/.test(id) && Number.isSafeInteger(revision) && Number(revision) >= 0)),
+    shipActionClosures: publicShipActionClosures(root.shipActionClosures, activeVesselIds),
   };
   if (Number.isSafeInteger(root.fleetPartitionRevision) && Number(root.fleetPartitionRevision) >= 0) {
     result.fleetPartitionRevision = root.fleetPartitionRevision;
@@ -460,6 +463,13 @@ export function parsedMemberSessionDetails(value: unknown, activeVesselIds: read
     result.gameOutcome = { type: outcome.type, result: outcome.result, cause: outcome.cause,
       cycle: outcome.cycle, occurredAt: outcome.occurredAt,
       ...(outcome.cause === 'pursuit-limit' ? { navigationRevision: outcome.navigationRevision } : {}) };
+  } else if (outcome.type === 'game-outcome' && outcome.result === 'success' && outcome.cause === 'candidate-complete' &&
+      (outcome.candidateCode === 'N' || outcome.candidateCode === 'O' || outcome.candidateCode === 'P') &&
+      Number.isSafeInteger(outcome.cycle) && Number(outcome.cycle) >= 1 && typeof outcome.occurredAt === 'string') {
+    // The committed candidate ending is entitled to every member; its request,
+    // actor and group bindings stay on the facilitator record.
+    result.gameOutcome = { type: outcome.type, result: outcome.result, cause: outcome.cause,
+      candidateCode: outcome.candidateCode, cycle: outcome.cycle, occurredAt: outcome.occurredAt };
   }
   const survivors = record(root.survivorOutcome);
   const counts = ['fleetShipPopulation', 'survivingShipPopulation', 'evacuatedPopulation', 'escapePodCapacity',

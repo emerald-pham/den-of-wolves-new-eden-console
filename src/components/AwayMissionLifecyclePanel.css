@@ -2,7 +2,8 @@
   display: grid;
   gap: 0.8rem;
   min-width: 0;
-  padding: clamp(0.8rem, 2vw, 1.25rem);
+  /* Stops at its default-text size, so enlarged text gets the width on phones. */
+  padding: clamp(min(0.8rem, 12.8px), 2vw, min(1.25rem, 20px));
   border: 1px solid var(--cic-rule);
   color: var(--cic-ink);
   background: var(--cic-panel);
@@ -50,7 +51,7 @@
 .away-mission-lifecycle__actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: end; }
 .away-mission-lifecycle__actions > label { flex: 1 1 15rem; }
 .away-mission-lifecycle__header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
-.away-mission-lifecycle__result { border-inline-start: 0.25rem solid var(--cic-amber); padding-inline-start: 0.75rem; }
+.away-mission-lifecycle__result { border-inline-start: min(0.25rem, 4px) solid var(--cic-amber); padding-inline-start: min(0.75rem, 12px); }
 
 @media (max-width: 640px) {
   .away-mission-lifecycle__actions { align-items: stretch; flex-direction: column; }

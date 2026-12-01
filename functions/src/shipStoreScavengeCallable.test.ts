@@ -204,3 +204,23 @@ it('rejects malformed stored ledgers and revision overflow without writes', asyn
   });
   expect(mock.updates).toHaveLength(0);
 });
+
+it.each(['ring', 'nebula'] as const)(
+  'refuses to deliver reclaimed stores to a ship that reached New Eden by the %s (#594)', async (via) => {
+    mock.session.shipActionClosures = { dione: { reason: 'reached-new-eden', via, cycle: 3 } };
+    await expect(scavengeDestroyedShipStores.run(request())).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/reached New Eden/),
+    });
+    expect(mock.updates).toEqual([]);
+    expect(mock.stored.has('sessions/s1/shipStoreScavenges/aegis')).toBe(false);
+  },
+);
+
+it('refuses to scavenge stores from a ship lost in the Deep Nebula, which went with all hands (#595)', async () => {
+  mock.session.shipActionClosures = { aegis: { reason: 'lost-in-nebula', cycle: 3, populationLost: 9 } };
+  await expect(scavengeDestroyedShipStores.run(request())).rejects.toMatchObject({
+    code: 'failed-precondition', message: expect.stringMatching(/lost in the Deep Nebula.*stores were lost with it/),
+  });
+  expect(mock.updates).toEqual([]);
+  expect(mock.stored.has('sessions/s1/shipStoreScavenges/aegis')).toBe(false);
+});

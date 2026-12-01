@@ -5,10 +5,11 @@
 // measures real layout boxes in Chromium.
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {mkdir} from 'node:fs/promises';
-import {resolve} from 'node:path';
+import {mkdir, mkdtemp} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
 import test, {after, before} from 'node:test';
-import {preview} from 'vite';
+import {createServer, preview} from 'vite';
 import {chromium} from 'playwright';
 
 const EVIDENCE = resolve(process.env.CONSOLE_TEXT_EVIDENCE_DIR ?? '/tmp/console-large-text');
@@ -176,10 +177,10 @@ const shownSplit = ({tag, label, word, breaks}) =>
 
 // Width a select needs to show an option as its current choice: the same control,
 // sized to that one option, measured by the engine outside the page layout.
-async function measureSelectChoices(page, {allOptions}) {
-  return page.evaluate((allOptions) => {
+async function measureSelectChoices(page, {allOptions, selects = '.console-workspace select'}) {
+  return page.evaluate(({allOptions, selects}) => {
     const results = [];
-    for (const select of document.querySelectorAll('.console-workspace select')) {
+    for (const select of document.querySelectorAll(selects)) {
       const box = select.getBoundingClientRect();
       if (getComputedStyle(select).display === 'none' || box.width <= 2) continue;
       const style = getComputedStyle(select);
@@ -201,7 +202,7 @@ async function measureSelectChoices(page, {allOptions}) {
       }
     }
     return results;
-  }, allOptions);
+  }, {allOptions, selects});
 }
 
 const truncatedChoices = (choices) => choices.filter(({needed, shown}) => needed > shown + 0.5)
@@ -775,4 +776,264 @@ test('at 320x844, titles and headings keep whole words on load and after a rotat
     }
   }
   assert.deepEqual(failures, [], `Titles and headings at 320x844, loaded or narrowed:\n${failures.join('\n')}`);
+});
+
+// #588: the escape screen and a ship console fit a 320 px phone at 200% text.
+const ESCAPE_PAGES = [
+  {
+    name: 'destroyed-ship-escape', route: '/escape',
+    state: (() => {
+      const state = preparedSession('admiral');
+      state.me.escapeState = {status: 'pending', shipId: 'aegis', destructionEventId: 'destroyed-aegis', revision: 1};
+      return state;
+    })(),
+    ready: '.escape-state h1',
+  },
+  {
+    name: 'nebula-lost-escape', route: '/escape',
+    state: (() => {
+      const state = preparedSession('admiral');
+      state.session.shipActionClosures = {aegis: {reason: 'lost-in-nebula', cycle: 3, populationLost: 3100}};
+      state.me.escapeState = {status: 'pending', shipId: 'aegis', destructionEventId: 'nebula-aegis', revision: 1};
+      return state;
+    })(),
+    ready: '.escape-state h1',
+  },
+  {
+    name: 'admiral-ship', route: '/ships/aegis/roles/admiral',
+    state: preparedSession('admiral'),
+    ready: '.console-workspace',
+  },
+];
+
+// Headings, readouts and controls stay inside the viewport and every clipping box around them.
+async function measurePageFit(page) {
+  return page.evaluate((watched) => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().split(/\s+/).join('.')}` : ''} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 48)}"`;
+    if (document.documentElement.scrollWidth > innerWidth) {
+      problems.push(`page scrolls horizontally by ${document.documentElement.scrollWidth - innerWidth}px`);
+    }
+    for (const element of document.querySelectorAll(`main ${watched.split(',').join(', main ')}`)) {
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      if (style.display === 'none' || style.visibility === 'hidden' || box.width <= 2 || box.height <= 2) continue;
+      if (box.left < -1 || box.right > innerWidth + 1) {
+        problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)} outside the ${innerWidth}px viewport`);
+        continue;
+      }
+      for (let clip = element.parentElement; clip && clip !== document.body; clip = clip.parentElement) {
+        if (getComputedStyle(clip).overflowX === 'visible') continue;
+        const bounds = clip.getBoundingClientRect();
+        if (box.left < bounds.left - 1 || box.right > bounds.right + 1) {
+          problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)} outside clip ${clip.tagName.toLowerCase()}.${String(clip.className).trim().split(/\s+/)[0]} ${Math.round(bounds.left)}-${Math.round(bounds.right)}`);
+          break;
+        }
+      }
+    }
+    return problems;
+  }, WATCHED);
+}
+
+test('at 320x844 with 200% text, escape screens and a ship console have no horizontal overflow or clipped controls (#588)', async () => {
+  const failures = [];
+  for (const target of ESCAPE_PAGES) {
+    await withConsolePage(target, NARROW_PHONE, async (page) => {
+      await page.screenshot({path: `${EVIDENCE}/${target.name}-320x844-root32.png`, fullPage: true});
+      const problems = await measurePageFit(page);
+      if (problems.length > 0) failures.push(`${target.name}:\n  ${problems.join('\n  ')}`);
+    }, {rootFontSize: '32px'});
+  }
+  assert.deepEqual(failures, [], `Overflow at 320x844, 32px root:\n${failures.join('\n')}`);
+});
+
+// The Roles screen (/console): its station search and fleet cards fit a 320 px phone at 200% text.
+const ROLES_PAGE = {
+  name: 'roles', route: '/console', state: preparedSession('admiral'), ready: '.fleet-roster input[type="search"]',
+};
+
+// Roles headings and fleet-card text: none wider than its own box, none cut off by the card around it.
+const ROLES_TEXT = ['main h1', 'main h2', '.fleet-card__content', '.fleet-card__content > span',
+  '.fleet-card__console-link', '.role-card > span'].join(',');
+
+async function measureRolesText(page) {
+  return page.evaluate((selector) => {
+    const problems = [];
+    const describe = (element) => `${element.tagName.toLowerCase()}.${String(element.className).trim().split(/\s+/)[0]} "${element.textContent.trim().replace(/\s+/g, ' ').slice(0, 32)}"`;
+    for (const element of document.querySelectorAll(selector)) {
+      const box = element.getBoundingClientRect();
+      if (box.width <= 2 || box.height <= 2) continue;
+      if (element.scrollWidth > element.clientWidth + 1) {
+        problems.push(`${describe(element)} is ${element.scrollWidth}px of text in a ${element.clientWidth}px box`);
+        continue;
+      }
+      for (let clip = element.parentElement; clip && clip !== document.body; clip = clip.parentElement) {
+        if (getComputedStyle(clip).overflowX === 'visible') continue;
+        const bounds = clip.getBoundingClientRect();
+        if (box.left < bounds.left - 1 || box.right > bounds.right + 1) {
+          problems.push(`${describe(element)} spans ${Math.round(box.left)}-${Math.round(box.right)}, cut off by ${describe(clip)} at ${Math.round(bounds.left)}-${Math.round(bounds.right)}`);
+          break;
+        }
+      }
+    }
+    return problems;
+  }, ROLES_TEXT);
+}
+
+test('at 320x844 with 200% text, the Roles screen search and fleet cards have no horizontal overflow or clipped controls', async () => {
+  let problems = [];
+  await withConsolePage(ROLES_PAGE, NARROW_PHONE, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/${ROLES_PAGE.name}-320x844-root32.png`, fullPage: true});
+    problems = [...await measurePageFit(page), ...await measureRolesText(page)];
+    const {scroll, reaching} = await measurePageScroll(page);
+    if (scroll > 0) problems.push(`scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Roles screen overflow at 320x844, 32px root:\n${problems.join('\n')}`);
+});
+
+// Typography review of 0.5.89, finding F2: the Commissar's purge on a ship that
+// can no longer receive one (its reactor went to the Station) shows the target
+// ship select, which must keep to a 320 px phone at 200% text.
+const COMMISSAR_TARGET_PAGE = {
+  name: 'commissar-target-ship', route: '/ships/icebreaker/roles/commissar',
+  state: (() => {
+    const state = preparedSession('commissar');
+    state.session.activeVesselIds.push('icebreaker');
+    state.session.shipActionClosures = {icebreaker: {reason: 'reactor-given-to-station', cycle: 3}};
+    Object.assign(state.me, {replacementRoleId: 'commissar', replacementStatus: null, activeConsoleRoleId: null,
+      assignedRoleId: 'icebreaker-captain', fleetGroupId: 'fleet-1'});
+    return state;
+  })(),
+  ready: '.commissar-purge select',
+};
+
+test('at 320x844 with 200% text, the Commissar target-ship choice keeps the page from scrolling sideways', async () => {
+  let problems = [];
+  await withConsolePage(COMMISSAR_TARGET_PAGE, NARROW_PHONE, async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/${COMMISSAR_TARGET_PAGE.name}-320x844-root32.png`, fullPage: true});
+    const {scroll, reaching} = await measurePageScroll(page);
+    if (scroll > 0) problems.push(`scrolls ${scroll}px sideways:\n  ${reaching.join('\n  ')}`);
+    problems.push(...await measurePageFit(page));
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(problems, [], `Commissar target-ship overflow at 320x844, 32px root:\n${problems.join('\n')}`);
+});
+
+// Typography review of 0.5.89, findings F4 and L2: panels that read callables,
+// mounted for real through Vite (scripts/large-text-panels-harness.tsx) with
+// the candidate service replaced by a fixed workspace.
+const CANDIDATE_SERVICE_STUB = `
+const path = (code) => ({ code, coordinate: code === 'N' ? '6798' : '4888',
+  title: code === 'N' ? 'Ancient Jump Ring' : 'Ancient Space Station', blockers: [],
+  nextActor: 'Each ship crew chooses its next action.', materials: 10, materialsRequired: 10, researchCount: 5,
+  researchRequired: 5, shuttleCommitted: true, repaired: true, liberated: code === 'P', chargeCapacity: 12,
+  requiredCapacity: 18, reactorShipIds: code === 'P' ? ['icebreaker'] : [], activated: false, sabotaged: false,
+  completed: false, canSabotage: false, researchChoices: [], engineeringShuttles: [],
+  ships: [
+    { shipId: 'aegis', result: 'awaiting-choice', fuelCost: code === 'N' ? 5 : 0, reactorCapacity: code === 'P' ? 5 : 0, canAct: true, blocker: '' },
+    { shipId: 'refinery-124', result: code === 'N' ? 'crossed' : 'awaiting-choice', fuelCost: 5, reactorCapacity: 4, canAct: false,
+      blocker: 'Refinery-124 is short of fuel for the passage.' },
+  ] });
+export async function readCandidateWorkspace() {
+  return { type: 'candidate-workspace', sessionId: 's1', groupId: 'fleet-1', cycle: 6, revision: 3,
+    edition: 'home', editionLocked: true, paths: [path('N'), path('P')] };
+}
+export async function executeCandidateAttempt() { return { status: 'committed', summary: 'Committed.' }; }
+export function createCandidateAttempt(choice) { return { sessionId: 's1', requestId: 'r', ...choice }; }
+export function recoverCandidateAttempt() { return undefined; }
+export async function selectCandidateEdition() { return { status: 'committed', edition: 'home', revision: 1 }; }
+export class CandidateReadMovedError extends Error {}
+`;
+const PANELS_PAGE = '/__large-text-panels.html';
+const panelsHarness = {
+  name: 'large-text-panels-harness',
+  enforce: 'pre',
+  resolveId(source, importer) {
+    return importer && /CandidatePreparationPanel\.tsx$/.test(importer) && /lib\/candidateService(\.ts)?$/.test(source)
+      ? '\0large-text-candidate-service' : null;
+  },
+  load(id) {
+    return id === '\0large-text-candidate-service' ? CANDIDATE_SERVICE_STUB : null;
+  },
+  configureServer(server) {
+    server.middlewares.use(PANELS_PAGE, async (_request, response) => {
+      const page = '<!doctype html><html lang="en"><head><meta charset="UTF-8" />' +
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" /></head>' +
+        '<body><div id="root"></div></body></html>';
+      response.setHeader('Content-Type', 'text/html; charset=utf-8');
+      response.end(await server.transformIndexHtml(PANELS_PAGE, page));
+    });
+  },
+};
+
+// Opens one harness scene at a viewport with `rootFontSize` from the first layout, then runs `check`.
+async function withHarnessPanel(scene, viewport, ready, check, {rootFontSize}) {
+  const cacheDir = await mkdtemp(join(tmpdir(), 'large-text-panels-vite-'));
+  const devServer = await createServer({
+    configFile: resolve('vite.config.ts'), cacheDir, logLevel: 'error', plugins: [panelsHarness],
+    server: {host: '127.0.0.1', port: 0, strictPort: false, hmr: false},
+  });
+  const context = await browser.newContext({viewport, deviceScaleFactor: 1, reducedMotion: 'reduce'});
+  try {
+    await devServer.listen();
+    const address = devServer.httpServer.address();
+    await context.addInitScript((size) => {
+      const apply = () => { document.documentElement.style.fontSize = size; };
+      if (document.documentElement) apply();
+      else new MutationObserver((_, observer) => {
+        if (!document.documentElement) return;
+        apply();
+        observer.disconnect();
+      }).observe(document, {childList: true});
+    }, rootFontSize);
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    await page.goto(`http://127.0.0.1:${address.port}${PANELS_PAGE}`);
+    await page.evaluate(async (scene) => {
+      const {mountLargeTextPanel} = await import('/scripts/large-text-panels-harness.tsx');
+      mountLargeTextPanel(document.getElementById('root'), scene);
+    }, scene);
+    await page.locator(ready).first().waitFor({state: 'visible', timeout: 30_000});
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    await check(page);
+    assert.deepEqual(pageErrors, [], `${scene} raised page errors`);
+  } finally {
+    await context.close();
+    await devServer.close();
+  }
+}
+
+const READABLE_TEXT = ['h1', 'h2', 'h3', 'h4', 'h5', 'p', 'li', 'label', 'strong', 'span', 'dt', 'dd', 'button', 'summary'].join(',');
+const unhyphenatedSplits = (splits) => splits
+  .filter(({breaks, hyphenationPoints}) => breaks.some((at) => !hyphenationPoints.includes(at)));
+
+test('at 320x844 with 200% text, the candidate preparation panel keeps whole words', async () => {
+  let split = [];
+  await withHarnessPanel('candidate', NARROW_PHONE, '.candidate-preparation h2', async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/candidate-preparation-320x844-root32.png`, fullPage: true});
+    split = unhyphenatedSplits(await measureWordBreaks(page, READABLE_TEXT, '.candidate-reveal-panel'));
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(split.map(shownSplit), [], 'Candidate panel words split at 320x844, 32px root');
+});
+
+test('at 320x844 with 200% text, the facilitator secret roll heading keeps whole words', async () => {
+  let split = [];
+  await withHarnessPanel('gm-secret-roll', NARROW_PHONE, 'section[aria-label="Facilitator secret roll"] h3', async (page) => {
+    await page.screenshot({path: `${EVIDENCE}/gm-secret-roll-320x844-root32.png`, fullPage: true});
+    split = unhyphenatedSplits(await measureWordBreaks(page, 'h2, h3, h4', '.away-mission-lifecycle-workspace'));
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(split.map(shownSplit), [], 'Facilitator workspace headings split at 320x844, 32px root');
+});
+
+test('at 320x844 with 200% text, the Commissar target select shows each ship choice in full', async () => {
+  let cut = [];
+  await withConsolePage(COMMISSAR_TARGET_PAGE, NARROW_PHONE, async (page) => {
+    const choices = await measureSelectChoices(page, {allOptions: true, selects: '.commissar-purge select'});
+    assert.ok(choices.length > 1, 'the target select offers ship choices');
+    cut = truncatedChoices(choices);
+  }, {rootFontSize: '32px'});
+  assert.deepEqual(cut, [], `Commissar target select cuts choices at 320x844, 32px root:\n${cut.join('\n')}`);
 });

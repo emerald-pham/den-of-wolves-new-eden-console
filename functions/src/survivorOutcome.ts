@@ -7,6 +7,16 @@ export interface SurvivorOutcomeInput {
   readonly escapePodCapacities: Readonly<Record<string, number>>;
   readonly smallVesselPopulations?: Readonly<Record<string, number>>;
   readonly admittedVesselPopulations?: Readonly<Record<string, number>>;
+  /**
+   * The stored per-ship candidate outcomes. A ship the Ring left behind did not
+   * reach New Eden (#592): its people count as lost, with no escape pods.
+   */
+  readonly candidateVesselOutcomes?: unknown;
+  /**
+   * Ships holding a `reached-new-eden` closure. A ship the Ring left behind
+   * that later reached New Eden by the Nebula is not stranded (server review 1).
+   */
+  readonly reachedNewEdenShipIds?: readonly string[];
 }
 
 export interface SurvivorOutcome {
@@ -65,8 +75,13 @@ export function aggregateSurvivorOutcome(input: SurvivorOutcomeInput): SurvivorO
   if (destroyed.some((shipId) => !fleetSet.has(shipId) || !safePopulation(input.escapePodCapacities[shipId]))) {
     return undefined;
   }
+  const leftBehind = leftBehindShipIds(input.candidateVesselOutcomes);
+  if (!leftBehind) return undefined;
   const destroyedSet = new Set(destroyed);
-  const survivingShipIds = fleet.filter((shipId) => !destroyedSet.has(shipId));
+  const reached = new Set(input.reachedNewEdenShipIds ?? []);
+  const strandedSet = new Set(fleet.filter((shipId) =>
+    leftBehind.has(shipId) && !destroyedSet.has(shipId) && !reached.has(shipId)));
+  const survivingShipIds = fleet.filter((shipId) => !destroyedSet.has(shipId) && !strandedSet.has(shipId));
   const smallVesselPopulation = sumPopulation(input.smallVesselPopulations);
   const admittedVesselPopulation = sumPopulation(input.admittedVesselPopulations);
   if (smallVesselPopulation === undefined || admittedVesselPopulation === undefined) return undefined;
@@ -80,6 +95,10 @@ export function aggregateSurvivorOutcome(input: SurvivorOutcomeInput): SurvivorO
     const population = input.shipPopulations[shipId]!;
     fleetShipPopulation += population;
     if (!Number.isSafeInteger(fleetShipPopulation)) return undefined;
+    if (strandedSet.has(shipId)) {
+      lostPopulation += population;
+      continue;
+    }
     if (!destroyedSet.has(shipId)) {
       survivingShipPopulation += population;
       continue;
@@ -108,6 +127,18 @@ export function aggregateSurvivorOutcome(input: SurvivorOutcomeInput): SurvivorO
     admittedVesselPopulation,
     finalSurvivors,
     survivingShipIds,
-    lostOrDestroyedShipIds: destroyed,
+    lostOrDestroyedShipIds: fleet.filter((shipId) => destroyedSet.has(shipId) || strandedSet.has(shipId)),
   };
+}
+
+/** Ships whose stored candidate outcome is `left-behind`; undefined when the ledger is malformed. */
+function leftBehindShipIds(raw: unknown): ReadonlySet<string> | undefined {
+  if (raw === undefined) return new Set();
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const ids = new Set<string>();
+  for (const [shipId, value] of Object.entries(raw)) {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+    if ((value as Record<string, unknown>).outcome === 'left-behind') ids.add(shipId);
+  }
+  return ids;
 }

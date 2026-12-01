@@ -112,6 +112,8 @@ export interface AwayMissionLifecycleCallableDependencies {
   readonly db: AwayMissionLifecycleCallableDatabase;
   readonly commandMarkers: AwayMissionLifecycleCommandMarkerAdapter;
   readonly serverTimestamp: () => unknown;
+  /** Every away-mission id of the session, read inside the transaction. */
+  readonly listAwayMissionIds: (transaction: unknown, sessionId: string) => Promise<readonly string[]>;
   /** Must verify the actor's current connected GM player and matching live instance. */
   readonly requireActiveGm: (
     transaction: unknown,
@@ -158,6 +160,28 @@ export interface AwayMissionLifecycleCallableReply {
   readonly publicState: AwayMissionPublicState;
   /** Present only for the authenticated participant's own hand; GM replies receive null. */
   readonly privateState: AwayMissionPrivateState | null;
+}
+
+/** One committed secret d6 and the thresholds it set; only a current GM of the session receives it. */
+export interface AwayMissionSecretRoll {
+  readonly opportunityId: string;
+  readonly roll: number;
+  readonly difficulty: number;
+  readonly criticalThreshold: number;
+}
+
+export interface LegacyPointerRedactionReply {
+  readonly sessionId: string;
+  readonly redactedPointers: number;
+}
+
+export interface AwayMissionSecretRollReply {
+  readonly sessionId: string;
+  readonly missionId: string;
+  readonly siteCode: string;
+  readonly status: AwayMissionLifecycleRecord['status'];
+  /** Empty until the server commits the roll at resolution, or when no card reached the opportunity. */
+  readonly rolls: readonly AwayMissionSecretRoll[];
 }
 
 interface ParsedCallableCommand {
@@ -218,10 +242,13 @@ const COMMAND_FIELDS: Readonly<Record<LifecycleCommandType, readonly string[]>> 
   resolve: [],
   exploreSystems: ['opportunityId', 'targetCoordinates'],
   dropOff: ['shipId'],
+  facilitatorDropOff: ['shipId'],
 };
 
 const COMMAND_TYPES = Object.keys(COMMAND_FIELDS) as LifecycleCommandType[];
-const GM_COMMANDS = new Set<LifecycleCommandType>(['openDiscards', 'addFacilitatorCards', 'resolve', 'exploreSystems']);
+const GM_COMMANDS = new Set<LifecycleCommandType>([
+  'openDiscards', 'addFacilitatorCards', 'resolve', 'exploreSystems', 'facilitatorDropOff',
+]);
 const LEADER_COMMANDS = new Set<LifecycleCommandType>(['distributeExtraCard', 'dropOff']);
 const PARTICIPANT_COMMANDS = new Set<LifecycleCommandType>([
   'requestExtraCards', 'discardCard', 'reclamatorSalvage', 'assignCards',
@@ -527,7 +554,7 @@ export function createAwayMissionLifecycleCallables(
             session: sessionSnapshot, mission: missionSnapshot, record, commandType: parsed.command.type,
             opportunityId: parsed.command.opportunityId, targetCoordinates: parsed.command.targetCoordinates,
           }) : undefined;
-        const commitDelivery = parsed.command.type === 'dropOff'
+        const commitDelivery = parsed.command.type === 'dropOff' || parsed.command.type === 'facilitatorDropOff'
           ? await dependencies.prepareRewardDelivery({
             transaction: rawTransaction, sessionId: parsed.sessionId, missionId: parsed.missionId,
             session: sessionSnapshot, mission: missionSnapshot, record,
@@ -585,7 +612,156 @@ export function createAwayMissionLifecycleCallables(
         return reply;
       });
     },
+
+    /**
+     * The facilitator's read of a committed secret d6 (card K). Only a current
+     * GM of the session with a live facilitator instance receives it, through
+     * the same authority check as facilitator commands. Member projections stay
+     * redacted, and the read redacts any pre-0.5.77 member pointer of the mission.
+     */
+    readAwayMissionSecretRoll: async (
+      request: AwayMissionLifecycleCallableRequest,
+    ): Promise<AwayMissionSecretRollReply> => {
+      const actorUid = requirePathSafeActorUid(request.auth);
+      const { sessionId, missionId, instanceId } = parseSecretRollRequest(request.data);
+      const missionPath = missionPaths(sessionId, missionId, 'secret-roll', actorUid).mission;
+      return dependencies.db.runTransaction(async (rawTransaction) => {
+        const transaction = rawTransaction as LifecycleTransaction;
+        await dependencies.requireActiveGm(rawTransaction, sessionId, actorUid, instanceId);
+        const missionSnapshot = await transaction.get(dependencies.db.doc(missionPath));
+        if (!missionSnapshot.exists) fail('not-found', 'No such away mission.');
+        const missionData = requireSnapshotData(missionSnapshot, 'The away-mission state is malformed.');
+        const p403 = parseP403MissionContext(missionData, missionId);
+        const record = missionData.lifecycleRecord as AwayMissionLifecycleRecord | undefined;
+        if (!record || !isRecord(record) || !safePublicProjection(record) ||
+            record.sessionId !== sessionId || record.lifecycle.missionId !== missionId) {
+          fail('failed-precondition', 'This away mission has no committed lifecycle record.');
+        }
+        const rolls = committedSecretRolls(record);
+
+        // Pointers written before 0.5.77 still hold the thresholds where their
+        // participant can read them. Replace only that exact legacy form with
+        // the redacted projection, in this transaction; a repeat finds none.
+        const redactions = await legacyPointerRedactions((path) => dependencies.db.doc(path), transaction, sessionId, missionId, p403, record);
+        redactions.forEach((write) => write());
+
+        return {
+          sessionId,
+          missionId,
+          siteCode: record.lifecycle.siteCode,
+          status: record.status,
+          rolls,
+        };
+      });
+    },
+
+    /**
+     * The session-wide form of that redaction (#461): one facilitator pass
+     * rewrites every pre-0.5.77 K pointer of the session, so no mission's roll
+     * has to be opened first. Current GM with a live facilitator instance
+     * only; it reveals nothing and a repeat writes nothing.
+     */
+    redactLegacyAwayMissionPointers: async (
+      request: AwayMissionLifecycleCallableRequest,
+    ): Promise<LegacyPointerRedactionReply> => {
+      const actorUid = requirePathSafeActorUid(request.auth);
+      const { sessionId, instanceId } = parseLegacyRedactionRequest(request.data);
+      return dependencies.db.runTransaction(async (rawTransaction) => {
+        const transaction = rawTransaction as LifecycleTransaction;
+        await dependencies.requireActiveGm(rawTransaction, sessionId, actorUid, instanceId);
+        const missionIds = await dependencies.listAwayMissionIds(rawTransaction, sessionId);
+        const writes: Array<() => void> = [];
+        for (const rawMissionId of missionIds) {
+          const missionId = safePathSegment(rawMissionId);
+          if (!missionId) continue;
+          const missionSnapshot = await transaction.get(dependencies.db.doc(
+            missionPaths(sessionId, missionId, 'legacy-redaction', actorUid).mission));
+          const missionData = missionSnapshot.exists ? missionSnapshot.data() : undefined;
+          if (!isRecord(missionData)) continue;
+          const record = missionData.lifecycleRecord as AwayMissionLifecycleRecord | undefined;
+          if (!record || !isRecord(record) || record.sessionId !== sessionId ||
+              record.lifecycle?.missionId !== missionId || record.status === 'active' ||
+              !safePublicProjection(record)) continue;
+          let p403: P403MissionContext;
+          try { p403 = parseP403MissionContext(missionData, missionId); } catch { continue; }
+          writes.push(...await legacyPointerRedactions((path) => dependencies.db.doc(path), transaction, sessionId, missionId, p403, record));
+        }
+        writes.forEach((write) => write());
+        return { sessionId, redactedPointers: writes.length };
+      });
+    },
   };
+}
+
+/**
+ * Reads one mission's participant pointers and returns a write for each that
+ * still holds the exact pre-0.5.77 secret-threshold projection. All reads
+ * happen before the caller applies any write.
+ */
+async function legacyPointerRedactions(
+  doc: (path: string) => unknown,
+  transaction: LifecycleTransaction,
+  sessionId: string,
+  missionId: string,
+  p403: P403MissionContext,
+  record: AwayMissionLifecycleRecord,
+): Promise<Array<() => void>> {
+  const pointerRefs = p403.handIds.map((handId) =>
+    doc(`sessions/${sessionId}/awayMissionHandPointers/${handId}`));
+  const pointerSnapshots = await Promise.all(pointerRefs.map((ref) => transaction.get(ref)));
+  const writes: Array<() => void> = [];
+  pointerSnapshots.forEach((snapshot, index) => {
+    const participantUid = p403.participantSnapshots[index]!.uid;
+    const pointer = snapshot.exists ? snapshot.data() : undefined;
+    const legacy = safeLegacySecretThresholdProjection(record, participantUid);
+    if (!isRecord(pointer) || !legacy || pointer.sessionId !== sessionId || pointer.missionId !== missionId ||
+        pointer.participantUid !== participantUid || pointer.handId !== p403.handIds[index] ||
+        !sameJson(pointer.lifecyclePublicState, legacy)) return;
+    const redacted = safePublicProjection(record, participantUid);
+    if (!redacted) fail('failed-precondition', 'The away-mission projection could not be validated.');
+    writes.push(() => transaction.update(pointerRefs[index]!, { lifecyclePublicState: redacted }));
+  });
+  return writes;
+}
+
+function parseLegacyRedactionRequest(value: unknown): Readonly<{ sessionId: string; instanceId: string }> {
+  if (!isRecord(value) || !hasExactKeys(value, ['sessionId', 'instanceId'])) {
+    fail('invalid-argument', 'Invalid legacy pointer redaction request.');
+  }
+  const sessionId = safePathSegment(value.sessionId);
+  const instanceId = safePathSegment(value.instanceId);
+  if (!sessionId || !instanceId) fail('invalid-argument', 'Invalid legacy pointer redaction request.');
+  return { sessionId, instanceId };
+}
+
+function parseSecretRollRequest(value: unknown): Readonly<{ sessionId: string; missionId: string; instanceId: string }> {
+  if (!isRecord(value) || !hasExactKeys(value, ['sessionId', 'missionId', 'instanceId'])) {
+    fail('invalid-argument', 'Invalid secret roll request.');
+  }
+  const sessionId = safePathSegment(value.sessionId);
+  const missionId = safePathSegment(value.missionId);
+  const instanceId = safePathSegment(value.instanceId);
+  if (!sessionId || !missionId || !instanceId) fail('invalid-argument', 'Invalid secret roll request.');
+  return { sessionId, missionId, instanceId };
+}
+
+/** Recover X from the committed 5X difficulty and check it against the printed critical offset. */
+function committedSecretRolls(record: AwayMissionLifecycleRecord): readonly AwayMissionSecretRoll[] {
+  const definition = missionCardForCode(record.lifecycle.siteCode);
+  const secretOpportunities = definition?.opportunities.filter(({ difficultyRule }) =>
+    difficultyRule?.kind === 'secretD6Difficulty') ?? [];
+  if (secretOpportunities.length === 0) fail('failed-precondition', 'This away mission has no secret roll.');
+  if (record.status === 'active' || !record.outcomes) return [];
+  return secretOpportunities.flatMap(({ id, difficultyRule }) => {
+    const outcome = record.outcomes!.find(({ opportunityId }) => opportunityId === id);
+    if (!outcome || outcome.difficulty === null) return [];
+    const roll = outcome.difficulty / difficultyRule!.successMultiplier;
+    if (!Number.isSafeInteger(roll) || roll < 1 || roll > 6 ||
+        outcome.criticalThreshold !== outcome.difficulty + difficultyRule!.criticalOffset) {
+      fail('failed-precondition', 'The committed secret roll is malformed.');
+    }
+    return [{ opportunityId: id, roll, difficulty: outcome.difficulty, criticalThreshold: outcome.criticalThreshold }];
+  });
 }
 
 type LifecycleTransaction = {
@@ -699,6 +875,7 @@ function parseCallableCommand(value: unknown): ParsedCallableCommand {
         opportunityId: value.opportunityId as string, targetCoordinates: value.targetCoordinates as string[] };
       break;
     case 'dropOff':
+    case 'facilitatorDropOff':
       if (!safePathSegment(value.shipId)) fail('invalid-argument', 'Invalid mission reward drop-off ship.');
       command = { type, requestId, expectedRevision: expectedRevision as number, shipId: value.shipId as string };
       break;

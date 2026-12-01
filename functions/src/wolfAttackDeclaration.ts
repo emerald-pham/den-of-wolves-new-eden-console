@@ -66,6 +66,8 @@ export interface WolfAttackStageState {
   readonly targetGroupVesselIds?: readonly string[];
   readonly threatSiteCode?: WolfAttackCompositionKind;
   readonly threatSourceId?: string;
+  /** A P Station repeat's survivor damage from the attack it follows, by roster index. */
+  readonly pStationCarriedDamage?: readonly number[];
   readonly pStationSequence?: Readonly<{
     type: 'p-station-sequence';
     sequenceId: string;
@@ -129,6 +131,30 @@ export function wolfAttackBlocksNormalMovement(value: unknown): boolean {
     state.parkingReleaseCondition !== WOLF_ATTACK_PARKING_RELEASE;
 }
 
+/**
+ * Surviving Ancient Space Station Wolves attack again immediately, in the
+ * arrival cycle. Between a finalized Station attack and its server-restaged
+ * repeat the attack reads resolved, so cycle advancement asks this instead of
+ * the movement hold. Malformed or absent state is not a pending repeat; the
+ * declaration path still verifies the repeat itself.
+ */
+export function wolfPStationRepeatPending(value: unknown): boolean {
+  if (!isRecord(value) || value.status !== 'resolved' || !isRecord(value.pStationRepeat)) return false;
+  return value.pStationRepeat.status === 'repeat';
+}
+
+/**
+ * The revision a new attack starts at. Combat choices bind only the cycle and
+ * the attack revision, so an attack declared in the same cycle as the resolved
+ * attack it follows (a Station repeat) continues that attack's revision. No
+ * choice composed against the earlier attack can then match the new one.
+ */
+export function wolfAttackDeclarationRevision(previous: unknown, turn: number): number {
+  if (!isRecord(previous) || previous.status !== 'resolved' || previous.turn !== turn ||
+      !Number.isSafeInteger(previous.revision) || (previous.revision as number) < 1) return 1;
+  return (previous.revision as number) + 1;
+}
+
 export interface WolfPStationRepeatPlanRevisions {
   readonly windowRevision: number;
   readonly preparationRevision: number;
@@ -151,6 +177,8 @@ export type WolfPStationRepeatFinalizationPlan = Readonly<{
   nextAttackNumber: number;
   sourceInstanceIds: readonly string[];
   survivors: readonly Readonly<{ instanceId: string; shipId: WolfShipId }>[];
+  /** Damage each survivor carries into the repeat, in survivor order; absent when none is damaged. */
+  carriedDamage?: readonly number[];
   window: Omit<WolfAttackWindow, 'revision'> & Readonly<{ revision: number }>;
   preparation: WolfAttackPreparation;
 }>;
@@ -220,6 +248,20 @@ export function pStationRepeatPlanForFinalization(
     seen.add(rawShip.instanceId);
     survivors.push({ instanceId: rawShip.instanceId, shipId: ship.id });
   }
+  // Surviving Station Wolves attack again until destroyed, so each keeps the
+  // damage it took. Read it from the finalized roster that produced the receipt
+  // (an attack that never persisted a roster recorded no damage).
+  const roster = Array.isArray(stateValue.combatRoster) ? stateValue.combatRoster : undefined;
+  const carriedDamage = roster === undefined ? survivors.map(() => 0) : survivors.map(({ instanceId, shipId }) => {
+    const entry = roster.find((candidate) => isRecord(candidate) && candidate.instanceId === instanceId);
+    const capacity = wolfShipForId(shipId)?.damageCapacity ?? 0;
+    if (!isRecord(entry) || entry.shipId !== shipId || entry.destroyed !== false ||
+        !Number.isSafeInteger(entry.damageTaken) || (entry.damageTaken as number) < 0 ||
+        (entry.damageTaken as number) >= capacity) {
+      throw new Error('The finalized P Station survivor damage is malformed.');
+    }
+    return entry.damageTaken as number;
+  });
 
   const sequenceId = rawSequence.sequenceId;
   const groupId = rawSequence.groupId;
@@ -270,6 +312,6 @@ export function pStationRepeatPlanForFinalization(
   return {
     status: 'repeat', sequenceId, context, targetGroupId: groupId, threatSourceId, turn,
     nextAttackNumber, sourceInstanceIds: survivors.map(({ instanceId }) => instanceId), survivors,
-    window, preparation,
+    ...(carriedDamage.some((damage) => damage > 0) ? { carriedDamage } : {}), window, preparation,
   };
 }

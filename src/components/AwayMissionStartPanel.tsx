@@ -5,6 +5,7 @@ import {
   subscribeGmMissionOpportunities,
   subscribeGmMissionStartSnapshots,
 } from '@/lib/firestore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import {
   startAwayMission,
   type AwayMissionStartReply,
@@ -192,6 +193,7 @@ export default function AwayMissionStartPanel({
   submitMissionStart = startAwayMission,
 }: Props) {
   const pendingStorageKey = session?.id && instanceId ? storageKey(session.id, instanceId) : null;
+  const resumeGeneration = useResumeGeneration();
   const [opportunities, setOpportunities] = useState<readonly MissionOpportunity[]>([]);
   const [receipts, setReceipts] = useState<readonly AwayMissionStartSnapshot[]>([]);
   const [selectedOpportunityId, setSelectedOpportunityId] = useState('');
@@ -214,6 +216,11 @@ export default function AwayMissionStartPanel({
       ? restoreAttempt(storageKey(session.id, instanceId), session.id, instanceId)
       : null);
     setMessage(null);
+  }, [instanceId, isGm, preparedOpportunities, preparedReceipts, session?.id, session?.phase]);
+
+  // Reopens on each accepted resume: rules end these listeners while the
+  // facilitator is expired. Selections in progress are kept meanwhile.
+  useEffect(() => {
     if (preparedOpportunities !== undefined || preparedReceipts !== undefined) return;
     if (!isGm || !session?.id || session.phase !== 'active') return;
     let active = true;
@@ -228,7 +235,7 @@ export default function AwayMissionStartPanel({
       stopOpportunities();
       stopReceipts();
     };
-  }, [instanceId, isGm, preparedOpportunities, preparedReceipts, session?.id, session?.phase]);
+  }, [instanceId, isGm, preparedOpportunities, preparedReceipts, resumeGeneration, session?.id, session?.phase]);
 
   const currentPhase = session ? turnPhaseState(session.turnPhase) : undefined;
   const currentTurn = session && currentPhase

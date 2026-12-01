@@ -1,0 +1,217 @@
+.endgame-debrief {
+  display: grid;
+  gap: 1rem;
+  max-height: min(62vh, 42rem);
+  overflow: auto;
+  padding-right: 0.25rem;
+}
+
+.endgame-debrief__status {
+  margin: 0;
+  color: var(--cic-ink);
+  font: 500 0.96rem/1.55 var(--cic-mono);
+}
+
+.endgame-debrief__result {
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  border-left: 2px solid var(--cic-cyan);
+  background: color-mix(in srgb, var(--cic-cyan) 8%, var(--cic-panel));
+  color: var(--cic-cyan);
+  font: 600 0.8rem/1.4 var(--cic-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.endgame-debrief__candidate,
+.endgame-debrief__survivors {
+  display: grid;
+  gap: 0.75rem;
+  padding: min(0.85rem, 13.6px);
+  border: 1px solid var(--cic-rule);
+  background: color-mix(in srgb, var(--cic-panel) 88%, transparent);
+}
+
+.endgame-debrief__candidate > .cic-overline,
+.endgame-debrief__survivors > .cic-overline {
+  margin: 0;
+  color: var(--cic-cyan);
+}
+
+.endgame-debrief__candidate h3,
+.endgame-debrief__survivors h3,
+.endgame-debrief__group h4,
+.endgame-debrief__group h5 {
+  margin: 0;
+  color: var(--cic-ink);
+  font-family: var(--cic-display);
+  font-weight: 600;
+}
+
+.endgame-debrief__candidate h3,
+.endgame-debrief__survivors h3 {
+  font-size: 1.1rem;
+}
+
+.endgame-debrief__group {
+  display: grid;
+  gap: 0.65rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--cic-rule);
+}
+
+.endgame-debrief__group h4 {
+  color: var(--cic-cyan);
+  font: 600 0.82rem/1.4 var(--cic-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.endgame-debrief__group section {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.endgame-debrief__group h5 {
+  color: var(--cic-muted);
+  font: 600 0.72rem/1.3 var(--cic-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.endgame-debrief__group ul,
+.endgame-debrief__group ol {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0;
+  padding-left: min(1.2rem, 19.2px);
+  color: var(--cic-ink);
+  font: 400 0.82rem/1.45 var(--cic-mono);
+}
+
+/*
+ * Route step numbers sit inside each step (typography recheck R1), so a number
+ * enlarged with the text is never cut by the capped list inset. At default text
+ * the number hangs exactly where an outside marker did (the hang is its width,
+ * "7. ", snapped to a layout unit); the hang stops growing at its 200%-safe
+ * size, and wrapped lines keep the whole column.
+ */
+.endgame-debrief__group ol {
+  list-style-position: inside;
+}
+
+.endgame-debrief__group ol > li {
+  --endgame-step-hang: min(round(up, 3ch, 1px / 64), 25.6px);
+  margin-left: calc(-1 * var(--endgame-step-hang));
+  padding-left: var(--endgame-step-hang);
+  text-indent: calc(-1 * var(--endgame-step-hang));
+}
+
+.endgame-debrief__group section > p {
+  margin: 0;
+  color: var(--cic-muted);
+  font: 400 0.78rem/1.4 var(--cic-mono);
+}
+
+.endgame-debrief__survivors dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin: 0;
+}
+
+.endgame-debrief__survivors dl div {
+  padding: min(0.5rem, 8px);
+  border: 1px solid var(--cic-rule);
+}
+
+.endgame-debrief__survivors dt {
+  color: var(--cic-muted);
+  font: 500 0.68rem/1.35 var(--cic-mono);
+  text-transform: uppercase;
+}
+
+.endgame-debrief__survivors dd {
+  margin: 0.25rem 0 0;
+  color: var(--cic-ink);
+  font: 600 0.95rem/1.35 var(--cic-mono);
+  /* A survivor count is read as one number. */
+  white-space: nowrap;
+}
+
+.endgame-debrief__message {
+  margin: 0;
+  color: var(--cic-cyan);
+  font: 500 0.8rem/1.4 var(--cic-mono);
+}
+
+.endgame-debrief__error {
+  margin: 0;
+  color: var(--cic-danger);
+  font: 500 0.8rem/1.4 var(--cic-mono);
+}
+
+@media (max-width: 520px) {
+  .endgame-debrief__survivors dl { grid-template-columns: 1fr; }
+}
+
+/*
+ * Enlarged text gets the width on phones (typography review F1): the dialog's
+ * own gutters, like the insets inside it, stop growing at their default-text
+ * size, so the debrief keeps whole words at 200% text on a 320px phone.
+ */
+.focus-dialog-backdrop:has(.endgame-debrief) {
+  padding: max(min(1rem, 16px), env(safe-area-inset-top)) max(min(1rem, 16px), env(safe-area-inset-right))
+    max(min(1rem, 16px), env(safe-area-inset-bottom)) max(min(1rem, 16px), env(safe-area-inset-left));
+}
+
+.focus-dialog:has(.endgame-debrief) {
+  max-height: calc(100dvh - max(min(2rem, 32px), env(safe-area-inset-top) + env(safe-area-inset-bottom)));
+  padding: clamp(min(1rem, 16px), 4vw, min(1.75rem, 28px));
+}
+
+/*
+ * Continue stays on screen while the frozen route is read (ticket 600). It
+ * sticks to the bottom of the dialog's scroll area on the opaque panel, and
+ * its two panel bands cover the route scrolling beneath it.
+ */
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  /* Its insets stop at their default-text size, leaving room to read at enlarged text. */
+  padding-block: min(0.65rem, 10.4px);
+  background: var(--cic-panel);
+}
+
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close::before,
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  background: var(--cic-panel);
+  pointer-events: none;
+}
+
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close::before {
+  bottom: calc(100% + 1px);
+  height: min(1.25rem, 20px);
+}
+
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close::after {
+  top: calc(100% + 1px);
+  height: min(1.75rem, 28px);
+}
+
+.focus-dialog:has(.endgame-debrief) .focus-dialog__close:hover:not(:disabled) {
+  background: linear-gradient(color-mix(in srgb, var(--cic-cyan-dim) 18%, transparent) 0 0), var(--cic-panel);
+}
+
+/* On a short screen the dialog is the only scroller; a nested one would hide Continue. */
+@media (max-height: 42rem) {
+  .endgame-debrief {
+    max-height: none;
+    overflow: visible;
+  }
+}

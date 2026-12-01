@@ -13,6 +13,8 @@ const missionLifecycleSource = readFileSync(new URL('./awayMissionLifecycleCalla
 const smallShipJumpSource = readFileSync(new URL('./smallShipJump.ts', import.meta.url), 'utf8');
 const turnInterstitialSource = readFileSync(new URL('./turnInterstitialCallable.ts', import.meta.url), 'utf8');
 const unionCraftSetupSource = readFileSync(new URL('./unionCraftSetupCallable.ts', import.meta.url), 'utf8');
+const candidatePathsSource = readFileSync(new URL('./candidatePaths.ts', import.meta.url), 'utf8');
+const candidatePathsCallableSource = readFileSync(new URL('./candidatePathsCallable.ts', import.meta.url), 'utf8');
 const boaMissionReclamationSource = readFileSync(
   new URL('./boaMissionReclamationCallable.ts', import.meta.url), 'utf8');
 function sourceFunctionIn(sourceText: string, name: string): string {
@@ -45,10 +47,25 @@ const terminalFreezeExemptions = new Set([
   'assignRole', 'releaseRole', 'assignLoyalty', 'setCapybaraEnabled', 'setDioneEnabled',
   'setActiveRoleEnabled', 'setActiveRoleConfiguration', 'applyRolePreset',
   'claimSeat', 'releaseSeat', 'startSinglePlayerDemo', 'setDebriefMode',
+  // Server-owned terminal lifecycle: entering debrief from an authoritative
+  // failure is only legal after gameplay has frozen.
+  'beginSessionDebrief', 'closeSession',
   // Read-only authority projections do not mutate gameplay state.
   'getCommissarPurgeAuthority', 'getCurrentMemberSession', 'getWolfRangeActionChoice',
   'getWolfForceFieldChoice', 'getWolfBoardingDefenceChoice',
   'getWolfAmnestyView',
+  // The Deep Nebula workspace is a read-only projection that must keep each
+  // ship's committed attempt readable after a candidate ending closes play.
+  'getNebulaJumpWorkspace',
+  // The candidate workspace read keeps original Ring/Nebula/Station results
+  // readable after the ending; it never writes.
+  'readCandidateWorkspace',
+  // The current GM's read of a committed secret mission roll. Its only write
+  // replaces an old member pointer with the redacted projection, which must
+  // stay possible after the game ends.
+  'readAwayMissionSecretRoll',
+  // The session-wide form of that pointer redaction (#461).
+  'redactLegacyAwayMissionPointers',
   // Current-GM acknowledgement only records handling of a prior committed
   // sabotage clue and emits its decorative notice; it must remain drainable
   // from the terminal/debrief view without reopening gameplay mutations.
@@ -123,6 +140,16 @@ const terminalGuardDelegates: Readonly<Record<string, {
   jumpSmallShip: {
     target: 'smallShipJumpCallables.jumpSmallShip(request)',
     source: smallShipJumpSource, guard: 'requireActiveSession(session);',
+  },
+  // A fresh candidate action needs the active phase; an exact original receipt
+  // still replays after the ending.
+  executeCandidateAction: {
+    target: 'candidateCallables.execute(request)',
+    source: candidatePathsSource, guard: "if (a.phase !== 'active' || !a.coordination)",
+  },
+  selectCandidateEdition: {
+    target: 'candidateCallables.selectEdition(request)',
+    source: candidatePathsCallableSource, guard: "if (world.a.phase !== 'active')",
   },
   readFleetGroupMessages: { target: 'groupNoteAuthority(', source, guard: 'requireActiveGameplayPhase(session);' },
   sendFleetGroupMessage: { target: 'groupNoteAuthority(', source, guard: 'requireActiveGameplayPhase(session);' },

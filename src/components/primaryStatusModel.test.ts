@@ -140,6 +140,19 @@ it('shows the reported command failure or authoritative game outcome as the fail
     .toBe('GAME FAILURE // PURSUIT LIMIT // CYCLE 5');
 });
 
+it('reports a committed candidate ending as a completed game, never a failure', () => {
+  const session = {
+    id: 's1', name: 'Table one', joinCode: '4821', phase: 'success', currentTurn: 2,
+    gameOutcome: {
+      type: 'game-outcome', result: 'success', cause: 'candidate-complete', candidateCode: 'P',
+      cycle: 2, occurredAt: '2026-12-01T12:00:00.000Z',
+    },
+  } as GameSession;
+  const model = primaryStatusModel(context({ session }));
+  expect(model.failureState).toBe('GAME COMPLETE // NEW EDEN STATION // CYCLE 2');
+  expect(model.severity).toBe('normal');
+});
+
 describe('the coordination phase line after a lifted window', () => {
   const OPEN_WINDOW_ENDS_AT = '2026-09-22T14:20:00.000Z';
   function liftedSession(timerPause?: TurnPhase['timerPause']): GameSession {

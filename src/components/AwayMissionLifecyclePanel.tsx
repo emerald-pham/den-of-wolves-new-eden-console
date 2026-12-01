@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import './AwayMissionLifecyclePanel.css';
 import { caughtErrorMessage } from '@/lib/commandClient';
 
@@ -71,6 +71,7 @@ export interface AwayMissionLifecycleActions {
   readonly resolve: () => Promise<unknown>;
   readonly exploreSystems?: (opportunityId: string, targetCoordinates: readonly string[]) => Promise<unknown>;
   readonly dropOff: (shipId: string) => Promise<unknown>;
+  readonly facilitatorDropOff?: (shipId: string) => Promise<unknown>;
 }
 
 export interface AwayMissionLifecyclePanelProps {
@@ -85,6 +86,13 @@ export interface AwayMissionLifecyclePanelProps {
   /** Safe, actor-scoped selections retained only while this panel is unmounted. */
   readonly initialAssignmentPlacements?: Readonly<Record<string, string>>;
   readonly onAssignmentPlacementsChange?: (placements: Readonly<Record<string, string>>) => void;
+  /**
+   * Facilitator only: ships in play that may take the rewards because no ship
+   * the Mission Leader could choose is still in play (#598). Empty otherwise.
+   */
+  readonly facilitatorDropOffShipIds?: readonly string[];
+  /** Facilitator-only content shown inside this mission's frame. */
+  readonly children?: ReactNode;
 }
 
 export default function AwayMissionLifecyclePanel({
@@ -97,6 +105,8 @@ export default function AwayMissionLifecyclePanel({
   actions,
   initialAssignmentPlacements = {},
   onAssignmentPlacementsChange,
+  facilitatorDropOffShipIds = [],
+  children,
 }: AwayMissionLifecyclePanelProps) {
   const id = useId();
   const [extraCount, setExtraCount] = useState(1);
@@ -106,6 +116,7 @@ export default function AwayMissionLifecyclePanel({
   const [reclamatorChoices, setReclamatorChoices] = useState<Record<string, 'food' | 'water' | 'materials'>>({});
   const [reclamatorOpportunityId, setReclamatorOpportunityId] = useState('');
   const [dropOffShipId, setDropOffShipId] = useState('');
+  const [facilitatorShipId, setFacilitatorShipId] = useState('');
   const [explorationTargets, setExplorationTargets] = useState<Record<string, readonly [string, string]>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -148,6 +159,9 @@ export default function AwayMissionLifecyclePanel({
   };
 
   const chosenDropOffShipId = dropOffShipId || legalDropOffIds[0] || '';
+  const facilitatorShipIds = isGm && actions.facilitatorDropOff ? facilitatorDropOffShipIds : [];
+  const chosenFacilitatorShipId = facilitatorShipIds.includes(facilitatorShipId)
+    ? facilitatorShipId : facilitatorShipIds[0] ?? '';
   const privateDiscardComplete = ownPrivateState?.cards.some(({ status }) => status === 'discarded') === true;
   const assignmentPhase = ownPrivateState?.assignmentCommitted !== true &&
     (publicState.phase === 'assignment-ready' || publicState.phase === 'assigning');
@@ -413,11 +427,32 @@ export default function AwayMissionLifecyclePanel({
         </section>
       )}
 
+      {publicState.status === 'resolved' && facilitatorShipIds.length > 0 && (
+        <section aria-label="Facilitator reward delivery">
+          <p className="gm-console__status">
+            No ship the Mission Leader can reach is still in play // Choose a ship in play for the rewards.
+          </p>
+          <div className="away-mission-lifecycle__actions">
+            <label>
+              Ship in play for the rewards
+              <select value={chosenFacilitatorShipId} onChange={(event) => setFacilitatorShipId(event.target.value)}>
+                {facilitatorShipIds.map((shipId) => <option key={shipId} value={shipId}>{shipId.toUpperCase()}</option>)}
+              </select>
+            </label>
+            <button type="button" disabled={busy || !chosenFacilitatorShipId}
+              onClick={() => void run(() => actions.facilitatorDropOff!(chosenFacilitatorShipId))}>
+              Deliver mission rewards to selected ship
+            </button>
+          </div>
+        </section>
+      )}
+
       {publicState.status === 'complete' && publicState.custody.shipId && (
         <p className="gm-console__status" role="status" aria-label="Mission reward delivery">
           Mission rewards delivered to {publicState.custody.shipId.toUpperCase()} // custody complete
         </p>
       )}
+      {children}
       {message && <p className="gm-console__status" role="alert">{message}</p>}
     </section>
   );

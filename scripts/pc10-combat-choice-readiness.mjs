@@ -221,11 +221,28 @@ export async function waitForWolfChoiceReadiness({ original, expected, inspectAc
         assertClosedReadAuthority(readGm, readOriginalGm, expected);
         assertClosedReadWindow(readGm, priorReadGm);
         priorActor = actor; priorGm = gm; priorReadGm = readGm;
+        return {
+          actor: {
+            sameAccount: actor.hasAuth === true && actor.sameActor === true && actor.uidHash === original.uidHash,
+            sameRole: actor.playerRole === original.playerRole && actor.profileRoleId === original.profileRoleId &&
+              actor.assignedRoleId === original.assignedRoleId && actor.activeConsoleRoleId === original.activeConsoleRoleId,
+            sameSession: actor.sessionId === expected.sessionId,
+            sameTurn: actor.cycle === expected.turn,
+            liveServer: live(actor),
+          },
+          gm: {
+            sameAccount: readGm.hasAuth === true && readGm.sameActor === true && readGm.uidHash === originalGm.uidHash,
+            sameInstance: readGm.instanceId === originalGm.instanceId && readGm.gmInstanceOwned === true,
+            sameSession: readGm.sessionId === expected.sessionId,
+            sameTurn: readGm.cycle === expected.turn,
+            liveServer: live(readGm),
+          },
+        };
       };
-      await strictAuthority();
+      const expectedAuthorityAtRead = await strictAuthority();
       // Exactly one GM read of the original session path, inside this same
       // deadline. There is no SDK retry, polling, paint or mutation here.
-      const current = await inspectAttack({ serverOnly: true }); budget();
+      const current = await inspectAttack({ serverOnly: true, expectedAuthorityAtRead }); budget();
       assert.ok(current && (!Object.hasOwn(current, 'sessionId') || current.sessionId === expected.sessionId) &&
         current.attackId === expected.attackId && current.turn === expected.turn &&
         Number.isSafeInteger(current.revision) && current.revision > expected.revision &&
@@ -308,14 +325,54 @@ export async function waitForWolfChoiceReadiness({ original, expected, inspectAc
       assert.equal(view.sessionId, expected.sessionId, 'Current source sessionId must match.');
       if (!view.type?.endsWith('-unavailable')) {
         assert.equal(view.turn, expected.turn, 'Normal current actor source turn is required.');
-        assert.equal(view.revision, expected.revision, 'Normal current actor source revision is required.');
+        assert.ok(Number.isSafeInteger(view.revision) && view.revision >= 1, 'Normal current actor source revision is required.');
         if (requireBoardingDiscovery) assert.equal(view.targetShipId, boardingActor.boardingDiscoveryAuthority.shipId,
           'Current boarding source ship must match original discovery.');
       }
-      for (const key of ['attackId', 'turn', 'revision']) if (Object.hasOwn(view, key))
+      for (const key of ['attackId', 'turn']) if (Object.hasOwn(view, key))
         assert.equal(view[key], expected[key], `Current actor source ${key} must match.`);
       if (Object.hasOwn(view, 'currentStep')) assert.equal(view.currentStep, expected.currentStep);
       if (Object.hasOwn(view, 'range')) assert.equal(view.range, expected.currentStep);
+      if (!view.type?.endsWith('-unavailable') && view.revision > expected.revision) {
+        // A successful private getter can observe normal source reconciliation
+        // after the prior GM listener sample. It cannot qualify the old tuple.
+        // Retire it only after one independent original-GM server read; never
+        // replace expected, retry the getter, paint a choice or renew the budget.
+        assert.equal(view.attackId, expected.attackId, 'Newer source must name the original attack.');
+        assert.ok(originalGm && inspectGm, 'Newer source requires the original GM authority.');
+        const strictAuthority = async () => {
+          budget();
+          const actor = await inspectActor(); budget(); assertWolfChoiceActor(actor, original);
+          const gm = await inspectGm(); budget(); assertWolfChoiceActor(gm, originalGm);
+          assert.equal(original.sessionId, expected.sessionId); assert.equal(original.cycle, expected.turn);
+          assert.equal(originalGm.sessionId, expected.sessionId); assert.equal(originalGm.cycle, expected.turn);
+          assert.equal(originalGm.playerRole, 'gm');
+          return {
+            actor: { sameAccount: actor.hasAuth && actor.sameActor && actor.uidHash === original.uidHash,
+              sameRole: actor.playerRole === original.playerRole && actor.profileRoleId === original.profileRoleId &&
+                actor.assignedRoleId === original.assignedRoleId && actor.activeConsoleRoleId === original.activeConsoleRoleId,
+              sameSession: actor.sessionId === expected.sessionId, sameTurn: actor.cycle === expected.turn, liveServer: live(actor) },
+            gm: { sameAccount: gm.hasAuth && gm.sameActor && gm.uidHash === originalGm.uidHash,
+              sameInstance: gm.instanceId === originalGm.instanceId && gm.gmInstanceOwned === true,
+              sameSession: gm.sessionId === expected.sessionId, sameTurn: gm.cycle === expected.turn, liveServer: live(gm) },
+          };
+        };
+        const expectedAuthorityAtRead = await strictAuthority();
+        const current = await inspectAttack({ serverOnly: true, singleDocument: true, reason: 'newer-choice', expectedAuthorityAtRead }); budget();
+        await strictAuthority();
+        const steps = ['targeting', 'long-range', 'medium-range', 'short-range', 'boarding', 'resolved'];
+        assert.ok(current?.type === 'wolf-attack-state' &&
+          (!Object.hasOwn(current, 'sessionId') || current.sessionId === expected.sessionId) &&
+          current.attackId === expected.attackId && current.turn === expected.turn &&
+          Number.isSafeInteger(current.revision) && current.revision >= view.revision &&
+          steps.includes(expected.currentStep) && steps.indexOf(current.currentStep) >= steps.indexOf(expected.currentStep) &&
+          (current.status === 'declared' && current.currentStep !== 'resolved' && current.airspaceLocked === true ||
+            current.status === 'resolved' && current.currentStep === 'resolved' && current.airspaceLocked === false),
+        'Newer actor reply requires independently proven forward progress of the original attack.');
+        return sourceChanged();
+      }
+      if (Object.hasOwn(view, 'revision'))
+        assert.equal(view.revision, expected.revision, 'Current actor source revision must match.');
     }
     if (!(await authority())) { if (resolvedSource) return sourceChanged(); await wait(); continue; }
     const painted = await inspectPaint(view); budget();
@@ -543,18 +600,26 @@ export function createWolfChoiceWaiter(context, { tools, originalGm, deadlineAt 
     const inspectAttack = (options = {}) => {
       if (options.serverOnly !== true) return tools.read('gm', 'wolfAttackState/current');
       return tools.read('gm', 'wolfAttackState/current', { serverOnly: true, deadlineAt: choiceDeadline,
+        ...(options.singleDocument === true ? { singleDocument: true } : {}),
+        expectedAuthorityAtRead: options.expectedAuthorityAtRead,
         onSnapshot: async outcome => {
           const observed = outcome?.status === 'ok' && outcome.value && typeof outcome.value === 'object' ? outcome.value : null;
           const integer = value => Number.isSafeInteger(value) ? value : null;
           const boolean = value => typeof value === 'boolean' ? value : null;
-          // Only the tuple used by the strict assertion and snapshot freshness
-          // cross into evidence. No IDs, targets, contacts or private choices.
-          await record?.('current combat closed boarding source reinspection', {
+          // Only bounded guard discriminators, the asserted tuple and authority
+          // booleans cross into evidence. No IDs, targets, contacts or choices.
+          await record?.(options.reason === 'newer-choice' ? 'current combat newer choice source reinspection'
+            : 'current combat closed boarding source reinspection', {
             cycle: current.turn, kind: spec.kind, roleId: original.profileRoleId, uidHash: original.uidHash,
             revision: current.revision, currentStep: current.currentStep, diagnosticOnly: true,
             sourceReinspection: { readSource: 'server-only', readCount: 1,
+              ...(outcome?.readSource === 'firestore-lite-server' ? { transport: 'firestore-lite-server' } : {}),
               status: outcome?.status === 'ok' ? 'observed' : 'failed',
               code: typeof outcome?.code === 'string' && /^(?:firestore\/)?[a-z][a-z-]{0,63}$/.test(outcome.code) ? outcome.code : null,
+              document: { exists: outcome?.status === 'ok' ? observed !== null : null,
+                expectedType: observed === null ? null : observed.type === 'wolf-attack-state' },
+              expectedActorAtRead: options.expectedAuthorityAtRead?.actor ?? null,
+              expectedGmAtRead: options.expectedAuthorityAtRead?.gm ?? null,
               tuple: observed ? {
                 sameSession: Object.hasOwn(observed, 'sessionId') ? observed.sessionId === expected.sessionId : null,
                 sameAttack: observed.attackId === expected.attackId, turn: integer(observed.turn), revision: integer(observed.revision),

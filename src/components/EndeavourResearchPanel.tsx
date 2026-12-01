@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
+import { useResumeGeneration } from '@/lib/useResumeGeneration';
 import { caughtErrorMessage, commandOutcomeUnknown, expectReply } from '@/lib/commandClient';
 import { useCommandClient } from '@/lib/commandClientContext';
 import {
@@ -109,6 +110,8 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
   const sessionId = session?.id;
   const uid = me?.uid;
   const identityKey = sessionId && uid ? JSON.stringify([sessionId, uid]) : null;
+  // Rules end the detector listeners while the member is expired; they reopen on each accepted resume.
+  const resumeGeneration = useResumeGeneration();
   const workspace = loadedWorkspace?.identityKey === identityKey ? loadedWorkspace.value : null;
   const notice = feedback?.identityKey === identityKey ? feedback.notice : '';
   const error = feedback?.identityKey === identityKey ? feedback.error : '';
@@ -200,7 +203,7 @@ export default function EndeavourResearchPanel({ control }: { readonly control: 
       active = false;
       stops.forEach((stop) => stop());
     };
-  }, [entitled, identityKey, sessionId, uid]);
+  }, [entitled, identityKey, resumeGeneration, sessionId, uid]);
 
   useEffect(() => {
     if (!staleRecovery || staleRecovery.identityKey !== identityKey || !sessionId ||

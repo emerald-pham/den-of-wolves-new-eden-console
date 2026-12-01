@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { requireCandidateCraftNotConsumed } from './candidateAvailability';
 import { FieldValue, getFirestore, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './securityDenialTelemetry';
@@ -25,6 +26,7 @@ import { parseShuttleArrivalVisitLog, completeShuttleArrival as applyShuttleArri
 import { parseShuttleTransitAuthority } from './shuttleTransit';
 import { turnPhaseState } from './turnZero';
 import { ordinaryAirspaceClosureWindow } from './airspaceClosureTasks';
+import { shipActionClosureRefusal } from './shipActionClosures';
 
 type ShuttleArrivalReply = Readonly<{
   status: 'arrived' | 'replayed';
@@ -196,6 +198,7 @@ export function createCompleteShuttleArrivalCallable() {
           }
         },
         preconditions: () => {
+          requireCandidateCraftNotConsumed(session, [data.shuttleId]);
           if (proposedEvent.exists) {
             throw commandError('failed-precondition', 'The shuttle arrival event already exists without its receipt.', 'conflict');
           }
@@ -282,6 +285,10 @@ export function createCompleteShuttleArrivalCallable() {
             'invalid-phase',
           );
         }
+        // A destination that left the fleet's play during the transit takes no
+        // docking (#598); the shuttle stays in transit for the holder to retarget.
+        const closed = shipActionClosureRefusal(session.get('shipActionClosures'), transit.destinationShipId);
+        if (closed) throw commandError('failed-precondition', closed, 'conflict');
         const dockings = rawDockings as { shuttleId: string; shipId: string; dockedAt: string }[];
         const visitLog = parseShuttleArrivalVisitLog(session.get('shuttleVisitLog'), dockings, activeVesselIds as string[]);
         if (!visitLog) {

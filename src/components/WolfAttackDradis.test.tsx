@@ -1,6 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { WolfAttackMemberView } from '@/types/game';
+import { useSessionStore } from '@/store/useSessionStore';
 import { WolfAttackDradisPanel, WolfAttackDradisView } from './WolfAttackDradis';
 
 const STAMP = '2026-10-04T12:00:00.000Z';
@@ -224,6 +225,28 @@ describe('Wolf attack DRADIS live adapter', () => {
     expect(screen.queryByRole('region', { name: /wolf attack dradis/i })).not.toBeInTheDocument();
     act(() => reconnected(original));
     expect(screen.getByRole('region', { name: /wolf attack dradis/i })).toHaveTextContent(/current revision result/i);
+  });
+
+  it('reopens after an expired member’s listener is denied and shows the attack after the next accepted resume', () => {
+    useSessionStore.getState().reset();
+    useSessionStore.setState({ me: { uid: 'u1', sessionId: 'session-1', role: 'player', connectionGeneration: 2 } as never });
+    // A fake listener: a denied read reports no view and ends; it delivers nothing more.
+    const listeners: Array<{ publish: (next: WolfAttackMemberView | null) => void; ended: boolean }> = [];
+    const subscribe = (_sessionId: string, publish: (next: WolfAttackMemberView | null) => void) => {
+      const listener = { publish, ended: false };
+      listeners.push(listener);
+      return () => { listener.ended = true; };
+    };
+    const deliver = (next: WolfAttackMemberView | null) => listeners.filter((listener) => !listener.ended)
+      .forEach((listener) => { listener.publish(next); if (next === null) listener.ended = true; });
+    render(<WolfAttackDradisPanel sessionId="session-1" enabled visibleTargetIds={['dione']} subscribe={subscribe} />);
+    act(() => deliver(view({ revision: 7, results: [] })));
+
+    act(() => deliver(null));
+    act(() => useSessionStore.setState((state) => ({ me: { ...state.me!, connectionGeneration: 3 } as never })));
+    act(() => deliver(view({ revision: 8, results: [result({ effect: 'aftermath after resume' })] })));
+
+    expect(screen.getByRole('region', { name: /wolf attack dradis/i })).toHaveTextContent(/aftermath after resume/i);
   });
 
   it('reapplies local target visibility immediately when the current plot changes', () => {

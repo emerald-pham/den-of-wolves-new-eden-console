@@ -490,3 +490,67 @@ it('replays a shuttle control handoff from its own receipt document as the previ
   expect(mock.remove).not.toHaveBeenCalled();
   expect(JSON.stringify([...mock.documents])).toBe(stored);
 });
+
+it.each(['ring', 'nebula'] as const)(
+  'keeps a quarantine delivered before a %s arrival binding the arrived ship\'s docking (#595)', async (via) => {
+    const session = mock.documents.get('sessions/s1')!;
+    session.shipActionClosures = { icebreaker: { reason: 'reached-new-eden', via, cycle: 2 } };
+    session.quarantineDocking = {
+      type: 'quarantine-docking', status: 'active', crisisId: 'outbreak-1',
+      crisisRevision: 2, revision: 2, affectedShipIds: ['icebreaker'], communications: 'allowed',
+      acceptedByShip: {
+        icebreaker: {
+          shipId: 'icebreaker', shuttleId: 'highwall', cycle: 2,
+          requestId: 'prior-dock', acceptedAt: '2026-09-21T12:00:00.000Z',
+        },
+      },
+    };
+    await expect(transferShuttleControlCommand.run(request({
+      ...command, requestId: 'arrived-quarantine-dock',
+    }))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/already accepted one shuttle this cycle/i),
+    });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+  },
+);
+
+const ARRIVED_REFUSAL = 'This ship has reached New Eden. Its fleet actions are closed while the rest of the fleet plays on.';
+
+it.each(['ring', 'nebula'] as const)(
+  'refuses a handoff that would dock the shuttle at a ship that reached New Eden via the %s (#598)', async (via) => {
+    mock.documents.get('sessions/s1')!.shipActionClosures = { icebreaker: { reason: 'reached-new-eden', via, cycle: 2 } };
+    await expect(transferShuttleControlCommand.run(request({ ...command, requestId: `arrived-handoff-${via}` })))
+      .rejects.toMatchObject({ code: 'failed-precondition', message: ARRIVED_REFUSAL });
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.set).not.toHaveBeenCalled();
+    expect(mock.documents.get('sessions/s1')!.shuttleDockings).toContainEqual(
+      { shuttleId: 'starlight', shipId: 'aegis', dockedAt: 'SESSION START' });
+  },
+);
+
+it('refuses a reclaim that would dock the shuttle back at an owner ship that reached New Eden (#598)', async () => {
+  const session = mock.documents.get('sessions/s1')!;
+  session.shipActionClosures = { aegis: { reason: 'reached-new-eden', via: 'ring', cycle: 2 } };
+  session.shuttleDockings = [
+    { shuttleId: 'snn-press-shuttle', shipId: 'aegis', dockedAt: 'SESSION START' },
+    { shuttleId: 'starlight', shipId: 'icebreaker', dockedAt: '2026-11-30T10:00:00.000Z' },
+    { shuttleId: 'highwall', shipId: 'icebreaker', dockedAt: 'SESSION START' },
+  ];
+  session.shuttleControl = {
+    starlight: { shuttleId: 'starlight', ownerRoleId: 'wing-commander', ownerUid: 'wing', holderUid: 'crew', revision: 1 },
+  };
+  await expect(transferShuttleControlCommand.run(request({
+    sessionId: 's1', requestId: 'arrived-reclaim', shuttleId: 'starlight', action: 'reclaim', expectedRevision: 1,
+  }))).rejects.toMatchObject({ code: 'failed-precondition', message: ARRIVED_REFUSAL });
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.set).not.toHaveBeenCalled();
+});
+
+it('still hands a shuttle off a ship that reached New Eden to a holder on a ship in play (#598)', async () => {
+  mock.documents.get('sessions/s1')!.shipActionClosures = { aegis: { reason: 'reached-new-eden', via: 'nebula', cycle: 2 } };
+  await expect(transferShuttleControlCommand.run(request({ ...command, requestId: 'leave-arrived' })))
+    .resolves.toMatchObject({ status: 'committed', holderUid: 'crew' });
+  expect(mock.documents.get('sessions/s1')!.shuttleDockings).toContainEqual(
+    expect.objectContaining({ shuttleId: 'starlight', shipId: 'icebreaker' }));
+});
