@@ -168,6 +168,7 @@ function CandidatePreparationWorkspace({ planPrompt }: { readonly planPrompt: bo
     {currentWorkspace && <p>Cycle {currentWorkspace.cycle} // candidate revision {currentWorkspace.revision}</p>}
     {currentWorkspace && <div className="candidate-preparation__action" aria-label="N/O rules edition">
       <p>N/O rules // {currentWorkspace.edition === 'home' ? 'Home (default)' : 'Deluxe (alternative)'}</p>
+      <p>Sets the Ring repair needs and the Deep Nebula reach mark: Home 9 with each earlier loss adding 1, Deluxe 8 with no loss bonus. Locks once Ring work or a Nebula long jump begins in any fleet group.</p>
       {isGm && <label>Candidate edition<select aria-label="Candidate edition" value={currentWorkspace.edition}
         disabled={!canMakeChoices || busy || currentWorkspace.editionLocked}
         onChange={event => void chooseCandidateEdition(event.target.value)}>

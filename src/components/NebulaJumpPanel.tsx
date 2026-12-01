@@ -96,6 +96,9 @@ export default function NebulaJumpPanel() {
     <section className="candidate-reveal-panel cic-frame" aria-label="Deep Nebula long jump">
       <p className="ship-resources__eyebrow">O // Deep Nebula{coordinate ? ` // ${coordinate}` : ''}</p>
       <p>Each ship makes one long jump into the Deep Nebula. Its committed result is final.</p>
+      {workspace && <p>{workspace.edition === 'deluxe'
+        ? 'Deluxe rules // one die plus the fleet\u2019s Nebula preparation reaches New Eden on 8 or more. Earlier losses add nothing.'
+        : 'Home rules // one die plus the fleet\u2019s Nebula preparation reaches New Eden on 9 or more. Each ship already lost here adds 1.'}</p>}
       {workspace && (
         <ul>
           {workspace.ships.map((ship) => (

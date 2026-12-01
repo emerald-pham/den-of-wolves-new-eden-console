@@ -159,6 +159,7 @@ import { turnPhaseState, turnStateForPhaseContext } from './turnPhase';
 import { parseMaintenanceEvent } from './maintenanceEvent';
 import { useSessionStore } from '@/store/useSessionStore';
 import { parseMaintenanceCycle } from './shipStateProjection';
+import { parseShipActionClosures } from './shipActionClosures';
 import { entityId, parseEntityId } from '@/types/identifiers';
 import {
   acceptServerSessionAuthority,
@@ -3642,6 +3643,7 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     ...(pdfEscortWing === undefined ? {} : { pdfEscortWing }),
     shipUnrest: shipUnrest(data.shipUnrest),
     shipMutinies: shipMutinies(data.shipMutinies),
+    shipActionClosures: parseShipActionClosures(data.shipActionClosures),
     shipSurvivors: shipSurvivors(data.shipSurvivors),
     populationAlerts: alertMap<PopulationAlert>(data.populationAlerts, true),
     unrestAlerts: alertMap<UnrestAlert>(data.unrestAlerts, false),

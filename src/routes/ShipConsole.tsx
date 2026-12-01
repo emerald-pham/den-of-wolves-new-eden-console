@@ -17,6 +17,8 @@ import { findShip, SHIP_ORIGIN_LABELS } from '@/data/ships';
 import { RESOURCE_DEFINITIONS } from '@/data/resources';
 import { activeFleetShipIds, findConsoleRole } from '@/data/roles';
 import { replacementRoleFor } from '@/data/replacementRoles';
+import { shipActionClosureFor } from '@/lib/shipActionClosures';
+import { shipActionClosureStatus } from '@/lib/shipActionClosureStatus';
 import { DEFAULT_ACTIVE_ROLE_IDS } from '@/data/roles';
 import { shuttlebayForShip } from '@/data/shuttles';
 import {
@@ -166,7 +168,9 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
   );
   const writable = observer ? observerWrite : roleEnabled && (hasConfirmedRole || canCoverShortStaffedShip);
   const gameplayFrozen = ['success', 'failure', 'debrief', 'closed'].includes(session?.phase ?? '');
-  const effectiveWritable = writable && !gameplayFrozen;
+  // A ship whose fleet actions the server closed, such as one that reached New Eden.
+  const actionClosure = ship ? shipActionClosureFor(session, ship.id) : undefined;
+  const effectiveWritable = writable && !gameplayFrozen && !actionClosure;
   const validRole = !roleId || consoleRole?.shipId === ship?.id || replacementVipHost || replacementCommissar || replacementTableRoute;
   const canShowPermissionedDismantlingTarget = Boolean(
     !observer && !isGm && mode === 'console' && session?.phase === 'active' &&
@@ -526,6 +530,11 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
         />}
         {!hideLocationContents && !observer && session?.phase === 'active' && <AncientStationReactorPanel />}
         {!hideLocationContents && !observer && <NebulaJumpPanel />}
+        {actionClosure && !gameplayFrozen && (
+          <p className="ship-console__status" role="status">
+            {shipActionClosureStatus(actionClosure, ship.name)}
+          </p>
+        )}
         {gameplayFrozen && (
           <p className="ship-console__status" role="status">
             {session?.gameOutcome?.cause === 'total-fleet-loss'
@@ -551,7 +560,7 @@ export default function ShipConsole({ observer = false }: { observer?: boolean }
             canAct={canActOnPermissionedDismantling}
           />
         )}
-        {canShowSameTableTrade && session && me && fleetGroupId && (
+        {canShowSameTableTrade && !actionClosure && session && me && fleetGroupId && (
           <SameTableTradeWorkspace
             sessionId={session.id}
             currentPlayerUid={me.uid}

@@ -24,7 +24,6 @@ export interface CandidateAuthority {
   discovered: { code: CandidateCode; coordinate: string }[];
   ships: Record<string, CandidateShipAuthority>; research: Record<string, number>;
   engineeringShuttles: { id: string; available: boolean }[];
-  hiddenScoutCount: number;
   station?: { coordinate: string; groupId: string; liberated: boolean; sourceId: string };
 }
 export interface CandidateActionReply {
@@ -140,14 +139,17 @@ function outcomeFor(a: CandidateAuthority, site: CandidateSiteState, command: Ca
     successfulShipIds: successful, leftBehindShipIds: leftBehind };
 }
 
-/** Pure server planner. The adapter supplies transaction-read authority and one stable server die. */
+/**
+ * Pure server planner for the Ring (N). The Deep Nebula (O) has its own
+ * long-jump path (`attemptNebulaJump`), so a candidate `nebula-jump` is refused.
+ */
 export function resolveCandidateAction(a: CandidateAuthority, original: CandidateState,
-  command: CandidateAction, serverDie?: number): CandidateResolution {
+  command: CandidateAction): CandidateResolution {
   if (command.sessionId !== a.sessionId || command.expectedGroupId !== a.groupId) return fail('Current fleet group authority changed.');
   if (!a.discovered.some(site => site.code === command.code && site.coordinate === command.coordinate)) return fail('An entitled candidate discovery is required.');
   const priorSite = siteFor(a, original, command.code, command.coordinate);
   const priorShip = command.shipId && priorSite.ships[command.shipId];
-  if (priorShip && (command.action === 'ring-passage' || command.action === 'nebula-jump')) {
+  if (priorShip && command.action === 'ring-passage') {
     if (!a.actor.gm && !a.actor.shipIds.includes(command.shipId!)) return fail('Original ship authority is required to recover this result.');
     return { state: original, reply: { ...priorShip, status: 'replayed' }, shipPatches: {}, calculation: {} };
   }
@@ -204,23 +206,7 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
       ? 'Ring sabotaged from the far side. Wolf pursuit through the Ring is blocked; recorded ships remain behind.'
       : 'Ring sabotaged from the far side after a paid crossing. Ships that did not cross remain behind.';
   } else if (command.action === 'nebula-jump') {
-    const ship = ownShip(a, command);
-    if (ship.jumpedThisCycle) return fail('This ship already jumped this cycle. Its original jump result is retained.');
-    if (!ship.jumpCharged || ship.jumpDamaged) return fail('Charge and repair the Jump Drive before the long jump.');
-    if (ship.fuel < ship.longJumpCost) return fail('This ship lacks the fuel required for its long jump.');
-    if (!Number.isInteger(serverDie) || serverDie! < 1 || serverDie! > 6) return fail('An authoritative server die is required.');
-    const priorLosses = edition === 'home'
-      ? new Set(Object.values(state.sites).filter(other => other.code === 'O' && other.coordinate === site.coordinate)
-        .flatMap(other => Object.entries(other.ships).filter(([, result]) => result.outcome === 'lost').map(([shipId]) => shipId))).size
-      : 0;
-    const threshold = edition === 'home' ? 9 : 8;
-    const total = serverDie! + a.hiddenScoutCount + priorLosses;
-    outcome = total >= threshold ? 'reached' : 'lost'; fuelSpent = ship.longJumpCost; remainingFuel = ship.fuel - fuelSpent;
-    shipPatches[command.shipId!] = { fuel: remainingFuel, ...(outcome === 'lost' ? { destroyed: true, survivors: 0 } : {}) };
-    Object.assign(calculation, { die: serverDie, scouts: a.hiddenScoutCount,
-      ...(edition === 'home' ? { priorLosses } : {}), total, threshold, fuelSpent });
-    summary = outcome === 'reached' ? 'Long jump committed. The ship reached New Eden within the Deep Nebula.' :
-      'Long jump committed. The ship was lost within the Deep Nebula; its former actions are closed.';
+    return fail('The Deep Nebula uses its own long-jump path.');
   } else {
     const ship = ownShip(a, command);
     if (!a.station?.liberated || a.station.coordinate !== command.coordinate || a.station.groupId !== a.groupId) return fail('The Station must be liberated by authoritative combat before Reactors can be committed.');
@@ -246,12 +232,7 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
     sessionId: a.sessionId, requestId: command.requestId, revision: state.revision,
     code: command.code, action: command.action, summary,
     ...(outcome ? { outcome } : {}), ...(fuelSpent === undefined ? {} : { fuelSpent, remainingFuel }) };
-  if (command.action === 'ring-passage' || command.action === 'nebula-jump') site.ships[command.shipId!] = reply;
-  if (site.code === 'O' && a.vesselIds.every(shipId => a.ships[shipId]?.destroyed || site.ships[shipId])) {
-    const successful = a.vesselIds.filter(shipId => site.ships[shipId]?.outcome === 'reached');
-    groupOutcome = outcomeFor(a, site, command, successful,
-      a.vesselIds.filter(shipId => !successful.includes(shipId)), successful.length ? 'success' : 'failure');
-  }
+  if (command.action === 'ring-passage') site.ships[command.shipId!] = reply;
   if (groupOutcome) site.completed = groupOutcome;
   const siteKey = state.sites[command.coordinate] && state.sites[command.coordinate]?.groupId !== a.groupId
     ? `${a.groupId}:${command.coordinate}` : command.coordinate;
@@ -260,17 +241,19 @@ export function resolveCandidateAction(a: CandidateAuthority, original: Candidat
 }
 
 /** Member-safe operational view: private calculations and unrevealed coordinates are absent. */
-export function candidateWorkspace(a: CandidateAuthority, state: CandidateState) {
+export function candidateWorkspace(a: CandidateAuthority, state: CandidateState, nebulaStarted = false) {
   const edition = state.edition ?? 'home';
   const ringMaterialsRequired = edition === 'deluxe' ? 15 : 10;
-  const editionLocked = Object.values(state.sites).some(site => site.code === 'N' || site.code === 'O');
+  // A committed Deep Nebula long jump (its own path) locks the edition as Ring work does.
+  const editionLocked = nebulaStarted || Object.values(state.sites).some(site => site.code === 'N' || site.code === 'O');
   const researchEligible = (track: string) => {
     const view = endeavourResearchTrack(a.research, track as EndeavourResearchTrackId);
     return edition === 'home' ? view.crossedBoxes >= 4 : view.complete;
   };
   return { type: 'candidate-workspace' as const, sessionId: a.sessionId, groupId: a.groupId,
     cycle: a.cycle, revision: state.revision, edition, editionLocked,
-    paths: a.discovered.map(({ code, coordinate }) => {
+    // The Deep Nebula is shown by its own long-jump panel, never as a candidate path.
+    paths: a.discovered.filter(({ code }) => code !== 'O').map(({ code, coordinate }) => {
       const site = siteFor(a, state, code, coordinate);
       const blockers: string[] = [];
       if (a.phase !== 'active') blockers.push('Gameplay is complete. Original results remain available.');
@@ -288,23 +271,19 @@ export function candidateWorkspace(a: CandidateAuthority, state: CandidateState)
         const atCandidate = !!ship?.atCandidate && (ship.coordinate === undefined || ship.coordinate === coordinate);
         return { shipId, result: result?.outcome ?? (ship?.destroyed ? 'lost' : 'awaiting-choice'),
           ...(result ? { summary: result.summary, fuelSpent: result.fuelSpent } : {}),
-          fuelCost: code === 'N' ? 5 : code === 'O' ? ship?.longJumpCost ?? 0 : 0,
+          fuelCost: code === 'N' ? 5 : 0,
           reactorCapacity: code === 'P' ? ship?.reactorCapacity ?? 0 : 0,
           canAct: !site.completed && !result && !ship?.destroyed && a.phase === 'active' && a.coordination &&
             (a.actor.gm || a.actor.shipIds.includes(shipId)) && atCandidate,
           blocker: result ? 'Original result retained.' : ship?.destroyed ? 'Lost or destroyed ship.' :
-            !atCandidate ? 'Ship must arrive at this candidate.' : code === 'N' && (ship?.fuel ?? 0) < 5 ? 'Five fuel required.' :
-              code === 'O' && (!ship?.jumpCharged || ship.jumpDamaged) ? 'Charge and repair the Jump Drive.' :
-                code === 'O' && ship.jumpedThisCycle ? 'Already jumped this cycle.' :
-                  code === 'O' && ship.fuel < ship.longJumpCost ? 'Long-jump fuel required.' : '',
+            !atCandidate ? 'Ship must arrive at this candidate.' : code === 'N' && (ship?.fuel ?? 0) < 5 ? 'Five fuel required.' : '',
         };
       });
-      return { code, coordinate, title: code === 'N' ? 'Ancient Jump Ring' : code === 'O' ? 'Deep Nebula' :
+      return { code, coordinate, title: code === 'N' ? 'Ancient Jump Ring' :
         site.activatedAt ? 'New Eden Station' : 'Ancient Space Station', blockers, ships,
         nextActor: site.completed ? 'Outcome committed.' : code === 'N' ? site.repairedAt ?
           'Each ship chooses passage; the GM may choose opposite-side sabotage.' :
-          'Ship crews, Endeavour Scientist and an Engineering Shuttle holder.' : code === 'O' ?
-          'Each ship chooses its long jump. Scout the Nebula first if needed.' : a.station?.liberated ?
+          'Ship crews, Endeavour Scientist and an Engineering Shuttle holder.' : a.station?.liberated ?
           'Each ship crew chooses whether to cannibalise its Reactor.' : 'Battle crews resolve the required Station attack.',
         materials: site.materials, materialsRequired: ringMaterialsRequired, researchCount: site.researchIds.length,
         researchRequired: 5, shuttleCommitted: !!site.shuttleId, repaired: !!site.repairedAt,

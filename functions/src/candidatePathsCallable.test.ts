@@ -619,6 +619,31 @@ describe('Deep Nebula O stays on its own long-jump path', () => {
   });
 });
 
+describe('The N/O rules edition locks once the Nebula follows it (#586)', () => {
+  const editionChoice = (requestId: string) => request({ sessionId: 's1', requestId, expectedRevision: 0,
+    expectedGroupId: 'fleet-1', instanceId: 'instance1', edition: 'deluxe' }, 'gm');
+  const NEBULA = Object.entries(organiserSitesForChart('A')).find(([, site]) => site.code === 'O')![0];
+
+  it('lets the facilitator choose Deluxe before any Ring work or Nebula long jump', async () => {
+    await expect(handlers.selectEdition(editionChoice('edition-open')))
+      .resolves.toMatchObject({ status: 'committed', edition: 'deluxe' });
+  });
+
+  it('refuses a new edition once a Nebula long jump is committed and shows the selector locked', async () => {
+    put('sessions/s1/serverState/nebulaJumps', { revision: 1, attempts: { aegis: {
+      shipId: 'aegis', groupId: 'fleet-1', coordinate: NEBULA, requestId: 'nebula-aegis-1', actorUid: 'admiral',
+      cycle: 6, outcome: 'lost', die: 2, scoutModifier: 0, priorLosses: 0, total: 2, threshold: 9,
+      fuelSpent: 6, remainingFuel: 14, committedAt: '2026-10-05T11:00:00.000Z' } } });
+    const before = structuredClone([...documents.entries()]);
+
+    await expect(handlers.selectEdition(editionChoice('edition-late'))).rejects.toMatchObject({
+      code: 'failed-precondition', message: expect.stringMatching(/Nebula long jump/) });
+    expect([...documents.entries()]).toEqual(before);
+    await expect(handlers.read(request({ sessionId: 's1', expectedGroupId: 'fleet-1' })))
+      .resolves.toMatchObject({ edition: 'home', editionLocked: true });
+  });
+});
+
 describe('E1.1 the Ring ending commits the one explained debrief', () => {
   it('freezes the last-group Ring settlement through the real terminal commit for its entitled readers', async () => {
     const { commitTerminal: realCommitTerminal, sessionDebriefProjection } = await import('./sessionDebrief');
