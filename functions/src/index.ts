@@ -35584,7 +35584,7 @@ function dioneMaliadesLaunchView(
       revision: 0, launched: false, eligible: false, reason: 'waiting',
     };
   }
-  if (!phase || phase.turn !== currentTurn || phase.airspace.state !== 'restricted') {
+  if (!phase || phase.turn !== currentTurn) {
     throw commandError(
       'failed-precondition',
       'The live Wolf attack airspace lock is missing or malformed.',
@@ -35602,8 +35602,7 @@ function dioneMaliadesLaunchView(
       typeof action.ownerRoleId === 'string'
       ? [action.craftId] : [])
     : [];
-  if (state.get('type') !== 'wolf-attack-state' || state.get('status') !== 'declared' ||
-      state.get('currentStep') !== 'targeting' || state.get('airspaceLocked') !== true ||
+  if (state.get('type') !== 'wolf-attack-state' ||
       !Number.isSafeInteger(turn) || turn !== currentTurn ||
       !Number.isSafeInteger(revision) || (revision as number) < 1 ||
       !Array.isArray(actions) || actionIds.length !== actions.length ||
@@ -35627,6 +35626,11 @@ function dioneMaliadesLaunchView(
   }
   const choices = wolfFighterLaunchChoiceMap(state, turn as number, attackId);
   const choice = choices.maliades;
+  // Once the attack has left its targeting step (or its airspace lock), the
+  // launch window is closed: report it, as the AEGIS wings do, so an exact
+  // retry of a committed choice can still replay its receipt.
+  const atTargeting = state.get('status') === 'declared' && state.get('currentStep') === 'targeting' &&
+    state.get('airspaceLocked') === true && phase.airspace.state === 'restricted';
   if (launchedCraftIds.includes('maliades')) {
     if (choice && choice.status !== 'launched') {
       throw commandError('failed-precondition', 'The Maliades launch decision conflicts with its authoritative launch state.', 'conflict');
@@ -35644,9 +35648,10 @@ function dioneMaliadesLaunchView(
     return { type: 'dione-maliades-launch-view', sessionId, turn: turn as number,
       revision: revision as number, launched: false, eligible: false, choiceStatus: 'passed', reason: 'passed' };
   }
-  if (choice?.status === 'unavailable') {
+  if (choice?.status === 'unavailable' || !atTargeting) {
     return { type: 'dione-maliades-launch-view', sessionId, turn: turn as number,
-      revision: revision as number, launched: false, eligible: false, choiceStatus: 'unavailable', reason: 'waiting' };
+      revision: revision as number, launched: false, eligible: false,
+      ...(choice?.status === 'unavailable' ? { choiceStatus: 'unavailable' as const } : {}), reason: 'waiting' };
   }
   const maliadesState = parseMaliadesState(session.get('maliadesState'));
   if (!maliadesState) {
