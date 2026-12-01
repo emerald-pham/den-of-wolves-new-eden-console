@@ -209,6 +209,13 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
       assert.equal(ended.gameOutcome?.cause, 'candidate-complete');
       evidence.checks.ending = { phase: ended.phase, result: ended.debriefSnapshot?.result, cause: ended.debriefSnapshot?.cause,
         path: ended.debriefSnapshot?.candidate?.groups?.[0]?.path?.map(step => step.action) };
+      // #592: only the crossed ship's people reach New Eden; the ships left behind count as lost.
+      const ledger = ended.debriefSnapshot?.survivorOutcome;
+      evidence.checks.survivorLedger = ledger;
+      assert.deepEqual(ledger?.survivingShipIds, ['shepherd']);
+      assert.equal(ledger?.survivingShipPopulation, ended.shipSurvivors?.shepherd ?? ledger?.survivingShipPopulation);
+      assert.equal(ledger?.lostOrDestroyedShipIds?.length, 4);
+      assert.equal(ledger?.lostPopulation, ledger.fleetShipPopulation - ledger.survivingShipPopulation);
 
       // Both crew browsers display the committed ending and their entitled debrief.
       for (const member of [scientist, engineer]) {
@@ -218,6 +225,9 @@ if (await enterReconnectRow({ script, kind: 'pc10-6-ring-v1' })) {
         const text = (await dialog.textContent()).replace(/\s+/g, ' ');
         evidence.checks[`debrief-${member.label}`] = text.slice(0, 1500);
         assert.match(text, /Server result \/\/ Success/i);
+        // The member debrief shows the same frozen totals the facilitator record holds.
+        assert.ok(text.includes(`Final survivors${ledger.finalSurvivors.toLocaleString('en-US')}`), 'final survivors shown');
+        assert.ok(text.includes(`Lost population${ledger.lostPopulation.toLocaleString('en-US')}`), 'lost population shown');
         await member.page.screenshot({ path: join(evidenceDirectory, `debrief-${member.label}.png`), fullPage: true });
       }
       record('debrief-displayed', { actors: ['shepherd-scientist', 'shepherd-engineer'] });
