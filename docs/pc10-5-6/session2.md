@@ -1,10 +1,11 @@
 # PC10.5 + PC10.6 lane `session2`: story 18 in the browser, #597 and the #461 remainder
 
 Lane branch `lane/session2-20261201`; worktree `../dow-worktrees/lane-session2`;
-emulator row 1. Built on the `session` lane's #461 work
+emulator row 1, then row 11 for the final runs (another task's browser test
+held row 1's Vite port). Built on the `session` lane's #461 work
 ([session.md](session.md), [session-listeners.md](session-listeners.md)),
 merged at integration tip 7f01121a6, then b07e26d09 (after the `bundle`
-lane's #593 split), then 7050de259.
+lane's #593 split), then 7050de259, then f4285a5fb, then 7735e2026.
 
 Every functional change has a failing test committed before its code, in a
 separate commit. Red was observed for each before its fix. Proofs of existing
@@ -346,7 +347,42 @@ gameplay.
 
 ## Repeated proof runs
 
-RUNS_PLACEHOLDER
+Final head 2bf055945, which contains integration 7735e2026, on row 11. Each
+proof was run 10 times in a row, with a watchdog that kills a run hung in
+teardown and counts it as a tooling failure (#610).
+
+- **Station loss: 9 of 10 runs passed.**
+  - T2.1 heartbeat-first (Wing Commander) case: **10 of 10**, so 0
+    heartbeat-first failures.
+  - Uncast Scientist case: 10 of 10.
+  - Cast Quellon Explorer case: 9 of 10.
+  - The one failure, run 9, is in the Quellon case, at "a retried claim or
+    the chooser". A resume started as the player reselected, so the
+    generation went from 3 to 4. The claim was answered stale. The player saw
+    the generic stale-revision notice, and the automatic story-14 retry sent
+    no second claim. Evidence is in the scratchpad
+    `session2/runs/sl-9/pc10-3-station-loss.json` (`storeLogTail`). This is
+    unresolved; see Follow-ups.
+  - No teardown hangs in this batch.
+- **Role reassignment: 10 of 10.**
+
+Earlier batches, kept for the record:
+
+- **Mixed head**, while findings 2 to 6 were being edited: T2.1 failed in
+  every run because of the first story-8 design (fixed, above). Wing
+  Commander passed 8 of 10; runs 9 and 10 overlapped live source edits.
+- **fad905ead: station loss 7 of 10.**
+  - 2 Wing Commander failures, the reload case, fixed by 3b2968abd.
+  - 1 Scientist and 1 Quellon reselect timeout.
+  - Role reassignment was stopped to merge.
+- **3b2968abd: station loss 6 of 8, plus 2 teardown hangs.**
+  - 1 Wing Commander failure.
+  - 3 Scientist "deliberate reselect is answered" timeouts.
+  - 2 Quellon failures that cascaded from a slow facilitator step (queued 17
+    s before the return, so expiry was correct).
+- **3b2968abd: role reassignment 8 of 8**, plus 2 tooling failures: another
+  task's `scripts/test-typography-browser.mjs` held row 1's Vite port 5174.
+
 
 ## Existing tests changed
 
@@ -406,8 +442,77 @@ Unchanged:
 
 ## Validation
 
-VALIDATION_PLACEHOLDER
+- Unit suite, `npx vitest run --project unit`: 4369 passed and 8 failed at
+  d94972be4, before the last merge. The 8 failures are not from this lane:
+  `ShipConsoleNavigation.test.tsx` (3) and `implementationProgress.test.ts`
+  (5).
+- The `src/lib`, `src/routes` and `App` suites were rerun after each later
+  change, with the same 3 navigation failures only.
+- Functions project: 305 files, 5836 tests passed.
+- Final head 2bf055945:
+  - `npm run build`: passed;
+  - `node scripts/check-bundle-size.mjs`: passed;
+  - `npm run build --prefix functions`: passed;
+  - `npm run lint`: 0 errors and 23 warnings, all pre-existing;
+  - `npm run test:copy-consistency`: passed;
+  - `src/repositoryGuidance.test.ts`: 44 passed;
+  - `npm run security:threat-model`: passed;
+  - `node --test scripts/deploy-firebase-surfaces.test.mjs`: 25 passed;
+  - `node scripts/verify-functions-artifact.mjs functions`: passed;
+  - `git diff --check`: clean.
+- `npm run test:ticker:browser`: passed at 2bf055945 (24 viewport smokes plus the normal and reduced lifecycle proofs).
+- Rendered UI:
+  - No layout or style change. The notice, the chooser, the grievance form
+    and the GM workspace render as before.
+  - The changed behaviour is shown through visible controls in the route
+    tests, and in the real-browser proofs at 390x844 phone size (chooser and
+    draft screenshots in each run's evidence directory).
+  - Not separately inspected at wide desktop or short landscape, because no
+    layout changed. That is a gap if a reviewer wants it.
+- No `package.json` script was added.
+
 
 ## Follow-ups
 
-FOLLOWUPS_PLACEHOLDER
+- **Station entry stalls when a resume runs at the moment of a deliberate
+  reselect.** This blocks a clean 10 of 10 for L1.4 and T2.1.
+  - The 3b2968abd batch had three Scientist timeouts at "the deliberate
+    reselect is answered": a resume began 22 to 70 ms after the click, and no
+    claim followed.
+  - The final batch had one Quellon run: a resume began, the claim was
+    answered stale, the generic notice showed, and no retry was sent.
+  - Not reproduced at the route seam. A scratch test with a resume held
+    across the click passed.
+  - Suspects: the story-14 retry path under a concurrent resume (a 'retry'
+    that never sends again), and the finding 3 identity and generation checks
+    in that path.
+  - 2bf055945 records the tail of the store log for each case to narrow it
+    down.
+- **`refreshPresence` on a closed session.** Finding 2 option, not done here
+  because the client now sends none. The server could refuse it without
+  writing `lastSeenAt` or `activeMemberships`, which would cover older
+  clients during a staggered deploy.
+- **Queued facilitator text commands with no draft** (census note, rule call,
+  Wolf Cult intelligence, Arbour vision). Their forms in `GmConsole` have no
+  per-command draft scope. Story 16 covers only the player's grievance.
+- **A facilitator release of a stale holder keeps that holder's seat
+  pointer.** `releaseSeat` clears the pointer only for a live holder. Under
+  the #597 rule, the returning device then reclaims the seat if it is still
+  open. An owner may want every facilitator release to clear the pointer.
+- **Pre-existing unit failures on the integration tip.** These are not from
+  this lane:
+  - `src/routes/ShipConsoleNavigation.test.tsx`: 3 tests, multiple "AEGIS
+    reached New Eden" elements, red since the station2 and nebula merges;
+  - `src/config/implementationProgress.test.ts`: 5 tests, red on the base.
+- **Flaky under full-suite load:**
+  `src/components/WolfCommanderRangeTargetDialPanel.test.tsx` ("shows only
+  the current group ring...") passes alone.
+- **Emulator rows** (story 58).
+  - `emulators:configure -- auto` does not prune rows whose worktree was
+    removed. Only an unrelated registry write, such as `coordination:begin`,
+    does.
+  - Row 1's Vite port 5174 is also used by `scripts/test-typography-browser.mjs`
+    outside the row registry, which cost two role-reassignment runs.
+- **Deploy consumer map** (orchestrator):
+  - new callable `redactLegacyAwayMissionPointers`;
+  - changed `refreshPresence`, `resumeSession` and `joinSession` (seat rule).
