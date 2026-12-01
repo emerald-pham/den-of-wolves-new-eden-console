@@ -158,7 +158,11 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
         { scouts: 8, losses: 1, outcome: 'reached' });
       const closed = (await session.get()).data();
       assert.equal(closed.shipResources.dione.fuel, 2);
-      assert.equal(closed.phase, 'success');
+      // Every candidate ending enters debrief through the one terminal commit.
+      assert.equal(closed.phase, 'debrief');
+      assert.equal(closed.debriefSnapshot.source, 'candidate');
+      assert.deepEqual(closed.debriefSnapshot.candidate.groups[0].path.map(step => [step.shipId, step.result]),
+        [['aegis', 'lost'], ['dione', 'reached']]);
       assert.deepEqual(Object.keys(closed.gameOutcome).sort(), ['candidateCode', 'cause', 'cycle', 'occurredAt', 'result', 'type']);
       assert.deepEqual({ cause: closed.gameOutcome.cause, code: closed.gameOutcome.candidateCode }, { cause: 'candidate-complete', code: 'O' });
       assert.deepEqual(closed.survivorOutcome.survivingShipIds, ['dione']);
