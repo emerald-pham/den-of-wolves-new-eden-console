@@ -122,3 +122,8 @@ it('returns the original player result after its settled console is released wit
   await expect(executeCandidateAttempt(attempt)).resolves.toEqual(result);
   expect(recoverCandidateAttempt('fleet-1')).toBeUndefined();
 });
+it('refuses a candidate report that offers a Deep Nebula path, because the Nebula has its own long-jump panel (#589)', async () => {
+  transport.call.mockResolvedValue({ data: { ...workspace,
+    paths: [{ ...publicPath, code: 'O', coordinate: '0408', title: 'Deep Nebula' }] } });
+  await expect(readCandidateWorkspace('fleet-1')).rejects.toThrow(/could not be verified/);
+});
