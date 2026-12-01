@@ -1124,6 +1124,13 @@ stop at their default-text size, the title stops at 10vw, and the station search
 box keeps its column's width instead of its 20-character default. A fleet-card
 ship name stops growing where a 10-letter word still fits its panel (an
 inline-size container), so it never leaves the card at enlarged text.
+The endgame debrief applies the same rule to its dialog gutters, its route and
+survivor-ledger insets, and Continue's padding and cover bands, so its words and
+survivor counts stay whole on a 320px phone and a short landscape phone keeps at
+least half its height for reading. A ship's specifications take one column when
+the identity panel is narrower than 14rem, so a long value such as 1,200,000
+tonnes stays whole. The candidate preparation panel's text stops at 7.5vw (its
+heading at 9.5vw), where its longest words still fit a 320px phone.
 A ship or shuttle title shrinks until its longest word fits the identity panel
 (an inline-size container; the title carries that word's letter count as
 `--ship-name-longest-word`), so a name never splits mid-word at load, at
