@@ -112,3 +112,29 @@ describe('R1.3 Ring contribution contention in the Firestore emulator', () => {
     expect(await count('commandReceipts')).toBe(1);
   });
 });
+
+describe('Y1 Ring passage recovery under Firestore emulator contention', () => {
+  it('crosses a ship once when its original request and a fresh request race, then recovers that crossing', async () => {
+    await db.doc(`${base()}/serverState/candidates`).set({ revision: 3, edition: 'home', sites: { [RING]: {
+      code: 'N', coordinate: RING, groupId: 'fleet-1', materials: 10, researchIds: TRACKS, shuttleId: 'philia',
+      repairedAt: '2026-10-05T11:00:00.000Z', ships: {}, reactors: {} } } });
+    const original = ringAction('passage-original', 3, { action: 'ring-passage', shipId: 'aegis' });
+    const fresh = ringAction('passage-fresh', 3, { action: 'ring-passage', shipId: 'aegis' });
+
+    const outcomes = await Promise.all([original, original, fresh].map(choice =>
+      settle(handlers.execute(request(choice, 'admiral')))));
+    const retries = await Promise.all([original, fresh].map(choice => handlers.execute(request(choice, 'admiral'))));
+
+    const resolved = outcomes.filter(outcome => outcome.kind === 'resolved')
+      .map(outcome => (outcome as { value: { status: string; requestId: string } }).value);
+    expect(resolved.filter(reply => reply.status === 'committed')).toHaveLength(1);
+    const crossing = resolved.find(reply => reply.status === 'committed')!;
+    expect(retries.map(reply => reply.requestId)).toEqual([crossing.requestId, crossing.requestId]);
+    expect(retries.every(reply => reply.status === 'replayed' && reply.fuelSpent === 5 && reply.remainingFuel === 15)).toBe(true);
+    expect(((await read(''))!.shipResources as Record<string, Fields>).aegis).toMatchObject({ fuel: 15 });
+    expect((await read(''))!.candidateVesselOutcomes).toEqual({ aegis: { code: 'N', groupId: 'fleet-1', shipId: 'aegis',
+      sourceId: crossing.requestId, cycle: 6, outcome: 'crossed' } });
+    expect(await read('serverState/candidates')).toMatchObject({ revision: 4 });
+    expect(await count('actionAudits')).toBe(1);
+  });
+});

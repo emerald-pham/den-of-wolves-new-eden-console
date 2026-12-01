@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Firestore } from 'firebase-admin/firestore';
+import { Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { createCandidateCallables } from './candidatePathsCallable';
 import { organiserSitesForChart } from './starChartLookup';
 
@@ -490,6 +490,84 @@ describe('#584 Ring procedures on the shared command receipt with the GM procedu
     await handlers.execute(request(passage));
     await handlers.execute(request(sabotage('far-side-sabotage', 4), 'gm'));
     expect([...documents.entries()]).toEqual(recorded);
+  });
+});
+
+/** A lost acknowledgement: the player drops off, then returns with fresh presence. */
+function reconnect(uid: string, during: () => Promise<void>) {
+  const player = documents.get(`sessions/s1/players/${uid}`)!;
+  put(`sessions/s1/players/${uid}`, { ...player, connected: false });
+  return during().then(() => put(`sessions/s1/players/${uid}`, { ...documents.get(`sessions/s1/players/${uid}`)!,
+    connected: true, lastSeenAt: Timestamp.fromDate(new Date('2026-10-05T11:59:30Z')) }));
+}
+const auditPaths = () => allPaths().filter(path => path.startsWith('sessions/s1/actionAudits/'));
+
+describe('Y1 Ring retry after reconnect', () => {
+  it('Y1.1 returns the original contribution receipt after reconnect without a second payment or progress', async () => {
+    seedRingRepairCrew();
+    const choice = ringAction('lost-ack-materials', 0, { action: 'contribute-materials', shipId: 'aegis', amount: 4 });
+    const original = await handlers.execute(request(choice));
+    const committed = structuredClone([...documents.entries()]);
+
+    await reconnect('admiral', async () => {
+      await expect(handlers.execute(request(choice))).rejects.toMatchObject({ code: 'permission-denied' });
+      expect([...documents.entries()].filter(([path]) => !path.endsWith('/players/admiral')))
+        .toEqual(committed.filter(([path]) => !path.endsWith('/players/admiral')));
+    });
+    const recovered = await handlers.execute(request(choice));
+
+    expect(recovered).toEqual({ ...original, status: 'replayed' });
+    expect((documents.get('sessions/s1')!.shipResources as Record<string, Fields>).aegis).toMatchObject({ materials: 6 });
+    expect(documents.get('sessions/s1/serverState/candidates')).toMatchObject({ revision: 1, sites: { [RING]: { materials: 4 } } });
+    expect(auditPaths()).toEqual(['sessions/s1/actionAudits/lost-ack-materials']);
+    await expect(handlers.execute(request({ ...choice, amount: 3 }))).rejects.toMatchObject({ code: 'failed-precondition' });
+    await expect(handlers.execute(request(choice, 'captain'))).rejects.toMatchObject({ code: 'permission-denied' });
+  });
+
+  it('Y1.2 returns the original per-ship fuel result after reconnect, and charges no ship twice', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 5 });
+    const aegis = ringAction('aegis-lost-ack', 3, { action: 'ring-passage', shipId: 'aegis' });
+    const shepherd = ringAction('shepherd-lost-ack', 4, { action: 'ring-passage', shipId: 'shepherd' });
+    const aegisOriginal = await handlers.execute(request(aegis));
+    const shepherdOriginal = await handlers.execute(request(shepherd, 'captain'));
+
+    await reconnect('admiral', async () => undefined);
+    await reconnect('captain', async () => undefined);
+
+    await expect(handlers.execute(request(aegis))).resolves.toEqual({ ...aegisOriginal, status: 'replayed' });
+    await expect(handlers.execute(request(shepherd, 'captain')))
+      .resolves.toEqual({ ...shepherdOriginal, status: 'replayed' });
+    expect(aegisOriginal).toMatchObject({ fuelSpent: 5, remainingFuel: 15 });
+    expect(shepherdOriginal).toMatchObject({ fuelSpent: 5, remainingFuel: 0 });
+    expect([fuelOf('aegis'), fuelOf('shepherd')]).toEqual([15, 0]);
+    expect(auditPaths().sort()).toEqual(['sessions/s1/actionAudits/aegis-lost-ack', 'sessions/s1/actionAudits/shepherd-lost-ack']);
+  });
+
+  it('Y1.3 recovers the committed crossing for a request that lost its original id, and never creates a second crossing', async () => {
+    seedRepairedRing({ aegis: 20, shepherd: 20 });
+    const original = await handlers.execute(request(ringAction('aegis-first-crossing', 3,
+      { action: 'ring-passage', shipId: 'aegis' })));
+    const outcomes = structuredClone(documents.get('sessions/s1')!.candidateVesselOutcomes);
+
+    const retries = await Promise.all([
+      handlers.execute(request(ringAction('aegis-first-crossing', 3, { action: 'ring-passage', shipId: 'aegis' }))),
+      handlers.execute(request(ringAction('aegis-new-device', 4, { action: 'ring-passage', shipId: 'aegis' }))),
+      handlers.execute(request(ringAction('aegis-new-device', 4, { action: 'ring-passage', shipId: 'aegis' }))),
+    ]);
+
+    const recovered = { ...original, status: 'replayed' };
+    expect(retries).toEqual([recovered, recovered, recovered]);
+    expect(fuelOf('aegis')).toBe(15);
+    expect(documents.get('sessions/s1')!.candidateVesselOutcomes).toEqual(outcomes);
+    expect(documents.get('sessions/s1/serverState/candidates')).toMatchObject({ revision: 4,
+      sites: { [RING]: { ships: { aegis: { requestId: 'aegis-first-crossing', outcome: 'crossed' } } } } });
+    expect(auditPaths()).toEqual(['sessions/s1/actionAudits/aegis-first-crossing']);
+
+    put('sessions/s1', { ...documents.get('sessions/s1')!, phase: 'debrief' });
+    await expect(handlers.execute(request(ringAction('aegis-new-device', 4, { action: 'ring-passage', shipId: 'aegis' }))))
+      .resolves.toEqual(recovered);
+    await expect(handlers.execute(request(ringAction('aegis-new-device', 4, { action: 'ring-passage', shipId: 'aegis' }), 'captain')))
+      .rejects.toMatchObject({ code: 'permission-denied' });
   });
 });
 
