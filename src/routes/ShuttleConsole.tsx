@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { cancelStationEntry } from '@/lib/stationEntryGeneration';
+import { useEffect, useState } from 'react';
+import { useConsoleStationEntry } from '@/lib/useConsoleStationEntry';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import ShuttleConsoleTemplate from '@/components/ShuttleConsoleTemplate';
 import { activeFleetShipIds, DEFAULT_ACTIVE_ROLE_IDS, findConsoleRole } from '@/data/roles';
@@ -7,7 +7,7 @@ import { findShip } from '@/data/ships';
 import { PERMISSIONED_DISMANTLING_CRAFT_IDS, SHUTTLECRAFT, dockingForShuttle, isShuttleEnabled } from '@/data/shuttles';
 import { isJointEngineeringRoleId } from '@/data/rolePresets';
 import { consoleRoleRoute } from '@/lib/consoleRole';
-import { releaseConsoleRole, selectConsoleRole } from '@/lib/sessionService';
+import { releaseConsoleRole } from '@/lib/sessionService';
 import { selectIsGm, useSessionStore } from '@/store/useSessionStore';
 
 function dismantlingConnection(
@@ -76,16 +76,13 @@ export default function ShuttleConsole({ shuttleId: providedShuttleId }: { shutt
     (isGm || !me.activeConsoleRoleId || me.activeConsoleRoleId === shuttle.captainRoleId),
   );
 
-  // Leaving this console ends the station entry it started (client review finding 3).
-  const enteredRoleRef = useRef<string | null>(null);
-  useEffect(() => () => {
-    if (enteredRoleRef.current) cancelStationEntry(enteredRoleRef.current);
-  }, []);
+  // Leaving this console ends the station entry it started (client review
+  // finding 3); a StrictMode remount does not (#618).
+  const enterStation = useConsoleStationEntry();
   useEffect(() => {
     if (!shuttle || !canClaimCaptainRole) return;
-    enteredRoleRef.current = shuttle.captainRoleId;
-    void selectConsoleRole(shuttle.captainRoleId).catch(() => undefined);
-  }, [canClaimCaptainRole, shuttle]);
+    enterStation(shuttle.captainRoleId);
+  }, [canClaimCaptainRole, enterStation, shuttle]);
 
   if (!session || !me) return <Navigate to="/" replace />;
   if (!isGm && me.replacementStatus != null) return <Navigate to="/console" replace />;
