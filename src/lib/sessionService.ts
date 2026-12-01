@@ -4914,14 +4914,16 @@ function applyTurnAdvanceReply(
       : {}),
     ...(reply.pursuitEmergencyWindow ? { pursuitEmergencyWindow: reply.pursuitEmergencyWindow } : {}),
   };
-  const projectedSession: GameSession = reply.pursuitEmergencyWindowCleared
-    ? withoutPursuitEmergencyWindow(nextSession) as GameSession
-    : nextSession;
   if (skipTurnStartAnnouncement) delete nextSession.turnStartAnnouncement;
   // An accepted transition with no valid phase must not carry an entity from
   // the previous turn forward. A valid phase below replaces this projection
   // with the context-checked reply entity when one is present.
   delete nextSession.turnState;
+  // Project only after both removals, so a cleared emergency window cannot
+  // copy the skipped announcement or the old entity back in (#461).
+  const projectedSession: GameSession = reply.pursuitEmergencyWindowCleared
+    ? withoutPursuitEmergencyWindow(nextSession) as GameSession
+    : nextSession;
   dispatchSessionEvent({
     type: 'command-result',
     basis: activeSession,
