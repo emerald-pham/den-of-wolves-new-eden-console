@@ -31,8 +31,6 @@ import {
   type ActionAuditResolutionSource,
 } from '../../functions/src/actionAudit';
 import type {
-  CandidateDebriefPathStep,
-  SurvivorOutcome,
   CommissarPurgeAuthority,
   CandidateReveal,
   CandidatePlanCheckpoint,
@@ -304,154 +302,6 @@ function candidatePlanCheckpoint(value: unknown): CandidatePlanCheckpoint | unde
     return undefined;
   }
   return { cycle: 6, planExists: raw.planExists, checkedAt: raw.checkedAt };
-}
-
-type DebriefSnapshot = NonNullable<GameSession['debriefSnapshot']>;
-type DebriefGroup = NonNullable<DebriefSnapshot['candidate']>['groups'][number];
-const DEBRIEF_ID = /^[\w-]{1,80}$/;
-
-function debriefAudience(value: unknown): { readonly audience?: 'members' | 'gm' } | undefined {
-  if (value === undefined) return {};
-  return value === 'members' || value === 'gm' ? { audience: value } : undefined;
-}
-
-function debriefOutcome(value: unknown): DebriefSnapshot['outcome'] | undefined {
-  const raw = recordValue(value);
-  if (!raw || raw.type !== 'game-outcome' || !Number.isSafeInteger(raw.cycle) || Number(raw.cycle) < 0 ||
-      typeof raw.occurredAt !== 'string' || !Number.isFinite(Date.parse(raw.occurredAt))) return undefined;
-  const keys = Object.keys(raw);
-  if (raw.result === 'success' && raw.cause === 'candidate-complete' && ['N', 'O', 'P'].includes(String(raw.candidateCode)) &&
-      keys.length === 6 && keys.every(key => ['type', 'result', 'cause', 'candidateCode', 'cycle', 'occurredAt'].includes(key))) {
-    return { type: 'game-outcome', result: 'success', cause: 'candidate-complete',
-      candidateCode: raw.candidateCode as 'N' | 'O' | 'P', cycle: Number(raw.cycle), occurredAt: raw.occurredAt };
-  }
-  if (raw.result === 'failure' && raw.cause === 'pursuit-limit' && Number.isSafeInteger(raw.navigationRevision) &&
-      keys.length === 6 && keys.every(key => ['type', 'result', 'cause', 'navigationRevision', 'cycle', 'occurredAt'].includes(key))) {
-    return { type: 'game-outcome', result: 'failure', cause: 'pursuit-limit', cycle: Number(raw.cycle),
-      navigationRevision: Number(raw.navigationRevision), occurredAt: raw.occurredAt };
-  }
-  if (raw.result === 'failure' && raw.cause === 'total-fleet-loss' &&
-      keys.length === 5 && keys.every(key => ['type', 'result', 'cause', 'cycle', 'occurredAt'].includes(key))) {
-    return { type: 'game-outcome', result: 'failure', cause: 'total-fleet-loss', cycle: Number(raw.cycle), occurredAt: raw.occurredAt };
-  }
-  return undefined;
-}
-
-function debriefSurvivorOutcome(value: unknown): SurvivorOutcome | undefined {
-  const raw = recordValue(value);
-  const numbers = ['fleetShipPopulation', 'survivingShipPopulation', 'evacuatedPopulation', 'escapePodCapacity',
-    'lostPopulation', 'smallVesselPopulation', 'admittedVesselPopulation', 'finalSurvivors'] as const;
-  const keys = ['type', 'cycle', 'occurredAt', 'survivingShipIds', 'lostOrDestroyedShipIds', ...numbers];
-  if (!raw || Object.keys(raw).length !== keys.length || Object.keys(raw).some(key => !keys.includes(key)) ||
-      raw.type !== 'survivor-outcome' || !Number.isSafeInteger(raw.cycle) || Number(raw.cycle) < 0 ||
-      typeof raw.occurredAt !== 'string' || numbers.some(key => !Number.isSafeInteger(raw[key]) || Number(raw[key]) < 0)) {
-    return undefined;
-  }
-  const survivingShipIds = parseEntityIdArray('vessel', raw.survivingShipIds);
-  const lostOrDestroyedShipIds = parseEntityIdArray('vessel', raw.lostOrDestroyedShipIds);
-  if (!survivingShipIds || !lostOrDestroyedShipIds) return undefined;
-  return {
-    type: 'survivor-outcome', cycle: Number(raw.cycle), occurredAt: raw.occurredAt,
-    ...Object.fromEntries(numbers.map(key => [key, Number(raw[key])])),
-    survivingShipIds, lostOrDestroyedShipIds,
-  } as SurvivorOutcome;
-}
-
-function debriefGroup(value: unknown): DebriefGroup | undefined {
-  const group = recordValue(value);
-  const allowed = ['groupId', 'requirements', 'rolls', 'losses', 'humanCalls', 'path'];
-  if (!group || Object.keys(group).some(key => !allowed.includes(key)) ||
-      group.groupId !== undefined && (typeof group.groupId !== 'string' || !DEBRIEF_ID.test(group.groupId)) ||
-      !Array.isArray(group.requirements) || group.requirements.length > 50 ||
-      !Array.isArray(group.rolls) || group.rolls.length > 50 ||
-      !Array.isArray(group.losses) || group.losses.length > 100 ||
-      !Array.isArray(group.humanCalls) || group.humanCalls.length > 50 ||
-      group.path !== undefined && (!Array.isArray(group.path) || group.path.length > 200)) return undefined;
-  const fields = (item: unknown, keys: readonly string[]) => {
-    const raw = recordValue(item);
-    return raw && Object.keys(raw).every(key => keys.includes(key)) ? raw : undefined;
-  };
-  const requirements = group.requirements.flatMap(item => {
-    const raw = fields(item, ['id', 'status']);
-    return raw && typeof raw.id === 'string' && DEBRIEF_ID.test(raw.id) && (raw.status === 'met' || raw.status === 'unmet')
-      ? [{ id: raw.id, status: raw.status as 'met' | 'unmet' }] : [];
-  });
-  const rolls = group.rolls.flatMap(item => {
-    const raw = fields(item, ['id', 'face', 'result', 'audience']);
-    const audience = debriefAudience(raw?.audience);
-    return raw && audience && typeof raw.id === 'string' && DEBRIEF_ID.test(raw.id) &&
-      (raw.result === 'success' || raw.result === 'failure') &&
-      (raw.face === undefined || Number.isSafeInteger(raw.face) && Number(raw.face) >= 1 && Number(raw.face) <= 12)
-      ? [{ id: raw.id, ...(raw.face === undefined ? {} : { face: Number(raw.face) }),
-        result: raw.result as 'success' | 'failure', ...audience }] : [];
-  });
-  const losses = group.losses.flatMap(item => {
-    const raw = fields(item, ['shipId', 'reason', 'audience']);
-    const shipId = parseEntityId('vessel', raw?.shipId);
-    const audience = debriefAudience(raw?.audience);
-    return raw && audience && shipId && typeof raw.reason === 'string' && /^[\w-]{1,64}$/.test(raw.reason)
-      ? [{ shipId, reason: raw.reason, ...audience }] : [];
-  });
-  const humanCalls = group.humanCalls.flatMap(item => {
-    const raw = fields(item, ['id', 'cycle', 'audience']);
-    const audience = debriefAudience(raw?.audience);
-    return raw && audience && typeof raw.id === 'string' && DEBRIEF_ID.test(raw.id) &&
-      Number.isSafeInteger(raw.cycle) && Number(raw.cycle) >= 0
-      ? [{ id: raw.id, cycle: Number(raw.cycle), ...audience }] : [];
-  });
-  const pathResults: Readonly<Record<CandidateDebriefPathStep['action'], readonly string[]>> = {
-    'ring-repair': ['completed'], 'ring-passage': ['crossed'], 'sabotage-ring': ['completed'],
-    'nebula-jump': ['reached', 'lost', 'left-behind'], 'station-liberation': ['completed'],
-    'contribute-reactor': ['completed'], 'station-activation': ['activated'],
-  };
-  const path = Array.isArray(group.path) ? group.path.flatMap(item => {
-    const raw = fields(item, ['action', 'result', 'shipId', 'fuelSpent', 'capacity', 'audience']);
-    const shipId = raw?.shipId === undefined ? undefined : parseEntityId('vessel', raw.shipId);
-    const audience = debriefAudience(raw?.audience);
-    const count = (key: string) => raw?.[key] === undefined ||
-      Number.isSafeInteger(raw[key]) && Number(raw[key]) >= 0 && Number(raw[key]) <= 1_000_000;
-    return raw && audience && Object.hasOwn(pathResults, String(raw.action)) &&
-      pathResults[raw.action as CandidateDebriefPathStep['action']].includes(String(raw.result)) &&
-      (raw.shipId === undefined || shipId) && count('fuelSpent') && count('capacity')
-      ? [{ action: raw.action as CandidateDebriefPathStep['action'], result: raw.result as CandidateDebriefPathStep['result'],
-        ...(shipId ? { shipId } : {}),
-        ...(raw.fuelSpent === undefined ? {} : { fuelSpent: Number(raw.fuelSpent) }),
-        ...(raw.capacity === undefined ? {} : { capacity: Number(raw.capacity) }), ...audience }] : [];
-  }) : undefined;
-  if (requirements.length !== group.requirements.length || rolls.length !== group.rolls.length ||
-      losses.length !== group.losses.length || humanCalls.length !== group.humanCalls.length ||
-      Array.isArray(group.path) && path?.length !== group.path.length) return undefined;
-  return { ...(typeof group.groupId === 'string' ? { groupId: group.groupId } : {}),
-    requirements, rolls, losses, humanCalls, ...(path ? { path } : {}) };
-}
-
-/** Parse the server-frozen debrief; any unknown or malformed field withholds the whole record. */
-export function parseSessionDebrief(value: unknown): GameSession['debriefSnapshot'] {
-  const raw = recordValue(value);
-  const allowed = ['type', 'version', 'source', 'result', 'cause', 'cycle', 'occurredAt', 'committedAt',
-    'outcome', 'survivorOutcome', 'candidate'];
-  if (!raw || Object.keys(raw).some(key => !allowed.includes(key)) || raw.type !== 'session-debrief' || raw.version !== 1 ||
-      !['candidate', 'final-cycle', 'failure-review', 'success-review'].includes(String(raw.source)) ||
-      !['success', 'failure', 'completed'].includes(String(raw.result)) ||
-      !['candidate-complete', 'pursuit-limit', 'total-fleet-loss', 'final-cycle'].includes(String(raw.cause)) ||
-      !Number.isSafeInteger(raw.cycle) || Number(raw.cycle) < 0 ||
-      typeof raw.occurredAt !== 'string' || typeof raw.committedAt !== 'string') return undefined;
-  const outcome = raw.outcome === undefined ? undefined : debriefOutcome(raw.outcome);
-  const survivorOutcome = raw.survivorOutcome === undefined ? undefined : debriefSurvivorOutcome(raw.survivorOutcome);
-  const candidateRaw = raw.candidate === undefined ? undefined : recordValue(raw.candidate);
-  const groups = Array.isArray(candidateRaw?.groups) && candidateRaw.groups.length <= 100
-    ? candidateRaw.groups.map(debriefGroup) : undefined;
-  const candidate = candidateRaw && Object.keys(candidateRaw).length === 2 &&
-    ['N', 'O', 'P'].includes(String(candidateRaw.code)) && groups && groups.every(group => group !== undefined)
-    ? { code: candidateRaw.code as 'N' | 'O' | 'P', groups: groups as DebriefGroup[] } : undefined;
-  if (raw.outcome !== undefined && !outcome || raw.survivorOutcome !== undefined && !survivorOutcome ||
-      raw.candidate !== undefined && !candidate) return undefined;
-  return {
-    type: 'session-debrief', version: 1, source: raw.source as DebriefSnapshot['source'],
-    result: raw.result as DebriefSnapshot['result'], cause: raw.cause as DebriefSnapshot['cause'],
-    cycle: Number(raw.cycle), occurredAt: raw.occurredAt, committedAt: raw.committedAt,
-    ...(outcome ? { outcome } : {}), ...(survivorOutcome ? { survivorOutcome } : {}), ...(candidate ? { candidate } : {}),
-  };
 }
 
 function parseEntityIdArray<K extends EntityKind>(kind: K, value: unknown): readonly EntityId<K>[] | undefined {
@@ -3573,7 +3423,10 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
     }
     : undefined;
   const gameOutcome = pursuitFailureOutcome ?? totalFleetLossOutcome ?? candidateSuccessOutcome;
-  const debriefSnapshot = parseSessionDebrief(data.debriefSnapshot);
+  // The endgame dialog validates the frozen debrief before rendering it (see
+  // sessionDebriefParser); keeping that parser out of this chunk holds the
+  // session-runtime bundle budget.
+  const debriefSnapshot = recordValue(data.debriefSnapshot) as GameSession['debriefSnapshot'] | undefined;
   const rawSurvivors = data.survivorOutcome;
   const survivorKeys = [
     'type', 'cycle', 'occurredAt', 'fleetShipPopulation', 'survivingShipPopulation',
@@ -3816,6 +3669,8 @@ export function sessionFrom(id: string, data: DocumentData): GameSession {
       throw new ClientGuardError('The current member session scope is malformed.');
     }
     const projected = memberSessionProjection(session, { groupId: scope.groupId, vesselIds, craftIds });
+    // The server already audience-filtered the debrief for this reader.
+    if (session.debriefSnapshot) projected.debriefSnapshot = session.debriefSnapshot;
     // The server already bound this independent craft to the current Press
     // actor. Keep its validated docking/history through the second local
     // projection without giving Press any vessel operational maps.

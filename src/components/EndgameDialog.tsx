@@ -2,11 +2,12 @@ import { useRef, useState } from 'react';
 import { useSessionStore } from '@/store/useSessionStore';
 import type { CandidateDebriefPathStep, GameSession, SessionDebriefSnapshot } from '@/types/game';
 import { beginSessionDebrief, closeSession } from '@/lib/sessionService';
+import { parseSessionDebrief } from '@/lib/sessionDebriefParser';
 import FocusDialog from './FocusDialog';
 import './EndgameDialog.css';
 
 function endgameCopy(session: GameSession): string {
-  const snapshot = session.debriefSnapshot;
+  const snapshot = parseSessionDebrief(session.debriefSnapshot);
   if (session.phase === 'closed' && snapshot) {
     return `Session closed after Cycle ${snapshot.cycle} // The server-frozen result remains available to entitled readers.`;
   }
@@ -159,7 +160,7 @@ export default function EndgameDialog() {
   const open = outcomeKey !== null && dismissedKey !== outcomeKey;
 
   if (!session || !outcomeKey) return null;
-  const snapshot = session.debriefSnapshot;
+  const snapshot = parseSessionDebrief(session.debriefSnapshot);
   const hasLiveGmInstance = me?.role === 'gm' && me.sessionId === session.id &&
     gmInstance?.sessionId === session.id && gmInstance.uid === me.uid;
   const canBegin = hasLiveGmInstance && (session.phase === 'failure' || session.phase === 'success');

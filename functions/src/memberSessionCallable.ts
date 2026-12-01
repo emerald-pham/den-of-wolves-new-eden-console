@@ -1,6 +1,7 @@
 import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { memberSessionProjection, memberSessionScope } from './memberSession';
+import { sessionDebriefProjection } from './sessionDebrief';
 
 function wire(value: unknown): unknown {
   if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {
@@ -12,15 +13,35 @@ function wire(value: unknown): unknown {
 }
 
 /**
+ * The immutable debrief, audience-filtered on the server to the reader's own
+ * group and vessels. Only the original GM's closed-history read is an audit;
+ * a live GM reads the facilitator record directly under its own rules.
+ */
+function readerDebrief(session: DocumentSnapshot,
+  scope: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly debriefAudit?: boolean }) {
+  return sessionDebriefProjection(session.get('debriefSnapshot'), {
+    groupId: scope.groupId, vesselIds: scope.vesselIds, ...(scope.debriefAudit === true ? { gm: true } : {}),
+  });
+}
+
+/** Attach the debrief for the same vessels the projection entitled (its own group's ships and small craft). */
+function withReaderDebrief(session: DocumentSnapshot, projected: Record<string, unknown>, groupId: string) {
+  const projectedScope = projected.memberSessionScope as { readonly vesselIds?: unknown } | undefined;
+  const vesselIds = Array.isArray(projectedScope?.vesselIds)
+    ? projectedScope.vesselIds.filter((id): id is string => typeof id === 'string') : [];
+  const debriefSnapshot = readerDebrief(session, { groupId, vesselIds });
+  return debriefSnapshot ? { ...projected, debriefSnapshot } : projected;
+}
+
+/**
  * The closed-retention view: the session header, the committed public outcome
  * and the reader's audience-filtered debrief. No operational, private or join
  * state survives closure into this read.
  */
 function closedHistorySession(session: DocumentSnapshot, sessionId: string,
   scope: { readonly groupId: string; readonly vesselIds: readonly string[]; readonly debriefAudit?: boolean }) {
-  const projected = memberSessionProjection({
-    id: sessionId, gameOutcome: session.get('gameOutcome'), debriefSnapshot: session.get('debriefSnapshot'),
-  }, scope);
+  const projected = memberSessionProjection({ id: sessionId, gameOutcome: session.get('gameOutcome') }, scope);
+  const debriefSnapshot = readerDebrief(session, scope);
   const integer = (key: string) => Number.isSafeInteger(session.get(key)) ? { [key]: session.get(key) as number } : {};
   return wire({
     id: sessionId,
@@ -32,7 +53,7 @@ function closedHistorySession(session: DocumentSnapshot, sessionId: string,
     ...(session.get('createdAt') !== undefined ? { createdAt: session.get('createdAt') } : {}),
     ...(session.get('updatedAt') !== undefined ? { updatedAt: session.get('updatedAt') } : {}),
     ...(projected.gameOutcome !== undefined ? { gameOutcome: projected.gameOutcome } : {}),
-    ...(projected.debriefSnapshot !== undefined ? { debriefSnapshot: projected.debriefSnapshot } : {}),
+    ...(debriefSnapshot ? { debriefSnapshot } : {}),
   }) as Record<string, unknown>;
 }
 
@@ -96,15 +117,15 @@ export function createCurrentMemberSessionReader({ db, projectSession }: {
         departure.get('fleetGroupId') === scope.groupId &&
         ['requested', 'in-transit'].includes(String(departure.get('status')))
           ? [departure.id] : []);
-      const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid'),
-        debriefSnapshot: session.get('debriefSnapshot') };
+      const raw = { ...projectSession(session, sessionId), pressHolderUid: session.get('pressHolderUid') };
       return {
         type: 'current-member-session' as const, sessionId, actorUid, groupId: scope.groupId,
         connectionGeneration: actor.get('connectionGeneration') ?? 1,
         assignedRoleId: actor.get('assignedRoleId') ?? null,
         activeConsoleRoleId: actor.get('activeConsoleRoleId') ?? null,
-        session: wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
+        session: withReaderDebrief(session, wire(memberSessionProjection(raw, { ...scope, actorUid, craftIds,
           presidentialBallotSubmitted: election.exists && ballot.exists && ballot.get('voterUid') === actorUid })) as Record<string, unknown>,
+        scope.groupId),
       };
     });
   };

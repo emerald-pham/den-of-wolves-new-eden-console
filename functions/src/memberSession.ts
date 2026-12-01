@@ -12,7 +12,6 @@ import { parseBaseCapybaraCargoState } from './baseCapybaraCargoTransfer';
 import { parseBoaRecyclingLedger } from './boaRecycling';
 import { parseMaliadesState } from './maliadesState';
 import { maliadesOperationalView } from './maliadesOperationalView';
-import { sessionDebriefProjection } from './sessionDebrief';
 
 export interface MemberSessionScope {
   readonly groupId: string;
@@ -20,8 +19,6 @@ export interface MemberSessionScope {
   readonly craftIds?: readonly string[];
   readonly actorUid?: string;
   readonly presidentialBallotSubmitted?: boolean;
-  /** Set only by the server reader for an actor whose own record holds the GM role. */
-  readonly debriefAudit?: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -149,12 +146,6 @@ export function memberSessionProjection(value: unknown, scope: MemberSessionScop
   }
   const result: Record<string, unknown> = Object.fromEntries(PUBLIC_FIELDS
     .filter(key => root[key] !== undefined).map(key => [key, root[key]]));
-  // The immutable debrief is audience-filtered to the reader's own group; a
-  // GM-group scope without a live-instance check receives no candidate detail.
-  const debriefSnapshot = sessionDebriefProjection(root.debriefSnapshot, {
-    groupId: scope.groupId, vesselIds: [...ships], ...(scope.debriefAudit === true ? { gm: true } : {}),
-  });
-  if (debriefSnapshot) result.debriefSnapshot = debriefSnapshot;
   if (typeof scope.presidentialBallotSubmitted === 'boolean') {
     result.currentMemberBallotSubmitted = scope.presidentialBallotSubmitted;
   } else if (typeof root.currentMemberBallotSubmitted === 'boolean') {
