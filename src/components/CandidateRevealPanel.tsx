@@ -1,4 +1,5 @@
 import type { GameSession, NewEdenCandidateCode, Player } from '@/types/game';
+import CandidatePreparationPanel from './CandidatePreparationPanel';
 
 const preparationRequirements: Record<NewEdenCandidateCode, string> = {
   N: 'Repair needs 10 materials, an Engineering Shuttle, and five different Endeavour Research Lab upgrades or science devices with four crosses each. Passage needs 5 Strytium per ship.',
@@ -48,6 +49,7 @@ export default function CandidateRevealPanel({
               ))}
             </ul>
           </section>
+          <CandidatePreparationPanel />
         </section>
       )}
       {showCycleSixEncouragement && (

@@ -1,4 +1,5 @@
 import WolfBoardingSpecialChoicePanel from '@/components/WolfBoardingSpecialChoicePanel';
+import CandidatePreparationPanel from '@/components/CandidatePreparationPanel';
 import DiseaseOutbreakFields from '../components/DiseaseOutbreakFields';
 import { populationForShip, populationTrackForShip } from '@/data/shipPopulation';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -4956,6 +4957,8 @@ export default function GmConsole({ loadFacilitatorFeedListeners }: GmConsolePro
               </div>
             </section>
           )}
+
+          {isGm && <CandidatePreparationPanel />}
 
           {isGm && (
             <section className="gm-console__module cic-frame gm-arbour-vision" aria-label="Cycle 6 candidate plan checkpoint">
