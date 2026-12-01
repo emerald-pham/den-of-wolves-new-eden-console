@@ -318,6 +318,34 @@ describe('Deep Nebula ship loss (N1.3)', () => {
   });
 });
 
+// PC10.8 capy2: a shuttle docked at a ship lost in the Nebula takes the same
+// destroyed-host route as any destroyed ship's craft (#611), so the fleet can
+// still reach its next Team Phase. Found in the same-session Capybara run.
+describe('A ship lost in the Nebula hands its docked craft to the destroyed-host route', () => {
+  it('keeps a held shuttle with its holder, off the lost ship\'s dockings', async () => {
+    patchSession({
+      activeRoleIds: ['admiral', 'executive-officer', 'dione-captain'],
+      shuttleDockings: [{ shuttleId: 'pallas', shipId: 'aegis', dockedAt: 'SESSION START' }],
+      shuttleControl: {
+        pallas: { shuttleId: 'pallas', ownerRoleId: 'executive-officer', ownerUid: 'xo-1', holderUid: 'xo-1', revision: 3 },
+      },
+    });
+    put('sessions/s1/players/xo-1', {
+      uid: 'xo-1', role: 'player', connected: true, fleetGroupId: 'fleet-1',
+      assignedRoleId: 'executive-officer', seatId: 'executive-officer', activeConsoleRoleId: 'executive-officer',
+    });
+    mock.randomInt.mockImplementation(() => 2);
+
+    await expect(attempt('admiral-1')).resolves.toMatchObject({ status: 'committed', outcome: 'lost' });
+
+    expect(session().shuttleDockings).toEqual([]);
+    expect(session().retainedShuttles).toEqual({
+      pallas: expect.objectContaining({ status: 'retained', shuttleId: 'pallas', ownerRoleId: 'executive-officer',
+        holderUid: 'xo-1', destroyedHostShipId: 'aegis', controlRevision: 3 }),
+    });
+  });
+});
+
 function attemptDione(fields: Fields = {}) {
   return attemptNebulaJump.run(call({
     sessionId: 's1', shipId: 'dione', requestId: 'nebula-dione-1', expectedRevision: 5, ...fields,
